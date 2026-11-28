@@ -553,11 +553,11 @@ fn always_fails() {
     if std::env::current_dir().unwrap() != root.join("scratch/projects/p") {
         let mut cmd = if cfg!(windows) {
             let mut c = std::process::Command::new("ping");
-            c.args(["-n", "301", "127.0.0.1"]);
+            c.args(["-n", "1201", "127.0.0.1"]);
             c
         } else {
             let mut c = std::process::Command::new("sleep");
-            c.arg("300");
+            c.arg("1200");
             c
         };
         let child = cmd.stdin(std::process::Stdio::null()).spawn().unwrap();
@@ -577,7 +577,8 @@ fn always_fails() {
         assert!(r.kill_orphan(), "the re-run must have started a still-live pipe holder");
         let entry = r.entry(&entry);
         println!("async={asynchronous}: elapsed={elapsed:?}; verdict={}", entry["main_bisect"]);
-        assert!(elapsed < Duration::from_secs(240), "{elapsed:?}");
+        // The holder lasts 1200 s, so any bound well under it proves the run did not wait; 240 s failed at 336.7 s under load (11-28).
+        assert!(elapsed < Duration::from_secs(900), "{elapsed:?}");
         assert!(entry["main_bisect"].contains("TRUNCATED"), "{entry:?}");
         whole_revert(&r, &entry, &pre);
     }
