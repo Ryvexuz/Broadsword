@@ -621,7 +621,7 @@ mod tests {
     #[test]
     fn plan_is_build_only_for_the_identical_fully_checked_commit_within_the_hour() {
         let mut cfg = config();
-        assert_eq!(cfg.main_full_check_every_minutes, 60);
+        assert_eq!(cfg.main_full_check_every_minutes, 360);
         for summary in ["check: full", "job: passed\ncheck: full (all tests)\n"] {
             assert_eq!(
                 plan(&cfg, summary, Some(60), 180),
@@ -657,7 +657,7 @@ mod tests {
         let text = include_str!("../../../../broadsword.toml");
         for value in ["-1", "1.5", "\"\"", "18446744073709551616"] {
             let invalid = text.replace(
-                "main_full_check_every_minutes = 60",
+                "main_full_check_every_minutes = 360",
                 &format!("main_full_check_every_minutes = {value}"),
             );
             assert!(
@@ -716,8 +716,8 @@ mod tests {
     fn an_hour_old_or_missing_or_future_record_gets_the_full_check() {
         let cfg = config();
         for (last, now, reason) in [
-            (Some(0), 3600, "last full main check over 60 min ago"),
-            (Some(0), u64::MAX, "last full main check over 60 min ago"),
+            (Some(0), 21600, "last full main check over 360 min ago"),
+            (Some(0), u64::MAX, "last full main check over 360 min ago"),
             (None, 1, "no recorded full main check"),
             (Some(2), 1, "recorded full main check is in the future"),
         ] {
@@ -737,7 +737,7 @@ mod tests {
             MainPlan::Full("full (main_full_check_every_minutes is 0)".into())
         );
         let text = include_str!("../../../../broadsword.toml").replace(
-            "main_full_check_every_minutes = 60",
+            "main_full_check_every_minutes = 360",
             "main_full_check_every_minutes = 0",
         );
         assert_eq!(
