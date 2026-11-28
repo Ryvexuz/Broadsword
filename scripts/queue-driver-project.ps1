@@ -26,9 +26,45 @@ while ($true) {
         if (-not $open) { "$((Get-Date).ToUniversalTime().ToString('s'))Z idle, driver exits" | Add-Content $log; break }
     }
     "$((Get-Date).ToUniversalTime().ToString('s'))Z run --all --project $Project (open: $(@($open).Count))" | Add-Content $log
+    # A failed launch must not reuse the exit code of a previous command.
+    $global:LASTEXITCODE = $null
     & build/bin/broadsword.exe queue run --all --project $Project 2>&1 | Add-Content $log
     $rc = $LASTEXITCODE
     if ($rc -eq 6) { "$((Get-Date).ToUniversalTime().ToString('s'))Z STOP: main check failed (exit 6); a human decides" | Add-Content $log; break }
     if ($rc -eq 4) { "$((Get-Date).ToUniversalTime().ToString('s'))Z another driver of $Project holds its lock (exit 4); this driver exits" | Add-Content $log; break }
     if ($rc -eq 2) { "$((Get-Date).ToUniversalTime().ToString('s'))Z STOP: usage refused (exit 2)" | Add-Content $log; break }
+    if ($rc -ne 0) { continue }
+
+    $python = Get-Command python -CommandType Application -ErrorAction SilentlyContinue
+    $stalenessCheck = 'state/staging/exe_staleness.py'
+    if (-not $python) {
+        "$((Get-Date).ToUniversalTime().ToString('s'))Z AUTO-INSTALL skipped: python not found" | Add-Content $log
+        continue
+    }
+    # Python also exits 2 if it cannot open a missing script.
+    if (-not (Test-Path -LiteralPath $stalenessCheck -PathType Leaf)) {
+        "$((Get-Date).ToUniversalTime().ToString('s'))Z AUTO-INSTALL skipped: staleness check not found" | Add-Content $log
+        continue
+    }
+    $global:LASTEXITCODE = $null
+    & $python.Source -I $stalenessCheck .
+    if ($LASTEXITCODE -ne 2) {
+        if ($LASTEXITCODE -ne 0) {
+            "$((Get-Date).ToUniversalTime().ToString('s'))Z AUTO-INSTALL skipped: staleness check did not succeed (rc=$LASTEXITCODE)" | Add-Content $log
+        }
+        continue
+    }
+
+    $installer = 'state/staging/auto-install.ps1'
+    if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) {
+        "$((Get-Date).ToUniversalTime().ToString('s'))Z AUTO-INSTALL skipped: installer not found" | Add-Content $log
+        continue
+    }
+    $global:LASTEXITCODE = $null
+    & powershell -NoProfile -File $installer
+    if ($null -eq $LASTEXITCODE) {
+        "$((Get-Date).ToUniversalTime().ToString('s'))Z AUTO-INSTALL skipped: installer did not return an exit code" | Add-Content $log
+    } else {
+        "$((Get-Date).ToUniversalTime().ToString('s'))Z AUTO-INSTALL rc=$LASTEXITCODE" | Add-Content $log
+    }
 }
