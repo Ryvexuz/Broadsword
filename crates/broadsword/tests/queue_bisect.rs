@@ -155,7 +155,8 @@ impl Root {
             if let Some(status) = child.try_wait().unwrap() {
                 break status;
             }
-            if start.elapsed() >= Duration::from_secs(240) {
+            // A three-member train drain with nested project checks passed 240 s under full-suite load (checks 20261127-163953, 20261128-041917), so the bound only catches a real hang.
+            if start.elapsed() >= Duration::from_secs(900) {
                 let _ = child.kill();
                 let _ = child.wait();
                 panic!("timed out: {args:?}\n{}", fs::read_to_string(&err).unwrap());
