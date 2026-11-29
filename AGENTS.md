@@ -22,12 +22,9 @@ Every area is in scope (rendering, 3D creation, physics, games, CAD, media), as 
 - **Review:** plan for at least two review passes per milestone; a first-pass FAIL is normal. When a finding breaks a rule that must always hold, the fix enforces that rule in one place, not only for the reported case. At the end of every stage, before its tag, a strong model that did not build it audits the whole project: code, rules and the claims in the records against the raw evidence. Its blocking findings are fixed before tagging.
 - **Resources:** follow the Disk rules below. Never delete work, history or failure evidence.
 - **Ask first:** before spending money, using credentials or network services, publishing, or deleting anything outside the scratch area.
-- **Retrospective:** before a milestone starts, read the last retro's "Carry into the next milestone" list and apply it. After each milestone, add a short entry to `RETRO.md`: what went wrong, why, and what changes so it doesn't happen again; and the same for speed and cost. Each change goes where it is enforced (Broadsword's code, a role file, `SPEC_CHECKLIST.md`), not only into the notes, and the next retro checks whether it worked or hindered anything (the improvement ledger in `RETRO.md`); a change that hinders is fixed or reverted. Lessons that apply beyond Broadsword go in its "Portable lessons" section; then run `python -I scripts/sync_playbook.py` so every project on this machine gets them (`--check` reports a stale copy). When retros keep coming back empty, this rule can be dropped.
-- **Self-optimization:** the orchestrator may change, replace or drop any process rule without asking when the evidence shows it costs throughput or money without enough benefit. Process rules cover how work is organised: review tiers and rounds, brief and check formats, check scope, agent counts, records and metrics, and Lazlo's own process rules. This is Lazlo's standing OK from 2026-11-18. Each change needs:
-  - the measured cost of the rule, in numbers;
-  - a ledger row in `RETRO.md`;
-  - a change that can be reverted, and is reverted if the next retro shows it hurt;
-  - a line in that session's report.
+- **Retrospective:** after each milestone, add a short note to `LAB_LOG.md`: what went wrong, why, and what to try next (and the same for speed and cost). Lessons are notes, not rules: they do not have to become enforced code, gates or checklist items. The old retro ledger and rule files are archived in `archive/process-2026-11/` (2026-11-29).
+- **No new process:** Do not add new gates, lint rules, or rule files unless Lazlo asks. Fix the product problem in front of you instead.
+- **Self-optimization:** the orchestrator may change, replace or drop any process rule without asking when it costs throughput or money without enough benefit. Process rules cover how work is organised: review tiers and rounds, brief and check formats, check scope, agent counts, records and metrics, and Lazlo's own process rules. This is Lazlo's standing OK from 2026-11-18. Each change must be easy to revert and gets one line in that session's report. Dropping a rule never needs new code.
 
   Some rules stay Lazlo's and are never changed this way: Ask first, Secrets, never deleting work or history, Done means verified (no faked tests), and an independent review before every merge. The review's form may change; its existence may not. Claude fast mode stays off unless Lazlo turns it on himself, whatever a price comparison shows.
 - **Continuity:** commit often. End every session by updating `PROGRESS.md` and adding a `LAB_LOG.md` entry.
@@ -51,6 +48,7 @@ Every area is in scope (rendering, 3D creation, physics, games, CAD, media), as 
 ## Languages
 
 - **Rust:** the core platform, job runner, engine, rendering and physics.
+- **Crates and libraries:** see ADR 0003 (Accepted 2026-11-29). The crash sim and physics may use vetted permissive crates such as rapier3d, parry3d, nalgebra and glam: reuse proven solutions instead of rewriting them.
 - **C/C++ libraries called from Rust:** where Rust is weak, such as CAD kernels (OpenCascade) and video (FFmpeg). Use them, don't rewrite them.
 - **Python:** ML training and quick tooling scripts.
 - **Studio interface:** to be decided when stage 11 starts.
