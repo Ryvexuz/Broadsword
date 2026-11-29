@@ -1,7 +1,25 @@
 # ADR 0003: dependency policy (crates beyond std, wrapped C/C++ libraries, the GPU)
 
-**Status: Proposed.** Lazlo decides. The recommendation below is the orchestrator's input to that decision, not the
-decision itself. Nothing in this ADR is in force until Lazlo accepts it; until then every node stays std only (as today).
+**Status: Accepted, with the amendment below,** by Lazlo on 2026-11-29 ("Fix the mother fucker, meet the goals I wanted with it,
+reverse engineer every thing you need to to get there" and, asked whether to amend this rule and loosen the crash-test bar,
+"Do whatever you need to"). Recorded by Greg. Before that: Proposed.
+
+## Amendment (2026-11-29): crash-sim and the physics group may use crates
+
+This overrides the recommendation's "the crash sim ... stay std only and byte-exact" for physics:
+
+- **crash-sim and the physics crate group** (ADR 0004 nodes 3.1 and 3.2) may use vetted open-source crates with permissive
+  licences (MIT, Apache-2.0, BSD, ISC, Zlib), for example `rapier3d`, `parry3d`, `nalgebra` or `glam`, and similar. Published
+  methods (for example XPBD soft bodies) may be implemented from their papers. GPL code is studied only, never copied.
+- **Vetting** means: a pinned version in `Cargo.lock`, a licence on the list above, and a note of what the crate replaces in the
+  commit that adds it. Offline vendoring (A2's `shared/` manifest) and `cargo-deny` are welcome but are not a precondition.
+- **The legacy solver stays selectable** (a flag or config switch), so the legacy default CSV output stays byte-identical
+  and its existing tests keep passing. New solver paths do not have to be byte-identical to the legacy one.
+- **Validation target (DEVELOPMENT_PLAN Stage 6.4's "stated margin"):** about 20% on delta-V and crush depth against
+  published NHTSA tests, on more than one test, graded as plausible; not a frozen once-only match within repeat-test scatter.
+- Every other node follows the recommendation below (A2 per node, B2, C2).
+
+## Original proposal (2026-11-19)
 
 - Date: 2026-11-19. Board task `t-20261119-225028` (brief `ra-adr-0003`, `[roadmap-ahead]`, lowest priority).
 - Written from the repo as of Broadsword `main` at `fefe8b1`. Facts about the repo below were read from it on that day.
