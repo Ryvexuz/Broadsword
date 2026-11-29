@@ -9,6 +9,16 @@ imports, so Claude Code sessions in any project on this machine see the lessons.
 import pathlib
 import sys
 
+# RETRO.md was archived on 2026-11-29 (archive/process-2026-11/); it is read from there, and a missing file is not an error.
+RETRO_PATHS = ("RETRO.md", "archive/process-2026-11/RETRO.md")
+
+
+def find_retro(repo: pathlib.Path):
+    for rel in RETRO_PATHS:
+        if (repo / rel).is_file():
+            return repo / rel
+    return None
+
 START = "## Portable lessons, for any project"
 HEADER = """# AI development playbook
 
@@ -36,7 +46,11 @@ def section(retro: str) -> str:
 
 def main() -> int:
     repo = pathlib.Path(__file__).resolve().parent.parent
-    retro = (repo / "RETRO.md").read_text(encoding="utf-8")
+    path = find_retro(repo)
+    if path is None:
+        print("playbook: no RETRO.md (process retro archived or absent): nothing to sync")
+        return 0
+    retro = path.read_text(encoding="utf-8")
     want = HEADER + section(retro)
     target = pathlib.Path.home() / ".claude" / "AI_DEV_PLAYBOOK.md"
     have = target.read_text(encoding="utf-8") if target.is_file() else None

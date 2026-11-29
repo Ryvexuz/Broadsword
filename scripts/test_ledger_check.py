@@ -238,6 +238,23 @@ class LedgerTests(unittest.TestCase):
         self.r.run()
         self.assertEqual(before, hashlib.sha256((self.r.root / "RETRO.md").read_bytes()).hexdigest())
 
+    def test_absent_retro_is_not_an_error(self):
+        res = self.r.run()
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("nothing to check", res.stdout)
+
+    def test_archived_retro_is_read_and_keeps_its_dates(self):
+        self.r.retro([row("S5", "Bigger batches", "open, before: pre after: post-worse")], today() - dt.timedelta(days=20))
+        (self.r.root / "archive" / "process-2026-11").mkdir(parents=True)
+        self.r.git("mv", "RETRO.md", "archive/process-2026-11/RETRO.md")
+        self.r.commit("archive", today() - dt.timedelta(days=1))
+        res = self.r.run()
+        self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+        self.assertIn("WORSE and not marked", res.stdout)
+        res = self.r.run(since=(today() - dt.timedelta(days=5)).isoformat())
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("checked 0 of 1", res.stdout)
+
     def test_required_flags(self):
         res = subprocess.run([sys.executable, "-I", "-B", str(self.r.root / "scripts" / "ledger_check.py"), "--since", "2026-11-18"],
                              capture_output=True, text=True, timeout=60)

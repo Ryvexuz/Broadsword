@@ -125,10 +125,25 @@ def git_out(root, args, timeout):
         raise ValueError(f"git {args[0]} in {root}: {e}") from None
 
 
+# RETRO.md was archived on 2026-11-29; history before the move lives under the old path, so both paths are searched.
+RETRO_PATHS = ("RETRO.md", "archive/process-2026-11/RETRO.md")
+
+
+def find_retro(root):
+    """The RETRO.md in use (repo root first, then the archive), or None when there is none."""
+    for rel in RETRO_PATHS:
+        if (root / rel).is_file():
+            return root / rel
+    return None
+
+
 def count_in(root, rev, needle, timeout):
-    """How many times the row prefix occurs in RETRO.md at rev; 0 if the file or revision does not exist."""
-    res = git_out(root, ["show", f"{rev}:RETRO.md"], timeout)
-    return res.stdout.decode("utf-8", "replace").count(needle) if res.returncode == 0 else 0
+    """How many times the row prefix occurs in RETRO.md at rev (either path); 0 if the file or revision does not exist."""
+    for rel in RETRO_PATHS:
+        res = git_out(root, ["show", f"{rev}:{rel}"], timeout)
+        if res.returncode == 0:
+            return res.stdout.decode("utf-8", "replace").count(needle)
+    return 0
 
 
 def added_date(root, raw, timeout):
@@ -137,7 +152,7 @@ def added_date(root, raw, timeout):
     s = raw.strip()
     cut = [m.start() for m in re.finditer(r"\|", s)]
     needle = s[: cut[2] + 1] if len(cut) > 2 else s
-    res = git_out(root, ["log", "--format=%ct %H", "-S", needle, "--", "RETRO.md"], timeout)
+    res = git_out(root, ["log", "--format=%ct %H", "-S", needle, "--", *RETRO_PATHS], timeout)
     if res.returncode != 0:
         raise ValueError(f"git log -S in {root}: {res.stderr.decode('utf-8', 'replace').strip()[:300]}")
     today = dt.datetime.now(dt.timezone.utc).date()
@@ -219,7 +234,10 @@ def main(argv=None):
     except bl.InputError as e:
         print(f"ledger_check: {e}", file=sys.stderr)
         return 1
-    retro = root / "RETRO.md"
+    retro = find_retro(root)
+    if retro is None:
+        print("ledger: no RETRO.md (process ledger archived or absent): nothing to check")
+        return 0
     today = dt.datetime.now(dt.timezone.utc).date()
     try:
         rows = ledger_rows(retro.read_text(encoding="utf-8"), retro)
@@ -229,7 +247,7 @@ def main(argv=None):
         return 1
     problems = checked = 0
     for n, raw, cs, added in dated:
-        label = f"RETRO.md:{n} [{cs[0] if cs else '?'}] {(cs[1] if len(cs) > 1 else raw)[:60]}"
+        label = f"{retro.name}:{n} [{cs[0] if cs else '?'}] {(cs[1] if len(cs) > 1 else raw)[:60]}"
         if len(cs) != len(HEADER):
             problems += 1
             print(f"{label}: PROBLEM - {len(cs)} cells, expected {len(HEADER)}")
