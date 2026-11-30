@@ -146,6 +146,10 @@ impl Root {
         .unwrap();
         fs::write(project.join("src/bin/advisory_fixture.rs"), REVIEWER).unwrap();
         git(&project, &["init", "-q", "-b", "main"]);
+        // Written into the repo, not only the environment of this helper. The queue's rebase
+        // child does not see GIT_COMMITTER_*, and a runner with no global identity refuses the commit.
+        git(&project, &["config", "user.name", "t"]);
+        git(&project, &["config", "user.email", "t@localhost"]);
         git(&project, &["config", "core.autocrlf", "false"]);
         git(&project, &["config", "commit.gpgsign", "false"]);
         git(&project, &["add", "."]);
