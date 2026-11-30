@@ -91,7 +91,7 @@ Stage is the Broadsword stage(s) Part 4's mapping table assigns the node (Tier 0
 - 0.7: a plugin host loads a cdylib through a versioned C ABI and hot reloads it, tested on Windows only (other platforms get an `Unsupported` stub); loading is gated to this repo's test plugins until the OS sandbox node is done. See `docs/nodes/0.7.md`.
 - 0.8: the MCP server makes Broadsword's own tools agent-drivable; there is no embedded scripting language or UI to drive.
 - 0.9: golden-image tests exist in the render repo, jobs have logs, and `foundation::trace` records scoped spans and exports Chrome Trace Event JSON. No recorded run opens one frame's timings in a trace viewer yet, and no structured logging crate exists. See `docs/nodes/0.9.md`.
-- 2.5: a basic software rasterizer (Lambert, one shadow map); no PBR, IBL, TAA or glTF reference comparison.
+- 2.5: stage 4 v1 (tag `stage-4-v1-done`) is still the Lambert rasterizer and one hard shadow map on `Renderer::render`. That is what the evidence cites. Graphics v2 is on branch `cursor/graphics-v2-pbr-785a` (render commit `52f66a7`), not on the render HEAD, so it is not evidence yet. That branch adds an opt-in Cook-Torrance metallic-roughness path, linear light with the sRGB transfer and Khronos PBR Neutral tonemapping, a glTF 2.0 reader (`gltf` 1.4.1), hemispherical ambient plus a split-sum procedural sky, PCF shadows, and optional 2× supersampling. No TAA, bloom, GPU, captured HDR, or comparison against the Khronos sample viewer, so the Done-when line is not met. Crash-sim's viewport still draws the CSV as lines.
 - 3.2: a node-beam solver behind a `Solver` trait; no crash-into-wall deformation demo at real time yet.
 
 ## Open decisions for Lazlo (not applied)
