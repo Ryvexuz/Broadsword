@@ -328,15 +328,28 @@ impl Renderer {
                     } else if covered == 4 {
                         encode_srgb([acc[0] * 0.25, acc[1] * 0.25, acc[2] * 0.25], scene.exposure)
                     } else {
-                        // Mix the shaded samples with the linear background, then tone-map once.
-                        let (br, bgc, bb) = ((bg >> 16) as u8, (bg >> 8) as u8, bg as u8);
-                        let bl = [srgb_u8_to_linear(br), srgb_u8_to_linear(bgc), srgb_u8_to_linear(bb)];
-                        let miss = (4 - covered) as f32;
-                        let n = 0.25;
-                        encode_srgb(
-                            [acc[0] * n + bl[0] * miss * n, acc[1] * n + bl[1] * miss * n, acc[2] * n + bl[2] * miss * n],
-                            scene.exposure,
-                        )
+                        // The empty framebuffer stores `background_srgb` as given, not tone-mapped.
+                        // Blend the already-encoded shaded samples with that byte, so a partly
+                        // covered pixel approaches exactly the color the empty pixels show.
+                        let bg_ch = [(bg >> 16) & 255, (bg >> 8) & 255, bg & 255];
+                        let mut sum = [0u32; 3];
+                        for sy in 0..2 {
+                            for sx in 0..2 {
+                                let i = (y * 2 + sy) * rw + (x * 2 + sx);
+                                let sample = if self.depth[i].is_finite() {
+                                    let encoded = encode_srgb(linear[i], scene.exposure);
+                                    [(encoded >> 16) & 255, (encoded >> 8) & 255, encoded & 255]
+                                } else {
+                                    bg_ch
+                                };
+                                sum[0] += sample[0];
+                                sum[1] += sample[1];
+                                sum[2] += sample[2];
+                            }
+                        }
+                        // Round half up. A pixel of only background samples is exactly `bg`.
+                        let ch = |s: u32| (s + 2) / 4;
+                        ch(sum[0]) << 16 | ch(sum[1]) << 8 | ch(sum[2])
                     };
                 }
             }

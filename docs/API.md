@@ -63,7 +63,7 @@ for prim in &prims {
 
 ## What this does not do
 
-- Temporal anti-aliasing, bloom, or a GPU. `AntiAlias::Ssaa2` is a 2×2 box filter in linear light.
+- Temporal anti-aliasing, bloom, or a GPU. `AntiAlias::Ssaa2` averages four samples. A fully covered pixel is averaged in linear light and then tone-mapped. A partly covered pixel blends the tone-mapped samples with the stored `background_srgb` byte, so the edge meets the same background the empty pixels show.
 - A captured HDR environment. The image is a procedural sky, prefiltered with the split-sum approximation. Rough metals are darker than a multi-scatter model; the BRDF is single-scatter.
 - Normal maps, clearcoat, transmission, anisotropy, or alpha blending.
 - The Khronos sample-viewer comparison. Node 2.5 is not done.

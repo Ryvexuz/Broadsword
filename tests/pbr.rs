@@ -61,19 +61,18 @@ fn brdf_matches_a_hand_worked_normal_incidence() {
 
 #[test]
 fn brdf_matches_the_f64_transcription() {
-    let cases: [(f32, f32, f32, f32, f32, f32); 4] = [
-        (1.0f32, 1.0, 1.0, 1.0, 0.0, 1.0),
-        (0.4, 0.7, 0.8, 0.6, 0.0, 0.3),
-        (0.2, 0.2, 0.9, 0.3, 1.0, 0.15),
-        (0.05, 0.9, 0.4, 0.5, 0.5, 0.8),
+    // n_dot_l, n_dot_v, metallic, roughness. L and V are built from those two dots; the half
+    // vector is normalize(L+V), so the f64 reference is given the dots that pair actually has.
+    let cases: [(f32, f32, f32, f32); 4] = [
+        (1.0f32, 1.0, 0.0, 1.0),
+        (0.4, 0.7, 0.0, 0.3),
+        (0.2, 0.2, 1.0, 0.15),
+        (0.05, 0.9, 0.5, 0.8),
     ];
-    for (n_dot_l, n_dot_v, n_dot_h, v_dot_h, metallic, roughness) in cases {
+    for (n_dot_l, n_dot_v, metallic, roughness) in cases {
         let n = n_axis();
-        // Build L and V in the XZ plane so the dots are the ones named, H = normalize(L+V).
         let v = Vec3::new((1.0 - n_dot_v * n_dot_v).sqrt(), 0.0, n_dot_v);
         let l = Vec3::new((1.0 - n_dot_l * n_dot_l).sqrt(), 0.0, n_dot_l);
-        // The hand dots above are not a consistent (L, V, H) triple. Compare the f32 eval of a
-        // consistent triple with the f64 formula fed the dots that triple actually has.
         let h = (l + v).normalized();
         let got = brdf::eval(n, v, l, [0.7, 0.2, 0.1], metallic, roughness);
         let expect = eval_f64(
@@ -90,7 +89,6 @@ fn brdf_matches_the_f64_transcription() {
             let err = (got[k] as f64 - expect[k]).abs() / scale;
             assert!(err < 1.0e-4, "case metallic {metallic} roughness {roughness} channel {k}: {got:?} vs {expect:?}");
         }
-        let _ = (n_dot_h, v_dot_h);
     }
 }
 
@@ -390,6 +388,90 @@ fn ssaa_blends_an_edge_that_is_otherwise_two_colors() {
     println!("edge colors hard {} ssaa {}", colors(&hard), colors(&soft));
     assert!(colors(&hard) <= 3, "without AA the triangle and the background are two flat colors");
     assert!(colors(&soft) >= colors(&hard) + 2, "2x supersampling should leave blended edge pixels");
+}
+
+#[test]
+fn ssaa_edge_blends_toward_the_exact_background_byte() {
+    // 0x00202430 is the background in docs/API.md. 128 is mid grey. Neither is black, so a blend
+    // that tone-maps the background (the 0.04 offset) cannot hide by landing on zero.
+    for background in [0x0020_2430u32, 0x0080_8080] {
+        let (hard, soft) = ssaa_triangle(background);
+        let mut shaded = None;
+        for &p in hard.pixels() {
+            if p == background {
+                continue;
+            }
+            match shaded {
+                None => shaded = Some(p),
+                Some(s) => assert_eq!(p, s, "without AA the triangle is one flat color, background {background:#08x}"),
+            }
+        }
+        let shaded = shaded.expect("the triangle covers some pixels");
+        let bg_ch = channels(background);
+        let sh_ch = channels(shaded);
+        let mut edge = 0usize;
+        for &p in soft.pixels() {
+            let c = channels(p);
+            for k in 0..3 {
+                let lo = bg_ch[k].min(sh_ch[k]);
+                let hi = bg_ch[k].max(sh_ch[k]);
+                assert!(
+                    c[k] >= lo && c[k] <= hi,
+                    "background {background:#08x}: pixel {p:#08x} channel {k} is {c:?}, outside {lo}..={hi} (shaded {shaded:#08x})"
+                );
+            }
+            if p != background && p != shaded {
+                edge += 1;
+            }
+        }
+        println!("background {background:#08x}: shaded {shaded:#08x}, edge pixels {edge}");
+        assert!(edge > 0, "background {background:#08x} produced no blended edge");
+        assert!(soft.pixels().contains(&background), "empty pixels must keep the exact background byte");
+    }
+}
+
+fn ssaa_triangle(background: u32) -> (Framebuffer, Framebuffer) {
+    let mut mesh = Mesh::default();
+    mesh.positions = vec![Vec3::new(-0.9, -0.9, -2.0), Vec3::new(0.9, -0.9, -2.0), Vec3::new(-0.9, 0.9, -2.0)];
+    mesh.normals = vec![Vec3::new(0.0, 0.0, 1.0); 3];
+    mesh.triangles = vec![[0, 1, 2]];
+    let mut material = PbrMaterial::dielectric([255, 80, 40], 1.0);
+    material.emissive = [0.7, 0.15, 0.05];
+    let mut image = ImageLight::constant([0.0, 0.0, 0.0]);
+    image.intensity = 0.0;
+    let light = PbrLight { to_light: Vec3::new(0.0, 0.0, 1.0), color: [0.0, 0.0, 0.0] };
+    let objects = [PbrObject { mesh: &mesh, model: Mat4::IDENTITY, material, casts_shadow: false }];
+    let cam = Camera {
+        position: Vec3::new(0.0, 0.0, 0.0),
+        yaw: 0.0,
+        pitch: 0.0,
+        fov_y: 50f32.to_radians(),
+        aspect: 1.0,
+        near: 0.05,
+        far: 20.0,
+        move_speed: 1.0,
+        turn_speed: 1.0,
+    };
+    let draw = |aa| {
+        let scene = PbrScene {
+            objects: &objects,
+            light,
+            shadow: None,
+            pcf_radius: 0,
+            image: image.clone(),
+            background_srgb: background,
+            exposure: 1.0,
+            aa,
+        };
+        let mut fb = Framebuffer::new(32, 32).unwrap();
+        Renderer::new().render_pbr(&mut fb, &cam, &scene).unwrap();
+        fb
+    };
+    (draw(AntiAlias::None), draw(AntiAlias::Ssaa2))
+}
+
+fn channels(p: u32) -> [u32; 3] {
+    [(p >> 16) & 255, (p >> 8) & 255, p & 255]
 }
 
 #[test]
