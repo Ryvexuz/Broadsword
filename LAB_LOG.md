@@ -11,6 +11,7 @@ One entry per session, newest first. At the end of each stage, three lessons for
 - **Git commands beyond a plain commit:** `git worktree add -b cursor/graphics-v2-pbr-785a` checked the render backup branch `render-master` out beside this repo, because that history is not on `main`. `git push` of that branch publishes the review branch and does not move `render-master`.
 - **Rough cost and time:** no paid API calls. The crate download and the test suite are the whole run.
 - **One lesson about AI development:** a graphics change that edits the old shading path will repaint every golden image and hide whether the new path is actually better. Keeping Lambert byte-identical, and judging PBR with formulas and a picture, made the regression obvious when the shadow filter patterned the cube.
+- **Review fix:** node 2.5's evidence stays `raster.rs` and `commit:projects/render@30c92c4`. The graphics v2 commit is named in the note as branch `cursor/graphics-v2-pbr-785a`, because it is not on the render HEAD yet.
 
 ## 2026-11-21 — Records task t-20261121-001109-8: Stage 4 audit SERIOUS #1, #2, #4, #6
 
