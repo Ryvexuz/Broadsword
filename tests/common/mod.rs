@@ -264,7 +264,12 @@ pub fn render_scene(
 
 /// One triangle with no normals.
 pub fn tri_mesh(p: [[f32; 3]; 3]) -> Mesh {
-    Mesh { positions: p.iter().map(|q| Vec3::new(q[0], q[1], q[2])).collect(), normals: vec![], triangles: vec![[0, 1, 2]] }
+    Mesh {
+        positions: p.iter().map(|q| Vec3::new(q[0], q[1], q[2])).collect(),
+        normals: vec![],
+        uvs: vec![],
+        triangles: vec![[0, 1, 2]],
+    }
 }
 
 /// Light that gives every surface exactly its base colour.

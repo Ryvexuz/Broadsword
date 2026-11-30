@@ -1,6 +1,6 @@
 # render
 
-Broadsword's renderer, Stage 4 of the development plan. It uses only the Rust standard library, with no crates.
+Broadsword's renderer, Stage 4 of the development plan. The Lambert path uses only the Rust standard library. Graphics v2 (`Renderer::render_pbr`, `load_gltf`) uses the `gltf` crate, version 1.4.1, MIT OR Apache-2.0, to read glTF 2.0. How a crash-sim viewport would call it is in `docs/API.md`.
 
 All drawing happens in software, into an in-memory framebuffer. Because of that:
 - **tests can see the output:** they compare rendered frames byte for byte against golden images;
@@ -177,11 +177,19 @@ shared edge. `golden_shared_edge_through_the_renderer_lights_every_pixel_exactly
 rendered picture pixel for pixel with the f64 ownership model, prints r1, r2, their sum, the union and the lit total,
 and locks the picture in as `tests/golden/shared_edge.ppm`.
 
+## Graphics v2 (opt-in; the Lambert path above is unchanged)
+
+`Renderer::render_pbr` shades metallic-roughness materials (Cook-Torrance, GGX, height-correlated Smith, Schlick Fresnel, Lambert diffuse) in linear light, then applies Khronos PBR Neutral tone mapping and the sRGB transfer. Lighting is one directional light, a sky/ground hemisphere, and a split-sum specular image of a procedural sky. `pcf_radius` filters the shadow map (0 keeps a hard edge). `AntiAlias::Ssaa2` is a 2×2 supersample. `load_gltf` reads a glTF 2.0 file into meshes and those materials.
+
+`examples/pbr_preview.rs --out DIR` writes the Lambert car and the PBR car, a roughness/metal sphere grid, and a hard shadow beside a filtered one.
+
 ## Not done yet
 
-- Shadows are hard, one map, nearest-sample (no PCF, no cascades): edges are stair-stepped.
-- Shading is Gouraud with no specular, no gamma, no textures, no transparency, no clipping to the other frustum
-  planes (pixels beyond the far plane are dropped one by one), no multi-threading.
+- The Lambert path's shadows are still hard and nearest-sample. PBR can filter that same map; there are no cascades.
+- No TAA, bloom, GPU, normal maps, clearcoat, transmission or alpha blending. Rough metals are single-scatter, so they lose energy.
+- The environment is a procedural sky, not a captured HDR. Khronos sample models are not compared to a reference viewer, so node 2.5 is not done.
+- Shading on the Lambert path is still Gouraud with no specular and no gamma. Neither path clips to the side planes
+  (pixels beyond the far plane are dropped one by one) and neither is multi-threaded.
 - `model` matrices may rotate, translate and scale uniformly only; a non-uniform scale would skew the normals.
 - OBJ: no negative indices, forward references, polygons of five or more, groups or materials.
 - No text.
