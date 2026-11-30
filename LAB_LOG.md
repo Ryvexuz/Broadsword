@@ -2,6 +2,16 @@
 
 One entry per session, newest first. At the end of each stage, three lessons for that stage go at the top.
 
+## 2026-11-30 — Graphics v2 on the render repo (not merged)
+
+- **Stage:** 4, graphics v2. Node 2.5 stays in progress. The Lambert path is untouched.
+- **Models:** Grok 4.7 as the coder for this session. No reviewer has passed the branch; the PR is open and not merged.
+- **Result:** `projects/render` commit `52f66a7` adds Cook-Torrance metallic-roughness, sRGB and Khronos PBR Neutral tonemapping, a glTF 2.0 loader (`gltf` 1.4.1, MIT OR Apache-2.0; `image` pinned at 0.25.2 because later 0.25 releases need Rust 1.85), hemispherical ambient, a split-sum procedural sky, PCF, and optional 2× supersampling. `cargo test --offline` on that branch: 97 tests passed, 0 failed (the two Windows-only binaries run 0 tests on Linux). Before/after PPMs from `examples/pbr_preview.rs`.
+- **What went wrong and what fixed it:** the first `image` 0.25 resolution pulled `moxcms`, which needs Cargo edition 2024, and this toolchain is Rust 1.83. Pinning `image` to 0.25.2 made the glTF texture decoders build. The glTF crate also refuses a POSITION accessor with no min/max, so the fixture carries both.
+- **Git commands beyond a plain commit:** `git worktree add -b cursor/graphics-v2-pbr-785a` checked the render backup branch `render-master` out beside this repo, because that history is not on `main`. `git push` of that branch publishes the review branch and does not move `render-master`.
+- **Rough cost and time:** no paid API calls. The crate download and the test suite are the whole run.
+- **One lesson about AI development:** a graphics change that edits the old shading path will repaint every golden image and hide whether the new path is actually better. Keeping Lambert byte-identical, and judging PBR with formulas and a picture, made the regression obvious when the shadow filter patterned the cube.
+
 ## 2026-11-21 — Records task t-20261121-001109-8: Stage 4 audit SERIOUS #1, #2, #4, #6
 
 - **Stage:** 4 v1 audit follow-up (records only). Written by a Sonnet 5.5 coder from raw files; the evidence is `evidence/stage-4-v1-records.md`.
