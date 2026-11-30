@@ -1,0 +1,72 @@
+# Renderer API for a later crash-sim viewport
+
+The crash-sim viewport does not call this crate. It writes a CSV of node positions and `replay::draw_frame` draws those nodes as lines. This note is the call a viewport would make when it wants a shaded picture instead.
+
+Build and test only through Broadsword: `broadsword test render`. The Lambert path does not use any crate. The PBR path and the glTF loader use `gltf` 1.4.1 (MIT OR Apache-2.0), pinned in `Cargo.lock`.
+
+## Two entry points
+
+`Renderer::render` is the stage 4 v1 picture: Lambert, one hard shadow map, 8-bit channels multiplied with no gamma. Its bytes are what `tests/golden/` locks. Do not change a caller that needs those bytes.
+
+`Renderer::render_pbr` is graphics v2. It clears the same `Framebuffer` (`0x00RRGGBB`, top row first) and returns the same `FrameStats`. Shading is linear. The stored pixels are Khronos PBR Neutral tone mapping followed by the IEC sRGB transfer.
+
+```rust
+use render::{
+    AntiAlias, Camera, Framebuffer, ImageLight, Mat4, PbrLight, PbrMaterial, PbrObject, PbrScene,
+    Renderer, ShadowSettings, Vec3,
+};
+
+let mesh = /* a Mesh: positions, optional normals, optional uvs, triangles */;
+let material = PbrMaterial::metal([0xB0, 0x20, 0x20], 0.35);
+let objects = [PbrObject {
+    mesh: &mesh,
+    model: Mat4::IDENTITY,
+    material,
+    casts_shadow: true,
+}];
+let scene = PbrScene {
+    objects: &objects,
+    light: PbrLight { to_light: Vec3::new(-0.4, 1.0, 0.3), color: [5.0, 4.8, 4.4] },
+    shadow: Some(ShadowSettings::new(256, Vec3::new(0.0, 0.5, 0.0), 4.0)),
+    pcf_radius: 2,                         // 0 = hard, 1 = 3×3, 2 = 5×5; above 4 is an error
+    image: ImageLight::procedural(),       // or ImageLight::constant([r, g, b])
+    background_srgb: 0x0020_2430,
+    exposure: 1.0,
+    aa: AntiAlias::Ssaa2,                  // or AntiAlias::None
+};
+let mut fb = Framebuffer::new(640, 360)?;
+let mut renderer = Renderer::new();
+renderer.render_pbr(&mut fb, &camera, &scene)?;
+let ppm = fb.to_ppm();
+```
+
+`PbrLight::color` is linear radiance. A white sun is a few units, not 1, because the diffuse BRDF divides by π. `ImageLight::intensity` scales the sky. `ImageLight::procedural` is a latitude-longitude sky (no sun disc) plus a hemisphere whose colors are the cosine-weighted average of that image. `ImageLight::constant` is a furnace: every direction, and both hemispheres, return the same radiance.
+
+`PbrMaterial::dielectric` and `PbrMaterial::metal` take an sRGB byte color and a roughness in 0..=1. The glTF loader stores factors as the file specifies them (linear multipliers). A base-color texture is sRGB; a metallic-roughness texture is linear, green = roughness, blue = metalness, multiplied by the factors.
+
+`Coverage::Mask { cutoff }` discards pixels below the cutoff. `Coverage::BlendAsOpaque` is drawn solid.
+
+Normals may be empty: the triangle's geometric normal is used. UVs may be empty: textures then sample (0, 0). `model` may rotate, translate and scale uniformly. A non-uniform scale skews normals, same as the Lambert path.
+
+## glTF
+
+```rust
+let bytes = std::fs::read("car.gltf")?;
+let prims = render::load_gltf(&bytes)?;
+for prim in &prims {
+    // prim.mesh is in the node's local space. prim.model is the world matrix.
+    // prim.material is metallic-roughness, including textures when the file has them.
+}
+```
+
+`load_gltf` accepts a `.gltf` JSON slice or a GLB slice. A bad file returns `GltfError` (`Parse`, `Unsupported` or `BadData`) and does not panic. Triangle primitives only. The default scene is walked, including parent transforms (matrix or translation/rotation/scale). Skins, animations, morph targets and punctual lights are ignored. A primitive whose mode is not `TRIANGLES` is `Unsupported`.
+
+## What this does not do
+
+- Temporal anti-aliasing, bloom, or a GPU. `AntiAlias::Ssaa2` averages four samples. A fully covered pixel is averaged in linear light and then tone-mapped. A partly covered pixel blends the tone-mapped samples with the stored `background_srgb` byte, so the edge meets the same background the empty pixels show.
+- A captured HDR environment. The image is a procedural sky, prefiltered with the split-sum approximation. Rough metals are darker than a multi-scatter model; the BRDF is single-scatter.
+- Normal maps, clearcoat, transmission, anisotropy, or alpha blending.
+- The Khronos sample-viewer comparison. Node 2.5 is not done.
+- Wiring into crash-sim. The CSV line replay is still the viewport.
+
+`shade` in `pbr` is the per-point function the rasterizer calls, so a test can evaluate one normal without drawing a picture. `brdf::eval` is the BRDF alone (multiply by `N·L` and the light radiance).

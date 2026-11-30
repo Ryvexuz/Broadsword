@@ -201,6 +201,7 @@ pub enum RenderError {
     BadLight(String),
     BadShadow(String),
     BadMesh { object: usize, reason: String },
+    BadMaterial(String),
 }
 
 impl fmt::Display for RenderError {
@@ -209,6 +210,7 @@ impl fmt::Display for RenderError {
             RenderError::BadLight(s) => write!(f, "bad light: {s}"),
             RenderError::BadShadow(s) => write!(f, "bad shadow settings: {s}"),
             RenderError::BadMesh { object, reason } => write!(f, "object {object} has a bad mesh: {reason}"),
+            RenderError::BadMaterial(s) => write!(f, "bad material: {s}"),
         }
     }
 }
@@ -245,7 +247,7 @@ struct Screen {
 
 /// The light's view of the world: an orthographic projection along `-to_light`.
 #[derive(Clone, Copy)]
-struct LightSpace {
+pub(crate) struct LightSpace {
     centre: Vec3,
     right: Vec3,
     up: Vec3,
@@ -255,7 +257,7 @@ struct LightSpace {
 }
 
 impl LightSpace {
-    fn new(s: &ShadowSettings, to_light: Vec3) -> LightSpace {
+    pub(crate) fn new(s: &ShadowSettings, to_light: Vec3) -> LightSpace {
         let forward = -to_light;
         // Any axis that is not nearly parallel to the light direction: so a light pointing straight down works.
         let helper = if forward.y.abs() < 0.99 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(0.0, 0.0, 1.0) };
@@ -266,7 +268,7 @@ impl LightSpace {
 
     /// (u, v, distance): u and v in texels (a texel's centre is at its integer coordinate), distance from the
     /// focus centre along the light direction.
-    fn map(&self, p: Vec3) -> (f32, f32, f32) {
+    pub(crate) fn map(&self, p: Vec3) -> (f32, f32, f32) {
         let r = p - self.centre;
         (
             (r.dot(self.right) * self.inv_radius * 0.5 + 0.5) * self.size,
@@ -399,12 +401,12 @@ fn draw_triangle(target: &mut Target, tri: &[Vtx; 3], mat: &Material, shadow: Op
 /// of the scene and camera: the same input gives the same pixels, whatever the renderer held before.
 #[derive(Default)]
 pub struct Renderer {
-    depth: Vec<f32>,
-    shadow_map: Vec<f32>,
+    pub(crate) depth: Vec<f32>,
+    pub(crate) shadow_map: Vec<f32>,
     world: Vec<Vec3>,
     world_normals: Vec<Vec3>,
     vertices: Vec<Vtx>,
-    stats: FrameStats,
+    pub(crate) stats: FrameStats,
 }
 
 fn validate(scene: &Scene) -> Result<(), RenderError> {

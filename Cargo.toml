@@ -2,9 +2,15 @@
 name = "render"
 version = "0.1.0"
 edition = "2021"
-description = "Broadsword's renderer: a std-only software rasterizer into a framebuffer, golden-image tests, and a Win32 window to show it"
+description = "Broadsword's renderer: a software rasterizer (Lambert and metallic-roughness PBR), glTF 2.0 loading, golden-image tests, and a Win32 window"
 
 [dependencies]
+# glTF 2.0 JSON/GLB, buffers and PNG/JPEG textures. MIT OR Apache-2.0. Replaces a hand-written
+# parser for graphics v2. The Lambert path does not call it. Pinned in Cargo.lock.
+# image is pinned below 0.25.6: later 0.25 releases need Rust 1.85+ (edition 2024) and this
+# toolchain is 1.83. 0.25.2 still decodes the PNG and JPEG glTF textures.
+gltf = { version = "=1.4.1", default-features = false, features = ["import", "names", "utils"] }
+image = { version = "=0.25.2", default-features = false, features = ["png", "jpeg"] }
 
 # Own workspace so Cargo does not attach this crate to the Broadsword workspace above it.
 [workspace]

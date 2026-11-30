@@ -13,6 +13,8 @@ use std::fmt;
 pub struct Mesh {
     pub positions: Vec<Vec3>,
     pub normals: Vec<Vec3>,
+    /// Empty, or one UV per position. glTF uses V = 0 at the top of a texture.
+    pub uvs: Vec<[f32; 2]>,
     pub triangles: Vec<[u32; 3]>,
 }
 
@@ -49,6 +51,13 @@ impl Mesh {
                 self.positions.len()
             ));
         }
+        if !self.uvs.is_empty() && self.uvs.len() != self.positions.len() {
+            return Err(format!(
+                "{} uvs for {} positions (need none, or one per position)",
+                self.uvs.len(),
+                self.positions.len()
+            ));
+        }
         let n = self.positions.len();
         for (i, t) in self.triangles.iter().enumerate() {
             if let Some(bad) = t.iter().find(|&&v| v as usize >= n) {
@@ -64,11 +73,17 @@ impl Mesh {
         let base = self.positions.len() as u32;
         let keep_normals = (self.positions.is_empty() || !self.normals.is_empty())
             && (other.positions.is_empty() || !other.normals.is_empty());
+        let keep_uvs = (self.positions.is_empty() || !self.uvs.is_empty()) && (other.positions.is_empty() || !other.uvs.is_empty());
         self.positions.extend(other.positions.iter().map(|&p| p + offset));
         if keep_normals {
             self.normals.extend(other.normals.iter().copied());
         } else {
             self.normals.clear();
+        }
+        if keep_uvs {
+            self.uvs.extend(other.uvs.iter().copied());
+        } else {
+            self.uvs.clear();
         }
         self.triangles.extend(other.triangles.iter().map(|t| [t[0] + base, t[1] + base, t[2] + base]));
     }
@@ -303,6 +318,36 @@ pub fn wheel_mesh(segments: usize) -> Result<Mesh, String> {
             let (a, b) = (centre + 1 + i, centre + 1 + (i + 1) % segments as u32);
             // Increasing angle is counter-clockwise seen from +Z.
             m.triangles.push(if nz > 0.0 { [centre, a, b] } else { [centre, b, a] });
+        }
+    }
+    Ok(m)
+}
+
+/// A unit sphere at the origin, smooth normals, UVs with V = 0 at +Y. `rings` is the number of
+/// stacks (at least 2) and `segments` the number of sides (at least 3).
+pub fn uv_sphere_mesh(rings: usize, segments: usize) -> Result<Mesh, String> {
+    if rings < 2 || segments < 3 {
+        return Err(format!("a sphere needs at least 2 rings and 3 segments, got {rings} rings and {segments} segments"));
+    }
+    let mut m = Mesh::default();
+    for i in 0..=rings {
+        let theta = std::f32::consts::PI * i as f32 / rings as f32;
+        let v = i as f32 / rings as f32;
+        for j in 0..=segments {
+            let phi = std::f32::consts::TAU * j as f32 / segments as f32;
+            let (st, ct) = theta.sin_cos();
+            let (sp, cp) = phi.sin_cos();
+            let p = Vec3::new(st * cp, ct, st * sp);
+            m.positions.push(p);
+            m.normals.push(p);
+            m.uvs.push([j as f32 / segments as f32, v]);
+        }
+    }
+    let at = |i: usize, j: usize| (i * (segments + 1) + j) as u32;
+    for i in 0..rings {
+        for j in 0..segments {
+            m.triangles.push([at(i, j), at(i + 1, j + 1), at(i + 1, j)]);
+            m.triangles.push([at(i, j), at(i, j + 1), at(i + 1, j + 1)]);
         }
     }
     Ok(m)
