@@ -1049,13 +1049,16 @@ install_dir=\"build/bin\"\n";
         assert_eq!(shipped.merge_fast_subset("not-listed"), None);
 
         // A non-empty subset must name test files of this crate and needs auto-revert on.
+        // The shipped file has queue_auto_revert off (2026-11-29), so the fixture turns it on
+        // itself. The case below then turns it off and must be refused.
         let subset_text = text
             .lines()
             .map(|l| {
-                if l.split_once('=')
-                    .is_some_and(|(k, _)| k.trim() == "merge_fast_tests")
-                {
+                let key = l.split_once('=').map(|(k, _)| k.trim());
+                if key == Some("merge_fast_tests") {
                     "merge_fast_tests = \"broadsword: queue tasks\""
+                } else if key == Some("queue_auto_revert") {
+                    "queue_auto_revert = \"on\""
                 } else {
                     l
                 }
