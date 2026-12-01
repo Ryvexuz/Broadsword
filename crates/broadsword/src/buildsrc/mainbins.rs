@@ -101,6 +101,29 @@ pub(super) fn keep_main_bins(cfg: &Config, main: &str, pkg: &str, bins: &[String
                 lines.push(format!("main.bins: `{b}` ({}) not kept from {}: no successful main step vouches for that exe (it may be a failed build's); main.bins keeps the last good copy", profile.dir(), from.display()));
                 continue;
             }
+            // A running exe used to make the rename fail, and that failure was how a kept copy stayed put.
+            // On the current Windows runners the rename can succeed while the process is still mapped, so the
+            // copy would be replaced and the "in use" path would never run. Ask first. The old file stays.
+            if to.is_file() && in_use(&to) {
+                if matches!(moment, Keep::AfterMainStep(_)) {
+                    // the note beside it stays, and the marker names the newer build
+                    let built = fingerprint(&from).map_err(|e| fail(&e))?;
+                    write_atomic(&stale, &format!("stale: {note}, in use at {}\n{STALE_BUILT}{built}", crate::pause::now_string())).map_err(|e| fail(&e))?;
+                    lines.push(format!(
+                        "main.bins: `{b}` ({}) NOT refreshed (in use: the copy is running); the copy is from {}. The new build is only in {} for now; the next main build refreshes the copy once nothing runs it ({} says so meanwhile)",
+                        profile.dir(),
+                        old.as_deref().unwrap_or("an unknown build (no note)"),
+                        from.display(),
+                        stale.display()
+                    ));
+                    continue;
+                }
+                // Before another folder's clean, a vouched copy that is still running must refuse the job.
+                // Replacing it and then cleaning would delete the newer exe in cargo's folder.
+                if matches!(moment, Keep::BeforeForeignClean) {
+                    return Err(fail(&"the copy is running"));
+                }
+            }
             // the note goes first and comes back last, so a crash in between leaves a copy with no note
             remove(&side)?;
             match copy_atomic(&from, &to) {

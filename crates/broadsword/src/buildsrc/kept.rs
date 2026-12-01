@@ -200,17 +200,17 @@ pub(super) fn copy_atomic(from: &Path, to: &Path) -> Result<(), CopyFail> {
     r
 }
 
-/// True if `p` exists and another process has it open or is running it, so it cannot be replaced now: an exclusive open for
-/// writing fails with a sharing or lock violation. Only Windows refuses to replace a running exe (elsewhere a rename always
-/// replaces it), so elsewhere this is always false.
+/// True if `p` exists and another process has it open or is running it: an exclusive open for writing fails with a sharing
+/// or lock violation. A rename can still replace a running exe, so callers ask this before they replace or delete one.
+/// Elsewhere this is always false.
 #[cfg(windows)]
-pub(super) fn in_use(p: &Path) -> bool {
+pub(crate) fn in_use(p: &Path) -> bool {
     use std::os::windows::fs::OpenOptionsExt;
     // ERROR_SHARING_VIOLATION (32), ERROR_LOCK_VIOLATION (33)
     matches!(std::fs::OpenOptions::new().write(true).share_mode(0).open(p), Err(e) if matches!(e.raw_os_error(), Some(32 | 33)))
 }
 #[cfg(not(windows))]
-pub(super) fn in_use(_: &Path) -> bool {
+pub(crate) fn in_use(_: &Path) -> bool {
     false
 }
 
