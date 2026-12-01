@@ -95,12 +95,25 @@ let played = render::play_gltf_directory(dir, &render::GltfPlay {
 
 `examples/play_dir.rs` writes those pictures as PPM. It does not replace the CSV line viewport.
 
+## HDR, bloom and TAA (opt-in)
+
+`Renderer::render_pbr_hdr` writes linear radiance before exposure. A covered pixel can be brighter than 1. Uncovered pixels are not covered, their radiance is 0 and their depth is `+∞`. `jitter_px` shifts the projected vertices by a fraction of a pixel; `(0, 0)` is the picture `render_pbr` shades. `AntiAlias::Ssaa2` is refused here. Supersampling stays on `render_pbr`.
+
+`resolve_display` multiplies exposure, applies a tone map and writes 8-bit sRGB. Uncovered pixels are the background byte, not a tone-mapped black. `ToneMap::KhronosNeutral` is the curve `encode_srgb` already uses, so this resolve matches `render_pbr` for `AntiAlias::None` and zero jitter. `ToneMap::Reinhard` is per-channel `c / (1 + c)`, not the luminance photographic operator. `ToneMap::AcesFitted` is the Narkowicz 2016 polynomial, not the Academy reference implementation.
+
+`bloom` extracts highlights with the Karis knee (Rec.709 luminance) and adds a separable Gaussian back onto the radiance. Intensity 0 copies the buffer, including non-finite values. A positive intensity treats non-finite radiance as 0.
+
+`TaaResolver` blends HDR frames. `jitter_halton` is the sub-pixel shift to pass as `jitter_px`. Reprojection uses the camera only: there are no motion vectors, so a moving mesh ghosts until the 3×3 RGB clamp rejects the history. An uncovered pixel stays uncovered. The first frame is copied, not blended with black.
+
+None of this opens a window, talks to a GPU, or reads a captured HDR.
+
 ## What this does not do
 
-- Temporal anti-aliasing, bloom, or a GPU. `AntiAlias::Ssaa2` averages four samples. A fully covered pixel is averaged in linear light and then tone-mapped. A partly covered pixel blends the tone-mapped samples with the stored `background_srgb` byte, so the edge meets the same background the empty pixels show.
-- A captured HDR environment. The image is a procedural sky, prefiltered with the split-sum approximation. Rough metals are darker than a multi-scatter model; the BRDF is single-scatter.
+- A GPU, or a window. `AntiAlias::Ssaa2` still averages four samples on `render_pbr`. A fully covered pixel is averaged in linear light and then tone-mapped. A partly covered pixel blends the tone-mapped samples with the stored `background_srgb` byte, so the edge meets the same background the empty pixels show. The HDR path does not supersample.
+- A captured HDR environment. The image is a procedural sky, prefiltered with the split-sum approximation. Rough metals are darker than a multi-scatter model; the BRDF is single-scatter. The HDR buffer is the rasterizer's radiance, not an environment map.
+- Motion vectors. TAA is camera-only.
 - Normal maps, clearcoat, transmission, anisotropy, or alpha blending.
-- The Khronos sample-viewer comparison. Node 2.5 is not done.
+- A match to the Khronos sample viewer. `tests/khronos.rs` loads two CC-BY-4.0 samples and shows that Box does not match the shipped screenshot. Node 2.5 stays in progress. See `ROADMAP.md`.
 - Wiring the crash-sim viewport. The CSV line replay is still what that viewport draws. The directory player reads the glTF files; it does not call into crash-sim, and crash-sim does not call into this crate.
 
 `shade` in `pbr` is the per-point function the rasterizer calls, so a test can evaluate one normal without drawing a picture. `brdf::eval` is the BRDF alone (multiply by `N·L` and the light radiance).

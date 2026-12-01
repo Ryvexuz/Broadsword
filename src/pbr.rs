@@ -3,7 +3,8 @@
 //! `Renderer::render` is unchanged (Lambert, hard shadows, no gamma). `Renderer::render_pbr` shades
 //! each pixel with `brdf::eval`, a directional light, hemispherical ambient, split-sum image-based
 //! specular, optional percentage-closer shadows and optional 2×2 supersampling. The picture is
-//! tone-mapped and stored as sRGB. See `docs/API.md` for the call crash-sim would make.
+//! tone-mapped and stored as sRGB. `Renderer::render_pbr_hdr` is a separate opt-in that keeps the
+//! linear radiance. See `docs/API.md` for the call crash-sim would make.
 
 use crate::brdf::{self, c_diff_of, f0_of, schlick};
 use crate::camera::Camera;
@@ -12,6 +13,7 @@ use crate::framebuffer::Framebuffer;
 use crate::ibl::{self, specular_ibl, BrdfLut, EnvMap};
 use crate::math::{Mat4, Vec3};
 use crate::mesh::Mesh;
+use crate::post::HdrImage;
 use crate::raster::{fill_triangle, FrameStats, LightSpace, RenderError, Renderer, ShadowSettings, Sides};
 use std::sync::Arc;
 
@@ -261,46 +263,11 @@ impl Renderer {
         self.stats.triangles_submitted = scene.objects.iter().map(|o| o.mesh.triangles.len()).sum();
 
         let started = std::time::Instant::now();
-        let light_space = scene.shadow.as_ref().map(|s| LightSpace::new(s, to_light));
-        if let (Some(s), Some(ls)) = (&scene.shadow, &light_space) {
-            let size = s.map_size;
-            self.shadow_map.clear();
-            self.shadow_map.resize(size * size, f32::INFINITY);
-            for obj in scene.objects.iter().filter(|o| o.casts_shadow) {
-                let world: Vec<Vec3> = obj.mesh.positions.iter().map(|&p| obj.model.transform_point3(p)).collect();
-                let mapped: Vec<(f32, f32, f32)> = world.iter().map(|&p| ls.map(p)).collect();
-                for t in &obj.mesh.triangles {
-                    let m = [mapped[t[0] as usize], mapped[t[1] as usize], mapped[t[2] as usize]];
-                    let drawn = fill_triangle(
-                        size,
-                        size,
-                        [(m[0].0, m[0].1), (m[1].0, m[1].1), (m[2].0, m[2].1)],
-                        Sides::Both,
-                        |x, y, l| {
-                            let d = l[0] * m[0].2 + l[1] * m[1].2 + l[2] * m[2].2;
-                            let cell = &mut self.shadow_map[y * size + x];
-                            if d < *cell {
-                                *cell = d;
-                            }
-                        },
-                    );
-                    if drawn {
-                        self.stats.triangles_shadow += 1;
-                    }
-                }
-            }
-        }
+        let light_space = shadow_pass(self, scene, to_light);
         self.stats.shadow_ms = started.elapsed().as_secs_f64() * 1000.0;
 
         let started = std::time::Instant::now();
-        self.depth.clear();
-        self.depth.resize(rw * rh, f32::INFINITY);
-        let mut linear = vec![[0.0f32; 3]; rw * rh];
-        let view_proj = cam.view_proj();
-        let eye = cam.position;
-        for obj in scene.objects {
-            draw_object(self, &mut linear, rw, rh, &view_proj, eye, obj, scene, light_space.as_ref(), to_light);
-        }
+        let linear = color_pass(self, rw, rh, cam, scene, light_space.as_ref(), to_light, [0.0, 0.0]);
         let bg = scene.background_srgb & 0x00FF_FFFF;
         let pixels = fb.pixels_mut();
         if scale == 1 {
@@ -357,6 +324,110 @@ impl Renderer {
         self.stats.main_ms = started.elapsed().as_secs_f64() * 1000.0;
         Ok(self.stats)
     }
+
+    /// Linear radiance for `scene` at one sample per pixel. `jitter_px` shifts projected vertices in
+    /// screen pixels and must be finite and inside (-1, 1). `AntiAlias::Ssaa2` is refused: supersampling
+    /// stays on `render_pbr`, whose 8-bit picture this method does not write.
+    ///
+    /// Covered pixels hold the shaded radiance before exposure and tone mapping, so a value above 1
+    /// is kept. Uncovered pixels have `covered == false`, radiance 0 and depth `+∞`. The same scene
+    /// with `AntiAlias::None` and zero jitter, resolved with Khronos PBR Neutral, matches `render_pbr`.
+    pub fn render_pbr_hdr(
+        &mut self,
+        width: usize,
+        height: usize,
+        cam: &Camera,
+        scene: &PbrScene,
+        jitter_px: [f32; 2],
+    ) -> Result<HdrImage, RenderError> {
+        validate_pbr(scene)?;
+        if scene.aa != AntiAlias::None {
+            return Err(RenderError::Unsupported(
+                "the HDR path takes one sample per pixel; AntiAlias::Ssaa2 stays on render_pbr".into(),
+            ));
+        }
+        if !jitter_px[0].is_finite() || !jitter_px[1].is_finite() || jitter_px[0].abs() >= 1.0 || jitter_px[1].abs() >= 1.0 {
+            return Err(RenderError::BadLight("jitter must be finite and inside (-1, 1) pixels".into()));
+        }
+        if width == 0 || height == 0 || width.checked_mul(height).is_none() {
+            return Err(RenderError::Unsupported(format!("image size {width}x{height} is invalid")));
+        }
+        let to_light = scene.light.to_light.normalized();
+        self.stats = FrameStats::default();
+        self.stats.triangles_submitted = scene.objects.iter().map(|o| o.mesh.triangles.len()).sum();
+        let started = std::time::Instant::now();
+        let light_space = shadow_pass(self, scene, to_light);
+        self.stats.shadow_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let started = std::time::Instant::now();
+        let radiance = color_pass(self, width, height, cam, scene, light_space.as_ref(), to_light, jitter_px);
+        self.stats.main_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let mut image = HdrImage::new(width, height).map_err(|_| {
+            RenderError::Unsupported(format!("image size {width}x{height} is invalid"))
+        })?;
+        image.radiance = radiance;
+        image.depth = self.depth.clone();
+        for (i, z) in image.depth.iter().enumerate() {
+            image.covered[i] = z.is_finite();
+            if !image.covered[i] {
+                image.radiance[i] = [0.0, 0.0, 0.0];
+            }
+        }
+        Ok(image)
+    }
+}
+
+fn shadow_pass(renderer: &mut Renderer, scene: &PbrScene, to_light: Vec3) -> Option<LightSpace> {
+    let light_space = scene.shadow.as_ref().map(|s| LightSpace::new(s, to_light));
+    if let (Some(s), Some(ls)) = (&scene.shadow, &light_space) {
+        let size = s.map_size;
+        renderer.shadow_map.clear();
+        renderer.shadow_map.resize(size * size, f32::INFINITY);
+        for obj in scene.objects.iter().filter(|o| o.casts_shadow) {
+            let world: Vec<Vec3> = obj.mesh.positions.iter().map(|&p| obj.model.transform_point3(p)).collect();
+            let mapped: Vec<(f32, f32, f32)> = world.iter().map(|&p| ls.map(p)).collect();
+            for t in &obj.mesh.triangles {
+                let m = [mapped[t[0] as usize], mapped[t[1] as usize], mapped[t[2] as usize]];
+                let drawn = fill_triangle(
+                    size,
+                    size,
+                    [(m[0].0, m[0].1), (m[1].0, m[1].1), (m[2].0, m[2].1)],
+                    Sides::Both,
+                    |x, y, l| {
+                        let d = l[0] * m[0].2 + l[1] * m[1].2 + l[2] * m[2].2;
+                        let cell = &mut renderer.shadow_map[y * size + x];
+                        if d < *cell {
+                            *cell = d;
+                        }
+                    },
+                );
+                if drawn {
+                    renderer.stats.triangles_shadow += 1;
+                }
+            }
+        }
+    }
+    light_space
+}
+
+fn color_pass(
+    renderer: &mut Renderer,
+    width: usize,
+    height: usize,
+    cam: &Camera,
+    scene: &PbrScene,
+    light_space: Option<&LightSpace>,
+    to_light: Vec3,
+    jitter: [f32; 2],
+) -> Vec<[f32; 3]> {
+    renderer.depth.clear();
+    renderer.depth.resize(width * height, f32::INFINITY);
+    let mut linear = vec![[0.0f32; 3]; width * height];
+    let view_proj = cam.view_proj();
+    let eye = cam.position;
+    for obj in scene.objects {
+        draw_object(renderer, &mut linear, width, height, &view_proj, eye, obj, scene, light_space, to_light, jitter);
+    }
+    linear
 }
 
 fn draw_object(
@@ -370,6 +441,7 @@ fn draw_object(
     scene: &PbrScene,
     light_space: Option<&LightSpace>,
     to_light: Vec3,
+    jitter: [f32; 2],
 ) {
     let world: Vec<Vec3> = obj.mesh.positions.iter().map(|&p| obj.model.transform_point3(p)).collect();
     let normals: Vec<Vec3> = obj.mesh.normals.iter().map(|&n| obj.model.transform_dir(n).normalized()).collect();
@@ -418,12 +490,17 @@ fn draw_object(
                 ok_w = false;
                 break;
             }
-            screen[i] = Screen {
-                x: (c[0] * inv_w * 0.5 + 0.5) * width as f32,
-                y: (0.5 - c[1] * inv_w * 0.5) * height as f32,
-                z: c[2] * inv_w,
-                inv_w,
-            };
+            let mut x = (c[0] * inv_w * 0.5 + 0.5) * width as f32;
+            let mut y = (0.5 - c[1] * inv_w * 0.5) * height as f32;
+            // Zero jitter keeps the expression `render_pbr` has always used. Adding 0.0 is not
+            // done on that path, so a signed zero stays a signed zero.
+            if jitter[0] != 0.0 {
+                x += jitter[0];
+            }
+            if jitter[1] != 0.0 {
+                y += jitter[1];
+            }
+            screen[i] = Screen { x, y, z: c[2] * inv_w, inv_w };
         }
         if !ok_w {
             continue;

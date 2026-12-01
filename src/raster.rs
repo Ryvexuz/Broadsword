@@ -202,6 +202,8 @@ pub enum RenderError {
     BadShadow(String),
     BadMesh { object: usize, reason: String },
     BadMaterial(String),
+    /// A path exists but this call asked for something it does not do.
+    Unsupported(String),
 }
 
 impl fmt::Display for RenderError {
@@ -211,6 +213,7 @@ impl fmt::Display for RenderError {
             RenderError::BadShadow(s) => write!(f, "bad shadow settings: {s}"),
             RenderError::BadMesh { object, reason } => write!(f, "object {object} has a bad mesh: {reason}"),
             RenderError::BadMaterial(s) => write!(f, "bad material: {s}"),
+            RenderError::Unsupported(s) => write!(f, "unsupported: {s}"),
         }
     }
 }
