@@ -2,6 +2,10 @@
 
 One entry per session, newest first. At the end of each stage, three lessons for that stage go at the top.
 
+## 2026-12-01 — Windows CI on `bff6379` passed twice
+
+- **Result:** two `build-test` runs. `buildsrc` 60 passed, 0 failed, including all five kept-exe tests. `tests/install.rs` 7 passed, 0 failed, including `a_running_copy_is_renamed_aside_and_cleaned_up_by_a_later_install`. Linux still does not run `in_use`.
+
 ## 2026-12-01 — Windows: `in_use` must be visible to install
 
 - **What happened:** `build-test` on `669a828` failed at compile. `pub(crate) use kept::in_use` cannot re-export a `pub(super)` function. No test ran.
