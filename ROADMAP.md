@@ -29,7 +29,7 @@ Stage is the Broadsword stage(s) Part 4's mapping table assigns the node (Tier 0
 | 1.10 | Audio device layer | 9 | not started | - | Under 10 ms round trip; no dropouts over a one-hour run |
 | 1.11 | Color management | 4 | not started | - | The same image matches a reference across every app |
 | 2.1 | Raster image engine | 4 | not started | - | A 16k × 16k image with 50 layers stays interactive |
-| 2.2 | Brush engine | 4 | not started | - | Stroke lag on your tablet measures no worse than Krita's |
+| 2.2 | Brush engine | 4 | in progress | `file:projects/brush/src/lib.rs`; `file:projects/brush/docs/LIMITS.md`; `file:docs/nodes/2.2.md` | Stroke lag on your tablet measures no worse than Krita's |
 | 2.3 | Mesh kernel | 5 | not started | - | A boolean on two 100k-triangle meshes comes out watertight; the modifier stack is fully non-destructive |
 | 2.4 | Scene system | 5 | not started | - | 1M instances update at 60 fps; glTF and USD import and export |
 | 2.5 | Real-time renderer | 4 | in progress | `file:projects/render/src/raster.rs`; `commit:projects/render@30c92c4` | Khronos glTF sample models match the reference renders |
@@ -83,6 +83,7 @@ Stage is the Broadsword stage(s) Part 4's mapping table assigns the node (Tier 0
 ## Notes on the in-progress rows
 
 - 1.7: a headless graph crate at `projects/nodegraph` (tracked in this repo). A 500-node graph reruns 10 nodes after one edit (shape B reruns 15, counted by a separate search). A subgraph file round-trips and two instances do not share a cache. One `Editor` type drives the math registry and the grid registry. There is no window. See `projects/nodegraph/docs/LIMITS.md`. 39 tests on Linux, Rust 1.83. Not done: no panel, no C compiler check, no Windows run of the suite in this session.
+- 2.2: a headless brush crate at `projects/brush`. Dabs, pressure, tilt, a 16-sample average, smudge, and 256-pixel tiles have tests. There is no tablet and no Krita capture, so the done-when line is not met. MyPaint was not used (GPL). See `projects/brush/docs/LIMITS.md`. 9 tests on Linux, Rust 1.83.
 
 - 0.1: a one-command build, test and check exists (`broadsword build|test|check`) with disk guard and cleanup; there is no CI yet (no `.github/`), so the node is not done.
 - 0.2: the shared math library is in `projects/foundation` (Vec2-4, Mat3/4, Quat, Transform, Aabb, ray and shape intersection, each with hand-worked reference tests; seeded fuzz of inverse and compose identities, `docs/identities.md`). The older renderer and crash-sim math copies are not yet replaced by it. No tag, so not done; see `docs/nodes/0.2.md`.

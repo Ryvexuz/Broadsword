@@ -2,6 +2,16 @@
 
 One entry per session, newest first. At the end of each stage, three lessons for that stage go at the top.
 
+## 2026-12-01 — Node 2.2 brush engine slice (not merged)
+
+- **Stage:** 4, node 2.2. Status stays in progress. This branch stacks on the node 1.7 branch so the shared status rows keep both nodes.
+- **Models:** Grok 4.7 as the coder. No reviewer has passed the branch.
+- **Result:** `projects/brush` is a std-only crate. MyPaint was not used (GPL). `cargo test --offline --manifest-path projects/brush/Cargo.toml` on Linux, Rust 1.83: 9 passed, 0 failed. `stroke_replay` prints `stroke_replay: ok frames=1`. `--corrupt-dab` exits 1. `lag_live` with no tablet exits 2.
+- **What went wrong and what fixed it:** the plan's stabilizer bound of 16 px cannot be true for a 16-sample mean at 10 px per sample. The mean trails by 75 px. The test checks 75.
+- **Git commands beyond a plain commit:** `git cherry-pick a06d126` replayed the brush commit onto the rebased node-graph branch (itself on main `c457348`). The Windows running-exe edits are not on this branch. The pull request base will be the node-graph branch, not main.
+- **Rough cost and time:** no paid API calls. No crate download.
+- **One lesson about AI development:** a done-when line that names Krita is not satisfied by a function that could score a CSV. The limit doc says the CSV was written by the test.
+
 ## 2026-12-01 — Node 1.7 node graph slice (not merged)
 
 - **Stage:** node 1.7, no stage number in the roadmap. Status stays in progress.

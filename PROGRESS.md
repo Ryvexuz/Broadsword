@@ -1,6 +1,6 @@
 # Progress
 
-Rewritten 2026-12-01 for the node-graph slice, on top of current main (`c457348`). The previous snapshot is in git history.
+Rewritten 2026-12-01 for the brush slice, on top of the rebased node-graph branch (main `c457348`). The previous snapshot is in git history.
 
 ## Working
 
@@ -9,10 +9,12 @@ Rewritten 2026-12-01 for the node-graph slice, on top of current main (`c457348`
 - Node 2.5's stale note is corrected. Graphics v2 is on the render repo HEAD, backed up as Broadsword branch `render-master` at `78fd6a3` (PR #1). The evidence row still cites the Lambert path, commit `30c92c4`.
 - A directory player for crash-sim's `manifest.txt` (`gltf-replay 1`) is on `cursor/gltf-directory-player-42af`, based on `render-master`. It is not merged.
 - Node 1.7 has a headless graph crate at `projects/nodegraph`. One `Editor` drives a math registry and a grid registry. A 500-node chain graph reruns 10 nodes after one edit. A subgraph file is a reusable asset. `cargo test --offline --manifest-path projects/nodegraph/Cargo.toml` on Linux, Rust 1.83: 39 passed, 0 failed. `petgraph` 0.6.5 (MIT OR Apache-2.0) is a dev-dependency used as an independent dirty-set oracle. Production dependencies are empty.
+- Node 2.2 has a headless brush crate at `projects/brush`. Dabs, pressure, tilt, a 16-sample average, smudge, and 256-pixel tiles are tested. `cargo test --offline --manifest-path projects/brush/Cargo.toml` on Linux, Rust 1.83: 9 passed, 0 failed.
 
 ## Unfinished
 
 - Node 1.7 is not done. There is no window and no dockable panel. The C API does not cover save, load, or subgraphs, and it was not compiled as C. See `projects/nodegraph/docs/LIMITS.md`.
+- Node 2.2 is not done. There is no tablet measurement and no Krita capture. See `projects/brush/docs/LIMITS.md`.
 - Node 1.8 is not done. There is no window, no codec, no audio device, no C ABI, and no scrub benchmark.
 - Node 2.5 is not done. No TAA, bloom, GPU path, captured HDR, or Khronos sample comparison. The crash-sim viewport still draws CSV lines.
 - The timeline GitHub repo does not exist yet. `publish/README.md` says how to clone the bundle and push it.
@@ -20,8 +22,8 @@ Rewritten 2026-12-01 for the node-graph slice, on top of current main (`c457348`
 
 ## Failed
 
-- Nothing in the nodegraph suite failed on the final Linux run: 39 passed, 0 failed. The renderer suite on the player branch was 105 passed, 0 failed. The timeline suite was 27 passed, 0 failed, both in the tracked tree and in a clone of the bundle.
+- Nothing in the nodegraph suite failed on the final Linux run: 39 passed, 0 failed. Nothing in the brush suite failed on the final Linux run: 9 passed, 0 failed. `lag_live` without a tablet exits 2 on purpose. The renderer suite on the player branch was 105 passed, 0 failed. The timeline suite was 27 passed, 0 failed, both in the tracked tree and in a clone of the bundle.
 
 ## Next step
 
-Review the node-graph pull request again. Do not merge it until that review approves. The file to resume from is `projects/nodegraph/src/eval.rs`.
+Review the brush pull request after the node-graph pull request. Do not merge either until that review approves. The file to resume from is `projects/brush/src/lag.rs`.
