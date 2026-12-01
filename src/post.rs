@@ -75,8 +75,18 @@ impl HdrImage {
         })
     }
 
+    /// `width * height` when that product fits in `usize`, otherwise 0.
+    ///
+    /// A caller that needs the overflow as an error uses [`HdrImage::checked_pixel_count`].
+    /// In-range images are unchanged: the product is the same value the unchecked multiply gave.
     pub fn pixel_count(&self) -> usize {
-        self.width * self.height
+        self.checked_pixel_count().unwrap_or(0)
+    }
+
+    /// `width * height`, or [`PostError::TooLarge`] when the product overflows.
+    /// A zero side is [`PostError::ZeroSize`], the same split `HdrImage::new` uses.
+    pub fn checked_pixel_count(&self) -> Result<usize, PostError> {
+        pixel_count(self.width, self.height)
     }
 }
 
@@ -200,12 +210,35 @@ fn extract(color: [f32; 3], threshold: f32, knee: f32) -> [f32; 3] {
     }
 }
 
+/// Three standard deviations, in pixels.
+///
+/// Sigma in `0.25..=4` (what [`bloom`] allows) is `ceil(3 * sigma)`, the same integers as before.
+/// A non-finite, zero or negative sigma is 0. A huge finite sigma is capped at 64 so the kernel
+/// length cannot overflow an `i32`.
 pub fn gaussian_radius(sigma: f32) -> i32 {
-    (3.0 * sigma).ceil() as i32
+    if !(sigma.is_finite() && sigma > 0.0) {
+        return 0;
+    }
+    let r = (3.0 * sigma).ceil();
+    if !r.is_finite() || r > 64.0 {
+        64
+    } else {
+        r as i32
+    }
 }
 
+/// Normalized 1D Gaussian over `-radius..=radius`.
+///
+/// For a finite positive `sigma` and a radius in `0..=64` the weights are the same formula as
+/// before. A non-positive or non-finite sigma, or a negative radius, returns `[1.0]` instead of a
+/// NaN or an overflowing allocation. A radius above 64 is capped at 64; [`bloom`] never asks for
+/// more than 12.
 pub fn gaussian_kernel(sigma: f32, radius: i32) -> Vec<f32> {
-    let mut w = Vec::with_capacity((radius * 2 + 1) as usize);
+    if !(sigma.is_finite() && sigma > 0.0) || radius < 0 {
+        return vec![1.0];
+    }
+    let radius = radius.min(64);
+    let mut w = Vec::with_capacity(radius as usize * 2 + 1);
     let mut sum = 0.0f32;
     for i in -radius..=radius {
         let x = i as f32 / sigma;

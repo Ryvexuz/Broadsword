@@ -881,3 +881,77 @@ fn image_diff_sees_a_flat_shift_and_a_single_pixel() {
         "a single outlier is above the 99th percentile"
     );
 }
+
+#[test]
+fn taa_resolve_returns_too_large_when_the_pixel_count_overflows() {
+    let hdr = HdrImage {
+        width: usize::MAX,
+        height: 2,
+        radiance: Vec::new(),
+        covered: Vec::new(),
+        depth: Vec::new(),
+    };
+    assert!(
+        matches!(hdr.checked_pixel_count(), Err(PostError::TooLarge { .. })),
+        "checked count must refuse the overflow"
+    );
+    assert_eq!(
+        hdr.pixel_count(),
+        0,
+        "the unchecked-looking count must not panic"
+    );
+    let err = TaaResolver::new()
+        .resolve(&hdr, &cam(1.0), [0.0, 0.0], 0.0)
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            PostError::TooLarge {
+                width: usize::MAX,
+                height: 2
+            }
+        ),
+        "{err}"
+    );
+    // A size that fits still reports the product. This is what the other tests loop over.
+    let small = HdrImage::new(3, 5).unwrap();
+    assert_eq!(small.pixel_count(), 15);
+}
+
+#[test]
+fn gaussian_helpers_stay_finite_outside_the_bloom_range() {
+    // In range: the same integers bloom has always used, and the same 7 weights at sigma 1.
+    assert_eq!(gaussian_radius(0.25), 1);
+    assert_eq!(gaussian_radius(1.0), 3);
+    assert_eq!(gaussian_radius(4.0), 12);
+    let weights = gaussian_kernel(1.0, 3);
+    assert_eq!(weights.len(), 7);
+    let mut sum = 0.0f64;
+    let mut expect = Vec::new();
+    for i in -3..=3 {
+        let x = i as f64;
+        let g = (-0.5 * x * x).exp();
+        expect.push(g);
+        sum += g;
+    }
+    for (got, e) in weights.iter().zip(expect) {
+        let rel = (*got as f64 - e / sum).abs() / (e / sum);
+        assert!(rel < 1.0e-6, "in-range weight {got} vs {}", e / sum);
+    }
+    // Outside the range: no panic, no NaN, no i32::MAX radius.
+    assert_eq!(gaussian_radius(0.0), 0);
+    assert_eq!(gaussian_radius(-2.0), 0);
+    assert_eq!(gaussian_radius(f32::NAN), 0);
+    let huge = gaussian_radius(1.0e20);
+    assert!(huge > 0 && huge <= 64, "huge sigma radius {huge}");
+    assert!(gaussian_radius(f32::INFINITY) <= 64);
+    let capped = gaussian_kernel(1.0e20, i32::MAX);
+    assert_eq!(capped.len(), 64 * 2 + 1);
+    assert!(capped.iter().all(|w| w.is_finite() && *w >= 0.0));
+    assert!((capped.iter().sum::<f32>() - 1.0).abs() < 1.0e-5);
+    let degenerate = gaussian_kernel(0.0, 0);
+    assert_eq!(degenerate, vec![1.0]);
+    assert_eq!(gaussian_kernel(f32::NAN, 3), vec![1.0]);
+    assert_eq!(gaussian_kernel(1.0, -5), vec![1.0]);
+    assert_eq!(gaussian_kernel(1.0, i32::MIN), vec![1.0]);
+}

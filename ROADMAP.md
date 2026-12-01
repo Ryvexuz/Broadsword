@@ -14,7 +14,7 @@ No GPU was used. No window was opened. The environment is still the procedural s
 - Bloom is opt-in on that HDR buffer: a Karis luminance threshold and a separable Gaussian, added back onto the radiance.
 - TAA is opt-in: Halton sub-pixel jitter, camera reprojection, a 3×3 RGB clamp, and a history blend. There are no per-object motion vectors. An uncovered pixel is not filled from history.
 - Two Khronos sample assets whose license allows redistribution (CC-BY-4.0; copyright, commit, URL and sha256 in `tests/fixtures/khronos/`):
-  - **Box** (Cesium, 2017) is loaded, its factors checked, and rendered at 128×128. Against the bundled 128×128 sample-viewer screenshot the measured error was mean 107.6, 99th percentile 170, max 170 (8-bit steps, largest channel). The draft match bar in the old node plan was a mean of 2. This is not that match. The test requires the miss, so a later accidental "pass" does not go silent.
+  - **Box** (Cesium, 2017) is loaded, its factors checked, and rendered at 128×128. The test asserts that difference against the bundled sample-viewer screenshot is exactly mean 107.56060791015625, 99th percentile 170 and max 170 (8-bit steps), and that more than 200 pixels are redder than their other channels. Those three figures are this picture. A flat red frame and a 30×30 hole both fail them. It is not a match to the viewer.
   - **MetalRoughSpheres** (Analytical Graphics, 2017) is loaded. Its roughness runs left to right and its metalness runs bottom to top, and shading of those texels follows that. The mesh is 501,776 triangles. This CPU run does not draw all of them, and the sample-viewer screenshot was lit by a captured HDR this renderer does not have.
 
 ## Still open

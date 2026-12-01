@@ -165,12 +165,21 @@ fn khronos_box_loads_and_does_not_match_the_sample_viewer_screenshot() {
         "Box vs Khronos sample-viewer screenshot: mean {} p99 {} max {} (channel means {:?})",
         diff.mean, diff.p99, diff.max, diff.channel_mean
     );
-    // The screenshot is a three-quarter view on a grey background. This render is a front view
-    // with a black environment and a different light. A mean under 2 would be the draft match
-    // bar from the node plan; this picture is not that match, and the test must say so.
-    assert!(
-        diff.mean > 2.0 && diff.max > 16,
-        "the CPU render matched the sample-viewer screenshot closely enough to need a real review, not a silent pass: {diff:?}"
+    // Locked to this front-view render against the sample-viewer screenshot (a three-quarter view
+    // with a different light). These are the measured figures, not a floor of "mean > 2". A flat
+    // red image (mean about 125) and this render with a 30×30 hole (mean about 110.5) both miss
+    // them. The red-pixel count above still has to hold.
+    assert_eq!(
+        diff.mean, 107.56060791015625,
+        "mean moved off the measured Box picture: {diff:?}"
+    );
+    assert_eq!(
+        diff.p99, 170.0,
+        "p99 moved off the measured Box picture: {diff:?}"
+    );
+    assert_eq!(
+        diff.max, 170,
+        "max moved off the measured Box picture: {diff:?}"
     );
 }
 

@@ -81,10 +81,10 @@ impl TaaResolver {
         jitter: [f32; 2],
         history_weight: f32,
     ) -> Result<HdrImage, PostError> {
-        if current.radiance.len() != current.pixel_count()
-            || current.covered.len() != current.pixel_count()
-            || current.depth.len() != current.pixel_count()
-        {
+        // Checked before any `width * height`. A public image of `usize::MAX` by 2 must be an
+        // error, not a debug overflow panic.
+        let n = current.checked_pixel_count()?;
+        if current.radiance.len() != n || current.covered.len() != n || current.depth.len() != n {
             return Err(PostError::SizeMismatch {
                 a: (current.width, current.height),
                 b: (current.radiance.len(), current.covered.len()),
