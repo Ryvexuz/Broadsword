@@ -233,10 +233,7 @@ pub fn play_gltf_directory(dir: &Path, play: &GltfPlay<'_>) -> Result<PlayedGltf
         let mut fb = Framebuffer::new(play.width, play.height).map_err(render_fb)?;
         renderer
             .render_pbr(&mut fb, play.camera, &scene)
-            .map_err(|e| DirPlayError::Frame {
-                index: index as u32,
-                reason: e.to_string(),
-            })?;
+            .map_err(|e| DirPlayError::Render(format!("frame {index}: {e}")))?;
         frames.push(fb);
     }
     Ok(PlayedGltf { manifest, frames })

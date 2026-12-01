@@ -245,3 +245,20 @@ fn a_file_path_is_not_a_directory() {
     let err = play_gltf_directory(&file, &play_of()).unwrap_err();
     assert!(matches!(err, DirPlayError::Io(_)), "{err}");
 }
+
+#[test]
+fn a_render_refusal_is_render_not_a_frame_load_error() {
+    let dir = Temp::new();
+    let red = triangle();
+    write_dir(&dir.path, &[(0, red.as_slice())], &manifest(1, "cube"));
+    let mut play = play_of();
+    play.pcf_radius = 5;
+    let err = play_gltf_directory(&dir.path, &play).unwrap_err();
+    match err {
+        DirPlayError::Render(reason) => {
+            assert!(reason.contains("frame 0"), "{reason}");
+            assert!(reason.contains("above 4"), "{reason}");
+        }
+        other => panic!("expected Render, got {other}"),
+    }
+}
