@@ -2,6 +2,11 @@
 
 One entry per session, newest first. At the end of each stage, three lessons for that stage go at the top.
 
+## 2026-12-01 — Windows: `in_use` must be visible to install
+
+- **What happened:** `build-test` on `669a828` failed at compile. `pub(crate) use kept::in_use` cannot re-export a `pub(super)` function. No test ran.
+- **Fix:** `in_use` is `pub(crate)`. Local Rust 1.83 still cannot compile Broadsword (`File::try_lock`), and that error is not this change. The five Windows tests are still unrun for the install rename-aside.
+
 ## 2026-12-01 — Windows: ask before replacing a running exe (not merged)
 
 - **Stage:** not a roadmap node. Taken out of the node pull requests because `in_use` is hard-coded false on Linux and the five tests are Windows-only.

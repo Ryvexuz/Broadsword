@@ -13,6 +13,8 @@ On procedural commit `e3234d2`, which had the kept-exe check and not yet the ins
 
 The install change renames an open `broadsword.exe` to `broadsword.old-<stamp>.exe` before the new file takes the name, and leaves an open leftover even when a delete would succeed. That install change has not been re-run on Windows.
 
+`build-test` on `669a828` failed before any test ran: `pub(crate) use kept::in_use` cannot re-export a `pub(super)` function (`E0364`). `in_use` is now `pub(crate)`. This machine's Rust 1.83 cannot compile Broadsword (`File::try_lock` is newer), so that visibility fix was not compiled here. The CI runner's stable can.
+
 ## Not validated
 
 - Linux does not exercise `in_use`.

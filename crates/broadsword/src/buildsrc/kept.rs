@@ -204,13 +204,13 @@ pub(super) fn copy_atomic(from: &Path, to: &Path) -> Result<(), CopyFail> {
 /// or lock violation. A rename can still replace a running exe, so callers ask this before they replace or delete one.
 /// Elsewhere this is always false.
 #[cfg(windows)]
-pub(super) fn in_use(p: &Path) -> bool {
+pub(crate) fn in_use(p: &Path) -> bool {
     use std::os::windows::fs::OpenOptionsExt;
     // ERROR_SHARING_VIOLATION (32), ERROR_LOCK_VIOLATION (33)
     matches!(std::fs::OpenOptions::new().write(true).share_mode(0).open(p), Err(e) if matches!(e.raw_os_error(), Some(32 | 33)))
 }
 #[cfg(not(windows))]
-pub(super) fn in_use(_: &Path) -> bool {
+pub(crate) fn in_use(_: &Path) -> bool {
     false
 }
 
