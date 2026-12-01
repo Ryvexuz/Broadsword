@@ -36,8 +36,8 @@ What those tests actually check:
 - Bezier handles with x inside `[0, 1]` that fold the curve are accepted. The solver is 64 bisections and assumes one root.
 - Rates outside the whitelist are refused. Drop-frame timecode and 47,952 Hz audio are not supported. The tick count is baked into every saved file.
 - Fades are linear ramps in samples. They are not checked by ear. Overlapping fades multiply.
-- The undo stack is a local copy of the command pattern. It does not use node 0.6, and node 1.5 does not host the view. Both were not started when this slice was written. The node plan says that waiver is Lazlo's decision.
-- The node plan puts this crate in its own Git repository. It is tracked in Broadsword instead, so the review diff contains the code. Splitting it out is also Lazlo's decision.
+- The undo stack is a local copy of the command pattern. It does not use node 0.6, and node 1.5 does not host the view. Lazlo waived both for this headless view and this local stack on 2026-12-01. The waiver closes if a shell hosts the view, or if a timeline edit must share foundation `History`. See `ROADMAP.md` (Waivers).
+- The node plan puts this crate in its own Git repository. The tracked copy is still in Broadsword. A byte-identical copy with the directory's history is `publish/timeline.bundle` (split commit `13a468a`, from Broadsword `5c99864`). Nothing was removed. The time base and the saved files are unchanged.
 - Sanitizers were not run. There is no `unsafe`.
 - Windows CI was not run here. Text fixtures are LF (`.gitattributes`). Comparisons are integer, `f32` bits from one process, or an absolute tolerance, not a hash of a rendered image.
 - This does not record a crash, edit a crash compilation, or deliver a soundtrack. Stage 9's done checks are not met.
