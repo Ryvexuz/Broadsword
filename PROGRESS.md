@@ -10,7 +10,7 @@ Rewritten 2026-12-01 for the brush slice, on top of the rebased node-graph branc
 - A directory player for crash-sim's `manifest.txt` (`gltf-replay 1`) is on `cursor/gltf-directory-player-42af`, based on `render-master`. It is not merged.
 - Node 1.7 has a headless graph crate at `projects/nodegraph`. One `Editor` drives a math registry and a grid registry. A 500-node chain graph reruns 10 nodes after one edit. A subgraph file is a reusable asset. `cargo test --offline --manifest-path projects/nodegraph/Cargo.toml` on Linux, Rust 1.83: 39 passed, 0 failed. `petgraph` 0.6.5 (MIT OR Apache-2.0) is a dev-dependency used as an independent dirty-set oracle. Production dependencies are empty.
 - Node 2.2 has a headless brush crate at `projects/brush`. Dabs, pressure, tilt, a 16-sample average, smudge, and 256-pixel tiles are tested. `cargo test --offline --manifest-path projects/brush/Cargo.toml` on Linux, Rust 1.83: 11 passed, 0 failed.
-- Node 3.7 has `projects/sculpt` on that brush. A 5,000,000 triangle grid's neighbourhood stroke was 0.017 ms and 0.021 ms on two release runs. A walk of every triangle was about 12 ms. 5 tests passed. No window.
+- Node 3.7 has `projects/sculpt` on that brush. A 5,000,000 triangle grid's neighbourhood stroke was 0.017 ms and 0.021 ms on two release runs. A walk of every triangle was about 12 ms. 7 tests passed. No window.
 
 ## Unfinished
 

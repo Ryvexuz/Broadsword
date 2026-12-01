@@ -1,6 +1,6 @@
 //! Edge split inside a radius, and one midpoint-subdivision level.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::mesh::Mesh;
 
@@ -78,28 +78,94 @@ fn edge_long(mesh: &Mesh, t: [u32; 3], max_len: f32) -> bool {
     edge_len(p0, p1) > max_len || edge_len(p1, p2) > max_len || edge_len(p2, p0) > max_len
 }
 
+fn edge_key(a: u32, b: u32) -> (u32, u32) {
+    if a < b { (a, b) } else { (b, a) }
+}
+
+fn tri_edge(t: [u32; 3], e: usize) -> (u32, u32) {
+    edge_key(t[e], t[(e + 1) % 3])
+}
+
+/// Four-split every selected triangle. A neighbour that still used the old
+/// edge is split on that edge too, so the two sides name the same midpoint.
+/// A neighbour that borders the selection on two edges is four-split as well.
 fn split_hit(mesh: &mut Mesh, hit: &[usize]) -> usize {
     if hit.is_empty() {
         return 0;
     }
+    let mut edge_tris: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
+    for (i, t) in mesh.tris.iter().enumerate() {
+        for e in 0..3 {
+            edge_tris.entry(tri_edge(*t, e)).or_default().push(i);
+        }
+    }
+    let mut split: HashSet<usize> = hit.iter().copied().filter(|i| *i < mesh.tris.len()).collect();
+    if split.is_empty() {
+        return 0;
+    }
+    loop {
+        let mut add = Vec::new();
+        for (i, t) in mesh.tris.iter().enumerate() {
+            if split.contains(&i) {
+                continue;
+            }
+            let borders = (0..3)
+                .filter(|e| edge_tris.get(&tri_edge(*t, *e)).is_some_and(|owners| owners.iter().any(|j| split.contains(j))))
+                .count();
+            if borders >= 2 {
+                add.push(i);
+            }
+        }
+        if add.is_empty() {
+            break;
+        }
+        for i in add {
+            split.insert(i);
+        }
+    }
+    let chosen: Vec<usize> = split.iter().copied().collect();
     let mut mids: HashMap<(u32, u32), u32> = HashMap::new();
     let mut replace: HashMap<usize, [[u32; 3]; 4]> = HashMap::new();
-    for i in hit {
+    for i in &chosen {
         let t = mesh.tris[*i];
         let ab = midpoint(&mut mesh.pos, &mut mids, t[0], t[1]);
         let bc = midpoint(&mut mesh.pos, &mut mids, t[1], t[2]);
         let ca = midpoint(&mut mesh.pos, &mut mids, t[2], t[0]);
         replace.insert(*i, [[t[0], ab, ca], [t[1], bc, ab], [t[2], ca, bc], [ab, bc, ca]]);
     }
-    let n = hit.len();
+    let mut binary: Vec<(usize, [u32; 3], [u32; 3])> = Vec::new();
+    let mut seen_neighbour = HashSet::new();
+    for i in &chosen {
+        let t = mesh.tris[*i];
+        for e in 0..3 {
+            let key = tri_edge(t, e);
+            let Some(owners) = edge_tris.get(&key) else { continue };
+            for n in owners {
+                if split.contains(n) || !seen_neighbour.insert(*n) {
+                    continue;
+                }
+                let nt = mesh.tris[*n];
+                let Some(k) = (0..3).find(|k| tri_edge(nt, *k) == key) else { continue };
+                let m = *mids.get(&key).expect("the split edge has a midpoint");
+                let a = nt[k];
+                let b = nt[(k + 1) % 3];
+                let c = nt[(k + 2) % 3];
+                binary.push((*n, [a, m, c], [m, b, c]));
+            }
+        }
+    }
     for (i, kids) in &replace {
         mesh.tris[*i] = kids[0];
         mesh.tris.push(kids[1]);
         mesh.tris.push(kids[2]);
         mesh.tris.push(kids[3]);
     }
+    for (i, left, right) in &binary {
+        mesh.tris[*i] = *left;
+        mesh.tris.push(*right);
+    }
     mesh.stride = 0;
-    n
+    hit.len()
 }
 
 fn edge_len(a: [f32; 3], b: [f32; 3]) -> f32 {

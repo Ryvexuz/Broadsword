@@ -10,7 +10,7 @@ fn main() {
     let nx = 2500u32;
     let ny = 1000u32;
     let build = Instant::now();
-    let mut mesh = grid(nx, ny);
+    let mut mesh = grid(nx, ny).expect("grid");
     let build_ms = build.elapsed().as_secs_f64() * 1000.0;
     let tris = mesh.tris.len();
     assert_eq!(tris, 5_000_000);
