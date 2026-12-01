@@ -17,8 +17,14 @@
 # repo and also asked that nothing in this repo be deleted. The copy with
 # history is publish/timeline.bundle (publish/README.md). The exception
 # stays until that repo is the checkout at projects/timeline.
+# Node crates that this branch adds are tracked the same way. Splitting
+# one into its own repository is a decision for Lazlo.
 /projects/*
 !/projects/timeline/
+!/projects/nodegraph/
+!/projects/brush/
+!/projects/procedural/
+!/projects/sculpt/
 
 # One Git worktree per task (broadsword worktree ...)
 /worktrees/

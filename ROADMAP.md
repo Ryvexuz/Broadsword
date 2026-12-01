@@ -23,13 +23,13 @@ Stage is the Broadsword stage(s) Part 4's mapping table assigns the node (Tier 0
 | 1.4 | Text and fonts | 4 | not started | - | Ligatures and mixed scripts render; a million-line document scrolls smoothly |
 | 1.5 | UI framework and editor shell | 1 | not started | - | A dockable layout saves and restores; 60 fps with 20 panels open |
 | 1.6 | Reflection and properties | 1 | not started | - | Any struct is editable in an auto-generated inspector, serializable and scriptable with no hand-written glue |
-| 1.7 | Node graph framework | none | not started | - | A 500-node graph re-evaluates only dirty nodes; a subgraph saves as a reusable asset; two graph types (math, image) share one editor |
+| 1.7 | Node graph framework | none | in progress | `file:projects/nodegraph/src/lib.rs`; `file:projects/nodegraph/docs/LIMITS.md`; `file:docs/nodes/1.7.md` | A 500-node graph re-evaluates only dirty nodes; a subgraph saves as a reusable asset; two graph types (math, image) share one editor |
 | 1.8 | Timeline framework | 9 | in progress | `file:projects/timeline/src/lib.rs`; `file:projects/timeline/docs/LIMITS.md`; `file:docs/nodes/1.8.md` | One widget drives an animation track, an audio track and a video track |
 | 1.9 | Media I/O | 9 | not started | - | Encode/decode round-trips; 4K H.264 plays in real time |
 | 1.10 | Audio device layer | 9 | not started | - | Under 10 ms round trip; no dropouts over a one-hour run |
 | 1.11 | Color management | 4 | not started | - | The same image matches a reference across every app |
 | 2.1 | Raster image engine | 4 | not started | - | A 16k × 16k image with 50 layers stays interactive |
-| 2.2 | Brush engine | 4 | not started | - | Stroke lag on your tablet measures no worse than Krita's |
+| 2.2 | Brush engine | 4 | in progress | `file:projects/brush/src/lib.rs`; `file:projects/brush/docs/LIMITS.md`; `file:docs/nodes/2.2.md` | Stroke lag on your tablet measures no worse than Krita's |
 | 2.3 | Mesh kernel | 5 | not started | - | A boolean on two 100k-triangle meshes comes out watertight; the modifier stack is fully non-destructive |
 | 2.4 | Scene system | 5 | not started | - | 1M instances update at 60 fps; glTF and USD import and export |
 | 2.5 | Real-time renderer | 4 | in progress | `file:projects/render/src/raster.rs`; `commit:projects/render@30c92c4` | Khronos glTF sample models match the reference renders |
@@ -81,6 +81,9 @@ Stage is the Broadsword stage(s) Part 4's mapping table assigns the node (Tier 0
 | 5.4 | Studio UI shell | 11 | not started | - | Switch Model → Paint → Engine → Edit in one window without losing context |
 
 ## Notes on the in-progress rows
+
+- 1.7: a headless graph crate at `projects/nodegraph` (tracked in this repo). A 500-node graph reruns 10 nodes after one edit (shape B reruns 15, counted by a separate search). A subgraph file round-trips and two instances do not share a cache. One `Editor` type drives the math registry and the grid registry. There is no window. See `projects/nodegraph/docs/LIMITS.md`. 39 tests on Linux, Rust 1.83. Not done: no panel, no C compiler check, no Windows run of the suite in this session.
+- 2.2: a headless brush crate at `projects/brush`. Dabs, pressure, tilt, a 16-sample average, smudge, and 256-pixel tiles have tests. There is no tablet and no Krita capture, so the done-when line is not met. MyPaint was not used (GPL). See `projects/brush/docs/LIMITS.md`. 11 tests on Linux, Rust 1.83. A NaN sample is an error. A smudge radius whose square overflows `i32` is an error.
 
 - 0.1: a one-command build, test and check exists (`broadsword build|test|check`) with disk guard and cleanup; there is no CI yet (no `.github/`), so the node is not done.
 - 0.2: the shared math library is in `projects/foundation` (Vec2-4, Mat3/4, Quat, Transform, Aabb, ray and shape intersection, each with hand-worked reference tests; seeded fuzz of inverse and compose identities, `docs/identities.md`). The older renderer and crash-sim math copies are not yet replaced by it. No tag, so not done; see `docs/nodes/0.2.md`.

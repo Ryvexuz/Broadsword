@@ -2,6 +2,26 @@
 
 One entry per session, newest first. At the end of each stage, three lessons for that stage go at the top.
 
+## 2026-12-01 — Node 2.2 brush engine slice (not merged)
+
+- **Stage:** 4, node 2.2. Status stays in progress. This branch stacks on the node 1.7 branch so the shared status rows keep both nodes.
+- **Models:** Grok 4.7 as the coder. No reviewer has passed the branch.
+- **Result:** `projects/brush` is a std-only crate. MyPaint was not used (GPL). `cargo test --offline --manifest-path projects/brush/Cargo.toml` on Linux, Rust 1.83: 9 passed, 0 failed. `stroke_replay` prints `stroke_replay: ok frames=1`. `--corrupt-dab` exits 1. `lag_live` with no tablet exits 2.
+- **What went wrong and what fixed it:** the plan's stabilizer bound of 16 px cannot be true for a 16-sample mean at 10 px per sample. The mean trails by 75 px. The test checks 75.
+- **Git commands beyond a plain commit:** `git cherry-pick a06d126` replayed the brush commit onto the rebased node-graph branch (itself on main `c457348`). The Windows running-exe edits are not on this branch. The pull request base will be the node-graph branch, not main.
+- **Rough cost and time:** no paid API calls. No crate download.
+- **One lesson about AI development:** a done-when line that names Krita is not satisfied by a function that could score a CSV. The limit doc says the CSV was written by the test.
+
+## 2026-12-01 — Node 1.7 node graph slice (not merged)
+
+- **Stage:** node 1.7, no stage number in the roadmap. Status stays in progress.
+- **Models:** Grok 4.7 as the coder. No reviewer has passed the branch.
+- **Result:** `projects/nodegraph` is a crate tracked in Broadsword. Production dependencies are empty. `petgraph` 0.6.5 (MIT OR Apache-2.0) is a dev-dependency, with `indexmap` 2.2.6, `hashbrown` 0.14.5 (default features off), `equivalent` 1.0.3, and `fixedbitset` 0.4.2, all Apache-2.0 or MIT. `cargo test --offline --manifest-path projects/nodegraph/Cargo.toml` on Linux, Rust 1.83: 39 passed, 0 failed. Shape A reruns 10 of 500. Shape B reruns 15. `share_editor` reports result 9 and checksum 32000. A release timing run printed incremental 0.174 ms and full 1.617 ms.
+- **What went wrong and what fixed it:** the first `indexmap` resolution pulled 2.14, which needs Rust 1.85, and hashbrown's default features pulled `getrandom` 0.4, which needs the same. Pinning indexmap 2.2.6 and hashbrown 0.14.5 with default features off removed both. A dirty-node test set a parameter to the value it already had, so the graph correctly did not mark it dirty and the test saw 0 calls. The test now writes a different value.
+- **Git commands beyond a plain commit:** `git fetch origin main` updated the remote-tracking ref to current main (`c457348`). `git cherry-pick 8a6a5c5` replayed the node-graph commit onto that main. The Windows running-exe edits are not on this branch. `git push --force-with-lease` publishes the rewritten branch and does not move main.
+- **Rough cost and time:** no paid API calls. The crate download is the network use.
+- **One lesson about AI development:** a 500-node count is easy to satisfy with the same walk the test trusts. The count that means something is the one from a second implementation (`petgraph`) plus a shape whose answer is 10 for a reason you can do on paper.
+
 ## 2026-12-01 — Timeline waiver, repo split, glTF directory player (not merged)
 
 - **Stage:** 9 for the timeline (node 1.8) and 4 for the renderer (node 2.5). Neither node is done.

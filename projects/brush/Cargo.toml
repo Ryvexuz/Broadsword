@@ -1,0 +1,10 @@
+[package]
+name = "brush"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Headless brush engine: dabs, pressure, tilt, stabilizer, and smudge."
+
+[dependencies]
+
+[workspace]
