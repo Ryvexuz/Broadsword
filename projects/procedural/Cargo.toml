@@ -1,0 +1,15 @@
+[package]
+name = "procedural"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Procedural building asset on the node graph (roadmap node 3.6)."
+
+[dependencies]
+nodegraph = { path = "../nodegraph" }
+
+[[bin]]
+name = "node36_check"
+path = "src/bin/node36_check.rs"
+
+[workspace]

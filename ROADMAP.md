@@ -43,7 +43,7 @@ Stage is the Broadsword stage(s) Part 4's mapping table assigns the node (Tier 0
 | 3.3 | Fluids and smoke | 6 | not started | - | Dam-break benchmark looks right; a smoke plume renders |
 | 3.4 | Destruction | 6 | not started | - | A wall shatters into rigid-body chunks |
 | 3.5 | Path tracer | 5 | not started | - | Cornell box converges to the reference; the same material looks consistent in 2.5 and 3.5 |
-| 3.6 | Procedural geometry | 5 | not started | - | A procedural building or terrain generator saves as a reusable asset (Houdini HDA equivalent) |
+| 3.6 | Procedural geometry | 5 | in progress | `file:projects/procedural/src/lib.rs`; `file:projects/procedural/docs/LIMITS.md`; `file:docs/nodes/3.6.md` | A procedural building or terrain generator saves as a reusable asset (Houdini HDA equivalent) |
 | 3.7 | Sculpting | 5 | not started | - | A 5M-polygon sculpt stays interactive |
 | 3.8 | Texture painting and material authoring | 5 | not started | - | A high-to-low normal map bakes cleanly; a smart-material wear pass exports straight into your engine |
 | 3.9 | Rigging tools | 5 | not started | - | A biped is rigged and a walk cycle animated entirely in-tool |
@@ -82,6 +82,7 @@ Stage is the Broadsword stage(s) Part 4's mapping table assigns the node (Tier 0
 
 ## Notes on the in-progress rows
 
+- 3.6: a building asset at `projects/procedural`, on the node 1.7 graph. Three floors of integer boxes: 24 vertices, 36 triangles, each edge shared twice. A second process loads the file and changes the width (20 gives 16 vertices and 24 triangles for two floors). Not a Houdini file and not a boolean. See `projects/procedural/docs/LIMITS.md`. 5 tests on Linux, Rust 1.83.
 - 1.7: a headless graph crate at `projects/nodegraph` (tracked in this repo). A 500-node graph reruns 10 nodes after one edit (shape B reruns 15, counted by a separate search). A subgraph file round-trips and two instances do not share a cache. One `Editor` type drives the math registry and the grid registry. There is no window. See `projects/nodegraph/docs/LIMITS.md`. 39 tests on Linux, Rust 1.83. Not done: no panel, no C compiler check, no Windows run of the suite in this session.
 
 - 0.1: a one-command build, test and check exists (`broadsword build|test|check`) with disk guard and cleanup; there is no CI yet (no `.github/`), so the node is not done.

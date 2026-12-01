@@ -2,6 +2,16 @@
 
 One entry per session, newest first. At the end of each stage, three lessons for that stage go at the top.
 
+## 2026-12-01 — Node 3.6 procedural building asset (not merged)
+
+- **Stage:** 5, node 3.6. Status stays in progress. This branch stacks on the node 1.7 branch.
+- **Models:** Grok 4.7 as the coder. No reviewer has passed the branch.
+- **Result:** `projects/procedural` builds a stack of closed boxes on `projects/nodegraph`. `cargo test --offline --manifest-path projects/procedural/Cargo.toml` on Linux, Rust 1.83: 4 passed, 0 failed. Three floors: 24 vertices, 36 triangles, every edge shared twice. A second process with width 20 reported 16 vertices and 24 triangles.
+- **What went wrong and what fixed it:** `build_graph` returned `GraphError` and `evaluate` returns `EvalError`, and `?` does not convert either into `NodeError`. The calls now map the error text into `NodeError::Asset`.
+- **Git commands beyond a plain commit:** `git cherry-pick b56d9d9` replayed this commit onto the node-graph branch after that branch was replayed onto main `c457348`. The Windows running-exe edits are not on this branch. `git push --force-with-lease` publishes it and does not move main.
+- **Rough cost and time:** no paid API calls. No new crates.io crate.
+- **One lesson about AI development:** "reusable asset" is a second process that only has the file. A test that reloads in the same process can pass while the file still depends on memory it should not have.
+
 ## 2026-12-01 — Node 1.7 node graph slice (not merged)
 
 - **Stage:** node 1.7, no stage number in the roadmap. Status stays in progress.
