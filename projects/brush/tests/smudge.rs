@@ -23,3 +23,12 @@ fn smudge_conserves_paint_mass() {
     let pixels = 32 * 32;
     assert!(after.abs_diff(before) as usize <= pixels);
 }
+
+#[test]
+fn a_radius_whose_square_does_not_fit_is_an_error() {
+    let mut buf = Buffer::new(4, 4).unwrap();
+    let mut load = Load::default();
+    let err = smudge_stroke(&mut buf, &[(1.0, 1.0, i32::MAX)], &mut load).unwrap_err();
+    assert_eq!(err, brush::ImageError::Range);
+    assert_eq!(buf.rgba, Buffer::new(4, 4).unwrap().rgba);
+}

@@ -18,6 +18,10 @@ fn main() {
     }
     let brush = read_nums(&brush_path.expect("--brush"));
     let krita = read_nums(&krita_path.expect("--krita"));
+    if brush.iter().any(|v| !v.is_finite()) || krita.iter().any(|v| !v.is_finite()) {
+        println!("lag_compare: FAIL nan");
+        std::process::exit(1);
+    }
     match compare(&brush, &krita, scale) {
         Ok(()) => println!("lag_compare: ok"),
         Err("median") => {
@@ -40,6 +44,19 @@ fn read_nums(path: &str) -> Vec<f64> {
         .unwrap()
         .lines()
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(|l| l.parse().unwrap())
+        .map(|l| {
+            let n: f64 = match l.parse::<f64>() {
+                Ok(n) if n.is_finite() => n,
+                Ok(_) => {
+                    eprintln!("lag_compare: FAIL nan");
+                    std::process::exit(1);
+                }
+                Err(_) => {
+                    eprintln!("lag_compare: FAIL num");
+                    std::process::exit(1);
+                }
+            };
+            n
+        })
         .collect()
 }

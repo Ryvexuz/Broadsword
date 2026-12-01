@@ -21,6 +21,9 @@ fn pressure_maps_size_and_opacity() {
         }
         prev = now;
     }
+    assert_eq!(map_pressure(f32::NAN), map_pressure(0.0));
+    assert_eq!(map_pressure(f32::INFINITY), map_pressure(0.0));
+    assert_eq!(map_pressure(f32::NEG_INFINITY), map_pressure(0.0));
 }
 
 #[test]

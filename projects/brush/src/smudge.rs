@@ -20,7 +20,7 @@ fn smudge_one(buf: &mut Buffer, cx: f32, cy: f32, radius: i32, load: &mut Load) 
         return Ok(());
     }
     let mut idx = Vec::new();
-    let r2 = radius * radius;
+    let r2 = radius.checked_mul(radius).ok_or(ImageError::Range)?;
     let x0 = (cx.floor() as i32 - radius).max(0);
     let y0 = (cy.floor() as i32 - radius).max(0);
     let x1 = (cx.floor() as i32 + radius).min(buf.width as i32 - 1);
