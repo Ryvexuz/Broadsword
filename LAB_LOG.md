@@ -2,6 +2,16 @@
 
 One entry per session, newest first. At the end of each stage, three lessons for that stage go at the top.
 
+## 2026-12-01 — Node 3.7 sculpt slice (not merged)
+
+- **Stage:** 5, node 3.7. Status stays in progress. This branch stacks on the brush branch.
+- **Models:** Grok 4.7 as the coder. No reviewer has passed the branch.
+- **Result:** `projects/sculpt` strokes a grid using dab positions from `projects/brush`. `cargo test --offline --manifest-path projects/sculpt/Cargo.toml` on Linux, Rust 1.83: 5 passed, 0 failed. Two release runs of 5,000,000 triangles: stroke 0.017 ms and 0.021 ms (90 vertices), neighbourhood split 0.255 ms and 0.278 ms (182 triangles), a walk of every triangle 11.911 ms and 12.046 ms. Building the mesh took 32.5 ms and 46.1 ms.
+- **What went wrong and what fixed it:** the first split copied the whole 5 million triangle list to edit 182 of them, and that copy took 82 ms. Writing the new triangles into the existing list, and appending only the extra ones, brought the neighbourhood split under 1 ms. The full walk stayed near 12 ms and is reported as not the stroke path.
+- **Git commands beyond a plain commit:** `git cherry-pick 75b491f` replayed the sculpt commit onto the rebased brush branch. The Windows running-exe edits are not on this branch. `git push --force-with-lease` publishes it and does not move main.
+- **Rough cost and time:** no paid API calls. No new crates.io crate. OpenSubdiv (Apache-2.0) was not wrapped.
+- **One lesson about AI development:** a 5 million triangle allocation can pass a test while the stroke still copies the whole mesh. The number that matters is the neighbourhood, and the full walk has to be printed beside it or the fast number hides the slow one.
+
 ## 2026-12-01 — Node 2.2 brush engine slice (not merged)
 
 - **Stage:** 4, node 2.2. Status stays in progress. This branch stacks on the node 1.7 branch so the shared status rows keep both nodes.
