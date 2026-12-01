@@ -71,6 +71,23 @@ path, and exits 0. `tests/fixtures/trajectory.csv` is a real crash-sim run (51 f
 checked against a second projection written in the test in f64, a plain Bresenham walk and pixel counts, so the
 golden file is not the only evidence the picture is right.
 
+## Playing a glTF frame directory
+
+crash-sim can also write one static glTF per output step plus `manifest.txt` (`gltf-replay 1`).
+`play_gltf_directory` draws each listed frame with `render_pbr` and stops at the manifest's
+frame count, so a leftover `frame_NNNNNN.gltf` from a longer run is not opened. `nodes` in the
+manifest is kept as written. It is not compared with the mesh, because a skin omits interior
+vertices.
+
+```
+broadsword run render -- cargo run --offline --release --example play_dir -- --dir <replay> --out <ppm-dir>
+```
+
+The camera looks at the origin from `(4, 2, 6)`. Width and height default to 320 by 180. The
+command prints `play_dir: ok frames=<n> dt=<dt> structure=<name> width=<w> height=<h>` and
+writes `frame_000000.ppm` onward only after every listed frame has drawn. This does not change
+the CSV line replay above, and it does not change `Renderer::render`.
+
 ## Golden images
 
 `tests/golden.rs` renders each scene and compares it byte for byte with `tests/golden/<name>.ppm`.

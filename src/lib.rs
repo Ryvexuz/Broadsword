@@ -5,6 +5,7 @@
 pub mod brdf;
 pub mod camera;
 pub mod color;
+pub mod dir_play;
 pub mod framebuffer;
 pub mod gltf_load;
 pub mod ibl;
@@ -18,6 +19,11 @@ pub mod scene;
 pub mod window;
 
 pub use camera::{draw_line_3d, draw_point_3d, Camera, FlyInput};
+pub use dir_play::{
+    frame_name, frame_path, parse_gltf_manifest, play_gltf_directory, DirPlayError, GltfManifest, GltfPlay,
+    PlayedGltf, GLTF_REPLAY_HEADER, GLTF_REPLAY_MAX_FILE_BYTES, GLTF_REPLAY_MAX_FRAMES, GLTF_REPLAY_MAX_NODES,
+    GLTF_REPLAY_MAX_PIXELS,
+};
 pub use framebuffer::{Framebuffer, FramebufferError};
 pub use math::{Mat4, Vec3};
 pub use gltf_load::{load_gltf, GltfError, GltfPrimitive};

@@ -61,12 +61,46 @@ for prim in &prims {
 
 `load_gltf` accepts a `.gltf` JSON slice or a GLB slice. A bad file returns `GltfError` (`Parse`, `Unsupported` or `BadData`) and does not panic. Triangle primitives only. The default scene is walked, including parent transforms (matrix or translation/rotation/scale). Skins, animations, morph targets and punctual lights are ignored. A primitive whose mode is not `TRIANGLES` is `Unsupported`.
 
+## Directory player
+
+crash-sim `gltf` writes a directory, not one animation. `manifest.txt` is five lines:
+
+```
+gltf-replay 1
+dt <seconds>
+frames <n>
+nodes <n>
+structure <skin|cube|beams|mesh>
+```
+
+`frame_000000.gltf` through `frame_{n-1}` are static files, one output step each, with the buffer embedded. A shorter export does not delete a higher `frame_NNNNNN.gltf` left by a longer run. `play_gltf_directory` opens only the `frames` count in the manifest.
+
+```rust
+let played = render::play_gltf_directory(dir, &render::GltfPlay {
+    camera: &camera,
+    width: 320,
+    height: 180,
+    light: PbrLight { to_light: Vec3::new(-0.4, 1.0, 0.3), color: [5.0, 4.8, 4.4] },
+    image: ImageLight::procedural(),
+    shadow: None,
+    pcf_radius: 0,
+    background_srgb: 0x0020_2430,
+    exposure: 1.0,
+    aa: AntiAlias::None,
+})?;
+// played.frames[i] is frame i. played.manifest.nodes is the manifest's count.
+```
+
+`nodes` is stored and not checked against the mesh: a skin drops interior lattice vertices, so the vertex count and the node count differ. A bad manifest, a missing listed frame, or a frame `load_gltf` refuses is a `DirPlayError` and no pictures. The caps match the exporter: at most 2000 frames and 100 000 nodes. One file over 32 MiB, or a picture count over 120 000 000 pixels, is refused before the pixels are allocated.
+
+`examples/play_dir.rs` writes those pictures as PPM. It does not replace the CSV line viewport.
+
 ## What this does not do
 
 - Temporal anti-aliasing, bloom, or a GPU. `AntiAlias::Ssaa2` averages four samples. A fully covered pixel is averaged in linear light and then tone-mapped. A partly covered pixel blends the tone-mapped samples with the stored `background_srgb` byte, so the edge meets the same background the empty pixels show.
 - A captured HDR environment. The image is a procedural sky, prefiltered with the split-sum approximation. Rough metals are darker than a multi-scatter model; the BRDF is single-scatter.
 - Normal maps, clearcoat, transmission, anisotropy, or alpha blending.
 - The Khronos sample-viewer comparison. Node 2.5 is not done.
-- Wiring into crash-sim. The CSV line replay is still the viewport.
+- Wiring the crash-sim viewport. The CSV line replay is still what that viewport draws. The directory player reads the glTF files; it does not call into crash-sim, and crash-sim does not call into this crate.
 
 `shade` in `pbr` is the per-point function the rasterizer calls, so a test can evaluate one normal without drawing a picture. `brdf::eval` is the BRDF alone (multiply by `N·L` and the light radiance).
