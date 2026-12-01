@@ -1,0 +1,19 @@
+[package]
+name = "nodegraph"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Headless node graph: typed ports, lazy cached evaluation, subgraph assets, and one editor model."
+
+[dependencies]
+
+[dev-dependencies]
+petgraph = "=0.6.5"
+# indexmap 2.11+ and hashbrown 0.15+ need Rust 1.85. hashbrown's default
+# feature pulls ahash and getrandom 0.4, which also need Rust 1.85, so the
+# pin keeps the default features off. petgraph's own edge uses indexmap
+# with hashbrown's raw feature only.
+indexmap = "=2.2.6"
+hashbrown = { version = "=0.14.5", default-features = false }
+
+[workspace]

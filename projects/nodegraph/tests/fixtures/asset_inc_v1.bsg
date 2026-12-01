@@ -1,0 +1,10 @@
+schema=1
+kind=subgraph
+nodes
+1,input,0,0,name=in;ty=f64
+2,inc,1,0,
+edges
+1.out,2.a
+exports
+v,1,out,in,f64
+out,2,out,out,f64
