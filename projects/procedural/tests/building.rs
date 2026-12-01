@@ -130,12 +130,16 @@ fn asset_round_trip_in_a_fresh_process() {
 }
 
 #[test]
+fn a_double_dot_without_a_slash_is_forbidden() {
+    // `../secret` is rejected by the `/` check before the `..` check. This string has no slash.
+    assert_eq!(eval_material("material = a..b", 0), Err(ScriptError::Forbidden));
+}
+
+#[test]
 fn script_and_bad_inputs_are_named() {
     assert_eq!(eval_material(SCRIPT, 0).unwrap(), "stone");
     assert_eq!(eval_material(SCRIPT, 2).unwrap(), "plaster");
     assert_eq!(eval_material("material = ../secret", 0), Err(ScriptError::Forbidden));
-    // `../secret` is rejected by the `/` check. This one has no slash, so it reaches the `..` check.
-    assert_eq!(eval_material("material = a..b", 0), Err(ScriptError::Forbidden));
     assert!(evaluate_building(&spec(0, 1)).is_err());
     assert!(evaluate_building(&spec(10, MAX_FLOORS + 1)).is_err());
     let dir = std::env::temp_dir().join(format!("proc-bad-{}", std::process::id()));

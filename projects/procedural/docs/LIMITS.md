@@ -4,7 +4,7 @@ Node 3.6's done-when line is: a procedural building or terrain generator saves a
 
 ## Validated on this machine
 
-`cargo test --offline --manifest-path projects/procedural/Cargo.toml` on Linux, Rust 1.83: 4 tests, 0 failed.
+`cargo test --offline --manifest-path projects/procedural/Cargo.toml` on Linux, Rust 1.83: 5 tests, 0 failed. `material = a..b` reaches the `..` check. `material = ../secret` is still rejected, by the `/` check.
 
 - Width 10, depth 8, floor height 3, 3 floors: 24 vertices, 36 triangles. Every undirected edge is shared by two triangles. Floor 0's 12 faces are `stone`. The other faces are `plaster`. A corner of the top floor is `[10, 9, 8]`.
 - Changing the width of one box reruns that box, the repeat, and the tag (3 calls). A second box that was not edited stays cached, and its vertex x is still 4.

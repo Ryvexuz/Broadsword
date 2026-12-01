@@ -82,7 +82,7 @@ Stage is the Broadsword stage(s) Part 4's mapping table assigns the node (Tier 0
 
 ## Notes on the in-progress rows
 
-- 3.6: a building asset at `projects/procedural`, on the node 1.7 graph. Three floors of integer boxes: 24 vertices, 36 triangles, each edge shared twice. A second process loads the file and changes the width (20 gives 16 vertices and 24 triangles for two floors). Not a Houdini file and not a boolean. See `projects/procedural/docs/LIMITS.md`. 4 tests on Linux, Rust 1.83.
+- 3.6: a building asset at `projects/procedural`, on the node 1.7 graph. Three floors of integer boxes: 24 vertices, 36 triangles, each edge shared twice. A second process loads the file and changes the width (20 gives 16 vertices and 24 triangles for two floors). Not a Houdini file and not a boolean. See `projects/procedural/docs/LIMITS.md`. 5 tests on Linux, Rust 1.83.
 - 1.7: a headless graph crate at `projects/nodegraph` (tracked in this repo). A 500-node graph reruns 10 nodes after one edit (shape B reruns 15, counted by a separate search). A subgraph file round-trips and two instances do not share a cache. One `Editor` type drives the math registry and the grid registry. There is no window. See `projects/nodegraph/docs/LIMITS.md`. 39 tests on Linux, Rust 1.83. Not done: no panel, no C compiler check, no Windows run of the suite in this session.
 
 - 0.1: a one-command build, test and check exists (`broadsword build|test|check`) with disk guard and cleanup; there is no CI yet (no `.github/`), so the node is not done.

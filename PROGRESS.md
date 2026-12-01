@@ -9,7 +9,7 @@ Rewritten 2026-12-01 for the node-graph slice, on top of current main (`c457348`
 - Node 2.5's stale note is corrected. Graphics v2 is on the render repo HEAD, backed up as Broadsword branch `render-master` at `78fd6a3` (PR #1). The evidence row still cites the Lambert path, commit `30c92c4`.
 - A directory player for crash-sim's `manifest.txt` (`gltf-replay 1`) is on `cursor/gltf-directory-player-42af`, based on `render-master`. It is not merged.
 - Node 1.7 has a headless graph crate at `projects/nodegraph`. One `Editor` drives a math registry and a grid registry. A 500-node chain graph reruns 10 nodes after one edit. A subgraph file is a reusable asset. `cargo test --offline --manifest-path projects/nodegraph/Cargo.toml` on Linux, Rust 1.83: 39 passed, 0 failed. `petgraph` 0.6.5 (MIT OR Apache-2.0) is a dev-dependency used as an independent dirty-set oracle. Production dependencies are empty.
-- Node 3.6 has `projects/procedural` on that graph. A 3-floor building is 24 vertices and 36 triangles. A second process loads the asset and changes the width. 4 tests passed.
+- Node 3.6 has `projects/procedural` on that graph. A 3-floor building is 24 vertices and 36 triangles. A second process loads the asset and changes the width. 5 tests passed.
 
 ## Unfinished
 
