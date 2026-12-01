@@ -200,11 +200,19 @@ and locks the picture in as `tests/golden/shared_edge.ppm`.
 
 `examples/pbr_preview.rs --out DIR` writes the Lambert car and the PBR car, a roughness/metal sphere grid, and a hard shadow beside a filtered one.
 
+## Node 2.5
+
+**Status: in progress.** The done-when line (Khronos sample models match the reference renders) is not met. What was checked on Linux CPU, and what was not, is in `ROADMAP.md`.
+
+`Renderer::render_pbr_hdr`, `bloom`, `resolve_display` and `TaaResolver` are opt-in. They do not run inside `Renderer::render`, and they do not change the 15 golden images. The HDR buffer is linear radiance from this rasterizer. The tone maps are Khronos PBR Neutral (the same curve as `render_pbr`), per-channel Reinhard, and the Narkowicz ACES fit. Bloom is a bright pass plus a Gaussian. TAA jitters by a Halton sequence and reprojects with the camera; it has no motion vectors. Nothing here is a GPU path or a captured HDR.
+
+`tests/fixtures/khronos/` holds two CC-BY-4.0 Khronos samples (Box, MetalRoughSpheres), with the copyright, commit and sha256 in each `SOURCE.md`. The Box test renders the model and records that it does not match the sample-viewer screenshot. MetalRoughSpheres is loaded and its metal/roughness axes are shaded; the 501,776 triangles are not all rasterized.
+
 ## Not done yet
 
 - The Lambert path's shadows are still hard and nearest-sample. PBR can filter that same map; there are no cascades.
-- No TAA, bloom, GPU, normal maps, clearcoat, transmission or alpha blending. Rough metals are single-scatter, so they lose energy.
-- The environment is a procedural sky, not a captured HDR. Khronos sample models are not compared to a reference viewer, so node 2.5 is not done.
+- No GPU, normal maps, clearcoat, transmission or alpha blending. Rough metals are single-scatter, so they lose energy. TAA has no per-object motion vectors.
+- The environment is a procedural sky, not a captured HDR. The Khronos screenshots are not matched, so node 2.5 is in progress, not done.
 - Shading on the Lambert path is still Gouraud with no specular and no gamma. Neither path clips to the side planes
   (pixels beyond the far plane are dropped one by one) and neither is multi-threaded.
 - `model` matrices may rotate, translate and scale uniformly only; a non-uniform scale would skew the normals.
