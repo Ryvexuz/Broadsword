@@ -1,0 +1,7 @@
+schema=1
+kind=graph
+nodes
+1,const,0,0,value=3
+2,label,4,1,title=note;flag=true;n=2
+edges
+exports

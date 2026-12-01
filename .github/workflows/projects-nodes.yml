@@ -1,0 +1,33 @@
+# Tests the headless project crates (nodes 1.7, 2.2, 3.6, 3.7).
+# A branch that has not added a crate yet skips that manifest.
+# The Broadsword crate stays on ci.yml, which this file does not replace.
+name: node-crates
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Test tracked project crates
+        shell: bash
+        run: |
+          set -euo pipefail
+          found=0
+          for manifest in projects/nodegraph/Cargo.toml projects/brush/Cargo.toml projects/procedural/Cargo.toml projects/sculpt/Cargo.toml; do
+            if [ -f "$manifest" ]; then
+              found=1
+              cargo test --locked --manifest-path "$manifest"
+            fi
+          done
+          test "$found" -eq 1
