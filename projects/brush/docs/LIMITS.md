@@ -4,7 +4,7 @@ Node 2.2's done-when line is: measured stroke lag with a tablet is no worse than
 
 ## Validated on this machine
 
-`cargo test --offline --manifest-path projects/brush/Cargo.toml` on Linux, Rust 1.83: 9 tests, 0 failed.
+`cargo test --offline --manifest-path projects/brush/Cargo.toml` on Linux, Rust 1.83: 11 tests, 0 failed. A NaN sample is an error, not a panic. `map_pressure` of a non-finite value is the zero end. A smudge radius whose square does not fit in `i32` is `ImageError::Range`.
 
 - Pressure 0, 0.5, and 1 map to size 1, 32.5, and 64, and opacity 0, 0.5, and 1. All 1025 steps of `i/1024` are monotonic.
 - A hardness-1 dab of radius 32 on a 64×64 buffer: the centre pixel is opaque white, pixel (0, 0) is clear, pixel (63, 32) is opaque. The PPM matches `tests/golden/round_dab_64.ppm` byte for byte. The edge test uses integer distance, not libm.

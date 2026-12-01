@@ -9,7 +9,7 @@ Rewritten 2026-12-01 for the brush slice, on top of the rebased node-graph branc
 - Node 2.5's stale note is corrected. Graphics v2 is on the render repo HEAD, backed up as Broadsword branch `render-master` at `78fd6a3` (PR #1). The evidence row still cites the Lambert path, commit `30c92c4`.
 - A directory player for crash-sim's `manifest.txt` (`gltf-replay 1`) is on `cursor/gltf-directory-player-42af`, based on `render-master`. It is not merged.
 - Node 1.7 has a headless graph crate at `projects/nodegraph`. One `Editor` drives a math registry and a grid registry. A 500-node chain graph reruns 10 nodes after one edit. A subgraph file is a reusable asset. `cargo test --offline --manifest-path projects/nodegraph/Cargo.toml` on Linux, Rust 1.83: 39 passed, 0 failed. `petgraph` 0.6.5 (MIT OR Apache-2.0) is a dev-dependency used as an independent dirty-set oracle. Production dependencies are empty.
-- Node 2.2 has a headless brush crate at `projects/brush`. Dabs, pressure, tilt, a 16-sample average, smudge, and 256-pixel tiles are tested. `cargo test --offline --manifest-path projects/brush/Cargo.toml` on Linux, Rust 1.83: 9 passed, 0 failed.
+- Node 2.2 has a headless brush crate at `projects/brush`. Dabs, pressure, tilt, a 16-sample average, smudge, and 256-pixel tiles are tested. `cargo test --offline --manifest-path projects/brush/Cargo.toml` on Linux, Rust 1.83: 11 passed, 0 failed.
 
 ## Unfinished
 
@@ -22,7 +22,7 @@ Rewritten 2026-12-01 for the brush slice, on top of the rebased node-graph branc
 
 ## Failed
 
-- Nothing in the nodegraph suite failed on the final Linux run: 39 passed, 0 failed. Nothing in the brush suite failed on the final Linux run: 9 passed, 0 failed. `lag_live` without a tablet exits 2 on purpose. The renderer suite on the player branch was 105 passed, 0 failed. The timeline suite was 27 passed, 0 failed, both in the tracked tree and in a clone of the bundle.
+- Nothing in the nodegraph suite failed on the final Linux run: 39 passed, 0 failed. Nothing in the brush suite failed on the final Linux run: 11 passed, 0 failed. `lag_live` without a tablet exits 2 on purpose. The renderer suite on the player branch was 105 passed, 0 failed. The timeline suite was 27 passed, 0 failed, both in the tracked tree and in a clone of the bundle.
 
 ## Next step
 
