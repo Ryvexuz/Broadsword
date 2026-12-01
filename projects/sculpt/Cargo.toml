@@ -1,0 +1,15 @@
+[package]
+name = "sculpt"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Headless sculpt: localized strokes, edge split, and one subdivision level (roadmap node 3.7)."
+
+[dependencies]
+brush = { path = "../brush" }
+
+[[bin]]
+name = "sculpt_bench"
+path = "src/bin/sculpt_bench.rs"
+
+[workspace]

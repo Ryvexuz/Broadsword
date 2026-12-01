@@ -44,7 +44,7 @@ Stage is the Broadsword stage(s) Part 4's mapping table assigns the node (Tier 0
 | 3.4 | Destruction | 6 | not started | - | A wall shatters into rigid-body chunks |
 | 3.5 | Path tracer | 5 | not started | - | Cornell box converges to the reference; the same material looks consistent in 2.5 and 3.5 |
 | 3.6 | Procedural geometry | 5 | not started | - | A procedural building or terrain generator saves as a reusable asset (Houdini HDA equivalent) |
-| 3.7 | Sculpting | 5 | not started | - | A 5M-polygon sculpt stays interactive |
+| 3.7 | Sculpting | 5 | in progress | `file:projects/sculpt/src/lib.rs`; `file:projects/sculpt/docs/LIMITS.md`; `file:docs/nodes/3.7.md` | A 5M-polygon sculpt stays interactive |
 | 3.8 | Texture painting and material authoring | 5 | not started | - | A high-to-low normal map bakes cleanly; a smart-material wear pass exports straight into your engine |
 | 3.9 | Rigging tools | 5 | not started | - | A biped is rigged and a walk cycle animated entirely in-tool |
 | 3.10 | B-rep CAD kernel | 8 | not started | - | Import a STEP file, fillet an edge, export a STEP that other CAD opens |
@@ -83,6 +83,7 @@ Stage is the Broadsword stage(s) Part 4's mapping table assigns the node (Tier 0
 ## Notes on the in-progress rows
 
 - 1.7: a headless graph crate at `projects/nodegraph` (tracked in this repo). A 500-node graph reruns 10 nodes after one edit (shape B reruns 15, counted by a separate search). A subgraph file round-trips and two instances do not share a cache. One `Editor` type drives the math registry and the grid registry. There is no window. See `projects/nodegraph/docs/LIMITS.md`. 39 tests on Linux, Rust 1.83. Not done: no panel, no C compiler check, no Windows run of the suite in this session.
+- 3.7: a headless sculpt at `projects/sculpt` on the brush crate. A release run allocated 5,000,000 triangles. The neighbourhood stroke was 0.017 ms and 0.021 ms on two runs (90 vertices). A walk of every triangle was about 12 ms and is not the stroke path. No window and no tablet, so the done-when line is not met. See `projects/sculpt/docs/LIMITS.md`. 5 tests on Linux, Rust 1.83.
 - 2.2: a headless brush crate at `projects/brush`. Dabs, pressure, tilt, a 16-sample average, smudge, and 256-pixel tiles have tests. There is no tablet and no Krita capture, so the done-when line is not met. MyPaint was not used (GPL). See `projects/brush/docs/LIMITS.md`. 11 tests on Linux, Rust 1.83. A NaN sample is an error. A smudge radius whose square overflows `i32` is an error.
 
 - 0.1: a one-command build, test and check exists (`broadsword build|test|check`) with disk guard and cleanup; there is no CI yet (no `.github/`), so the node is not done.
