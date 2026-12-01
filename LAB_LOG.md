@@ -2,6 +2,16 @@
 
 One entry per session, newest first. At the end of each stage, three lessons for that stage go at the top.
 
+## 2026-12-01 — Node 5.3 agent session (not merged)
+
+- **Stage:** 2 and 12, node 5.3 AI agent layer. Status is in progress. The done-when line is not met.
+- **Models:** Grok 4.7 as the coder. No reviewer has passed the branch.
+- **Result:** crash-sim commit `b9474bf` on `cursor/agent-sim-api-358c` (https://github.com/Ryvexuz/crash-sim/pull/23). `crash-sim agent` is JSON-RPC; `--mcp` is the same five tools. 15 integration tests and 1 library test passed on Linux, Rust 1.100.1. `serde_json` 1.0.154 and `sha2` 0.10.9 are MIT OR Apache-2.0. `rmcp` 3.12 is Apache-2.0 (residual MIT, docs CC-BY-4.0) and was not linked. No Stage 6 margin was edited. The note is `docs/nodes/5.3.md`.
+- **What went wrong and what fixed it:** `Sim::from_body` returns the wheels error with an empty sample list, and the summary ran first, so the agent saw "no samples" instead of the wheels refusal. The empty-run path now returns the solver's reason. A `cargo fmt` invocation reformatted unrelated crash-sim files; those edits were checked out of the commit before it was made.
+- **Git commands beyond a plain commit:** `git clone` of crash-sim made a local copy so the session could build on the solver (the Broadsword checkout does not contain that repo). `git checkout -b cursor/agent-sim-api-358c` created the review branch from that clone's `main`. `git push -u origin cursor/agent-sim-api-358c` published the branch and did not move crash-sim `main`. The first push was rejected; after access to the repo was granted, `git remote set-url` pointed origin at the plain GitHub URL so the refreshed credential was used, and the push succeeded. On Broadsword, `git fetch origin main` updated the remote-tracking ref, and `git checkout -b cursor/agent-layer-5-3-358c origin/main` created this note's branch from that commit (`75fc064`).
+- **Rough cost and time:** no paid API calls. Rust 1.100.1 was installed because crash-sim's `ezpz` dependency needs a newer toolchain than 1.83. The agent tests themselves finished in under a second after the crate was built.
+- **One lesson about AI development:** a comparison tool that invents a default margin will be read as the project's bar. Returning `unjudged` until the caller sends the numbers keeps the frozen Stage 6 margins in the one place that already owns them.
+
 ## 2026-12-01 — Node 1.8 timeline slice (not merged)
 
 - **Stage:** 9, node 1.8 timeline framework. Status stays in progress.
