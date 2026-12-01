@@ -1,0 +1,12 @@
+[package]
+name = "timeline"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Headless timeline: animation, audio and video tracks, playhead and scrubbing."
+
+[dependencies]
+
+[dev-dependencies]
+
+[workspace]

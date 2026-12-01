@@ -1,24 +1,23 @@
 # Progress
 
-Rewritten 2026-11-30 for the graphics v2 session. The previous snapshot (2026-11-21) is in git history.
+Rewritten 2026-12-01 for the timeline slice. The previous snapshot (2026-11-30, graphics v2) is in git history.
 
 ## Working
 
-- Stage 4 v1 stays tagged `stage-4-v1-done`. `Renderer::render` is still Lambert with one hard shadow map, and its golden images were not regenerated.
-- Graphics v2 is committed on the render history as `52f66a7` (branch `cursor/graphics-v2-pbr-785a`, based on `render-master` / `9e1060b`). `Renderer::render_pbr` does Cook-Torrance metallic-roughness, linear light, sRGB, Khronos PBR Neutral tonemapping, hemispherical ambient, a split-sum procedural sky, PCF shadows, and optional 2× supersampling. `load_gltf` reads glTF 2.0 via `gltf` 1.4.1. The call crash-sim would make is `projects/render/docs/API.md`.
-- `cargo test --offline` in that checkout: 97 passed, 0 failed. The Windows-only window tests compile to an empty binary on Linux, as they did before.
+- Node 1.8 has a headless timeline crate at `projects/timeline`, tracked in this repo. One `TimelineView` scrubs an animation track, a synthetic tone track and a synthetic video track. Time is integer ticks (254,016,000,000 per second). Curves, reversible edits, a versioned text format, float and 16-bit WAV, and PPM frame dumps are tested.
+- `cargo test --offline --manifest-path projects/timeline/Cargo.toml` on Linux, Rust 1.83: 27 passed, 0 failed.
+- Graphics v2 is still the previous session's render branch `cursor/graphics-v2-pbr-785a` (render commit `52f66a7`). It is not on this branch and not merged.
 
 ## Unfinished
 
-- Node 2.5 is not done. There is no TAA, bloom, GPU path, captured HDR, or comparison with the Khronos sample viewer.
-- Crash-sim's viewport still draws the trajectory CSV as lines. It does not call this rasterizer.
-- The dielectric BRDF uses the spec's `(1 - F)` mix, which Appendix B.3.6.3 says is not energy conserving. The directional-albedo test caps that case at 1.12; the measured peak on the 48² grid is about 1.08. Metals stay at or under 1.02.
-- Rough metals are single-scatter, so a rough gold sphere is darker than a multi-scatter reference.
+- Node 1.8 is not done. There is no window, no codec, no audio device, no C ABI, and no scrub benchmark. `docs/LIMITS.md` lists the gaps. The done-when line needs a real widget hosted by node 1.5.
+- Node 2.5 is not done. Graphics v2 has no TAA, bloom, GPU path, captured HDR, or Khronos sample comparison.
+- `broadsword test` cannot run on this Linux VM: the disk query is unimplemented and reports 0 free bytes, so the 20 GB floor refuses every job.
 
 ## Failed
 
-- `image` 0.25.10 does not build on Rust 1.83 (it pulls `moxcms`, which needs edition 2024). Pinned `image` to 0.25.2.
+- `./build/debug/broadsword test timeline` exited 3 and paused the checkout. `resume --force` cleared the pause. The timeline tests were run with cargo because Broadsword's own guard cannot see the disk here.
 
 ## Next step
 
-Review and merge the render PR first (`cursor/graphics-v2-pbr-785a` into `render-master`). Do not merge it from this session. After that, a crash-sim viewport can call `Renderer::render_pbr` as `docs/API.md` describes, starting from `projects/render/src/pbr.rs`.
+Review the timeline PR. Do not merge it until that review approves. After that, the open decisions in `docs/nodes/1.8.md` are Lazlo's: confirm the 1.5/0.6 waiver, and whether `projects/timeline` should become its own repository. The file to resume from is `projects/timeline/src/view.rs`.

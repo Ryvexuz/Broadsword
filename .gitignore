@@ -12,8 +12,12 @@
 # Durable job records for recovery
 /state/
 
-# Workload projects, each its own Git repo
-/projects/
+# Workload projects are separate Git repos and stay untracked.
+# Node 1.8's timeline crate is the exception: this slice is tracked in
+# Broadsword so the work is in the review PR. Splitting it into its own
+# repository is a decision for Lazlo (docs/nodes/1.8.md).
+/projects/*
+!/projects/timeline/
 
 # One Git worktree per task (broadsword worktree ...)
 /worktrees/
