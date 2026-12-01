@@ -2,6 +2,16 @@
 
 One entry per session, newest first. At the end of each stage, three lessons for that stage go at the top.
 
+## 2026-12-01 — Node 1.8 timeline slice (not merged)
+
+- **Stage:** 9, node 1.8 timeline framework. Status stays in progress.
+- **Models:** Grok 4.7 as the coder. No reviewer has passed the branch.
+- **Result:** `projects/timeline` is a std-only crate tracked in Broadsword. One view drives an animation track, a synthetic tone and a synthetic frame. `cargo test --offline --manifest-path projects/timeline/Cargo.toml` on Rust 1.83: 27 passed, 0 failed. WAV and PPM dumps are in the same suite. Details and the gaps are in `projects/timeline/docs/LIMITS.md`.
+- **What went wrong and what fixed it:** the v1 fixture wrote Bezier and Hermite handles as a separate word, and the parser expects one token (`bezier:0.25,0,0.75,1`). The round trip failed with `BadHandles` until the fixture matched the writer. The draw-list golden had keyframes after every clip; the view emits each track's keys right after that track's clips. The golden was updated to that order. The one-hour playhead landed exactly on the end of a 3600-second clip, which is outside the half-open range, so the clip is one frame longer.
+- **Git commands beyond a plain commit:** `git fetch origin main` updated the remote-tracking ref so the branch started from the current main (`8c79b7b`). `git checkout -b cursor/timeline-media-2251` created this branch from that commit. `git push -u origin cursor/timeline-media-2251` publishes the branch for review and does not move main.
+- **Rough cost and time:** no paid API calls. Rust 1.89 was installed so Broadsword itself could compile (`File::try_lock` is not in Rust 1.83). The timeline crate tests run on 1.83.
+- **One lesson about AI development:** a done-when line that says "widget" and "video" is easy to satisfy with a struct and a generated frame. The tests that bite are the ones with an independent expected value (a Python golden, a literal frame index, a bit-identical block size). A draw list compared only to its own first printout does not prove the picture is right, so the limit doc says nobody looked.
+
 ## 2026-11-30 — Graphics v2 on the render repo (not merged)
 
 - **Stage:** 4, graphics v2. Node 2.5 stays in progress. The Lambert path is untouched.

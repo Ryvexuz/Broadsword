@@ -1,0 +1,12 @@
+rect 0 24 320 40 1
+rect 0 64 320 40 1
+rect 0 104 320 40 1
+rect 0 28 200 32 2
+text 4 40 7 body
+rect 147 41 6 6 6
+rect 0 68 200 32 3
+text 4 80 7 engine
+rect 0 108 200 32 4
+text 4 120 7 shot
+rect 0 0 320 24 0
+line 0 0 0 160 5

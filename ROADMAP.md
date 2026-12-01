@@ -24,7 +24,7 @@ Stage is the Broadsword stage(s) Part 4's mapping table assigns the node (Tier 0
 | 1.5 | UI framework and editor shell | 1 | not started | - | A dockable layout saves and restores; 60 fps with 20 panels open |
 | 1.6 | Reflection and properties | 1 | not started | - | Any struct is editable in an auto-generated inspector, serializable and scriptable with no hand-written glue |
 | 1.7 | Node graph framework | none | not started | - | A 500-node graph re-evaluates only dirty nodes; a subgraph saves as a reusable asset; two graph types (math, image) share one editor |
-| 1.8 | Timeline framework | 9 | not started | - | One widget drives an animation track, an audio track and a video track |
+| 1.8 | Timeline framework | 9 | in progress | `file:projects/timeline/src/lib.rs`; `file:projects/timeline/docs/LIMITS.md`; `file:docs/nodes/1.8.md` | One widget drives an animation track, an audio track and a video track |
 | 1.9 | Media I/O | 9 | not started | - | Encode/decode round-trips; 4K H.264 plays in real time |
 | 1.10 | Audio device layer | 9 | not started | - | Under 10 ms round trip; no dropouts over a one-hour run |
 | 1.11 | Color management | 4 | not started | - | The same image matches a reference across every app |
@@ -91,6 +91,7 @@ Stage is the Broadsword stage(s) Part 4's mapping table assigns the node (Tier 0
 - 0.7: a plugin host loads a cdylib through a versioned C ABI and hot reloads it, tested on Windows only (other platforms get an `Unsupported` stub); loading is gated to this repo's test plugins until the OS sandbox node is done. See `docs/nodes/0.7.md`.
 - 0.8: the MCP server makes Broadsword's own tools agent-drivable; there is no embedded scripting language or UI to drive.
 - 0.9: golden-image tests exist in the render repo, jobs have logs, and `foundation::trace` records scoped spans and exports Chrome Trace Event JSON. No recorded run opens one frame's timings in a trace viewer yet, and no structured logging crate exists. See `docs/nodes/0.9.md`.
+- 1.8: a headless timeline crate at `projects/timeline` (tracked in this repo). One `TimelineView` scrubs an animation track, a synthetic tone track and a synthetic video track. Time is integer ticks. Curves, undo, a versioned text format, float/PCM WAV and PPM dumps have tests. There is no window, no codec, no audio device, no C ABI and no scrub benchmark, so the Done-when line is not met. See `docs/nodes/1.8.md` and `projects/timeline/docs/LIMITS.md`.
 - 2.5: stage 4 v1 (tag `stage-4-v1-done`) is still the Lambert rasterizer and one hard shadow map on `Renderer::render`. That is what the evidence cites. Graphics v2 is on branch `cursor/graphics-v2-pbr-785a` (render commit `52f66a7`), not on the render HEAD, so it is not evidence yet. That branch adds an opt-in Cook-Torrance metallic-roughness path, linear light with the sRGB transfer and Khronos PBR Neutral tonemapping, a glTF 2.0 reader (`gltf` 1.4.1), hemispherical ambient plus a split-sum procedural sky, PCF shadows, and optional 2× supersampling. No TAA, bloom, GPU, captured HDR, or comparison against the Khronos sample viewer, so the Done-when line is not met. Crash-sim's viewport still draws the CSV as lines.
 - 3.2: a node-beam solver behind a `Solver` trait; no crash-into-wall deformation demo at real time yet.
 
