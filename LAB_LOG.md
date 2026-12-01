@@ -12,6 +12,17 @@ One entry per session, newest first. At the end of each stage, three lessons for
 - **Rough cost and time:** no paid API calls. Rust 1.100.1 was installed because crash-sim's `ezpz` dependency needs a newer toolchain than 1.83. The agent tests themselves finished in under a second after the crate was built.
 - **One lesson about AI development:** a comparison tool that invents a default margin will be read as the project's bar. Returning `unjudged` until the caller sends the numbers keeps the frozen Stage 6 margins in the one place that already owns them.
 
+## 2026-12-01 — Timeline waiver, repo split, glTF directory player (not merged)
+
+- **Stage:** 9 for the timeline (node 1.8) and 4 for the renderer (node 2.5). Neither node is done.
+- **Models:** Grok 4.7 wrote both branches. An independent reviewer is still required before either merge.
+- **Result:** `ROADMAP.md` records Lazlo's waiver of nodes 1.5 and 0.6 for the headless timeline view and the local undo stack, and what re-opens it. `projects/timeline` is still in this repo. `publish/timeline.bundle` is a `git subtree split -P projects/timeline` of that directory (source commit `5c99864`, merged as `75fc064`). The time base and `timeline_v1.tl` bytes match. Creating `Ryvexuz/timeline` was not possible with read-only GitHub access. The directory player is `play_gltf_directory` on `cursor/gltf-directory-player-42af` (base `render-master` at `78fd6a3`). It reads `manifest.txt` and only `frame_NNNNNN.gltf` inside the manifest's frame count.
+- **Tests:** timeline, tracked tree and a clone of the bundle, `cargo test --offline` on Rust 1.83: 27 passed, 0 failed. Renderer suite on the player branch: 105 passed, 0 failed (98 before, plus 7 directory-player tests). `window_smoke` still runs 0 tests on Linux. Golden images and the Lambert path were not edited. `broadsword test` was not used: the Linux disk query still reports 0 free bytes.
+- **What went wrong and what fixed it:** the first player tests did not compile because `unwrap_err` needs `Debug` on the success type. `PlayedGltf` now derives `Debug`. The bundle's first ref was the split branch name, so a plain `git clone` had no checkout. The bundle was rewritten so `main` and `HEAD` point at the split commit.
+- **Git commands beyond a plain commit:** `git fetch origin render-master` updated the remote-tracking ref for the renderer history, which is not on `main`. `git worktree add -b cursor/gltf-directory-player-42af` checked that history out beside this branch so the player could be committed without mixing it into the Broadsword tree. `git subtree split -P projects/timeline` built a commit whose root is that directory, keeping the original message and author, and did not rewrite this repo. `git bundle create` packed that commit into `publish/timeline.bundle`. `git branch -D split/timeline-publish` deleted only the local helper branch after the bundle verified. `git clone` of the bundle was a throwaway check in `/tmp`.
+- **Rough cost and time:** no paid API calls. Crate download for the renderer (`gltf` 1.4.1 and its dependencies) was the network use.
+- **One lesson about AI development:** a status note that names a branch goes stale the moment that branch merges somewhere else. The 2.5 note still said graphics v2 was unmerged after `render-master` had the merge. The fix is to name the commit that is the HEAD, and to leave a not-yet-merged player named as not-yet-merged.
+
 ## 2026-12-01 — Node 1.8 timeline slice (not merged)
 
 - **Stage:** 9, node 1.8 timeline framework. Status stays in progress.

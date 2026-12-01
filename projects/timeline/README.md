@@ -10,7 +10,7 @@ build/bin/broadsword test timeline
 
 Until that binary is installed, the same crate tests are `cargo test --offline --manifest-path projects/timeline/Cargo.toml`. This crate has no dependencies. It does not join the Broadsword workspace (`[workspace]` in its own `Cargo.toml`).
 
-Limits, including what was not run, are in `docs/LIMITS.md`. The file format is in `docs/FORMAT.md`.
+Limits, including what was not run, are in `docs/LIMITS.md`. The file format is in `docs/FORMAT.md`. A copy of this crate with its own Git history is described in the Broadsword repo at `publish/README.md`. The time base and the saved files in this tree are that copy.
 
 ## Layers
 

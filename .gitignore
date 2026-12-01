@@ -13,9 +13,10 @@
 /state/
 
 # Workload projects are separate Git repos and stay untracked.
-# Node 1.8's timeline crate is the exception: this slice is tracked in
-# Broadsword so the work is in the review PR. Splitting it into its own
-# repository is a decision for Lazlo (docs/nodes/1.8.md).
+# Node 1.8's timeline crate is still tracked here. Lazlo asked for its own
+# repo and also asked that nothing in this repo be deleted. The copy with
+# history is publish/timeline.bundle (publish/README.md). The exception
+# stays until that repo is the checkout at projects/timeline.
 /projects/*
 !/projects/timeline/
 
