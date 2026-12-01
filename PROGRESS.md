@@ -22,4 +22,6 @@ Rewritten 2026-12-01 after the timeline waiver, the timeline repo split, and the
 
 ## Next step
 
-Do not merge either PR until an independent review approves and that approval is relayed. The player resumes from `src/dir_play.rs` on `cursor/gltf-directory-player-42af`. The waiver and the bundle resume from `ROADMAP.md` and `publish/README.md` on `cursor/timeline-waiver-split-42af`.
+The Windows running-exe change is on `cursor/windows-running-exe-d933`. It is not in the node pull requests. `in_use` does not run on Linux. See `docs/windows-running-exe.md`. Do not merge it until a Windows run of the install test is seen and a review approves.
+
+Do not merge the timeline or player work until an independent review approves and that approval is relayed. The player resumes from `src/dir_play.rs` on `cursor/gltf-directory-player-42af`. The waiver and the bundle resume from `ROADMAP.md` and `publish/README.md`.

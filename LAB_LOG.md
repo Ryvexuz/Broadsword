@@ -2,6 +2,12 @@
 
 One entry per session, newest first. At the end of each stage, three lessons for that stage go at the top.
 
+## 2026-12-01 — Windows: ask before replacing a running exe (not merged)
+
+- **Stage:** not a roadmap node. Taken out of the node pull requests because `in_use` is hard-coded false on Linux and the five tests are Windows-only.
+- **What a Windows run showed:** on `e3234d2`, `buildsrc` was 60 passed and 0 failed. `tests/install.rs` was 6 passed and 1 failed, because a rename onto the running `broadsword.exe` succeeded. The install rename-aside in this commit has not been re-run.
+- **Git:** `git checkout -b cursor/windows-running-exe-d933 origin/main` started this branch at `c457348`. `git diff 8a6a5c5 8c97d97 | git apply` copied the four Rust files onto that main. `git push` publishes it and does not move main.
+
 ## 2026-12-01 — Timeline waiver, repo split, glTF directory player (not merged)
 
 - **Stage:** 9 for the timeline (node 1.8) and 4 for the renderer (node 2.5). Neither node is done.

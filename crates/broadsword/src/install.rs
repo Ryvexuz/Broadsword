@@ -1,11 +1,10 @@
 //! `broadsword install`: copy the running binary to a stable place (`install_dir`), so the MCP server and the
 //! pause hook run a file that a rebuild never has to overwrite.
 //!
-//! On Windows a running .exe cannot be overwritten or deleted, but it CAN be renamed. So the new copy is
-//! written next to the target under a temporary name and then renamed into place (atomic: nobody ever sees a
-//! half-written binary). If the target is locked, the old file is renamed aside first
-//! (`broadsword.old-<stamp>.exe`) and the new one moved in. Old copies are deleted on later installs, once
-//! nothing runs them any more.
+//! The new copy is written next to the target under a temporary name and then renamed into place (nobody ever
+//! sees a half-written binary). A rename onto a running exe can succeed, so a target that is open is renamed
+//! aside first (`broadsword.old-<stamp>.exe`) and the new one moved in. Old copies are deleted on later
+//! installs, once nothing runs them any more.
 
 use crate::config::Config;
 use std::fs;
@@ -59,10 +58,15 @@ pub fn install(src: &Path, dir: &Path, stamp: &str) -> Result<Report, String> {
             return Ok(report);
         }
     }
-    // Earlier leftovers first: whatever is no longer locked goes now. (The file renamed aside below is by
-    // definition still locked, so it is left for the next install.)
+    // Earlier leftovers first. A file that is still open is left, even when a delete would succeed: the
+    // process renamed aside below is still running it. Anything else that is no longer open goes now.
     for name in leftovers(dir) {
-        match fs::remove_file(dir.join(&name)) {
+        let path = dir.join(&name);
+        if crate::buildsrc::in_use(&path) {
+            report.still_in_use.push(name);
+            continue;
+        }
+        match fs::remove_file(&path) {
             Ok(()) => report.removed.push(name),
             Err(_) => report.still_in_use.push(name),
         }
@@ -72,6 +76,21 @@ pub fn install(src: &Path, dir: &Path, stamp: &str) -> Result<Report, String> {
         let _ = fs::remove_file(&temp);
         format!("cannot copy {} to {}: {e}", src.display(), temp.display())
     })?;
+    // Ask before replacing. On current Windows a rename onto a running exe succeeds, so the failure
+    // below would never run and the process would lose its file.
+    if target.is_file() && crate::buildsrc::in_use(&target) {
+        let aside_name = format!("{}{stamp}{}", aside_prefix(), std::env::consts::EXE_SUFFIX);
+        let aside = dir.join(&aside_name);
+        if fs::rename(&target, &aside).is_ok() {
+            if let Err(e) = fs::rename(&temp, &target) {
+                let _ = fs::rename(&aside, &target);
+                let _ = fs::remove_file(&temp);
+                return Err(format!("cannot move the new binary into place at {}: {e}", target.display()));
+            }
+            report.moved_aside = Some(aside_name);
+            return Ok(report);
+        }
+    }
     if fs::rename(&temp, &target).is_err() {
         // Locked (or otherwise not replaceable): move the old file out of the way, then the new one in.
         let aside_name = format!("{}{stamp}{}", aside_prefix(), std::env::consts::EXE_SUFFIX);
