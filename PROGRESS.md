@@ -6,9 +6,9 @@ Session snapshots, newest first. The 2026-12-02 note is this session. The 2026-1
 
 ## Working
 
-- Node 3.4 has a volumetric shatter in crash-sim, commit `13c61d0` on `cursor/interior-voronoi-3d-d9b4`. Pull request: https://github.com/Ryvexuz/crash-sim/pull/29. It is not merged. `ROADMAP.md` was not edited, so the row stays `not started`.
-- The `voronoi` line is still version 4, one group, 3 to 16 seeds. Cells are the convex hull of the group's nodes, cut by interior R3 seeds. Each chunk has volume, mass, and inertia. The masses add up to the group mass. The write-up is `docs/physics/voronoi.md` in crash-sim.
-- On Linux, Rust 1.100.1, the new tests passed. A box matches the analytic inertia. A refused `MultiSim::advance_on_sweep` rolls the shatter back.
+- Node 3.4 has a volumetric shatter in crash-sim, commit `f0b2b0e` on `cursor/interior-voronoi-3d-d9b4`. Pull request: https://github.com/Ryvexuz/crash-sim/pull/29. It is not merged. `ROADMAP.md` was not edited, so the row stays `not started`.
+- The `voronoi` line is still version 4, one group, 3 to 16 seeds. A halfspace cut keeps the mesh and closes the hole. The 0.2 m by 0.4 m wall with one corner at y = 1.8 partitions the hull at every halved step from h = 0.01 through h = 0.01/1024. That is the sweep in `tests/voronoi_sweep.rs`. The first commit `13c61d0` refused that wall at h = 0.01/1024.
+- On Linux, Rust 1.100.1, the new tests passed. A box matches the analytic inertia. Two cars 30 m apart finish `advance_on_sweep`. A refused shatter rolls back to the pre-step positions.
 
 ## Unfinished
 
@@ -23,7 +23,7 @@ Session snapshots, newest first. The 2026-12-02 note is this session. The 2026-1
 
 ## Next step
 
-Review https://github.com/Ryvexuz/crash-sim/pull/29. Do not merge until that review approves. The file to resume from is `src/sim/voronoi_solid.rs` in crash-sim at `13c61d0`.
+Review https://github.com/Ryvexuz/crash-sim/pull/29 again. Do not merge until that review approves. The file to resume from is `src/sim/voronoi_solid.rs` in crash-sim at `f0b2b0e`.
 
 ## 2026-12-01 — Agent-layer slice
 
