@@ -19,6 +19,7 @@ Session snapshots, newest first. The 2026-12-02 note is this session. The 2026-1
 ## Failed
 
 - `cargo fmt` on Rust 1.100.1 reformatted unrelated crash-sim files. Those edits were reverted before the commit.
+- Broadsword CI for this notes branch failed five Windows `buildsrc` tests about a running `markprobe.exe`. The notes do not touch that code. Main at `9fac2a6` passed that workflow. Those tests were not changed.
 
 ## Next step
 
