@@ -2,6 +2,17 @@
 
 One entry per session, newest first. At the end of each stage, three lessons for that stage go at the top.
 
+## 2026-12-02 — Interior 3D Voronoi cells (not merged)
+
+- **Stage:** 6, node 3.4 Destruction. Status in `ROADMAP.md` stays `not started`. This session did not edit that row and did not add a tag. The done-when line (a wall shatters into rigid chunks that settle) is what the prism layer already did; this session replaces the prisms with a volumetric partition and does not call the node done.
+- **Models:** Grok 4.7 as the coder. No reviewer has passed the branch.
+- **Result:** crash-sim commit `13c61d0` on `cursor/interior-voronoi-3d-d9b4` (https://github.com/Ryvexuz/crash-sim/pull/29). The `voronoi` line is unchanged (3 to 16 seeds). The group's nodes are a convex hull, cut by interior R3 seeds into convex cells. Mass, volume, and inertia are the uniform solid. Rapier steps the chunks. No new crate. `spade` is no longer a direct dependency. `meshless_voronoi` was not used (LGPL backends). `voronoid` was not used. Accent 7504 was not used. Rio 7751 was not read. The frozen Stage 6 margins were not edited. The write-up is `docs/physics/voronoi.md` in that repo.
+- **Tests:** Linux, Rust 1.100.1, `cargo test --offline --locked --no-fail-fast`. The new geometry tests and `tests/voronoi_volume.rs` passed, and the existing `tests/voronoi.rs` passed. Four tests failed, the same four that fail on main: `follow_pair_had_impulse_before_refusal`, `pair_0_7_1_238_stays_above_the_bound`, `penetration_replay_passes_1714`, `rear_end_replay_matches_the_network_run`. They were not edited. A box matches analytic volume, centroid, and `m/12` inertia. Cells sum to the hull within 1e-6 relative in volume, 1e-6 m in centroid, and 1e-5 relative in inertia. Those are the tolerances the tests check.
+- **What went wrong and what fixed it:** `cargo fmt` from Rust 1.100.1 reformatted unrelated crash-sim files. Those edits were checked out before the commit. The multi-car rollback test first called `MultiSim::advance`, which does not restore a failed step. The restoring path is `advance_on_sweep`, and the test uses that. The hull centroid is not the lumped node-mass centre; the doc says so.
+- **Git commands beyond a plain commit:** `git checkout -b cursor/interior-voronoi-3d-d9b4` created the crash-sim branch from that repo's `main`. `git push -u origin cursor/interior-voronoi-3d-d9b4` published it and did not move `main`. On Broadsword, `git clone` into a throwaway directory and `git checkout -b cursor/voronoi-3d-lab-d9b4` created this note's branch from `9fac2a6`. The push publishes the branch and does not move Broadsword `main`.
+- **Rough cost and time:** no paid API calls. Rust 1.100.1 was already the toolchain crash-sim needs. The locked test suite took about 16 minutes after the crate was built.
+- **One lesson about AI development:** a conservation test that compares a routine to itself will pass even when both are wrong. The box inertia and the corner-tetrahedron integral are independent of the clipper, and the clipper is then required to add back to that solid.
+
 ## 2026-12-01 — Node 5.3 agent session (not merged)
 
 - **Stage:** 2 and 12, node 5.3 AI agent layer. Status is in progress. The done-when line is not met.
