@@ -1,6 +1,29 @@
 # Progress
 
-Two session snapshots from 2026-12-01, newest first. Neither replaces the other.
+Session snapshots, newest first. The 2026-12-02 note is this session. The 2026-12-01 notes are unchanged.
+
+## 2026-12-02 — Interior 3D Voronoi cells
+
+## Working
+
+- Node 3.4 has a volumetric shatter in crash-sim, commit `f0b2b0e` on `cursor/interior-voronoi-3d-d9b4`. Pull request: https://github.com/Ryvexuz/crash-sim/pull/29. It is not merged. `ROADMAP.md` was not edited, so the row stays `not started`.
+- The `voronoi` line is still version 4, one group, 3 to 16 seeds. A halfspace cut keeps the mesh and closes the hole. The 0.2 m by 0.4 m wall with one corner at y = 1.8 partitions the hull at every halved step from h = 0.01 through h = 0.01/1024. That is the sweep in `tests/voronoi_sweep.rs`. The first commit `13c61d0` refused that wall at h = 0.01/1024.
+- On Linux, Rust 1.100.1, the new tests passed. A box matches the analytic inertia. Two cars 30 m apart finish `advance_on_sweep`. A refused shatter rolls back to the pre-step positions.
+
+## Unfinished
+
+- Node 3.4 is not done. The hull fills concavities. Fragment mass is uniform, so the centre of mass is the hull centroid, not the lumped node-mass centre. Spin of the beam model is not transferred. Chunks do not write back onto the nodes. The live pose is Rapier's f32, so the bit match is one process.
+- The pull request needs an independent review. Do not merge it from this session.
+- The four Linux failures that already fail on main were not fixed: `follow_pair_had_impulse_before_refusal`, `pair_0_7_1_238_stays_above_the_bound`, `penetration_replay_passes_1714`, `rear_end_replay_matches_the_network_run`.
+
+## Failed
+
+- `cargo fmt` on Rust 1.100.1 reformatted unrelated crash-sim files. Those edits were reverted before the commit.
+- Broadsword CI for this notes branch failed five Windows `buildsrc` tests about a running `markprobe.exe`. The notes do not touch that code. Main at `9fac2a6` passed that workflow. Those tests were not changed.
+
+## Next step
+
+Review https://github.com/Ryvexuz/crash-sim/pull/29 again. Do not merge until that review approves. The file to resume from is `src/sim/voronoi_solid.rs` in crash-sim at `f0b2b0e`.
 
 ## 2026-12-01 — Agent-layer slice
 
