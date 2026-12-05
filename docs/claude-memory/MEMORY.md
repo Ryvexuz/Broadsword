@@ -1,9 +1,0 @@
-- [Broadsword source docs](broadsword-source-docs.md) — Claude Docs links behind AGENTS.md, DEVELOPMENT_PLAN.md and CAPABILITY_ROADMAP.md, and how to refresh them
-- [Retro after each milestone](retro-after-each-milestone.md) — RETRO.md entry per milestone: wrong/why/fix plus speed and cost, enforced not just noted
-- [Benchmark runs approved](benchmark-runs-approved.md) — run every model (old/new, Claude/OpenAI) on reviewer benchmarks without asking; report cost
-- [OpenAI: weekly before API](openai-weekly-before-api.md) — route OpenAI calls via Codex CLI (ChatGPT plan) first, API credits only as fallback
-- [Fast modes need a price check](fast-modes-need-price-check.md) — no paid speed tiers (OpenAI fast, Claude /fast) until a price comparison; orchestrator fast mode off
-- [Model budget routing](model-budget-routing.md) — OpenAI budget resets whenever Lazlo wants, Claude's doesn't; use either as fits, no fixed rule
-- [Adjudicate shadow findings](adjudicate-shadow-findings.md) — shadow-only bugs get an independent verdict; measure shadow precision and gating misses
-- [Self-optimize the process](self-optimize-process.md) — may change/drop process rules that hurt throughput or cost, with evidence + ledger; safety rules excluded
-- [Cost to completion](cost-to-completion.md) — rank models by total cost until a job is done (all rounds), not per call
