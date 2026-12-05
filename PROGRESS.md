@@ -6,22 +6,20 @@ Session snapshots, newest first.
 
 ### Working
 
-- **Environment & rules:** Bootstrapped `build/bin/broadsword.exe` (`broadsword install`), fetched locked Cargo deps for `render`, removed Claude-generated rule folders (`.claude/`, `docs/claude-memory/`, `templates/`, `CLAUDE.md`), and replaced `AGENTS.md` with a concise, tool-agnostic working rules file.
+- **Environment & rules:** Bootstrapped `build/bin/broadsword.exe` (`broadsword install`), fetched locked Cargo deps for `render`, added `C:\Program Files\Git\bin` (`bash.exe`) and `Gyan.FFmpeg` 9.1 (`ffmpeg`) to User `PATH`, installed `cargo-sweep v0.8.0`, created `worktrees/`, removed Claude-generated rule folders (`.claude/`, `docs/claude-memory/`, `templates/`, `CLAUDE.md`), and replaced `AGENTS.md` with a concise, tool-agnostic working rules file.
 - **Rebuilt `projects/foundation` (Tier 0 std-only):** Implemented, tested, and locally committed nodes `0.2` (`a26acb6`, math + 100k identity fuzz), `0.3` (`4df369d`, slotmap/arena/spatial hash/octree/BVH), `0.4` (`75205bb`, `ThreadPool` + `TaskGraph`), `0.5` (`506e3f5`, `bstext`/`BSBN` + schema migration), `0.6` (`ac6f3b3`, `History` + 10k-edit undo/redo), `0.7` (`db164a4`, Windows C ABI `HotPlugin` shadow-copy reload), and `0.9` (`fceade7`, Chrome Trace JSON + structured `Logger`). `broadsword.exe test foundation` passed `31 passed, 0 failed`; `cargo clippy --offline --all-targets -- -D warnings` passed with 0 warnings.
   - Measured `--release` benchmarks on this PC: spatial hash `72.22x`, octree `26.59x`, BVH `32.89x` closest-hit / `71.19x` any-hit, thread pool `6.48x` at 8 workers (`0.810` efficiency), disabled trace span overhead `2.27x`.
 - **Built Node `2.8 Numerics core` (`projects/forge/core/numerics`, commit `604aaa7`):** Std-only dense LA (LU, Cholesky, QR, Jacobi eigen), sparse CSR (CG, BiCGSTAB), ODEs (RK4, RK45, Backward Euler), optimization (Brent, Newton-Raphson, Levenberg-Marquardt), and radix-2 FFT. `cargo clippy --offline -p numerics --all-targets -- -D warnings` passed cleanly and `broadsword.exe test forge` passed across all 10 crates (`415 passed, 0 failed, 1 ignored`).
-- **Existing suites & roadmap:** `broadsword.exe test timeline` passed `27 passed, 0 failed`; `broadsword.exe test render` passed `126 passed, 0 failed`. Reconciled `docs/nodes/0.2.md`–`0.7.md`, `0.9.md`, and `ROADMAP.md`; `python -I scripts/roadmap_status.py` passes (`roadmap: ok, 71 nodes: 49 not started, 22 in progress, 0 done`).
+- **Existing suites & roadmap:** `broadsword.exe test timeline` passed `27 passed, 0 failed`; `broadsword.exe test render` passed `126 passed, 0 failed`; `crash-sim` `tests/pipeline.rs` now passes with `ffmpeg` on `PATH` (562 prior + `pipeline` = all `crash-sim` tests green); `broadsword` Rust tests passed `1006 passed, 0 failed` (including `tests/queue_bash.rs`), and 37/40 `python_tests` passed. Reconciled `docs/nodes/0.2.md`–`0.7.md`, `0.9.md`, and `ROADMAP.md`; `python -I scripts/roadmap_status.py` passes (`roadmap: ok, 71 nodes: 49 not started, 22 in progress, 0 done`).
 
 ### Unfinished / Machine gaps
 
-- `broadsword.exe test broadsword` ran `727 passed, 1 failed` (`tests/queue_bash.rs::a_bash_project_runs_when_bash_runs` failed because Git for Windows `bash.exe` is not on `PATH`).
-- `broadsword.exe test crash-sim` ran `562 passed, 1 failed` (`tests/pipeline.rs::accent_pipeline_models_crashes_and_exports` failed because `ffmpeg` is not on `PATH`).
-- `cargo-sweep` is not installed on this PC.
+- 3 of 40 `broadsword.toml` `python_tests` still fail: `scripts/test_dev_metrics.py` (needs `state/tasks` dir), `scripts/test_slot_check.py` (1 test fails on Python 3.13 `lstat` mock), and `clients/test_codex_coder.py` (reads the deleted `templates/coder-prompt-codex.md`).
 - All new commits in `Broadsword`, `projects/foundation`, and `projects/forge` are local only (not pushed).
 
 ### Next step
 
-Add `C:\Program Files\Git\bin` and `ffmpeg` to `PATH` (and optionally `cargo install cargo-sweep`), review the local commits in `Broadsword`, `projects/forge`, and `projects/foundation`, and pick the next Tier 1/2 milestone (such as `1.1` Window and input or `1.2` GPU abstraction `wgpu`).
+Review the local commits in `Broadsword`, `projects/forge`, and `projects/foundation`, decide whether to trim/remove the remaining `clients/` / `scripts/` process files (`test_codex_coder.py`, etc.), and pick the next Tier 1/2 milestone (such as `1.1` Window and input or `1.2` GPU abstraction `wgpu`).
 
 ## 2026-12-02 — Interior 3D Voronoi cells
 
