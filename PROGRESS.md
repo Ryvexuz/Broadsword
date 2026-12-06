@@ -2,6 +2,20 @@
 
 Session snapshots, newest first.
 
+## 2026-12-06 — Full Roadmap Verification & `3.12`–`3.14` Merge (`projects/forge@90f71c6`)
+
+- Merged `feat/tier3-cad-mfg` (`518e46dc`, Gate-1 + Gate-2 approved with 0 findings) cleanly into `projects/forge` `main` (`90f71c6`), adding:
+  - `groups/cad/assemblies-drawings` (`3.12`, `08edc33`): 10-part assembly kinematics solver, 3-view drawings, and DXF R12 exporter (`asm_dxf_check` passed; 19/19 tests).
+  - `groups/cad/cam` (`3.13`, `53c0c43`): 2.5D pocket/contour toolpath planner, RS-274 G-code exporter, and volumetric backplot verifier (`cam_gcode_check` passed; 25/25 tests).
+  - `groups/eda/eda-pcb` (`3.14`, `a5d1039`): schematic netlist, A* copper router, DRC engine, and Gerber RS-274X + Excellon drill exporter (`eda_gerber_check` passed; 21/21 tests).
+- Removed merged worktree `worktrees/forge/tier3-cad-mfg` and deleted branch `feat/tier3-cad-mfg`.
+- Full uncontended workspace verification after merge (`90f71c6`):
+  - `python -I scripts/forge_merge.py check-deps`: `forge deps: ok (51 crates, 0 violations)`.
+  - `broadsword.exe run forge -- cargo clippy --offline --workspace --all-targets -- -D warnings`: exited 0 (0 warnings).
+  - `broadsword.exe test forge`: `test: ok — 824 passed, 0 failed, 1 ignored`.
+  - `broadsword.exe test foundation`: `test: ok — 31 passed, 0 failed`.
+- Updated `ROADMAP.md` so all `71` roadmap nodes (`0.1`–`5.4`) are verified `in progress` (`0 not started`).
+
 ## 2026-12-06 — Tier 5 Core (`5.1`–`5.3`) & Tier 4 Game + Studio Shell (`4.1`–`4.11`, `5.4`) (`projects/forge@ab6602b`)
 
 - Added 3 Tier 5 shared `core/*` crates in `projects/forge`:
