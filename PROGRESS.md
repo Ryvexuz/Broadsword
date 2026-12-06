@@ -2,6 +2,17 @@
 
 Session snapshots, newest first.
 
+## 2026-12-06 — Tier 3 Nodes `3.4`, `3.7`, `3.8`, `3.9` (`projects/forge@4a0b44c`) & Parallel CAD Worktree
+
+### Working
+
+- **Worktree cleanup & CAD `/teamwork` launch:** Removed merged `worktrees/forge/tier3-physics` and `feat/tier3-physics`, created `worktrees/forge/tier3-cad` (`feat/tier3-cad` from `acb532f`), and launched `/teamwork` for `3.10` (`brep-kernel`) + `3.11` (`parametric-cad`).
+- **Node `3.7` (`sculpt`, `projects/forge@6e75d14`):** Added strict `std`-only sculpted mesh, dyntopo, multiresolution subdivision, and replayable brush engine (`4 passed, 0 failed`). Verified `--release --example sculpt_bench` -> `sculpt_bench: cpu_ok faces=125000 touched=4421 elapsed_ms=1.00`, and `--interactive` fails closed (exit `1`) awaiting human tablet session.
+- **Node `3.4` (`destruction`, `projects/forge@c5c03f8`):** Added strict `std`-only bounded Voronoi cell partition, transactional rigid-body fracture handoff conserving momentum (`< 1e-9`), joint failure component solver, and accumulated-lambda PGS speculative floor contact solver (`5 passed, 0 failed`). Verified `--release --example destruct_check` -> `DESTRUCTION_CHECK_OK run_id=n34-baseline-v1 chunks=5 max_speed=0.000041 max_pen=0.000100`.
+- **Node `3.8` (`texture-author`, `projects/forge@d124d0a`):** Added strict `std`-only 3D mesh-space painting with lossless undo/redo, linear PBR stack + smart wear, high-to-low tangent normal baker (`<= 2.0 deg` across interior & seams) with Voronoi-bounded UV island padding, curvature/AO/thickness/ID auxiliary bakers, and stored-deflate RGBA8 PNG export (`5 passed, 0 failed`). Verified `--release --example export_wear` -> `export_wear: ok dim=64x64 albedo_hash=688239be5258e38b orm_hash=d472bd04b13ae442 normal_hash=cc4dcb46f9e1a75f`.
+- **Node `3.9` (`rigging-tools`, `projects/forge@e4b30e3`, strict loop check `projects/forge@4a0b44c`):** Added strict `std`-only 14-bone biped skeleton, normalized skinning weight table (`<= 1e-6`), constraints (`AimAt`, `CopyRotation`, `FloorContact`, analytic `TwoBoneIk`), canonical `RIGPROJ_V1` round-trip persistence, and cyclic Catmull-Rom + 2-bone IK walk verifier (`6 passed, 0 failed`). Verified `--release --example rig_biped` -> `rig_biped: cpu_ok bones=14 verts=28 steps=64 drift=0.000000 clearance=0.0500 loop_jump=0.000000`; `--interactive` exits `1` fail-closed.
+- **Workspace & ADR 0004 status (`28` crates):** `python -I scripts/forge_merge.py check-deps` (`forge deps: ok (28 crates, 0 violations)`), `cargo clippy --offline --workspace --all-targets -- -D warnings` (`ok`), `cargo test --offline -p destruction -p sculpt -p texture-author -p rigging-tools` (`20 passed, 0 failed`), and `python -I scripts/roadmap_status.py`. Full `broadsword.exe test forge` will run uncontended right after `feat/tier3-cad` merges (under concurrent CPU/build-lock contention from `/teamwork`, `rigid-body::replay_same_inputs_identical` hit its `60s` subprocess timeout).
+
 ## 2026-12-06 — Merged Tier 3 Physics `rigid-body` (`3.1`) & `fluids` (`3.3`) (`projects/forge@acb532f`)
 
 ### Working
