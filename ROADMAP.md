@@ -52,10 +52,10 @@ Stage is the Broadsword stage(s) Part 4's mapping table assigns the node (Tier 0
 | 3.12 | Assemblies and drawings | 8 | not started | - | A 10-part assembly moves correctly through its mates; drawings export to DXF |
 | 3.13 | CAM | 8 | not started | - | G-code simulates cleanly in a third-party viewer |
 | 3.14 | EDA | 8 | not started | - | A small board design passes a fab's online Gerber check |
-| 3.15 | Compositor and color grading | 9 | not started | - | Key a green screen, grade it, and track a patch onto a moving surface |
-| 3.16 | Nonlinear video editing | 9 | not started | - | Edit and export a 10-minute 4K piece with no dropped frames |
-| 3.17 | Motion graphics | 9 | not started | - | Recreate an animated title sequence |
-| 3.18 | DAW features | 9 | not started | - | Record and mix a multitrack song |
+| 3.15 | Compositor and color grading | 9 | in progress | `file:projects/forge/groups/media/compositor/src/lib.rs`; `file:projects/forge/groups/media/compositor/examples/compositor_check.rs`; `commit:projects/forge@ec12262` | Key a green screen, grade it, and track a patch onto a moving surface |
+| 3.16 | Nonlinear video editing | 9 | in progress | `file:projects/forge/groups/media/nle/src/lib.rs`; `file:projects/forge/groups/media/nle/examples/nle_check.rs`; `commit:projects/forge@2ca0e0b` | Edit and export a 10-minute 4K piece with no dropped frames |
+| 3.17 | Motion graphics | 9 | in progress | `file:projects/forge/groups/media/motion-graphics/src/lib.rs`; `file:projects/forge/groups/media/motion-graphics/examples/mograph_check.rs`; `commit:projects/forge@bf6060a` | Recreate an animated title sequence |
+| 3.18 | DAW features | 9 | in progress | `file:projects/forge/groups/audio/daw/src/lib.rs`; `file:projects/forge/groups/audio/daw/examples/daw_check.rs`; `commit:projects/forge@29709be` | Record and mix a multitrack song |
 | 3.19 | FEM solver | 10 | not started | - | Cantilever-beam deflection is within 1% of the analytic answer |
 | 3.20 | CFD | 10 | not started | - | Lid-driven cavity matches the Ghia benchmark |
 | 3.21 | Multiphysics | 10 | not started | - | A thermal-expansion problem matches a published COMSOL tutorial result |

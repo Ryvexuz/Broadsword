@@ -2,6 +2,17 @@
 
 Session snapshots, newest first.
 
+## 2026-12-06 — Tier 3 Media & DAW `3.15`–`3.18` (`projects/forge@29709be`) & Parallel CAD/CAM/EDA Worktree
+
+### Working
+
+- **Worktree cleanup & CAD/CAM/EDA `/teamwork` launch:** Removed merged `worktrees/forge/tier3-cad` (`feat/tier3-cad`), created `worktrees/forge/tier3-cad-mfg` (`feat/tier3-cad-mfg` from `6ec3076`), and launched `/teamwork` (`518e46dc`) for `3.12` (`assemblies-drawings`), `3.13` (`cam`), and `3.14` (`eda-pcb`).
+- **Node `3.15` (`compositor`, `projects/forge@ec12262`):** Added strict `std`-only chroma keyer + spill suppression, ASC-CDL/Lift-Gamma-Gain linear color wheels, sub-pixel NCC planar patch tracker, cached/cycle-checked compositor DAG, and stored-deflate PNG codec (`5 passed, 0 failed`). Verified `--release --example compositor_check` -> `compositor_check: ok dim=64x64 track=(4.000,3.000) png_hash=af08473095818487`.
+- **Node `3.16` (`nle`, `projects/forge@2ca0e0b`):** Added strict `std`-only integer-tick (`60000 Hz`) multitrack timeline (`ripple_trim_end`, `roll_edit`, `razor_split`, undo/redo), `Proxy720p`/`Full4K` frame mapping, and deterministic 10-minute 4K render queue (`5 passed, 0 failed`). Verified `--release --example nle_check` -> `nle_check: ok frames=18000 dropped=0 max_frame_us=6 manifest_hash=34771790b61736d5`.
+- **Node `3.17` (`motion-graphics`, `projects/forge@bf6060a`):** Added strict `std`-only cubic Bezier easing solver, bounded deterministic expression parser/evaluator, hierarchical 2D layer transforms with shape `trim_path`, per-glyph range-selector text animator, and software rasterizer (`5 passed, 0 failed`). Verified `--release --example mograph_check` -> `mograph_check: ok frames=30 seq_hash=90cae2abb7609c3a`.
+- **Node `3.18` (`daw`, `projects/forge@29709be`):** Added strict `std`-only multitrack punch-in recorder, MIDI quantize/transpose + polyphonic synth, sample-accurate automation lanes, DAG bus routing + pre/post-fader sends, limiter mixdown, and PCM16 WAV codec (`5 passed, 0 failed`). Verified `--release --example daw_check` -> `daw_check: ok frames=48000 sr=48000 peak=0.4762 rms=0.1349`.
+- **Batch verification (`34` crates):** `python -I scripts/forge_merge.py check-deps` (`forge deps: ok (34 crates, 0 violations)`), workspace `cargo clippy --offline --workspace --all-targets -- -D warnings` (`ok`), and `cargo test --offline -p compositor -p nle -p motion-graphics -p daw` (`20 passed, 0 failed`). Full 37-crate `broadsword.exe test forge` will run uncontended right after `feat/tier3-cad-mfg` merges.
+
 ## 2026-12-06 — Merged Tier 3 CAD `brep-kernel` (`3.10`) & `parametric-cad` (`3.11`) (`projects/forge@6ec3076`)
 
 ### Working
