@@ -2,6 +2,18 @@
 
 Session snapshots, newest first.
 
+## 2026-12-06 — Tier 5 Core (`5.1`–`5.3`) & Tier 4 Game + Studio Shell (`4.1`–`4.11`, `5.4`) (`projects/forge@ab6602b`)
+
+- Added 3 Tier 5 shared `core/*` crates in `projects/forge`:
+  - `core/asset-db` (`5.1`, `7f9aec5`): versioned content-addressed asset store, live pub/sub invalidation (Engine & DCC subscribers notified on Image Studio edits), cycle-checked DAG, and v1->v2 schema migration (`asset_db_check`: `asset=1 eng_ver=2 dcc_ver=2`; 4/4 tests).
+  - `core/live-link` (`5.2`, `ffef997`): shared `LiveDocument` transferring CAD -> FEM -> Game Engine physical properties (`mass_diff=0.00e0`, `sf=5.00`) with atomic rollback (`live_link_check`: ok; 3/3 tests).
+  - `core/agent-api` (`5.3`, `815d490`): sandboxed `AgentSession` with policy budgets, deterministic undo/replay, and text-brief level builder using public commands only (`agent_api_check`: `entities=6 assets=6`; 3/3 tests).
+- Added Tier 4 Game & Studio Shell crates (`groups/game/*`, `groups/shell/*`):
+  - `groups/game/game-runtime` (`4.1`, `c30c169`): fixed-step ECS loop, live asset sync, A* navgrid, delta replication, and checksummed portable binary bundler (`game_runtime_check`: `bundle_bytes=362 tick=60`; 5/5 tests).
+  - `groups/game/game-editor` (`4.2`, `92b01d1`): undo/redo scene hierarchy, isolated PIE simulation, visual scripting DAG, prefab override propagation, VFX emitter, and streaming chunks (`game_editor_check`: `authored_preserved=true`; 5/5 tests).
+  - `groups/shell/studio-shell` (`5.4` + `4.3`–`4.11`, `ab6602b`): zero-copy `StudioWorkspace` mode switcher (`core_copies=0` across `Model -> Paint -> Engine -> Edit`), lazy panel lifecycle, keymaps/themes, and all 9 executable Studio presets (`studio_shell_check`: `switches=13 studios=9 assets=14 core_copies=0`; 4/4 tests).
+- Verified `python -I scripts/forge_merge.py check-deps` (`48 crates, 0 violations`), workspace `clippy --all-targets -- -D warnings` (0 warnings), and 24/24 tests across all 6 crates.
+
 ## 2026-12-06 — Tier 3 Simulation, GIS & Dev Tooling `3.19`–`3.26` (`projects/forge@074b049`)
 
 - Added 8 `std`-only Tier 3 crates to `projects/forge`:

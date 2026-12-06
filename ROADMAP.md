@@ -64,21 +64,21 @@ Stage is the Broadsword stage(s) Part 4's mapping table assigns the node (Tier 0
 | 3.24 | GIS core | 10 | in progress | `file:projects/forge/groups/geo/gis-core/src/lib.rs`; `file:projects/forge/groups/geo/gis-core/examples/gis_check.rs`; `commit:projects/forge@c3dd097` | Load OSM data and a DEM, reproject, and measure distances correctly |
 | 3.25 | Debugger and profiler | 10 | in progress | `file:projects/forge/groups/dev/debugger-profiler/src/lib.rs`; `file:projects/forge/groups/dev/debugger-profiler/examples/dbg_prof_check.rs`; `commit:projects/forge@f76011b` | Debug both a Rust program and an LL program from the editor |
 | 3.26 | Semantic code index | 10 | in progress | `file:projects/forge/groups/dev/semantic-index/src/lib.rs`; `file:projects/forge/groups/dev/semantic-index/examples/semindex_check.rs`; `commit:projects/forge@074b049` | A project-wide rename is safe; dead-code inspection is correct |
-| 4.1 | Game runtime | 7 | not started | - | A small playable build runs on another PC |
-| 4.2 | Game editor | 7 | not started | - | A level of EVOLUTION or Habit is built entirely inside Broadsword |
-| 4.3 | DCC Studio | 5 | not started | - | Model, rig, animate and render a character from nothing |
-| 4.4 | Image and Texture Studio | 5 | not started | - | A hero asset is painted, textured and exported |
-| 4.5 | CAD Studio | 8 | not started | - | A real part is designed and then 3D printed or milled |
-| 4.6 | Media Studio | 9 | not started | - | A finished video with a mixed soundtrack is delivered |
-| 4.7 | Audio Studio | 9 | not started | - | A finished mixed track |
-| 4.8 | Sim and Analysis Studio | 10 | not started | - | The whole benchmark suite passes from one app |
-| 4.9 | Dev Studio | 10 | not started | - | You develop Broadsword inside Broadsword (the self-hosting milestone) |
-| 4.10 | EDA Studio | 8 | not started | - | A board gets manufactured and works |
-| 4.11 | Geo Studio | 10 | not started | - | A printed map is produced, and real terrain feeds into the game engine |
-| 5.1 | Unified asset database | 12 | not started | - | Edit a texture in the Image Studio and it updates live in the engine and the DCC |
-| 5.2 | Live link and round-trip | 12 | not started | - | A CAD part goes through FEM and lands in the game with its physical properties intact |
-| 5.3 | AI agent layer | 2, 12 | in progress | `file:docs/nodes/5.3.md` | An agent builds a simple level from a text brief using only the public API |
-| 5.4 | Studio UI shell | 11 | not started | - | Switch Model → Paint → Engine → Edit in one window without losing context |
+| 4.1 | Game runtime | 7 | in progress | `file:projects/forge/groups/game/game-runtime/src/lib.rs`; `file:projects/forge/groups/game/game-runtime/examples/game_runtime_check.rs`; `commit:projects/forge@c30c169` | A small playable build runs on another PC |
+| 4.2 | Game editor | 7 | in progress | `file:projects/forge/groups/game/game-editor/src/lib.rs`; `file:projects/forge/groups/game/game-editor/examples/game_editor_check.rs`; `commit:projects/forge@92b01d1` | A level of EVOLUTION or Habit is built entirely inside Broadsword |
+| 4.3 | DCC Studio | 5 | in progress | `file:projects/forge/groups/shell/studio-shell/src/studios.rs`; `file:projects/forge/groups/shell/studio-shell/tests/studios.rs`; `commit:projects/forge@ab6602b` | Model, rig, animate and render a character from nothing |
+| 4.4 | Image and Texture Studio | 5 | in progress | `file:projects/forge/groups/shell/studio-shell/src/studios.rs`; `file:projects/forge/groups/shell/studio-shell/tests/studios.rs`; `commit:projects/forge@ab6602b` | A hero asset is painted, textured and exported |
+| 4.5 | CAD Studio | 8 | in progress | `file:projects/forge/groups/shell/studio-shell/src/studios.rs`; `file:projects/forge/groups/shell/studio-shell/tests/studios.rs`; `commit:projects/forge@ab6602b` | A real part is designed and then 3D printed or milled |
+| 4.6 | Media Studio | 9 | in progress | `file:projects/forge/groups/shell/studio-shell/src/studios.rs`; `file:projects/forge/groups/shell/studio-shell/tests/studios.rs`; `commit:projects/forge@ab6602b` | A finished video with a mixed soundtrack is delivered |
+| 4.7 | Audio Studio | 9 | in progress | `file:projects/forge/groups/shell/studio-shell/src/studios.rs`; `file:projects/forge/groups/shell/studio-shell/tests/studios.rs`; `commit:projects/forge@ab6602b` | A finished mixed track |
+| 4.8 | Sim and Analysis Studio | 10 | in progress | `file:projects/forge/groups/shell/studio-shell/src/studios.rs`; `file:projects/forge/groups/shell/studio-shell/tests/studios.rs`; `commit:projects/forge@ab6602b` | The whole benchmark suite passes from one app |
+| 4.9 | Dev Studio | 10 | in progress | `file:projects/forge/groups/shell/studio-shell/src/studios.rs`; `file:projects/forge/groups/shell/studio-shell/tests/studios.rs`; `commit:projects/forge@ab6602b` | You develop Broadsword inside Broadsword (the self-hosting milestone) |
+| 4.10 | EDA Studio | 8 | in progress | `file:projects/forge/groups/shell/studio-shell/src/studios.rs`; `file:projects/forge/groups/shell/studio-shell/tests/studios.rs`; `commit:projects/forge@ab6602b` | A board gets manufactured and works |
+| 4.11 | Geo Studio | 10 | in progress | `file:projects/forge/groups/shell/studio-shell/src/studios.rs`; `file:projects/forge/groups/shell/studio-shell/tests/studios.rs`; `commit:projects/forge@ab6602b` | A printed map is produced, and real terrain feeds into the game engine |
+| 5.1 | Unified asset database | 12 | in progress | `file:projects/forge/core/asset-db/src/lib.rs`; `file:projects/forge/core/asset-db/examples/asset_db_check.rs`; `commit:projects/forge@7f9aec5` | Edit a texture in the Image Studio and it updates live in the engine and the DCC |
+| 5.2 | Live link and round-trip | 12 | in progress | `file:projects/forge/core/live-link/src/lib.rs`; `file:projects/forge/core/live-link/examples/live_link_check.rs`; `commit:projects/forge@ffef997` | A CAD part goes through FEM and lands in the game with its physical properties intact |
+| 5.3 | AI agent layer | 2, 12 | in progress | `file:docs/nodes/5.3.md`; `file:projects/forge/core/agent-api/src/lib.rs`; `file:projects/forge/core/agent-api/examples/agent_api_check.rs`; `commit:projects/forge@815d490` | An agent builds a simple level from a text brief using only the public API |
+| 5.4 | Studio UI shell | 11 | in progress | `file:projects/forge/groups/shell/studio-shell/src/shell.rs`; `file:projects/forge/groups/shell/studio-shell/examples/studio_shell_check.rs`; `commit:projects/forge@ab6602b` | Switch Model → Paint → Engine → Edit in one window without losing context |
 
 ## Notes on the in-progress rows
 
