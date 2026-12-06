@@ -2,6 +2,15 @@
 
 Session snapshots, newest first.
 
+## 2026-12-06 — Tier 3 `path-tracer` (`3.5`) & `procedural-geometry` (`3.6`) (`projects/forge@ca20f48`)
+
+### Working
+
+- **Worktree cleanup & parallel Tier 3 Physics branch:** Removed merged `worktrees/forge/tier2-remaining` (`feat/tier2-remaining`), created `worktrees/forge/tier3-physics` (`feat/tier3-physics` from `8aa6f01`), and launched `/teamwork` for `3.1` (`rigid-body`) + `3.3` (`fluids`).
+- **Node `3.5` (`path-tracer`, `projects/forge@8e5ddba`):** Added strict `std`-only BVH + NEE + power-heuristic MIS path tracer, joint edge-aware à-trous denoiser, and Khronos metallic-roughness material parity judge. Verified `clippy` (0 warnings), `cargo test --offline -p path-tracer` (`6 passed, 0 failed`), `acceptance` (exit 0, `cornell=96x96 spp=128`), and `--require-25-captures` fail-closed (exit 1).
+- **Node `3.6` (`procedural-geometry`, `projects/forge@ca20f48`):** Added strict `std`-only typed DAG mesh operations, dirty-branch tracking, bounded per-face attribute evaluator, versioned `pg_asset_v1` reusable asset format with fresh-process reload worker, and automation API. Verified `clippy` (0 warnings), `cargo test --offline -p procedural-geometry` (`3 passed, 0 failed`), `node36_check --case graph|asset|safety` PASS (exit 0), and `--case reuse-human` staging artifacts fail-closed awaiting human review (exit 1).
+- **Full 22-crate workspace verification:** `python -I scripts/forge_merge.py check-deps` (`22 crates, 0 violations`), `cargo clippy --offline --workspace --all-targets -- -D warnings` (`ok`), `broadsword.exe test forge` (`572 passed, 0 failed, 1 ignored`), and `python -I scripts/roadmap_status.py`.
+
 ## 2026-12-06 — Merged Tier 2 `audio-dsp` (`2.7`) & `code-editor` (`2.10`) (`projects/forge@8aa6f01`)
 
 ### Working

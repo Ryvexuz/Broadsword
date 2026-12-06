@@ -42,8 +42,8 @@ Stage is the Broadsword stage(s) Part 4's mapping table assigns the node (Tier 0
 | 3.2 | Soft body and deformables | 6 | in progress | `file:projects/crash-sim/src/solver.rs`; `commit:projects/crash-sim@2e6424c` | Your car crash simulator: a car hits a wall and deforms plausibly in real time |
 | 3.3 | Fluids and smoke | 6 | not started | - | Dam-break benchmark looks right; a smoke plume renders |
 | 3.4 | Destruction | 6 | not started | - | A wall shatters into rigid-body chunks |
-| 3.5 | Path tracer | 5 | not started | - | Cornell box converges to the reference; the same material looks consistent in 2.5 and 3.5 |
-| 3.6 | Procedural geometry | 5 | not started | - | A procedural building or terrain generator saves as a reusable asset (Houdini HDA equivalent) |
+| 3.5 | Path tracer | 5 | in progress | `file:docs/nodes/3.5.md`; `file:projects/forge/groups/render/path-tracer/src/lib.rs`; `file:projects/forge/groups/render/path-tracer/examples/acceptance.rs`; `commit:projects/forge@8e5ddba` | Cornell box converges to the reference; the same material looks consistent in 2.5 and 3.5 |
+| 3.6 | Procedural geometry | 5 | in progress | `file:docs/nodes/3.6.md`; `file:projects/forge/groups/model/procedural-geometry/src/lib.rs`; `file:projects/forge/groups/model/procedural-geometry/examples/node36_check.rs`; `commit:projects/forge@ca20f48` | A procedural building or terrain generator saves as a reusable asset (Houdini HDA equivalent) |
 | 3.7 | Sculpting | 5 | not started | - | A 5M-polygon sculpt stays interactive |
 | 3.8 | Texture painting and material authoring | 5 | not started | - | A high-to-low normal map bakes cleanly; a smart-material wear pass exports straight into your engine |
 | 3.9 | Rigging tools | 5 | not started | - | A biped is rigged and a walk cycle animated entirely in-tool |
