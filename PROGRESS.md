@@ -2,6 +2,15 @@
 
 Session snapshots, newest first.
 
+## 2026-12-06 — Merged Tier 2 `audio-dsp` (`2.7`) & `code-editor` (`2.10`) (`projects/forge@8aa6f01`)
+
+### Working
+
+- **Merged parallel `/teamwork` branch `feat/tier2-remaining` (`projects/forge@8aa6f01`):** Preflighted clean (`56` files, `forge_merge.py preflight` + `merge-batch`), bringing `projects/forge` `main` to `20` workspace crates with zero conflicts or manifest edits.
+- **Node `2.7` (`audio-dsp`, `projects/forge@0424eb3`):** Added std-only DSP graph/track engine and CLAP host wrapper. Verified directly on `main`: `tracks64 --tracks 64 --seconds 60 --budget-ratio 0.5` -> `render_ratio_p99=0.060478, xruns=0`; `load_plugin --plugin-name test_gain` -> `out_ratio=0.5, nonzero_out=1024`.
+- **Node `2.10` (`code-editor`, `projects/forge@852a106`):** Added std-only rope buffer, incremental syntax highlighter, and LSP client/supervisor core. Verified directly on `main`: `editorcheck -- --case large` -> `NODE210 large PASS` (`100000000` bytes across 4 cases: `open_ms=136..578`, `edit_p99_us=4..112`, `max_stall_us=13..144`, `peak_bytes=114.85M..115.90M`).
+- **Full 20-crate workspace verification:** `python -I scripts/forge_merge.py check-deps` (`20 crates, 0 violations`), `cargo clippy --offline --workspace --all-targets -- -D warnings` (`ok`), `broadsword.exe test forge` (`563 passed, 0 failed, 1 ignored`), and `python -I scripts/roadmap_status.py`.
+
 ## 2026-12-06 — Tier 1 `media-io` (`1.9`, `1.10`, `1.11`)
 
 ### Working

@@ -34,10 +34,10 @@ Stage is the Broadsword stage(s) Part 4's mapping table assigns the node (Tier 0
 | 2.4 | Scene system | 5 | in progress | `file:projects/forge/core/scene/src/lib.rs`; `commit:projects/forge@cc0f5d0` | 1M instances update at 60 fps; glTF and USD import and export |
 | 2.5 | Real-time renderer | 4 | in progress | `file:projects/render/src/raster.rs`; `commit:projects/render@30c92c4` | Khronos glTF sample models match the reference renders |
 | 2.6 | Animation core | 5 | in progress | `file:projects/forge/groups/model/animation-core/src/lib.rs`; `commit:projects/forge@623079c` | An imported character blends walk and run, with foot IK on slopes |
-| 2.7 | Audio DSP engine | 9 | not started | - | 64 tracks with effects play in real time; a third-party plugin loads |
+| 2.7 | Audio DSP engine | 9 | in progress | `file:docs/nodes/2.7.md`; `file:projects/forge/groups/audio/audio-dsp/src/lib.rs`; `file:projects/forge/groups/audio/audio-dsp/examples/tracks64.rs`; `file:projects/forge/groups/audio/audio-dsp/examples/load_plugin.rs`; `commit:projects/forge@0424eb3`; `commit:projects/forge@8aa6f01` | 64 tracks with effects play in real time; a third-party plugin loads |
 | 2.8 | Numerics core | 10 | in progress | `file:projects/forge/core/numerics/src/lib.rs`; `file:projects/forge/core/numerics/tests/numerics.rs`; `commit:projects/forge@604aaa7` | Matches LAPACK/SciPy outputs on a test suite within tolerance |
 | 2.9 | 2D constraint solver and sketcher | 8 | in progress | `file:projects/forge/groups/cad/constraint-sketch/src/lib.rs`; `commit:projects/forge@e96b679` | A 30-constraint sketch solves instantly and reports over- or under-constrained states |
-| 2.10 | Code editor core | 3 | not started | - | A 100 MB file opens; Rust and LL get completion and go-to-definition |
+| 2.10 | Code editor core | 3 | in progress | `file:docs/nodes/2.10.md`; `file:projects/forge/groups/dev/code-editor/src/lib.rs`; `file:projects/forge/groups/dev/code-editor/examples/editorcheck/main.rs`; `commit:projects/forge@852a106`; `commit:projects/forge@8aa6f01` | A 100 MB file opens; Rust and LL get completion and go-to-definition |
 | 3.1 | Rigid-body physics | 6 | not started | - | A 1,000-box stack stays stable; replays are deterministic |
 | 3.2 | Soft body and deformables | 6 | in progress | `file:projects/crash-sim/src/solver.rs`; `commit:projects/crash-sim@2e6424c` | Your car crash simulator: a car hits a wall and deforms plausibly in real time |
 | 3.3 | Fluids and smoke | 6 | not started | - | Dam-break benchmark looks right; a smoke plume renders |
