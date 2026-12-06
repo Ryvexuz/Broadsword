@@ -2,6 +2,16 @@
 
 Session snapshots, newest first.
 
+## 2026-12-06 — Tier 1 `media-io` (`1.9`, `1.10`, `1.11`)
+
+### Working
+
+- **Node `1.9` (`mediaio`, `projects/forge@ea44a40`):** Implemented EXR/PNG/JPEG/WAV/YUV/H.264/C-API media I/O crate with pinned dependencies (`exr = "=1.74.3"`, `jpeg-encoder = "=0.6.1"`, `png = "=0.17.16"`, `zune-jpeg = "=0.4.21"`) and external `ffmpeg` (`9.1-full_build-www.gyan.dev`) discovery (`OnceLock`) + 4-worker decode/YUV pipeline. All 9 test binaries (`capi`, `exr`, `h264`, `jpeg`, `play`, `png`, `structure`, `wav`, `yuv`) pass (`0` warnings on `clippy --offline -p mediaio --all-targets -- -D warnings`); quiet-board 4K 600-frame `mediacheck play --gen-width 3840 --gen-height 2160 --frames 600 --fps 30 --bitrate-kbps 40000 --buffer-frames 8 --p99-max-ms 33.3` passed (`dropped=0`, `p50_ms=16.25`, `p99_ms=21.81`, `max_ms=182.09`); 4K `mediacheck frame --index 30` passed; tight `p99-max-ms=0.01` negative control failed closed as expected.
+- **Node `1.10` (`audio-device`, `projects/forge@568da82`):** Added strict std-only (`[dependencies]` empty) audio device abstraction with CSV fixtures, lock-free SPSC callback ring buffer, zero-allocation callback verification (`#[global_allocator]` TLS `IN_CALLBACK`), `5 passed, 0 failed` (`clippy` clean), `devicecheck --case negative-controls` PASS, and `devicecheck --case latency` fail-closed on uncalibrated loopback hardware.
+- **Node `1.11` (`color`, `projects/forge@ae06550`):** Added strict std-only (`[dependencies]` empty) color management crate with linear workflow, ICC v2/v4 Matrix/TRC parser/encoder using exact `s15Fixed16` D50-closed primaries, OCIO 3D-LUT/view transform, atomic request validation, and multi-app acceptance judge. `5 passed, 0 failed` (`clippy` clean), `acceptance --suite self-check` PASS (`output_sha256=11f013687fef0e9105a18bd38644f495cac3b9b0bcee9a45e4a57cdd94405d56`), and `acceptance --suite all-apps` fail-closed (`requires consumer captures`).
+- **Workspace verification (`18` crates):** `python -I scripts/forge_merge.py check-deps` (`18 crates, 0 violations`), `cargo clippy --offline --workspace --all-targets -- -D warnings` (`ok`), `broadsword.exe test forge` (`536 passed, 0 failed, 1 ignored`), and `python -I scripts/roadmap_status.py` (`71 nodes: 41 not started, 30 in progress, 0 done`). Note: a transient `gpu::render_matches_cpu` `NoAdapter(Vulkan)` occurred once during workspace parallel test execution and passed cleanly (`10 passed, 0 failed`) on immediate retry and on the full workspace rerun.
+- **Concurrent `/teamwork` branch (`feat/tier2-remaining`, Nodes `2.7` + `2.10`):** Still completing Gate 2 review in `worktrees/forge/tier2-remaining`; pending merge on completion.
+
 ## 2026-12-06 — Fast dev builds & low-conflict merge workflow (`projects/forge@088d1f1`)
 
 ### Working
