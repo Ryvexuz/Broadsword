@@ -2,6 +2,15 @@
 
 Session snapshots, newest first.
 
+## 2026-12-06 — Merged Tier 3 Physics `rigid-body` (`3.1`) & `fluids` (`3.3`) (`projects/forge@acb532f`)
+
+### Working
+
+- **Merged parallel `/teamwork` branch `feat/tier3-physics` (`projects/forge@acb532f`):** Preflighted clean (`60` files, `forge_merge.py preflight` + `merge-batch`), bringing `projects/forge` `main` to `24` workspace crates with zero conflicts or manifest edits.
+- **Node `3.1` (`rigid-body`, `projects/forge@22faa2d`):** Added strict `std`-only rigid-body physics (`broadphase`, `gjk`, `epa`, `contact`/`step` solver, distance/hinge joints, `replay_probe` binary, `23` tests passing on final Gate 1/2 tree and full workspace suite).
+- **Node `3.3` (`fluids`, `projects/forge@1f0542a`):** Added strict `std`-only sparse pressure projection, SPH/FLIP dam-break & closed-tank conservation, smoke plume buoyancy/advection, grid fire combustion, and CPU Beer-Lambert volume renderer (`12` tests passing). Verified directly on `main`: `cargo run --offline --release -p fluids --example acceptance` -> `node33 acceptance artifacts complete` (exit 0; `sph` `front_rel_err <= 9.19e-2`, `flip` `front_rel_err <= 7.96e-2`, `tank mass_rel_drift=0.00`, `flip volume_rel_drift=1.03e-14`, `smoke max_dt_div_rms=2.24e-9`, `fire max_dt_div_rms=3.46e-8`).
+- **Full 24-crate workspace verification:** `python -I scripts/forge_merge.py check-deps` (`24 crates, 0 violations`), `cargo clippy --offline --workspace --all-targets -- -D warnings` (`ok`), `broadsword.exe test forge` (`607 passed, 0 failed, 1 ignored` on retry after a transient `gpu::render_matches_cpu` `NoAdapter(Vulkan)` error), and `python -I scripts/roadmap_status.py`.
+
 ## 2026-12-06 — Tier 3 `path-tracer` (`3.5`) & `procedural-geometry` (`3.6`) (`projects/forge@ca20f48`)
 
 ### Working
