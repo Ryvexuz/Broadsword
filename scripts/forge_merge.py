@@ -1,0 +1,711 @@
+"""Low-conflict merge preflight, ADR 0004 dependency check, and scoped test selector for forge.
+
+Python 3.11+, stdlib only. Zero hardcoded absolute paths.
+When running cargo checks via `affected --run` or `merge-batch --verify`, invokes
+`build/bin/broadsword.exe` so builds share `build/` and honor `disk_floor_gb`.
+"""
+
+import sys
+
+sys.dont_write_bytecode = True
+
+import argparse
+from collections import defaultdict, deque
+import json
+import os
+from pathlib import Path
+import subprocess
+
+GLOBAL_NAMES = frozenset({
+    "cargo.lock",
+    "broadsword.toml",
+    "rust-toolchain",
+    "rust-toolchain.toml",
+})
+
+
+def repo_root() -> Path:
+    return Path(__file__).resolve().parent.parent
+
+
+def _norm_slash(raw: str) -> str:
+    return raw.replace("\\", "/")
+
+
+def _split_clean(raw: str) -> list[str]:
+    norm = _norm_slash(raw).strip()
+    return [p for p in norm.split("/") if p and p != "."]
+
+
+def _resolve_norm_path(base_dir: str, rel_or_abs: str) -> str:
+    """Lexically resolve `rel_or_abs` against `base_dir` across POSIX/Windows inputs."""
+    b = _norm_slash(base_dir).rstrip("/")
+    r = _norm_slash(rel_or_abs)
+    if r.startswith("/") or (len(r) >= 2 and r[1] == ":" and r[0].isalpha()):
+        combined = r
+    else:
+        combined = f"{b}/{r}" if b else r
+
+    prefix = ""
+    rest = combined
+    if len(rest) >= 2 and rest[1] == ":" and rest[0].isalpha():
+        prefix = rest[:2]
+        rest = rest[2:]
+    is_abs = rest.startswith("/")
+    stack: list[str] = []
+    for part in rest.split("/"):
+        if not part or part == ".":
+            continue
+        if part == "..":
+            if stack and stack[-1] != "..":
+                stack.pop()
+            elif not is_abs:
+                stack.append("..")
+        else:
+            stack.append(part)
+    joined = "/".join(stack)
+    if prefix and is_abs:
+        return f"{prefix}/{joined}"
+    if prefix:
+        return f"{prefix}{joined}"
+    if is_abs:
+        return f"/{joined}"
+    return joined
+
+
+def _is_under_root(path_norm: str, root_norm: str) -> bool:
+    p = path_norm.rstrip("/")
+    r = root_norm.rstrip("/")
+    if not r:
+        return True
+    p_cmp = p.lower() if (len(p) >= 2 and p[1] == ":") or (len(r) >= 2 and r[1] == ":") else p
+    r_cmp = r.lower() if (len(p) >= 2 and p[1] == ":") or (len(r) >= 2 and r[1] == ":") else r
+    return p_cmp == r_cmp or p_cmp.startswith(f"{r_cmp}/")
+
+
+def _rel_dir_components(manifest_path: str, workspace_root: str) -> list[str] | None:
+    """Return path components of `manifest_path`'s directory relative to `workspace_root`."""
+    root_norm = _resolve_norm_path("", workspace_root).rstrip("/")
+    mf_norm = _resolve_norm_path("", manifest_path)
+    pkg_dir = mf_norm.rsplit("/", 1)[0] if "/" in mf_norm else ""
+    if not _is_under_root(pkg_dir, root_norm):
+        return None
+    suffix = pkg_dir[len(root_norm):].lstrip("/")
+    return [c for c in suffix.split("/") if c and c != "."]
+
+
+def classify_member(rel_manifest_dir: str) -> str | None:
+    """Map `core/<crate>` -> `'core'`, `groups/<mode>/<crate>` -> `'groups/<mode>'`, else `None`."""
+    parts = [p for p in _norm_slash(rel_manifest_dir).strip("/").split("/") if p]
+    if any(p in (".", "..") for p in parts):
+        return None
+    if len(parts) == 2 and parts[0] == "core":
+        return "core"
+    if len(parts) == 3 and parts[0] == "groups":
+        return f"groups/{parts[1]}"
+    return None
+
+
+def _workspace_member_map(metadata: dict) -> tuple[str, dict[str, dict], list[str]]:
+    """Extract normalized workspace_root, member id -> package dict, and structural errors."""
+    errors: list[str] = []
+    ws_root = metadata.get("workspace_root")
+    if not isinstance(ws_root, str) or not ws_root:
+        return "", {}, ["cargo metadata missing `workspace_root`"]
+    ws_root_norm = _resolve_norm_path("", ws_root).rstrip("/")
+
+    packages = metadata.get("packages")
+    members = metadata.get("workspace_members")
+    if not isinstance(packages, list) or not isinstance(members, list):
+        return ws_root_norm, {}, ["cargo metadata missing `packages` or `workspace_members`"]
+
+    by_id: dict[str, dict] = {}
+    for pkg in packages:
+        pid = pkg.get("id")
+        if isinstance(pid, str):
+            by_id[pid] = pkg
+
+    member_pkgs: dict[str, dict] = {}
+    for mid in members:
+        if not isinstance(mid, str) or mid not in by_id:
+            errors.append(f"workspace member id not found in `packages`: {mid!r}")
+            continue
+        member_pkgs[mid] = by_id[mid]
+    return ws_root_norm, member_pkgs, errors
+
+
+def check_workspace_deps(metadata: dict, strict_no_intra_group: bool = False) -> list[str]:
+    """Validate ADR 0004 layout, edge boundaries, and relative dependency paths."""
+    ws_root_norm, member_pkgs, errors = _workspace_member_map(metadata)
+    if errors:
+        return errors
+    if not member_pkgs:
+        return ["workspace contains zero members"]
+
+    pkg_group: dict[str, str] = {}
+    pkg_dir_norm: dict[str, str] = {}
+    dir_to_pkg_name: dict[str, str] = {}
+    by_name: dict[str, str] = {}
+
+    for pkg in sorted(member_pkgs.values(), key=lambda p: str(p.get("name", ""))):
+        name = pkg.get("name", "")
+        manifest = pkg.get("manifest_path", "")
+        comps = _rel_dir_components(manifest, ws_root_norm)
+        if comps is None:
+            errors.append(f"member `{name}` manifest `{manifest}` escapes workspace_root `{ws_root_norm}`")
+            continue
+        rel_dir = "/".join(comps)
+        grp = classify_member(rel_dir)
+        if grp is None:
+            errors.append(
+                f"member `{name}` at `{rel_dir}` is outside `core/*` and `groups/*/*`"
+            )
+            continue
+        full_dir = f"{ws_root_norm}/{rel_dir}".rstrip("/")
+        pkg_group[name] = grp
+        pkg_dir_norm[name] = full_dir
+        dir_to_pkg_name[full_dir.lower() if (len(full_dir) >= 2 and full_dir[1] == ":") else full_dir] = name
+        by_name[name] = grp
+
+    for pkg in sorted(member_pkgs.values(), key=lambda p: str(p.get("name", ""))):
+        from_name = pkg.get("name", "")
+        if from_name not in pkg_group:
+            continue
+        from_grp = pkg_group[from_name]
+        from_dir = pkg_dir_norm[from_name]
+        for dep in pkg.get("dependencies", []):
+            if not isinstance(dep, dict):
+                continue
+            dep_name = dep.get("name", "")
+            dep_path = dep.get("path")
+            resolved_target_name = dep_name if dep_name in by_name else None
+
+            if isinstance(dep_path, str):
+                target_norm = _resolve_norm_path(from_dir, dep_path)
+                if not _is_under_root(target_norm, ws_root_norm):
+                    errors.append(
+                        f"`{from_name}` dependency `{dep_name}` path `{dep_path}` escapes workspace_root"
+                    )
+                    continue
+                target_key = target_norm.lower() if (len(target_norm) >= 2 and target_norm[1] == ":") else target_norm
+                if resolved_target_name is None and target_key in dir_to_pkg_name:
+                    resolved_target_name = dir_to_pkg_name[target_key]
+
+            if resolved_target_name is None or resolved_target_name == from_name:
+                continue
+
+            to_grp = by_name[resolved_target_name]
+            if from_grp == "core" and to_grp != "core":
+                errors.append(
+                    f"forbidden ADR 0004 edge: `{from_name}` (`core`) depends on `{resolved_target_name}` (`{to_grp}`)"
+                )
+            elif from_grp.startswith("groups/") and to_grp.startswith("groups/"):
+                if from_grp != to_grp:
+                    errors.append(
+                        f"forbidden ADR 0004 cross-group edge: `{from_name}` (`{from_grp}`) depends on `{resolved_target_name}` (`{to_grp}`)"
+                    )
+                elif strict_no_intra_group:
+                    errors.append(
+                        f"strict intra-group edge: `{from_name}` (`{from_grp}`) depends on `{resolved_target_name}` (`{to_grp}`)"
+                    )
+
+    return errors
+
+
+def _is_global_path(comps: list[str]) -> bool:
+    if comps == ["Cargo.toml"] or (len(comps) == 1 and comps[0].lower() == "cargo.toml"):
+        return True
+    for c in comps:
+        low = c.lower()
+        if low in GLOBAL_NAMES or low == ".cargo":
+            return True
+    return False
+
+
+def _reverse_member_graph(metadata: dict, member_pkgs: dict[str, dict]) -> dict[str, set[str]]:
+    """Build package-id reverse dependency map among workspace members."""
+    reverse: dict[str, set[str]] = defaultdict(set)
+    resolve = metadata.get("resolve")
+    if isinstance(resolve, dict) and isinstance(resolve.get("nodes"), list):
+        nodes = resolve["nodes"]
+        fwd: dict[str, list[str]] = {}
+        for node in nodes:
+            nid = node.get("id")
+            if not isinstance(nid, str):
+                continue
+            deps = list(node.get("dependencies") or [])
+            for item in node.get("deps") or []:
+                if isinstance(item, dict) and isinstance(item.get("pkg"), str):
+                    deps.append(item["pkg"])
+            fwd[nid] = deps
+
+        # Transitive closure across resolve nodes (matches broadsword affected.rs),
+        # recording member -> member reachability cleanly.
+        for start_id in member_pkgs:
+            seen = {start_id}
+            q = deque([start_id])
+            while q:
+                cur = q.popleft()
+                for nxt in fwd.get(cur, ()):
+                    if nxt not in seen:
+                        seen.add(nxt)
+                        if nxt in member_pkgs and nxt != start_id:
+                            reverse[nxt].add(start_id)
+                        q.append(nxt)
+        return reverse
+
+    name_to_id = {pkg.get("name", ""): mid for mid, pkg in member_pkgs.items()}
+    for mid, pkg in member_pkgs.items():
+        for dep in pkg.get("dependencies", []):
+            if isinstance(dep, dict):
+                dn = dep.get("name", "")
+                if dn in name_to_id and name_to_id[dn] != mid:
+                    reverse[name_to_id[dn]].add(mid)
+    return reverse
+
+
+def select_affected(metadata: dict, changed_files: list[str]) -> tuple[str, list[str], list[str], list[str]]:
+    """Select SCOPED (direct, affected) or FULL with fail-closed reasons."""
+    if not changed_files:
+        return ("FULL", [], [], ["no changed files given"])
+
+    ws_root_norm, member_pkgs, errors = _workspace_member_map(metadata)
+    if errors or not member_pkgs:
+        return ("FULL", [], [], errors or ["no workspace members found"])
+
+    members: list[tuple[str, str, list[str]]] = []
+    for mid, pkg in member_pkgs.items():
+        comps = _rel_dir_components(pkg.get("manifest_path", ""), ws_root_norm)
+        if comps is None:
+            return ("FULL", [], [], [f"member `{pkg.get('name')}` escapes workspace root"])
+        members.append((mid, pkg.get("name", ""), comps))
+
+    full_reasons: list[str] = []
+    direct_files: dict[str, list[str]] = defaultdict(list)
+
+    for raw in changed_files:
+        comps = _split_clean(raw)
+        if not comps:
+            full_reasons.append(f"invalid or empty changed path: {raw!r}")
+            continue
+        if _is_global_path(comps):
+            full_reasons.append(f"global file changed: {'/'.join(comps)}")
+            continue
+        owner = None
+        for mid, name, mdir in members:
+            if len(mdir) < len(comps) and comps[: len(mdir)] == mdir:
+                if owner is None or len(mdir) > len(owner[2]):
+                    owner = (mid, name, mdir)
+        if owner is None:
+            full_reasons.append(f"changed file maps to no workspace member: {'/'.join(comps)}")
+        else:
+            direct_files[owner[0]].append("/".join(comps))
+
+    if full_reasons:
+        return ("FULL", [], [], full_reasons)
+
+    reverse = _reverse_member_graph(metadata, member_pkgs)
+    id_to_name = {mid: name for mid, name, _ in members}
+    direct_names = sorted(id_to_name[mid] for mid in direct_files)
+
+    seen_ids = set(direct_files.keys())
+    queue = deque(sorted(direct_files.keys()))
+    reasons = [
+        f"{id_to_name[mid]}: {', '.join(sorted(files)[:3])}"
+        + (f" (+{len(files) - 3} more)" if len(files) > 3 else "")
+        for mid, files in sorted(direct_files.items(), key=lambda kv: id_to_name[kv[0]])
+    ]
+    while queue:
+        cur = queue.popleft()
+        for up in sorted(reverse.get(cur, ())):
+            if up not in seen_ids:
+                seen_ids.add(up)
+                queue.append(up)
+                reasons.append(f"{id_to_name[up]}: depends on {id_to_name[cur]}")
+
+    affected_names = sorted(id_to_name[mid] for mid in seen_ids)
+    return ("SCOPED", direct_names, affected_names, reasons)
+
+
+def _run_cargo_metadata(forge_dir: Path, no_deps: bool) -> dict:
+    cmd = [
+        "cargo",
+        "metadata",
+        "--manifest-path",
+        str(forge_dir / "Cargo.toml"),
+        "--format-version",
+        "1",
+        "--offline",
+    ]
+    if no_deps:
+        cmd.append("--no-deps")
+    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if res.returncode != 0:
+        raise RuntimeError(f"cargo metadata failed: {res.stderr.strip() or res.stdout.strip()}")
+    return json.loads(res.stdout)
+
+
+def _run_git(forge_dir: Path, args: list[str], binary: bool = False) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", "-C", str(forge_dir), *args],
+        capture_output=True,
+        text=not binary,
+        check=False,
+    )
+
+
+def _parse_nul_list(raw: bytes) -> list[str]:
+    return [chunk.decode("utf-8", errors="replace") for chunk in raw.split(b"\0") if chunk]
+
+
+def _working_tree_and_diff_files(forge_dir: Path, base: str | None) -> list[str]:
+    files: set[str] = set()
+    if base:
+        diff = _run_git(forge_dir, ["diff", "-z", "--name-only", f"{base}...HEAD"], binary=True)
+        if diff.returncode != 0:
+            raise RuntimeError(
+                f"git diff failed for {base}...HEAD: {diff.stderr.decode('utf-8', errors='replace').strip()}"
+            )
+        files.update(_parse_nul_list(diff.stdout))
+
+    status = _run_git(forge_dir, ["status", "-z", "--porcelain", "-uall"], binary=True)
+    if status.returncode != 0:
+        raise RuntimeError(
+            f"git status failed: {status.stderr.decode('utf-8', errors='replace').strip()}"
+        )
+    entries = status.stdout.split(b"\0")
+    i = 0
+    while i < len(entries):
+        entry = entries[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        xy = entry[:2].decode("ascii", errors="replace")
+        path = entry[3:].decode("utf-8", errors="replace")
+        files.add(path)
+        if "R" in xy or "C" in xy:
+            if i < len(entries) and entries[i]:
+                files.add(entries[i].decode("utf-8", errors="replace"))
+            i += 1
+    return sorted(files)
+
+
+def _broadsword_exe(root: Path) -> Path:
+    exe = root / "build" / "bin" / ("broadsword.exe" if os.name == "nt" else "broadsword")
+    if not exe.is_file():
+        raise RuntimeError(f"broadsword executable not found at {exe}")
+    return exe
+
+
+def _broadsword_project_name(root: Path, forge_dir: Path) -> str:
+    default_forge = (root / "projects" / "forge").resolve()
+    if forge_dir.resolve() == default_forge:
+        return "forge"
+    return forge_dir.resolve().name
+
+
+def cmd_check_deps(args: argparse.Namespace) -> int:
+    forge_dir = Path(args.forge).resolve()
+    meta = _run_cargo_metadata(forge_dir, no_deps=True)
+    violations = check_workspace_deps(meta, strict_no_intra_group=args.strict_no_intra_group)
+    count = len(meta.get("workspace_members", []))
+    if violations:
+        for v in violations:
+            print(f"VIOLATION: {v}", file=sys.stderr)
+        return 1
+    print(f"forge deps: ok ({count} crates, 0 violations)")
+    return 0
+
+
+def _run_scoped_cargo(root: Path, forge_dir: Path, mode: str, affected: list[str]) -> int:
+    exe = _broadsword_exe(root)
+    proj = _broadsword_project_name(root, forge_dir)
+    pkg_flags = ["--workspace"] if mode == "FULL" else [arg for pkg in affected for arg in ("-p", pkg)]
+    clippy_cmd = [
+        str(exe),
+        "run",
+        proj,
+        "--",
+        "cargo",
+        "clippy",
+        "--offline",
+        *pkg_flags,
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings",
+    ]
+    print(f"running: {' '.join(clippy_cmd)}")
+    r1 = subprocess.run(clippy_cmd, cwd=str(root), check=False)
+    if r1.returncode != 0:
+        return r1.returncode
+
+    test_cmd = [
+        str(exe),
+        "run",
+        proj,
+        "--",
+        "cargo",
+        "test",
+        "--offline",
+        *pkg_flags,
+    ]
+    print(f"running: {' '.join(test_cmd)}")
+    r2 = subprocess.run(test_cmd, cwd=str(root), check=False)
+    return r2.returncode
+
+
+def cmd_affected(args: argparse.Namespace, root: Path) -> int:
+    forge_dir = Path(args.forge).resolve()
+    meta = _run_cargo_metadata(forge_dir, no_deps=False)
+    changed = _working_tree_and_diff_files(forge_dir, args.base)
+    mode, direct, affected, reasons = select_affected(meta, changed)
+    print(f"mode: {mode}")
+    print(f"direct ({len(direct)}): {', '.join(direct) if direct else '(none)'}")
+    print(f"affected ({len(affected)}): {', '.join(affected) if affected else '(workspace)'}")
+    for reason in reasons:
+        print(f"  - {reason}")
+
+    if not args.run:
+        return 0
+    violations = check_workspace_deps(meta)
+    if violations:
+        for v in violations:
+            print(f"VIOLATION: {v}", file=sys.stderr)
+        return 1
+    return _run_scoped_cargo(root, forge_dir, mode, affected)
+
+
+def _branch_files(forge_dir: Path, base: str, branch: str) -> list[str]:
+    res = _run_git(forge_dir, ["diff", "-z", "--name-only", f"{base}...{branch}"], binary=True)
+    if res.returncode != 0:
+        raise RuntimeError(
+            f"git diff failed for {base}...{branch}: {res.stderr.decode('utf-8', errors='replace').strip()}"
+        )
+    return _parse_nul_list(res.stdout)
+
+
+def _map_files_to_crates(meta: dict | None, files: list[str]) -> set[str]:
+    if not meta or not files:
+        return set()
+    ws_root_norm, member_pkgs, errors = _workspace_member_map(meta)
+    if errors:
+        return set()
+    members = []
+    for pkg in member_pkgs.values():
+        comps = _rel_dir_components(pkg.get("manifest_path", ""), ws_root_norm)
+        if comps is not None:
+            members.append((pkg.get("name", ""), comps))
+    touched: set[str] = set()
+    for raw in files:
+        comps = _split_clean(raw)
+        owner = None
+        for name, mdir in members:
+            if len(mdir) < len(comps) and comps[: len(mdir)] == mdir:
+                if owner is None or len(mdir) > len(owner[1]):
+                    owner = (name, mdir)
+        if owner:
+            touched.add(owner[0])
+    return touched
+
+
+def _preflight_branches(forge_dir: Path, base: str, branches: list[str]) -> int:
+    base_res = _run_git(forge_dir, ["rev-parse", "--verify", f"{base}^{{commit}}"])
+    if base_res.returncode != 0:
+        print(f"preflight: invalid base ref '{base}': {base_res.stderr.strip()}", file=sys.stderr)
+        return 2
+    base_commit = base_res.stdout.strip()
+
+    meta: dict | None = None
+    if (forge_dir / "Cargo.toml").is_file():
+        try:
+            meta = _run_cargo_metadata(forge_dir, no_deps=True)
+        except RuntimeError:
+            meta = None
+
+    file_owners: dict[str, list[str]] = defaultdict(list)
+    crate_owners: dict[str, list[str]] = defaultdict(list)
+
+    for br in branches:
+        chk = _run_git(forge_dir, ["rev-parse", "--verify", f"{br}^{{commit}}"])
+        if chk.returncode != 0:
+            print(f"preflight: invalid branch ref '{br}': {chk.stderr.strip()}", file=sys.stderr)
+            return 2
+        files = _branch_files(forge_dir, base_commit, br)
+        crates = sorted(_map_files_to_crates(meta, files))
+        print(
+            f"branch {br}: {len(files)} file(s)"
+            + (f", crates=[{', '.join(crates)}]" if crates else "")
+        )
+        for f in files:
+            file_owners[f].append(br)
+        for c in crates:
+            crate_owners[c].append(br)
+
+    for path, brs in sorted(file_owners.items()):
+        if len(brs) > 1:
+            print(f"OVERLAP file {path}: {', '.join(brs)}")
+    for crate, brs in sorted(crate_owners.items()):
+        if len(brs) > 1:
+            print(f"OVERLAP crate {crate}: {', '.join(brs)}")
+
+    current_tree = base_commit
+    for idx, br in enumerate(branches, 1):
+        mb_res = _run_git(forge_dir, ["merge-base", base_commit, br])
+        if mb_res.returncode != 0:
+            print(f"preflight: no common merge-base for {base} and {br}", file=sys.stderr)
+            return 2
+        merge_base = mb_res.stdout.strip()
+        mt = _run_git(
+            forge_dir,
+            [
+                "merge-tree",
+                "--write-tree",
+                "-z",
+                "--name-only",
+                "--no-messages",
+                f"--merge-base={merge_base}",
+                current_tree,
+                br,
+            ],
+            binary=True,
+        )
+        if mt.returncode != 0:
+            parts = _parse_nul_list(mt.stdout)
+            conflicts = parts[1:] if len(parts) > 1 else []
+            err = mt.stderr.decode("utf-8", errors="replace").strip()
+            print(f"preflight: CONFLICT at step {idx} merging `{br}`:")
+            for c in conflicts:
+                print(f"  conflict: {c}")
+            if err and not conflicts:
+                print(f"  git: {err}")
+            return 1
+        out_parts = _parse_nul_list(mt.stdout)
+        if not out_parts:
+            print(f"preflight: unexpected empty output from git merge-tree for `{br}`", file=sys.stderr)
+            return 2
+        current_tree = out_parts[0].strip()
+
+    print(f"preflight: CLEAN ({len(branches)} branch(es), final tree {current_tree})")
+    return 0
+
+
+def cmd_preflight(args: argparse.Namespace) -> int:
+    if not args.branches:
+        print("preflight: specify at least one branch", file=sys.stderr)
+        return 2
+    forge_dir = Path(args.forge).resolve()
+    return _preflight_branches(forge_dir, args.base, args.branches)
+
+
+def cmd_merge_batch(args: argparse.Namespace, root: Path) -> int:
+    if not args.branches:
+        print("merge-batch: specify at least one branch", file=sys.stderr)
+        return 2
+    forge_dir = Path(args.forge).resolve()
+
+    dirty = _run_git(forge_dir, ["status", "--porcelain", "-uall"])
+    if dirty.returncode != 0 or dirty.stdout.strip():
+        print("merge-batch: working tree must be clean before merging", file=sys.stderr)
+        return 1
+
+    head_branch = _run_git(forge_dir, ["rev-parse", "--abbrev-ref", "HEAD"])
+    if head_branch.returncode != 0 or head_branch.stdout.strip() != args.base:
+        actual = head_branch.stdout.strip() if head_branch.returncode == 0 else "?"
+        print(
+            f"merge-batch: HEAD must be on `{args.base}` (currently `{actual}`)",
+            file=sys.stderr,
+        )
+        return 1
+
+    rc = _preflight_branches(forge_dir, args.base, args.branches)
+    if rc != 0:
+        return rc
+
+    old_base = _run_git(forge_dir, ["rev-parse", "HEAD"]).stdout.strip()
+    for br in args.branches:
+        m = _run_git(forge_dir, ["merge", "--no-edit", br])
+        if m.returncode != 0:
+            _run_git(forge_dir, ["merge", "--abort"])
+            print(f"merge-batch: failed merging `{br}`:\n{m.stdout}\n{m.stderr}", file=sys.stderr)
+            return 1
+        print(f"merged: {br}")
+
+    if (forge_dir / "Cargo.toml").is_file():
+        meta = _run_cargo_metadata(forge_dir, no_deps=False)
+        violations = check_workspace_deps(meta)
+        if violations:
+            for v in violations:
+                print(f"VIOLATION: {v}", file=sys.stderr)
+            return 1
+        print(f"forge deps: ok ({len(meta.get('workspace_members', []))} crates, 0 violations)")
+        if args.verify:
+            changed = _working_tree_and_diff_files(forge_dir, old_base)
+            mode, direct, affected, reasons = select_affected(meta, changed)
+            print(f"batch verify mode: {mode} (direct={direct}, affected={affected})")
+            for reason in reasons:
+                print(f"  - {reason}")
+            return _run_scoped_cargo(root, forge_dir, mode, affected)
+
+    return 0
+
+
+def build_parser(default_forge: Path) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="forge_merge.py",
+        description="ADR 0004 dependency validation, affected-crate selection, and zero-checkout merge preflight",
+    )
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_deps = sub.add_parser("check-deps", help="Validate workspace layout and ADR 0004 boundaries")
+    p_deps.add_argument("--forge", default=str(default_forge), help="Path to forge workspace")
+    p_deps.add_argument(
+        "--strict-no-intra-group",
+        action="store_true",
+        help="Also flag dependencies between two crates in the same groups/<mode>",
+    )
+
+    p_aff = sub.add_parser("affected", help="Select direct & transitive affected crates")
+    p_aff.add_argument("--forge", default=str(default_forge), help="Path to forge workspace")
+    p_aff.add_argument("--base", default=None, help="Git ref to diff against HEAD (plus working tree)")
+    p_aff.add_argument(
+        "--run",
+        action="store_true",
+        help="Run check-deps plus clippy and tests for affected packages via build/bin/broadsword",
+    )
+
+    p_pre = sub.add_parser("preflight", help="In-memory git merge-tree check for a batch of branches")
+    p_pre.add_argument("--forge", default=str(default_forge), help="Path to forge workspace")
+    p_pre.add_argument("--base", default="main", help="Base branch/ref (default: main)")
+    p_pre.add_argument("branches", nargs="+", help="Branches to simulate merging in order")
+
+    p_mb = sub.add_parser("merge-batch", help="Preflight, sequentially merge, check-deps, and optionally verify")
+    p_mb.add_argument("--forge", default=str(default_forge), help="Path to forge workspace")
+    p_mb.add_argument("--base", default="main", help="Base branch (HEAD must match; default: main)")
+    p_mb.add_argument("--verify", action="store_true", help="Run affected --run once on the merged batch")
+    p_mb.add_argument("branches", nargs="+", help="Branches to merge into --base")
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    root = repo_root()
+    parser = build_parser(root / "projects" / "forge")
+    args = parser.parse_args(argv)
+    try:
+        if args.cmd == "check-deps":
+            return cmd_check_deps(args)
+        if args.cmd == "affected":
+            return cmd_affected(args, root)
+        if args.cmd == "preflight":
+            return cmd_preflight(args)
+        if args.cmd == "merge-batch":
+            return cmd_merge_batch(args, root)
+    except RuntimeError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

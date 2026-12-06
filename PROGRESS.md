@@ -2,6 +2,27 @@
 
 Session snapshots, newest first.
 
+## 2026-12-06 — Fast dev builds & low-conflict merge workflow (`projects/forge@088d1f1`)
+
+### Working
+
+- **Zero-conflict workspace discovery & fast dev profile (`projects/forge@088d1f1`):** Updated `projects/forge/Cargo.toml` to auto-discover `members = ["core/*", "groups/*/*"]` (zero manifest edits when adding crates), set `[profile.dev]` `debug = "line-tables-only"`, and set `[profile.dev.package."*"]` `opt-level = 2`, `debug = false`. Expanded `projects/forge/.gitattributes` for LF (`*.wgsl`, `*.svg`, `*.toml`, `*.md`, `*.h`) and binary (`*.png`) handling.
+- **ADR 0004 checker, scoped test selector, & in-memory merge preflight (`scripts/forge_merge.py`, `scripts/test_forge_merge.py`):** Added `check-deps`, `affected [--base <ref>] [--run]` (delegating clippy/test runs to `build/bin/broadsword.exe`), `preflight` (N-branch `git merge-tree --write-tree` conflict check without touching the working tree), and `merge-batch`.
+- **Local Git merge ergonomics:** Enabled `rerere.enabled = true`, `merge.conflictStyle = zdiff3`, and `diff.algorithm = histogram` in local `.git/config` for both `Broadsword` and `projects/forge`.
+- **Verified:**
+  - `cargo metadata --manifest-path projects/forge/Cargo.toml --format-version 1 --offline --no-deps`: discovers all `15` crates.
+  - `.\build\bin\broadsword.exe run forge -- cargo clippy --offline --workspace --all-targets -- -D warnings`: `0` warnings (including `0` workspace manifest warnings).
+  - `.\build\bin\broadsword.exe test forge`: `506 passed, 0 failed, 1 ignored` across all 15 crates.
+  - `python -I -B scripts/test_lane_dryrun.py`: `25` tests OK; `python -I -B scripts/test_forge_merge.py`: `12` tests OK; `python -I scripts/forge_merge.py check-deps`: `forge deps: ok (15 crates, 0 violations)`.
+
+### Unfinished / Machine gaps
+
+- None for this setup step; all commits in `Broadsword` and `projects/forge` are local only (not pushed).
+
+### Next step
+
+Build new Tier 2+ crates in isolated branches/worktrees, validate batches with `python -I scripts/forge_merge.py preflight <branch...>`, and land cleanly with `merge-batch --verify`.
+
 ## 2026-12-06 — Tier 1 shell slice (`1.1`–`1.5`) in `projects/forge`
 
 ### Working
