@@ -2,6 +2,15 @@
 
 Session snapshots, newest first.
 
+## 2026-12-06 — Merged Tier 3 CAD `brep-kernel` (`3.10`) & `parametric-cad` (`3.11`) (`projects/forge@6ec3076`)
+
+### Working
+
+- **Merged parallel `/teamwork` branch `feat/tier3-cad` (`projects/forge@6ec3076`):** `forge_merge.py check-deps --forge worktrees/forge/tier3-cad` (`26 crates, 0 violations`), `preflight feat/tier3-cad` (`53` files, `CLEAN`), and `merge-batch feat/tier3-cad` merged cleanly onto `projects/forge` `main`, bringing the workspace to **`30` crates** with zero conflicts or manifest edits.
+- **Node `3.10` (`brep-kernel`, `projects/forge@b8c8e7b`):** Strict `std`-only B-rep / NURBS CAD kernel with STEP AP214/AP203 import/export, analytical filleting, orientation/unit validation, and Gate 2 adversarial hardening (`31` tests passing in `feat/tier3-cad`). Verified directly on `main`: `cargo run --offline --release -p brep-kernel --example cad_acceptance -- --produce` -> `cad-exchange: READY` (`run_23124`, `pre_volume_mm3=24000.000000000`, `post_volume_mm3=23965.663706144`, `fillet_radius_mm=2.000000`, `max_normal_diff=0.000000e0`).
+- **Node `3.11` (`parametric-cad`, `projects/forge@7169bb7`):** Strict `std`-only parametric feature tree, dependency DAG schedule, atomic transactional regeneration, undo/redo history, and independent oracle verification (`17` tests passing in `feat/tier3-cad`).
+- **Full uncontended 30-crate workspace verification on `main` (`projects/forge@6ec3076`):** `python -I scripts/forge_merge.py check-deps` (`forge deps: ok (30 crates, 0 violations)`), `.\build\bin\broadsword.exe run forge -- cargo clippy --offline --workspace --all-targets -- -D warnings` (`ok`, `0` warnings), `.\build\bin\broadsword.exe test forge` (**`675 passed, 0 failed, 1 ignored`**, including `rigid-body`), and `python -I scripts/roadmap_status.py` (`roadmap: ok, 71 nodes: 29 not started, 42 in progress, 0 done`).
+
 ## 2026-12-06 — Tier 3 Nodes `3.4`, `3.7`, `3.8`, `3.9` (`projects/forge@4a0b44c`) & Parallel CAD Worktree
 
 ### Working
