@@ -56,14 +56,14 @@ Stage is the Broadsword stage(s) Part 4's mapping table assigns the node (Tier 0
 | 3.16 | Nonlinear video editing | 9 | in progress | `file:projects/forge/groups/media/nle/src/lib.rs`; `file:projects/forge/groups/media/nle/examples/nle_check.rs`; `commit:projects/forge@2ca0e0b` | Edit and export a 10-minute 4K piece with no dropped frames |
 | 3.17 | Motion graphics | 9 | in progress | `file:projects/forge/groups/media/motion-graphics/src/lib.rs`; `file:projects/forge/groups/media/motion-graphics/examples/mograph_check.rs`; `commit:projects/forge@bf6060a` | Recreate an animated title sequence |
 | 3.18 | DAW features | 9 | in progress | `file:projects/forge/groups/audio/daw/src/lib.rs`; `file:projects/forge/groups/audio/daw/examples/daw_check.rs`; `commit:projects/forge@29709be` | Record and mix a multitrack song |
-| 3.19 | FEM solver | 10 | not started | - | Cantilever-beam deflection is within 1% of the analytic answer |
-| 3.20 | CFD | 10 | not started | - | Lid-driven cavity matches the Ghia benchmark |
-| 3.21 | Multiphysics | 10 | not started | - | A thermal-expansion problem matches a published COMSOL tutorial result |
-| 3.22 | Block-diagram simulation | 10 | not started | - | A PID controller holds a motor model on target, shown on a scope |
-| 3.23 | Matrix language and notebook | 10 | not started | - | A MATLAB signal-processing tutorial reproduces end to end |
-| 3.24 | GIS core | 10 | not started | - | Load OSM data and a DEM, reproject, and measure distances correctly |
-| 3.25 | Debugger and profiler | 10 | not started | - | Debug both a Rust program and an LL program from the editor |
-| 3.26 | Semantic code index | 10 | not started | - | A project-wide rename is safe; dead-code inspection is correct |
+| 3.19 | FEM solver | 10 | in progress | `file:projects/forge/groups/sim/fem/src/lib.rs`; `file:projects/forge/groups/sim/fem/examples/fem_check.rs`; `commit:projects/forge@b760e12` | Cantilever-beam deflection is within 1% of the analytic answer |
+| 3.20 | CFD | 10 | in progress | `file:projects/forge/groups/sim/cfd/src/lib.rs`; `file:projects/forge/groups/sim/cfd/examples/cfd_check.rs`; `commit:projects/forge@75f4057` | Lid-driven cavity matches the Ghia benchmark |
+| 3.21 | Multiphysics | 10 | in progress | `file:projects/forge/groups/sim/multiphysics/src/lib.rs`; `file:projects/forge/groups/sim/multiphysics/examples/multiphysics_check.rs`; `commit:projects/forge@7ab27fd` | A thermal-expansion problem matches a published COMSOL tutorial result |
+| 3.22 | Block-diagram simulation | 10 | in progress | `file:projects/forge/groups/sim/block-sim/src/lib.rs`; `file:projects/forge/groups/sim/block-sim/examples/block_sim_check.rs`; `commit:projects/forge@f804b89` | A PID controller holds a motor model on target, shown on a scope |
+| 3.23 | Matrix language and notebook | 10 | in progress | `file:projects/forge/groups/sim/matrix-lang/src/lib.rs`; `file:projects/forge/groups/sim/matrix-lang/examples/matrix_notebook_check.rs`; `commit:projects/forge@78aeb29` | A MATLAB signal-processing tutorial reproduces end to end |
+| 3.24 | GIS core | 10 | in progress | `file:projects/forge/groups/geo/gis-core/src/lib.rs`; `file:projects/forge/groups/geo/gis-core/examples/gis_check.rs`; `commit:projects/forge@c3dd097` | Load OSM data and a DEM, reproject, and measure distances correctly |
+| 3.25 | Debugger and profiler | 10 | in progress | `file:projects/forge/groups/dev/debugger-profiler/src/lib.rs`; `file:projects/forge/groups/dev/debugger-profiler/examples/dbg_prof_check.rs`; `commit:projects/forge@f76011b` | Debug both a Rust program and an LL program from the editor |
+| 3.26 | Semantic code index | 10 | in progress | `file:projects/forge/groups/dev/semantic-index/src/lib.rs`; `file:projects/forge/groups/dev/semantic-index/examples/semindex_check.rs`; `commit:projects/forge@074b049` | A project-wide rename is safe; dead-code inspection is correct |
 | 4.1 | Game runtime | 7 | not started | - | A small playable build runs on another PC |
 | 4.2 | Game editor | 7 | not started | - | A level of EVOLUTION or Habit is built entirely inside Broadsword |
 | 4.3 | DCC Studio | 5 | not started | - | Model, rig, animate and render a character from nothing |

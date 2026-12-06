@@ -2,6 +2,19 @@
 
 Session snapshots, newest first.
 
+## 2026-12-06 — Tier 3 Simulation, GIS & Dev Tooling `3.19`–`3.26` (`projects/forge@074b049`)
+
+- Added 8 `std`-only Tier 3 crates to `projects/forge`:
+  - `groups/sim/fem` (`3.19`, `b760e12`): cantilever beam + 3D tet4 elasticity, steady thermal & modal eigenfrequency checks (`fem_check`: `tip_err_pct=0.000000`, `omega1=360.2844`; 5/5 tests).
+  - `groups/sim/cfd` (`3.20`, `75f4057`): Poiseuille channel + 32x32 Re=100 lid-driven cavity Ghia benchmark + k-epsilon (`cfd_check`: `max_div=1.228e-9`, `ghia_rms_u=0.02321`; 5/5 tests).
+  - `groups/sim/multiphysics` (`3.21`, `7ab27fd`): thermal-structural weak form & Timoshenko bimetallic strip (`multiphysics_check`: `rel_err_pct=0.000000`; 5/5 tests).
+  - `groups/sim/block-sim` (`3.22`, `f804b89`): RK4 block-diagram engine, anti-windup PID DC motor & FSM (`block_sim_check`: `samples=2001`, `final_w=99.5681`; 5/5 tests).
+  - `groups/sim/matrix-lang` (`3.23`, `78aeb29`): matrix evaluator, radix-2 FFT + FIR filter DSP, stateful notebook (`matrix_notebook_check`: `pass50_db=-0.034`, `stop220_atten_db=63.24`; 5/5 tests).
+  - `groups/geo/gis-core` (`3.24`, `c3dd097`): WGS84/WebMercator/UTM Kruger round-trips, Vincenty geodesics, ASCII DEM bilinear/slope, OSM XML loader, slippy tiles & Quadtree (`gis_check`: `vincenty_m=5585253.8`; 5/5 tests).
+  - `groups/dev/debugger-profiler` (`3.25`, `f76011b`): Content-Length DAP router, dual Rust-source and LL-bytecode targets, folded-stack profiler & SVG flamegraph (`dbg_prof_check`: `rust_a=20`, `ll_z=36`, `total_us=1000`; 5/5 tests).
+  - `groups/dev/semantic-index` (`3.26`, `074b049`): multi-file Rust/LL lexical symbol index, collision-checked safe rename & call-graph dead-code analyzer (`semindex_check`: `defs=4`, `refs_after_rename=2`; 5/5 tests).
+- Verified `python -I scripts/forge_merge.py check-deps` (`42 crates, 0 violations`), workspace `clippy --all-targets -- -D warnings` (0 warnings), and all 40 tests passing across `fem`, `cfd`, `multiphysics`, `block-sim`, `matrix-lang`, `gis-core`, `debugger-profiler`, and `semantic-index`.
+
 ## 2026-12-06 — Tier 3 Media & DAW `3.15`–`3.18` (`projects/forge@29709be`) & Parallel CAD/CAM/EDA Worktree
 
 ### Working
