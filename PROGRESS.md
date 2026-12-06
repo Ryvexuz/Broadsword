@@ -2,6 +2,29 @@
 
 Session snapshots, newest first.
 
+## 2026-12-06 — Tier 1 shell slice (`1.1`–`1.5`) in `projects/forge`
+
+### Working
+
+- **Node `1.1 Window and input` (`projects/forge@894af42`):** Std-only `groups/shell/window-input` (`6 passed, 0 failed`), Win32 `WindowHost`, `wininput 1` codec, `QpcClock`/`FakeClock`, and pen decoding.
+- **Node `1.2 GPU abstraction` (`projects/forge@91438cb`):** Verified and committed `groups/shell/gpu` (`10 passed, 0 failed`; clippy clean). Release `parity.exe` on `NVIDIA GeForce RTX 4050 Laptop GPU` across Vulkan vs DX12: `compute-int` `mismatches=0` (`1,048,576` elements), `compute-float` `ulp_ab=0 ulp_acpu=11 ulp_bcpu=11 max_ulp=16`, `render` `bad_ab=0 (0.000000) bad_acpu=2 (0.000031)`, `--inject-fault` fails with exit `1`.
+- **Node `1.3 2D vector renderer` (`projects/forge@1ce7fda`):** Built and committed std-only `groups/shell/vector2d` (`17 passed, 0 failed`; clippy clean). Release `svgcheck` passed `40/40` conformance cases (`conformance: ok backend=cpu cases=40 passed=40`).
+- **Node `1.4 Text and fonts` (`projects/forge@aa8eca9`):** Built and committed `groups/shell/text` (`ttf-parser`, `rustybuzz`, `unicode-bidi`; `31 passed, 0 failed`; clippy clean) with self-authored SFNT fixtures. Release `textcheck`: 1M-line `scroll` passed (`open_ms=265.74 p50_ms=5.11 p99_ms=7.86 max_ms=9.84 peak_heap_mb=138.80 verify_mismatches=0`), `abi --roundtrip` passed (`1971` bytes, `roundtrip=identical null_handle=rejected`).
+- **Node `1.5 UI framework and editor shell` (`projects/forge@5335071`):** Built and committed std-only `groups/shell/editor-shell` (`24 passed, 0 failed`; clippy clean). Release CLI checks:
+  - `layout_roundtrip --trees 1000 --seed 1`: `ok trees=1000 bytes_identical=1000 trees_equal=1000 rects_equal=1000` (`--corrupt` exits `1`).
+  - `shell_bench --panels 20 --frames 600 --size 1920x1080`: `p50_us=3133 p99_us=4582 max_us=5285` (`--mode-cycle 10`: `mode_switches=60 core_copies=0 p50_us=3225 p99_us=4490 max_us=4885`; `--p99-max-us 1` exits `1`).
+  - `plugin_check --deadline-ms 500`: `ok bad=7 refused_or_contained=7 core_valid=yes bad_edits_applied=0 good=ok` (`--expect-refused good` exits `1`).
+- **Workspace, ADR 0004, & Roadmap:** `.\build\bin\broadsword.exe test forge` passed across all 15 crates (`503 passed, 0 failed, 1 ignored`); `cargo clippy --workspace --all-targets -- -D warnings` passed with 0 warnings; `cargo metadata` confirmed zero `groups/* -> groups/*` and zero `core/* -> groups/*` edges. Updated `ROADMAP.md` rows `1.1`–`1.5` (`in progress`); `python -I scripts/roadmap_status.py` passed (`roadmap: ok, 71 nodes`).
+
+### Unfinished / Machine gaps
+
+- Interactive desktop/human checks (`1.1` live stylus curve, `1.5` `shell_live` `d13`/`d14` drag-docking) remain open.
+- All new commits in `projects/forge` and `Broadsword` are local only (not pushed).
+
+### Next step
+
+Run `shell_live` (`d13`/`d14`) on desktop if interactive verification is desired, or begin wiring `core/*` and Tier 1 `groups/shell/*` capabilities into Tier 2/4 applications.
+
 ## 2026-12-05 — Local PC bootstrap, foundation rebuild, and numerics core
 
 ### Working
