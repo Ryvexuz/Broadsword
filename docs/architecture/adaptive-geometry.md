@@ -101,3 +101,20 @@ The initial end-to-end adaptive geometry stack is implemented and verified under
    - Verified: `cargo test --offline -p adaptive-render` (`3/3` passed); `visbuffer_bench` at `1280×720` (`source_tris=2065536 active_tris=1054084 voxel_bricks=3338 frames=60 p95_ms=6.271 backend=Vulkan:NVIDIA_GeForce_RTX_4050_Laptop_GPU`, `--budget-p95-ms 0.001` exits `1`).
 3. **`groups/shell/desktop-studio` (`projects/forge@02086b1`):** Live integration inside `broadsword-studio` with interactive `G` (adaptive toggle), `V` (Lit+GI / ClusterIDs / VoxelFarField visualization cycle), `+`/`-`/mouse wheel camera zoom triggering near→mid→far DAG cuts, and HUD telemetry.
    - Verified: `cargo test --offline -p desktop-studio` (`5/5` passed); `--smoke-frames 18` (`broadsword_studio: ok frames=18 studios=9 distinct_hashes=18 core_copies=0 adaptive_tris=8192 far_voxels=56 window=win32`, `--corrupt-studio` exits `1`).
+
+---
+
+## 5. GPU-Driven Pipeline & World Authoring Extensions (`AG-5` – `AG-7`, 2026-12-07)
+
+Building on Section 4, Broadsword now executes a full Nanite + Chlorophyll GPU-driven loop inside `groups/render/adaptive-render` without intermediate CPU readbacks:
+
+1. **`AG-5` Two-Pass Reverse-Z + Conservative Hi-Z Pyramid (`projects/forge@81e8073`):**
+   - `shaders/cull_hiz.wgsl` constructs a conservative min-depth mip pyramid (`hiz_build_mip0`, `hiz_downsample`) directly from the Visibility Buffer and culls cluster AABBs against frustum planes and cached Hi-Z texels.
+2. **`AG-6` Parallel Lock-Free GPU Cluster DAG Cut (`projects/forge@55e1988`, `projects/forge@f17c561`):**
+   - `shaders/dag_cut.wgsl` (`select_dag_cut`) evaluates `child_ok && parent_split` per cluster in parallel on GPU, applying frustum, normal-cone backface, subpixel, and Hi-Z tests before routing into HW tris, SW tris, or `4×4×4` `VoxelBrickLod`.
+3. **`AG-7` Zero-Readback GPU Indirect Compaction & Two-Pass HZB Disocclusion (`projects/forge@bbf8256`):**
+   - `shaders/dag_compact.wgsl` + indirect entry points in `shaders/visbuffer.wgsl` encode Pass 1 (`dag_cut_compact_pass1` -> `build_indirect_pass1` -> Depth/ID raster), mid-frame Hi-Z rebuild, and Pass 2 (`dag_cut_compact_pass2` -> `build_indirect_pass2` -> disoccluded Depth/ID raster) inside one `CommandEncoder` submission before Final Hi-Z + Visibility Buffer shading.
+   - Verified `adaptive-render` `8/8` on Vulkan RTX 4050 (`7.05s`) and DX12 WARP (`5.67s`), including same-frame disocclusion parity (`gpu_driven_two_pass_recovers_disoccluded_geometry_same_frame`).
+   - Verified `visbuffer_bench` (`2,065,536` source tris @ `1280×720` on Vulkan RTX 4050): `p95_ms=6.399`, `hiz_build_ms=0.843`, `gpu_cut_ms=0.738`, `gpu_driven_ms=3.542`, `hiz_cull=vis:10321/frustum:30/occ:934`.
+4. **DEM / OBJ World Pipeline (`projects/forge@462bdb2`):**
+   - `SourceMesh::from_heightfield`, `SourceMesh::from_obj_str`/`from_obj_path`, ESRI ASCII DEM ↔ `BSLEVEL 1` heightfields (`gis-core`, `live-link`), `broadsword-studio` interactive entity picking/`Shift+Drag` move/Undo/Redo/PIE + `--level <path>`, and `broadsword-game --level <path>` mtime live hot-reload.

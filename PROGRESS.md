@@ -2,6 +2,18 @@
 
 Session snapshots, newest first.
 
+## 2026-12-07 — Adaptive Geometry `AG-7` Zero-Readback GPU Pipeline, DEM/OBJ World Ingestion, & Green Forge CI (`b0b842e`)
+
+- **`Ryvexuz/forge` CI Green (`b0b842e`):** **success** — [`47794318646`](https://github.com/Ryvexuz/forge/actions/runs/47794318646) (`build-test` completed `success` on `windows-latest`, covering all 55 crates).
+- **Adaptive Geometry `AG-7` Zero-Readback GPU Indirect Compaction & Two-Pass HZB Disocclusion (`projects/forge@bbf8256`, `groups/render/adaptive-render`):**
+  - Added atomic indirect compaction + two-pass HZB disocclusion (`shaders/dag_compact.wgsl`, indirect Pass 1/Pass 2 raster entry points in `shaders/visbuffer.wgsl`, `AdaptiveVisRenderer::render_gpu_driven_two_pass`) executing full cut + cull + Pass 1 + mid-frame Hi-Z + Pass 2 + Final Hi-Z + Visibility Buffer shading inside one `CommandEncoder` submission with zero intermediate CPU readbacks.
+  - Verified `adaptive-render` `8/8` passed on Vulkan RTX 4050 (`7.05s`) and DX12 WARP (`5.67s`), including pixel-exact same-frame disocclusion parity (`gpu_driven_two_pass_recovers_disoccluded_geometry_same_frame`); `visbuffer_bench` on `2,065,536` source tris @ `1280×720`: `p95_ms=6.399`, `hiz_build_ms=0.843`, `gpu_cut_ms=0.738`, `gpu_driven_ms=3.542`, `hiz_cull=vis:10321/frustum:30/occ:934`. See [docs/architecture/adaptive-geometry.md](docs/architecture/adaptive-geometry.md).
+- **Real DEM / OBJ World Pipeline & Live Hot-Reload (`projects/forge@462bdb2`, `projects/forge@b0b842e`):**
+  - Added `SourceMesh::from_heightfield`, `SourceMesh::from_obj_str`/`from_obj_path` (`core/adaptive-geom`, `8/8`), `DemGrid::to_ascii_grid` (`gis-core`, `6/6`), `TerrainHeightfield` + `PlayableLevel::from_esri_ascii_dem` (`core/live-link`, `5/5`), `PlayableGame::reload_level` + mtime `--level` hot-reload (`game-runtime`, `5/5` + `5/5`), and `broadsword-studio` `Shift+Drag` entity move + `--level <path>` (`desktop-studio`, `10/10` on Vulkan `16.34s` & DX12 WARP `16.76s`).
+- **Verify-Pack & Workspace Gates:**
+  - Updated release EXEs + `dem_ridge.bslevel` in `scratch/verify-pack/4.1-game/` (`alpine_arena.bslevel`: `score=1/4 dist_moved=8.46 adaptive_tris=5712 drones_moved=2 window=win32`; `dem_ridge.bslevel`: `score=1/4 dist_moved=8.18 adaptive_tris=5361 drones_moved=2 window=win32`; `broadsword-studio.exe --smoke-frames 18`: `studios=9 distinct_hashes=18 core_copies=0 adaptive_tris=32768 far_voxels=882 sculpt_refits=1 gpu=true window=win32`).
+  - Passed `python -I scripts/forge_merge.py check-deps` (`55 crates, 0 violations`) and `cargo clippy --offline --workspace --all-targets -- -D warnings` (`0` warnings).
+
 ## 2026-12-07 — Adaptive Geometry `AG-6` GPU DAG Cut, Interactive Studio Level Editor + PIE, & Green Forge CI (`f17c561`)
 
 - **`Ryvexuz/forge` CI Green (`f17c561`):** **success** — [`47787839830`](https://github.com/Ryvexuz/forge/actions/runs/47787839830) (`build-test` completed `success` on `windows-latest`, covering all 55 crates).
