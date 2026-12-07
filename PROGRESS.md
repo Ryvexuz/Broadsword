@@ -2,6 +2,21 @@
 
 Session snapshots, newest first.
 
+## 2026-12-07 — Adaptive Geometry `AG-8` 10M-Tri Instancing, Multi-Mode Interactive Studios, Game Polish, & Green Forge CI (`1bd3c6e`)
+
+- **`Ryvexuz/forge` CI Green (`1bd3c6e`):** **success** — [`47809103715`](https://github.com/Ryvexuz/forge/actions/runs/47809103715) (`build-test` completed `success` on `windows-latest` across all 55 crates).
+- **Adaptive Geometry `AG-8` Instanced Multi-Mesh DAG Scenes & 10M-Tri Scaling (`projects/forge@119500f`, `projects/forge@7f56429`):**
+  - `core/adaptive-geom`: added `ParametricSolidKind` (`FilletedBracket`, `FlangedPlate`, `ChamferedBlock`), `BiomePropKind` (`AlpinePine`, `RedwoodTrunkCanopy`, `BasaltPillar`), `SourceMesh::parametric_solid`/`biome_prop` with scale-relative manifold tolerances, and zero-duplication `DagScene`/`DagInstance` (`13/13` tests).
+  - `groups/render/adaptive-render`: added `GpuInstance` (`176B`), `upload_instanced_scene`, `render_instanced_two_pass`, `<= 8` storage-buffer pipeline layouts, `WGPU_BACKEND`/`WGPU_ADAPTER_NAME` DX12 WARP support, and `visbuffer_bench --instanced-10m` (`12/12` on Vulkan & DX12 WARP; `visbuffer_bench_instanced`: `unique_tris=127280 instanced_tris=11232968 instances=849 active_tris=3930975 p95_ms=7.287` on Vulkan RTX 4050; negative control `--budget-p95-ms 0.001` exits `1`).
+- **`groups/shell/gpu::visbuffer` `AG-7` + `AG-8` Port (`projects/forge@753b5ed`):**
+  - Ported `AG-7` zero-readback two-pass HZB & GPU DAG cut (`cull_hiz.wgsl`, `dag_cut.wgsl`, `dag_compact.wgsl`), `AG-8` instanced `DagScene` support (`upload_instanced_scene`, `render_instanced_two_pass`), `dag_meta_buf` dirty-cluster refit + Hi-Z invalidation, and 7-shader validation (`14/14` on Vulkan & DX12 WARP).
+- **Multi-Mode Studio Interactive Depth & Game Editor/Runtime Polish (`projects/forge@535edda`, `projects/forge@3025618`, `projects/forge@1bd3c6e`):**
+  - `core/live-link` (`9/9`) & `groups/shell/studio-shell` (`12/12`): added backward-compatible `LevelBiome`, `studio_bridges` (STEP AP214, ESRI ASCII DEM, PCM16 WAV), and zero-copy `StudioInteractiveState` across CAD, Geo, Image (`64x64` paint canvas + `AssetDb` invalidation), Dev (crate/file browser), and Audio (16x4 pattern sequencer + WAV publish).
+  - `groups/game/game-editor` (`7/7`) & `groups/game/game-runtime` (`14/14`): added `GameAudioEngine` interleaved stereo PCM16 spatial audio, solid `PropObstacle` cylinder collision + `NavGrid` blocking, steep-slope slide resistance, `BiomeTheme`, combo/stamina/VFX/HUD polish, and `SceneEditor` brush & sculpt Undo/Redo.
+  - `groups/shell/desktop-studio` (`13/13` on Vulkan & DX12 WARP): modularized `sculpt.rs` & `modes_ui.rs`, wired `AG-7/8` two-pass GPU VisBuffer, `.obj` & parametric CAD VisBuffer import with `VisBufferSceneSource` sculpt safety guard, brush radius/strength + coalesced `EditOp` Undo/Redo, and interactive panels across all 5 additional Studio tabs (`core_copies=0`).
+- **Workspace & Verify-Pack Gates:**
+  - `python -I scripts/forge_merge.py check-deps` (`55 crates, 0 violations`), `cargo clippy --offline --workspace --all-targets -- -D warnings` (`0` warnings), `cargo test --locked --workspace` (`921 passed, 0 failed, 1 ignored` across 338 suites), DX12 WARP (`39 passed, 0 failed` across `adaptive-render`, `gpu`, `desktop-studio`), and staged `scratch/verify-pack/4.1-game/` smoke runs (`broadsword-studio.exe --smoke-frames 18`: `core_copies=0 adaptive_tris=32768 far_voxels=882 sculpt_refits=1 gpu=true window=win32`; `broadsword-game.exe --level alpine_arena.bslevel --smoke-frames 30`: `score=1/4 dist_moved=8.46 adaptive_tris=5544 drones_moved=2 window=win32`; `dem_ridge.bslevel`: `score=1/4 dist_moved=8.18 adaptive_tris=5361 drones_moved=2 window=win32`).
+
 ## 2026-12-07 — Adaptive Geometry `AG-7` Zero-Readback GPU Pipeline, DEM/OBJ World Ingestion, & Green Forge CI (`b0b842e`)
 
 - **`Ryvexuz/forge` CI Green (`b0b842e`):** **success** — [`47794318646`](https://github.com/Ryvexuz/forge/actions/runs/47794318646) (`build-test` completed `success` on `windows-latest`, covering all 55 crates).
