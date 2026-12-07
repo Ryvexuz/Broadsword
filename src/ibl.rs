@@ -67,6 +67,22 @@ impl EnvMap {
         let f = t - mip0 as f32;
         [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f]
     }
+
+    pub(crate) fn width(&self) -> usize {
+        self.width
+    }
+
+    pub(crate) fn height(&self) -> usize {
+        self.height
+    }
+
+    pub(crate) fn constant_color(&self) -> Option<[f32; 3]> {
+        self.constant
+    }
+
+    pub(crate) fn mips(&self) -> &[Vec<[f32; 3]>] {
+        &self.mips
+    }
 }
 
 impl BrdfLut {
@@ -126,6 +142,18 @@ impl BrdfLut {
             a + (b - a) * ty
         };
         (lerp(&self.scale), lerp(&self.bias))
+    }
+
+    pub(crate) fn size(&self) -> usize {
+        self.size
+    }
+
+    pub(crate) fn scale(&self) -> &[f32] {
+        &self.scale
+    }
+
+    pub(crate) fn bias(&self) -> &[f32] {
+        &self.bias
     }
 }
 

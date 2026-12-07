@@ -251,12 +251,12 @@ struct Screen {
 /// The light's view of the world: an orthographic projection along `-to_light`.
 #[derive(Clone, Copy)]
 pub(crate) struct LightSpace {
-    centre: Vec3,
-    right: Vec3,
-    up: Vec3,
-    forward: Vec3,
-    inv_radius: f32,
-    size: f32,
+    pub(crate) centre: Vec3,
+    pub(crate) right: Vec3,
+    pub(crate) up: Vec3,
+    pub(crate) forward: Vec3,
+    pub(crate) inv_radius: f32,
+    pub(crate) size: f32,
 }
 
 impl LightSpace {

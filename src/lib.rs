@@ -9,6 +9,7 @@ pub mod color;
 pub mod dir_play;
 pub mod framebuffer;
 pub mod gltf_load;
+pub mod gpu_pbr;
 pub mod ibl;
 pub mod math;
 pub mod mesh;
@@ -32,6 +33,7 @@ pub use dir_play::{
 };
 pub use framebuffer::{Framebuffer, FramebufferError};
 pub use gltf_load::{load_gltf, GltfError, GltfPrimitive};
+pub use gpu_pbr::GpuPbrRenderer;
 pub use math::{Mat4, Vec3};
 pub use mesh::{
     car_body_mesh, car_mesh, car_wheel_centres, ground_plane_mesh, uv_sphere_mesh, wheel_mesh,

@@ -588,7 +588,7 @@ fn in_map(x: i32, y: i32, size: i32) -> bool {
     x >= 0 && y >= 0 && x < size && y < size
 }
 
-fn validate_pbr(scene: &PbrScene) -> Result<(), RenderError> {
+pub(crate) fn validate_pbr(scene: &PbrScene) -> Result<(), RenderError> {
     let l = &scene.light;
     let finite3 = |v: Vec3| v.x.is_finite() && v.y.is_finite() && v.z.is_finite();
     if !finite3(l.to_light) || l.to_light.length() == 0.0 || !l.to_light.length().is_finite() {
