@@ -2,6 +2,19 @@
 
 Session snapshots, newest first.
 
+## 2026-12-07 — Adaptive Geometry `AG-6` GPU DAG Cut, Interactive Studio Level Editor + PIE, & Green Forge CI (`f17c561`)
+
+- **`Ryvexuz/forge` CI Green (`f17c561`):** **success** — [`47787839830`](https://github.com/Ryvexuz/forge/actions/runs/47787839830) (`build-test` completed `success` on `windows-latest`, covering all 55 crates).
+- **Adaptive Geometry `AG-6` Parallel GPU Cluster DAG Cut (`projects/forge@55e1988`, `projects/forge@f17c561`, `groups/render/adaptive-render`):**
+  - Added lock-free parallel GPU `select_dag_cut` compute kernel (`shaders/dag_cut.wgsl`), `AdaptiveVisRenderer::gpu_select_cut`, and `AdaptiveVisRenderer::render_gpu_driven` matching CPU `ClusterDag::select_cut` error projection, cone backface culling, frustum culling, HW/SW/Voxel routing, and previous-frame Hi-Z occlusion.
+  - Verified `adaptive-render` `7/7` tests passed on both Vulkan RTX 4050 (`3.64s`) and DX12 WARP (`3.54s`), and `visbuffer_bench` on `2,065,536` source tris @ `1280×720`: `p95_ms=6.072`, `hiz_build_ms=1.003`, `gpu_cut_ms=0.897`, `hiz_cull=vis:10321/frustum:30/occ:934`.
+- **Interactive Level & World Authoring Studio + Playtest/PIE (`projects/forge@286815c`, `groups/shell/desktop-studio`):**
+  - Added 3D projected viewport gizmos for placed entities/selection/PIE player, screen-space click picking (`Orbit`), entity `Delete`/`Ctrl+Z`/`Ctrl+Y` Undo/Redo, `Ctrl+S`/`Ctrl+O` `.bslevel` save/load (`load_level_from_path` replaying terrain sculpt stamps and re-uploading GPU scenes), and isolated in-studio Playtest/PIE (`P` + `W/A/D/X`) that collects crystals without mutating authored entities or terrain stamps.
+  - Verified `desktop-studio` `9/9` tests passed on both Vulkan RTX 4050 (`17.19s`) and DX12 WARP (`14.87s`).
+- **Verify-Pack Refresh & Workspace Gates:**
+  - Rebuilt release `broadsword-studio.exe` & `broadsword-game.exe` into `scratch/verify-pack/4.1-game/` and verified smoke runs (`broadsword-game.exe --level alpine_arena.bslevel --smoke-frames 30`: `score=1/4 dist_moved=8.46 adaptive_tris=5712 drones_moved=2 window=win32`; `broadsword-studio.exe --smoke-frames 18`: `studios=9 distinct_hashes=18 core_copies=0 adaptive_tris=32768 far_voxels=882 sculpt_refits=1 gpu=true window=win32`).
+  - Verified `python -I scripts/forge_merge.py check-deps` (`55 crates, 0 violations`) and `cargo clippy --offline --workspace --all-targets -- -D warnings` (`0` warnings).
+
 ## 2026-12-07 — 4/4 Green CI, Adaptive Geometry `AG-5` GPU Hi-Z, `BSLEVEL` Bridge, & External Verification Pack
 
 - **All 4 GitHub Actions Pipelines Green:**
