@@ -2,6 +2,18 @@
 
 Session snapshots, newest first.
 
+## 2026-12-07 — Pure-Std PNG/GLB Exporters, Paint Eraser, 2D Dev Editor, & Studio `--play` PIE Audio (`3386ffd`)
+- **Verified pure-`std` exporters & DCC/Image bridges (`projects/forge@3386ffd`):**
+  - `live-link` (`core/live-link/src/studio_bridges.rs`): Added pure-`std` zero-external-dep `export_rgba_png_bytes` (IEEE CRC-32, stored DEFLATE zlib blocks, Adler-32) and `export_glb_bytes` (binary glTF 2.0 `.glb` with `POSITION`, `NORMAL`, `COLOR_0`, `INDICES`, PBR material, 4-byte padded `JSON` + `BIN\0` chunks).
+  - `studio-shell` & `desktop-studio`: Added `TexturePaintCanvas` eraser toggle, brush radius adjustment, and PNG publish (`IMG_ERASER_BTN`, `IMG_RAD_DEC_BTN`, `IMG_RAD_INC_BTN`, `IMG_EXPORT_PNG_BTN`), 2D `DevWorkspaceState` cursor (`Left`/`Right`/`Home`/`End`, mid-line insert/backspace/newline split, case-insensitive wrap search `Ctrl+F`, visible `|` caret + `LN:COL` status), stylized `export_dcc_hero_glb`, PIE crystal/victory chimes (`pie_audio_trigger` + `synthesize_pie_chime_pcm16`), `--play` CLI auto-PIE mode in `broadsword-studio`, and extended `--export-deliverables` to output `4.3-dcc/hero_character.glb` and `4.4-image/hero_albedo.png`.
+- **Verified checks:**
+  - `.\build\bin\broadsword.exe run forge -- cargo test --offline -p live-link -p studio-shell -p desktop-studio`: `live-link` `14/14` (`2/2` unit + `12/12` integration), `studio-shell` `20/20` (`3/3` + `2/2` + `15/15`), `desktop-studio` `15/15` (`20.95s`) on Vulkan.
+  - DX12 WARP (`WGPU_BACKEND=dx12`, `WGPU_ADAPTER_NAME=Microsoft`): `desktop-studio` `15/15` (`61.85s`).
+  - `python -I scripts/forge_merge.py check-deps`: `forge deps: ok (55 crates, 0 violations)`.
+  - `.\build\bin\broadsword.exe run forge -- cargo clippy --offline --workspace --all-targets -- -D warnings`: passed (`0` warnings).
+  - Release `broadsword-studio.exe --export-deliverables scratch\verify-pack`: `glb=47528B png=16516B step=8499B stl=29284B wav=88236B edl=549B mp4=150482B gbr=769B drl=88B svg=135486B core_copies=0` with verified `b'glTF'` v2 (`47528B`) and `b'\x89PNG\r\n\x1a\n'` (`16516B`) headers; `broadsword-studio.exe --smoke-frames 18`: `ok frames=18 studios=9 distinct_hashes=18 core_copies=0 adaptive_tris=32768 far_voxels=882 sculpt_refits=1 gpu=true window=win32`; updated `scratch\verify-pack\README.txt`.
+  - GitHub Actions `Ryvexuz/forge` run `47941485752` (`3386ffd`): `completed` / `success`.
+
 ## 2026-12-07 — Studio STL/SVG/MP4 Exporters, Dev Log Scroll, 3-Stage Campaign Game, & Green Forge CI (`7ad62d7`)
 
 - **`Ryvexuz/forge` CI Green (`7ad62d7`):** **success** — [`47937438962`](https://github.com/Ryvexuz/forge/actions/runs/47937438962) (`build-test` completed `success` on `windows-latest` across all 55 crates, including FFmpeg MP4 mux test).
