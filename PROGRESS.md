@@ -2,6 +2,14 @@
 
 Session snapshots, newest first.
 
+## 2026-12-06 — GitHub Push & Green CI Verified: Node `0.1` Promoted (`52 done, 19 in progress`)
+
+- **Pushed `main` & annotated `node-*-done` tags** to `https://github.com/Ryvexuz/Broadsword.git` (`6eccd1d..47e2cb3`).
+- **Node `0.1` Build and repo discipline (`done`, `tag:node-0.1-done`, [docs/nodes/0.1.md](docs/nodes/0.1.md)):**
+  - Verified `actions/checkout@v4.2.2` commit SHA (`11bd71901bbe5b1630ceea73d27597364c9af683`) via `git ls-remote` and `python -I scripts/check_ci_workflow.py` (`ci workflow: OK`).
+  - Live GitHub Actions `ci` run [`47751663168`](https://github.com/Ryvexuz/Broadsword/actions/runs/47751663168) on `main` (`47e2cb33abdeedbd9448f26f093a44b05472d6d4`, `windows-latest`, `2026-12-07T04:47:00Z` → `05:13:29Z`) passed with `conclusion=success` (`actions/checkout`, `cargo build --locked -p broadsword`, `cargo test --locked -p broadsword`).
+  - Verified `python -I scripts/roadmap_status.py` (`roadmap: ok, 71 nodes` — `52 done, 19 in progress, 0 not started`).
+
 ## 2026-12-06 — `/teamwork` Parallel Wave: 7 More Nodes Verified & Promoted (`51 done, 20 in progress`)
 
 Installed `rust-analyzer` (`1.100.0`) and ran 6 parallel workers with disjoint scopes, followed by the full `forge` ADR 0004 dependency check (`52 crates, 0 violations`), workspace `clippy --all-targets -- -D warnings` (`0` warnings), sequential per-repo commits, and `scripts/roadmap_status.py` (`71 nodes: 0 not started, 20 in progress, 51 done`):
