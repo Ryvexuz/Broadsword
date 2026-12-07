@@ -2,6 +2,17 @@
 
 Session snapshots, newest first.
 
+## 2026-12-06 — Node `2.5` GPU PBR Done & `broadsword-studio` Interactive Desktop App (`54 done, 17 in progress`)
+
+- **Promoted Node `2.5` Real-time renderer to `done`** (`projects/render@527c92c`, `tag:node-2.5-done`, [docs/nodes/2.5.md](docs/nodes/2.5.md)):
+  - Added `GpuPbrRenderer` (`src/gpu_pbr.rs`, `shaders/pbr.wgsl`) with GGX/Smith/Schlick PBR, IBL, shadow PCF, Khronos PBR Neutral tonemapping, linear HDR readback, serialized `WGPU_INIT_LOCK`, and WARP fallback for CI.
+  - Verified `broadsword test render` (`130/130` passed), `cargo clippy --locked --all-targets -- -D warnings` (`0` warnings), `cpu_sphere` (`max_err=1`), `gpu_sphere` (`mean=0.0330 p99=1.0000`), `khronos_compare` (`box_mean=0.0551 p99=1.0000`, `spheres_mean=0.8185 p99=2.0000` on Vulkan RTX 4050; negative controls exit `1`).
+  - Pushed `projects/render` `527c92c` → `origin/render-master`.
+- **Built `broadsword-studio` Interactive Desktop Application** (`projects/forge@fe3bdb5`, `groups/shell/desktop-studio`):
+  - Native Win32 desktop window (`1280×720`) hosting all 9 Broadsword studios via `studio-shell::StudioWorkspace` (`core_copies=0`), live 3D per-studio viewport, clickable top studio tabs (`1`–`9`), preset execution (`R`), camera orbit drag/arrows, and offscreen smoke test mode.
+  - Verified `cargo test --offline -p desktop-studio` (`4/4` passed), workspace `clippy --all-targets -- -D warnings` (`0` warnings across `53` crates), `check-deps` (`53 crates, 0 violations`), `--smoke-frames 18` (`broadsword_studio: ok frames=18 studios=9 distinct_hashes=18 core_copies=0 window=win32`), `--corrupt-studio` exits `1`; pushed `projects/forge` `fe3bdb5` → `origin/main`.
+- **Verified `roadmap_status.py`:** `roadmap: ok, 71 nodes` (`0 not started, 17 in progress, 54 done`).
+
 ## 2026-12-06 — Subrepo CI (`render-ci` Green + `forge` Push), Node `0.3` Miri Promoted (Tier 0 `9/9` Done), & Adaptive Geometry Study (`53 done, 18 in progress`)
 
 - **Node `0.3` Data structures and memory (`done`, `tag:node-0.3-done`, [docs/nodes/0.3.md](docs/nodes/0.3.md)):**
