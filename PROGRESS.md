@@ -2,6 +2,15 @@
 
 Session snapshots, newest first.
 
+## 2026-12-07 — `audio-dsp` CI Fix, Studio GPU VisBuffer + Live Sculpt, & Playable `broadsword-game`
+
+- **`audio-dsp` + `forge` CI (`projects/forge@7b0fae7`):** updated `resolve_plugin_by_name` (`src/plugin.rs`) with `current_exe()` target-dir inference when `CARGO_TARGET_DIR` is unset (verified `plugin` test `2/2` with `CARGO_TARGET_DIR` removed from env) and updated `projects/forge/.github/workflows/ci.yml` to export `CARGO_TARGET_DIR` + run `--all-targets` in `Build`.
+- **Studio GPU VisBuffer + Live Interactive Sculpting (`groups/shell/gpu` + `groups/shell/desktop-studio`):**
+  - Implemented `gpu::visbuffer` (`GpuVisBufferRenderer`, `VisDebugMode`, `shaders/visbuffer.wgsl`) with WARP fallback and partial `update_dirty_clusters` GPU uploads (`11/11` `gpu` tests passed).
+  - Integrated `MutableClusterGrid` (`128×128` terrain = `32,768` tris, `32×32` chunks), `GpuVisBufferRenderer` (`U` toggle), live sculpt brush (`S` + drag/click), and `VoxelGiGrid` into `broadsword-studio` (`6/6` tests passed; `--smoke-frames 18`: `broadsword_studio: ok frames=18 studios=9 distinct_hashes=18 core_copies=0 adaptive_tris=32768 far_voxels=882 sculpt_refits=1 gpu=true window=win32`; `--corrupt-studio` exits `1`).
+- **Playable `broadsword-game` (`groups/game/game-runtime`):** built standalone zero-DLL Win32 game binary combining `GameRuntime` ECS (`60 Hz`), `NavGrid` A* patrol drones, `AssetDb` tracking, and `ClusterDag` + `VoxelGiGrid` terrain/canopy (`8/8` tests passed; `--smoke-frames 30`: `broadsword_game: ok frames=30 score=1/8 dist_moved=8.46 adaptive_tris=5328 drones_moved=4 window=win32`; `--corrupt-sim` exits `1`).
+- **Workspace Gates:** `check-deps` (`55 crates, 0 violations`), workspace `clippy --all-targets -- -D warnings` (`0` warnings), `roadmap_status.py` (`71 nodes: 0 not started, 17 in progress, 54 done`).
+
 ## 2026-12-06 — Adaptive Geometry Stack (`core/adaptive-geom`, `adaptive-render`, `desktop-studio`) Integrated
 
 - **`core/adaptive-geom` (`projects/forge@78207b9`):** `std`-only crate with 16-bit cluster quantization, `<=128`-tri clusterizer, boundary-locked bottom-up `ClusterDag`, `4×4×4` anisotropic `VoxelBrickLod`, `VoxelGiGrid` multi-bounce clipmap, and `32×32` `MutableClusterGrid` (`7/7` tests; `adaptive_bench`: `source_tris=262144 near_tris=113910 mid_sw_tris=130740 far_voxels=396 gi_avg=0.0355 refit_us=55.2 full_rebuild_ms=1068.95`, `--inject-fault` exits `1`).
