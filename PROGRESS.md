@@ -2,6 +2,20 @@
 
 Session snapshots, newest first.
 
+## 2026-12-06 — Tier 4 & Tier 5 Verification + Final Workspace Gate (`42 done, 29 in progress`)
+
+- Verified all 6 Tier 4 & Tier 5 crates in `projects/forge` (`27 passed, 0 failed`), all 7 release acceptance examples, `python -I scripts/forge_merge.py check-deps` (`51 crates, 0 violations`), and full workspace `cargo clippy --offline --workspace --all-targets -- -D warnings` (`0` warnings):
+  - **Promoted Tier 5 (`5.1`–`5.4`) to `done`** (local tags `node-5.1-done`..`node-5.4-done`, `docs/nodes/5.*.md` at `22d4a10`):
+    - **`5.1` Unified asset database (`4/4` tests):** [asset_db_check.rs](file:///c:/Users/setup/Desktop/Broadsword/projects/forge/core/asset-db/examples/asset_db_check.rs) -> `asset_db_check: ok asset=1 eng_ver=2 dcc_ver=2 migrated_lines=3`.
+    - **`5.2` Live link & round-trip (`3/3` tests):** [live_link_check.rs](file:///c:/Users/setup/Desktop/Broadsword/projects/forge/core/live-link/examples/live_link_check.rs) -> `live_link_check: ok mass_kg=27.0000 sf=5.00 mass_diff=0.00e0`.
+    - **`5.3` AI agent layer (`3/3` tests):** [agent_api_check.rs](file:///c:/Users/setup/Desktop/Broadsword/projects/forge/core/agent-api/examples/agent_api_check.rs) -> `agent_api_check: ok entities=6 assets=6 goal=(2.0,4.0)`.
+    - **`5.4` Studio UI shell (`7/7` tests):** [studio_shell_check.rs](file:///c:/Users/setup/Desktop/Broadsword/projects/forge/groups/shell/studio-shell/examples/studio_shell_check.rs) -> `studio_shell_check: ok switches=13 studios=9 assets=14 core_copies=0` and `script_parity_check: ok commands=10 queries=4 core_copies=0`.
+  - **Kept Tier 4 (`4.1`–`4.11`) honestly `in progress`** ([docs/nodes/4.1.md](file:///c:/Users/setup/Desktop/Broadsword/docs/nodes/4.1.md)–[4.11.md](file:///c:/Users/setup/Desktop/Broadsword/docs/nodes/4.11.md)):
+    - `game-runtime` (`5/5` tests): `game_runtime_check: ok bundle_bytes=362 tick=60 checksum=a25dfea46dfc90a1`.
+    - `game-editor` (`5/5` tests): `game_editor_check: ok player_id=1 authored_preserved=true script_score=40.0 particles=3`.
+    - Remaining end-user/physical/hardware milestones stay open honestly across all 29 `in progress` rows (`0.1`, `0.3`, `1.1`, `1.3`, `1.10`, `1.11`, `2.1`, `2.2`, `2.5`, `2.7`, `2.8`, `2.10`, `3.2`, `3.5`, `3.7`, `3.10`, `3.13`, `3.14`, `4.1`–`4.11`).
+- Verified `python -I scripts/roadmap_status.py` (`roadmap: ok, 71 nodes: 0 not started, 29 in progress, 42 done`).
+
 ## 2026-12-06 — Tier 3 Done Promotions (20 promoted, `38 done, 33 in progress`)
 
 - Verified all 25 Tier 3 crate test suites in `projects/forge` (`237 passed, 0 failed` across `rigid-body` 23, `fluids` 12, `destruction` 5, `path-tracer` 6, `procedural-geometry` 3, `sculpt` 4, `texture-author` 5, `rigging-tools` 6, `brep-kernel` 31, `parametric-cad` 17, `assemblies-drawings` 19, `cam` 25, `eda-pcb` 21, `compositor` 5, `nle` 5, `motion-graphics` 5, `daw` 5, `fem` 5, `cfd` 5, `multiphysics` 5, `block-sim` 5, `matrix-lang` 5, `gis-core` 5, `debugger-profiler` 5, `semantic-index` 5) and all release acceptance runners:
