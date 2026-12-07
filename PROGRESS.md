@@ -2,6 +2,15 @@
 
 Session snapshots, newest first.
 
+## 2026-12-06 — Tier 0 Done Promotions (`0.2`, `0.4`–`0.9`; `7 done, 64 in progress`)
+
+- Closed remaining gaps and verified Tier 0 (`0.1`–`0.9`):
+  - **Node `0.9`** (`projects/foundation@1cd15f8`): added `examples/frame_trace.rs` capturing a multi-threaded frame across `ThreadPool` workers (`frame`, `input`, `physics_broadphase`, `physics_chunk`, `cull`, `render`, `present`) into valid Chrome Trace Event JSON (`scratch/traces/frame_0001.json`, `22` events verified via stdlib `json`); `broadsword.exe test render` passed `126/126` (including `6/6` golden-image tests).
+  - **Node `0.8`** (`projects/forge@79290b8`): added `groups/shell/studio-shell/src/script.rs` (`exec_script`) providing full UI create/edit/query scripting parity over `StudioWorkspace`; `studio-shell` passed `clippy --all-targets -- -D warnings`, `7/7` tests (`script_parity.rs` 3/3, `shell_switch.rs` 2/2, `studios.rs` 2/2), and `script_parity_check` (`commands=10 queries=4 core_copies=0`); `check-deps` passed `51 crates, 0 violations`.
+  - Re-verified `broadsword.exe test foundation` (`31/31` passed) and `examples/speedup` (`workers=8: 6.44x`, eff `0.804`).
+- Updated [docs/nodes/0.2.md](file:///c:/Users/setup/Desktop/Broadsword/docs/nodes/0.2.md)–[0.9.md](file:///c:/Users/setup/Desktop/Broadsword/docs/nodes/0.9.md) (`01d5209`) and created annotated local tags `node-0.2-done`, `node-0.4-done`, `node-0.5-done`, `node-0.6-done`, `node-0.7-done`, `node-0.8-done`, `node-0.9-done`.
+- Updated `ROADMAP.md` (`0.1` stays `in progress` awaiting user push + green CI run; `0.3` stays `in progress` awaiting nightly Miri/ASan sanitizer pass). Verified `roadmap_status.py` (`71 nodes: 0 not started, 64 in progress, 7 done`).
+
 ## 2026-12-06 — Full Roadmap Verification & `3.12`–`3.14` Merge (`projects/forge@90f71c6`)
 
 - Merged `feat/tier3-cad-mfg` (`518e46dc`, Gate-1 + Gate-2 approved with 0 findings) cleanly into `projects/forge` `main` (`90f71c6`), adding:
