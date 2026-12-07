@@ -2,6 +2,19 @@
 
 Session snapshots, newest first.
 
+## 2026-12-07 — Studio STL/SVG/MP4 Exporters, Dev Log Scroll, 3-Stage Campaign Game, & Green Forge CI (`7ad62d7`)
+
+- **`Ryvexuz/forge` CI Green (`7ad62d7`):** **success** — [`47937438962`](https://github.com/Ryvexuz/forge/actions/runs/47937438962) (`build-test` completed `success` on `windows-latest` across all 55 crates, including FFmpeg MP4 mux test).
+- **Studio Deliverable Exporters & Dev IDE Scroll (`projects/forge@8c5cd68`, `core/live-link`, `studio-shell`, `desktop-studio`):**
+  - `core/live-link` (`13/13`): added pure-`std` `export_binary_stl_bytes` (`84 + 50 * tris` LE binary STL) and `export_dem_contour_svg` (print-ready `800×600` marching-squares topographic contour sheet).
+  - `studio-shell` (`18/18`): added `GeoStudioState::export_contour_svg_and_publish`, `CadStudioState::last_stl_bytes`, `MediaStudioState::last_mp4_bytes`, and `DevWorkspaceState` `32,768`-line cap + `show_output`/`output_scroll`/`page_cursor` (`PgUp`/`PgDn`).
+  - `desktop-studio` (`14/14` on Vulkan RTX 4050 & `14/14` on DX12 WARP `54.52s`): added `EXPORT STL`, `EXPORT CONTOUR MAP (.SVG)`, `MP4` (`ffmpeg` raw BGRA + synthesized WAV -> `libx264`/`aac`), `LOG`/`SRC` build output viewer, and `--export-deliverables <dir>`.
+- **3-Stage Campaign Playable Game (`projects/forge@7ad62d7`, `groups/game/game-runtime`, `16/16`):**
+  - Added `builtin_campaign_levels()` spanning 3 DEM-driven stages (`alpine_arena` Alpine, `redwood_canopy` Forest, `volcanic_caldera` Volcanic), `from_campaign`, `advance_campaign_level` (`N` key), stage HUD card/legend, and `--campaign` + default 3-stage campaign launch in `broadsword-game.exe`.
+- **Workspace Gates & Staged Verify-Pack (`scratch/verify-pack/`):**
+  - `python -I scripts/forge_merge.py check-deps` (`55 crates, 0 violations`), workspace `cargo clippy --offline --workspace --all-targets -- -D warnings` (`0` warnings), `python -I scripts/roadmap_status.py` (`71 nodes: 0 not started, 17 in progress, 54 done`), and `broadsword.exe status`.
+  - Generated & verified `scratch/verify-pack/` deliverables (`step=8499B`, `stl=29284B`, `wav=88236B`, `edl=549B`, `mp4=150800B`, `gbr=769B`, `drl=88B`, `svg=135486B`, `core_copies=0`), confirmed `ffprobe` streams on `4.6-media/reel_master.mp4` (`h264 1280x720` + `aac 22050Hz`), and passed release smoke checks (`broadsword-studio.exe --smoke-frames 18`: `studios=9 distinct_hashes=18 core_copies=0 adaptive_tris=32768 far_voxels=882 sculpt_refits=1 gpu=true window=win32`; `broadsword-game.exe --campaign --smoke-frames 90`: `score=2/4 dist_moved=26.16 adaptive_tris=5526 drones_moved=2 window=win32`).
+
 ## 2026-12-07 — Live Win32 `winmm` Audio, All 9 Interactive Studio Tabs, Self-Hosting Dev Editor, & Green Forge CI (`b59a7e7`)
 
 - **`Ryvexuz/forge` CI Green (`b59a7e7`):** **success** — [`47932936697`](https://github.com/Ryvexuz/forge/actions/runs/47932936697) (`build-test` completed `success` on `windows-latest` across all 55 crates).
