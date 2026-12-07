@@ -2,6 +2,17 @@
 
 Session snapshots, newest first.
 
+## 2026-12-06 — `/teamwork` Parallel Wave: 7 More Nodes Verified & Promoted (`51 done, 20 in progress`)
+
+Installed `rust-analyzer` (`1.100.0`) and ran 6 parallel workers with disjoint scopes, followed by the full `forge` ADR 0004 dependency check (`52 crates, 0 violations`), workspace `clippy --all-targets -- -D warnings` (`0` warnings), sequential per-repo commits, and `scripts/roadmap_status.py` (`71 nodes: 0 not started, 20 in progress, 51 done`):
+- **`1.11` Color management** (`projects/forge@1dd04c7`, `tag:node-1.11-done`, `docs/nodes/1.11.md`): added independent `f64` reference & `--suite all-apps` over `BWCOL_v1` across `vector2d`, `raster`, `compositor`, `path-tracer` (`6/6` tests, `max_abs=0.000012 <= 0.00002`, `over_limit=0`, `--corrupt-app raster` exits `1`).
+- **`2.8` Numerics core** (`projects/forge@8e6b570`, `tag:node-2.8-done`, `docs/nodes/2.8.md`): std-only `det`, `inverse`, one-sided Jacobi `svd`, SVD `lstsq`, forward (`Dual`) + reverse (`Tape`) AD, `tol.rs` (`THRESH=30.0`), and 7-area NumPy/LAPACK/mpmath `.ref` suite (`gen_reference: ok files=7 identical=7`, `16/16` tests passed).
+- **`2.10` Code editor core** (`projects/forge@8281565`, `tag:node-2.10-done`, `docs/nodes/2.10.md`): wired real stdio JSON-RPC `rust-analyzer` definition + completion in `editorcheck --case rust-lsp` (`NODE210 rust-lsp PASS definition_line=6 completions=2`, `13/13` tests, `NODE210 large PASS`, `--case rust-lsp-corrupt` / `--corrupt-query` exit `1`).
+- **`3.2` Soft body and deformables** (`projects/crash-sim@1f5fc8a`, `tag:node-3.2-done`, `docs/nodes/3.2.md`): verified `crash-sim` (`1008 passed, 0 failed, 2 ignored`), `bench --runs 3 --case break` (`4.0 s` wall crash `median_ms=21.430`, `beams broken = 26`), `--case m5` (`87.266 ms`, `202` plastic tets), `--case car` (`22.291 ms`), and `--case settle` (`8.064 ms`).
+- **`3.5` Path tracer** (`projects/render@7c80f49` + `projects/forge@3c149c4`, `tag:node-3.5-done`, `docs/nodes/3.5.md`): added `projects/render/examples/capture_swatch.rs` (`render` `126/126` passed) generating 3 real linear HDR swatches, aligned Fresnel diffuse attenuation, and passed `path-tracer` (`6/6` tests) `acceptance --require-25-captures` (`swatch-mid rel_rmse=0.003408`, `swatch-diffuse rel_rmse=0.007831`, `swatch-near-black abs_rmse=0.000527`, `--inject-parity-fault` exits `1`).
+- **`3.7` Sculpting** (`projects/forge@f6512bc`, `tag:node-3.7-done`, `docs/nodes/3.7.md`): spatial chunked (`32x32` chunks) dirty-range normals/undo deltas + `wgpu` Vulkan rendering (`6/6` tests), passing `sculpt_bench --faces 5000000 --frames 120 --budget-p95-ms 33.0` (`faces=5005448 p95_ms=7.151 max_ms=11.238 dyntopo_ms=3.961 multires_ms=11.463`, `--budget-p95-ms 0.001` exits `1`).
+- **`4.8` Sim and Analysis Studio** (`projects/forge@6869fa6`, `tag:node-4.8-done`, `docs/nodes/4.8.md`): created `groups/sim/sim-studio` unified 5-solver app (`fem`, `cfd`, `multiphysics`, `block-sim`, `matrix-lang`) passing `3/3` tests and `cargo run --offline --release -p sim-studio` (`sim_studio: ok benchmarks=5 passed=5 total_ms=2094.678`, `--inject-fault fem` exits `1`).
+
 ## 2026-12-06 — GPU Track Phase 1: Vector2D (`1.3`) & Raster 16k×50-Layer (`2.1`) Done + LL Retired from `2.10` (`44 done, 27 in progress`)
 
 - **Promoted `1.3` (`2D vector renderer`) to `done`** (`projects/forge@a175964`, `tag:node-1.3-done`, `docs/nodes/1.3.md`):
