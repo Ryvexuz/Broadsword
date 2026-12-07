@@ -2,6 +2,23 @@
 
 Session snapshots, newest first.
 
+## 2026-12-06 — Tier 2 Done Promotions (`2.3`, `2.4`, `2.6`, `2.9`; `18 done, 53 in progress`)
+
+- Verified all existing Tier 2 test suites (`cargo test --offline -p raster -p brush-engine -p mesh-kernel -p scene -p audio-dsp -p numerics -p constraint-sketch -p code-editor`: `0` failures across all 8 crates) and implemented [animation-core](file:///c:/Users/setup/Desktop/Broadsword/projects/forge/groups/model/animation-core/src/lib.rs) (`2.6`, `projects/forge@47b4d4b`):
+  - **Promoted to `done`** (with local `node-2.X-done` tags and updated [docs/nodes/2.3.md](file:///c:/Users/setup/Desktop/Broadsword/docs/nodes/2.3.md), [2.4.md](file:///c:/Users/setup/Desktop/Broadsword/docs/nodes/2.4.md), [2.6.md](file:///c:/Users/setup/Desktop/Broadsword/docs/nodes/2.6.md), [2.9.md](file:///c:/Users/setup/Desktop/Broadsword/docs/nodes/2.9.md) at `21c5601`):
+    - **`2.3` Mesh kernel (`86/86` tests):** `boolean_bench --tris 100000` (`watertight=true ms=1361`); `--corrupt-watertight` fails with `boolean_bench: FAIL watertight`.
+    - **`2.4` Scene system (`51/51` tests):** `instances_bench --instances 1000000 --frames 600 --budget-us 16667` (`p99_us=10187 mean_us=7153 checksum=e86482e5e6e8d819`, `--budget-us 1` fails) and `gltf_roundtrip` (`nodes=3 written=3 meshes=1`, `--corrupt-translation` fails) plus USD round-trip.
+    - **`2.6` Animation core (`10/10` tests, `clippy -D warnings` clean, `check-deps` `51` crates `0` violations):** implemented keyframes/Hermite/Bezier curves, shortest-path slerp, FK/LBS skinning, walk/run blending, analytic 2-bone IK + slope foot IK, and std-only glTF skin/clip import; `character_blend --seconds 10 --slope-deg 20` passed (`joints=7 frames=600 max_angle_step_deg=2.673 max_foot_err_m=0.000000 max_slip_m=0.000000`; `--corrupt-blend` failed continuity as expected).
+    - **`2.9` 2D constraint solver (`32/32` tests):** `solve30` (`fully_constrained dof=0 solve_us=145`, `--budget-us 1` fails, `--add-redundant 1` `overconstrained redundant=1`, `--drop 1` `underconstrained dof=1`).
+  - **Kept honestly `in progress`** after verifying their passing suites and automated examples ([docs/nodes/2.1.md](file:///c:/Users/setup/Desktop/Broadsword/docs/nodes/2.1.md), [2.2.md](file:///c:/Users/setup/Desktop/Broadsword/docs/nodes/2.2.md), [2.7.md](file:///c:/Users/setup/Desktop/Broadsword/docs/nodes/2.7.md), [2.8.md](file:///c:/Users/setup/Desktop/Broadsword/docs/nodes/2.8.md), [2.10.md](file:///c:/Users/setup/Desktop/Broadsword/docs/nodes/2.10.md)):
+    - **`2.1` Raster image engine (`32/32` tests):** single-thread CPU `bench_stack --size 16384 --layers 50 --layer-coverage 0.0625 --frames 600` exceeded `318 s` (`> 530 ms/frame` vs `16.7 ms` budget) and GPU compositing (`gpu_composite`) is not yet implemented.
+    - **`2.2` Brush engine (`30/30 + 1 ignored` tests):** `stroke_replay` (`frames=50`, `--corrupt-dab` fails); awaiting physical tablet latency + Krita comparison.
+    - **`2.5` Real-time renderer (`126/126` in `projects/render`):** awaiting GPU PBR path & Khronos sample viewer comparison.
+    - **`2.7` Audio DSP (`14/14` tests):** `tracks64` (`render_ratio_p99=0.071522 xruns=0`, `--budget-ratio 0.0001` fails) + `load_plugin --plugin-name test_gain` (`out_ratio=0.5`); awaiting `1.10` live device sink & external third-party `.clap`.
+    - **`2.8` Numerics core (`5/5` tests):** awaiting SciPy/LAPACK `.ref` fixture suite (`scipy` not installed), SVD, and autodiff.
+    - **`2.10` Code editor core (`13/13` tests):** `editorcheck --case large` passed (`NODE210 large PASS`, 100 MB ordinary/single-long-line highlighted `open_ms=489/632`, `edit_p99_us=133/225`); awaiting external `rust-analyzer` & Lazlo's Language LSP.
+- Verified `python -I scripts/roadmap_status.py` (`roadmap: ok, 71 nodes: 0 not started, 53 in progress, 18 done`).
+
 ## 2026-12-06 — Tier 1 Done Promotions (`1.2`, `1.4`–`1.9`; `14 done, 57 in progress`)
 
 - Re-verified all 11 Tier 1 crates (`cargo test --offline -p window-input -p gpu -p vector2d -p text -p editor-shell -p reflect -p nodegraph -p timeline -p mediaio -p audio-device -p color`, `71.8 s`, 0 failures) and quiet-board release acceptance runners:
