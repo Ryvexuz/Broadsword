@@ -2,6 +2,16 @@
 
 Session snapshots, newest first.
 
+## 2026-12-06 — Subrepo CI (`render-ci` Green + `forge` Push), Node `0.3` Miri Promoted (Tier 0 `9/9` Done), & Adaptive Geometry Study (`53 done, 18 in progress`)
+
+- **Node `0.3` Data structures and memory (`done`, `tag:node-0.3-done`, [docs/nodes/0.3.md](docs/nodes/0.3.md)):**
+  - Installed `rustc 1.102.0-nightly (d25cb0721 2026-12-06)` + `miri 0.1.0 (d25cb07212 2026-12-06)` and ran `cargo +nightly miri test --offline --test slotmap --test arena --test spatial_hash --test octree --test bvh`: **`5/5` passed, `0` leaks, `0` UB errors**, alongside native `broadsword test foundation` (`31/31`). **All 9 Tier 0 nodes (`0.1`–`0.9`) are now `done`.**
+- **Subrepo CI & Pushes:**
+  - **`render` (`render-master` @ `74ccff8`):** added `.github/workflows/ci.yml` (`render-ci`), passed locally (`126/126`), pushed to GitHub, and passed [`47756319845`](https://github.com/Ryvexuz/Broadsword/actions/runs/47756319845) (`conclusion=success` on `windows-latest`).
+  - **`forge` (`main` @ `a385721` + CI root-staging fix):** tracked `Cargo.lock`, added WARP adapter fallback to `vector2d`/`raster`/`sculpt`, updated `ci.yml` (`choco install ffmpeg`, `--locked`, parent `broadsword.toml` + `scratch/` staging for standalone checkouts), verified locally (`check-deps` `52/0`, locked tests & `clippy -D warnings` `0` warnings), and pushed to `Ryvexuz/forge`.
+  - **`crash-sim` (`1f5fc8a`):** green on GitHub Actions [`46800190397`](https://github.com/Ryvexuz/crash-sim/actions/runs/46800190397).
+- **Adaptive Geometry Study ([docs/architecture/adaptive-geometry.md](docs/architecture/adaptive-geometry.md)):** synthesized Unreal Engine Nanite (128-tri cluster DAG, HZB culling, 64-bit VisBuffer, UE 5.7 Nanite Voxels/Assemblies) and Chlorophyll Engine (continuous foliage LOD, voxel far-field, hybrid SS/voxel GI) into a phased `core/adaptive-geom` blueprint under ADR 0004.
+
 ## 2026-12-06 — GitHub Push & Green CI Verified: Node `0.1` Promoted (`52 done, 19 in progress`)
 
 - **Pushed `main` & annotated `node-*-done` tags** to `https://github.com/Ryvexuz/Broadsword.git` (`6eccd1d..47e2cb3`).
