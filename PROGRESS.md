@@ -2,6 +2,20 @@
 
 Session snapshots, newest first.
 
+## 2026-12-07 — Live Win32 `winmm` Audio, All 9 Interactive Studio Tabs, Self-Hosting Dev Editor, & Green Forge CI (`b59a7e7`)
+
+- **`Ryvexuz/forge` CI Green (`b59a7e7`):** **success** — [`47932936697`](https://github.com/Ryvexuz/forge/actions/runs/47932936697) (`build-test` completed `success` on `windows-latest` across all 55 crates).
+- **Zero-DLL Win32 `winmm` Live Audio (`projects/forge@3b6a669`, `core/live-link`, `game-runtime`, `desktop-studio`):**
+  - Added pure-`std` `WinmmAudioOut` (`core/live-link/src/audio_out.rs`, 4-slot heap-stable `waveOut` PCM16 streaming backend with headless CI fallback; `live-link` `12/12`: 2 unit + 10 integration tests).
+  - Wired `WinmmAudioOut` stereo `mix_pcm16_block(44_100, 735)` + `M` mute toggle (`SFX:ON` / `SFX:MUTE` HUD indicator) into `broadsword-game` interactive mode (`game-runtime` `15/15`), and live mono step synthesis (`AudioPatternState::synthesize_step_pcm16`) into `broadsword-studio` interactive mode.
+- **Self-Hosting Dev Editor & All 9/9 Interactive Studio Panels (`projects/forge@b59a7e7`, `studio-shell`, `desktop-studio`):**
+  - Added CMX3600 EDL (`export_edl_text`), RS-274X Gerber (`export_pcb_gerber_rs274x`), and Excellon drill (`export_pcb_excellon_drl`) bridges in `core/live-link/src/studio_bridges.rs`.
+  - Upgraded `DevWorkspaceState` (`studio-shell` `16/16`) with in-place source editing (`edit_lines`, cursor navigation, `WM_CHAR` / `text_capture`, path-traversal-guarded `save_current_file`, `run_test_selected`) and added `MediaStudioState` (timeline scrub/trim/split/gain + EDL export), `EdaStudioState` (2-layer trace router + DRC clearance check + Gerber/Excellon export), and `SimStudioState` (beam/truss FEM solver + deflection curve + `AssetDb` publish).
+  - Wired `has_interactive_panel` + `modes_ui.rs` across all non-3D Studio tabs alongside the 3D Adaptive Sculpt/Level/PIE viewport (`desktop-studio` `13/13` on Vulkan RTX 4050 `21.09s` and `13/13` on DX12 WARP `66.63s`).
+- **Docs, Gates & Verify-Pack:**
+  - Updated [docs/architecture/adaptive-geometry.md](docs/architecture/adaptive-geometry.md) with Section 6 covering `AG-8` (`11,232,968` instanced tris @ `7.287 ms` p95) and unified 9-tab Studio + audio pipeline.
+  - Verified `python -I scripts/forge_merge.py check-deps` (`55 crates, 0 violations`), workspace `cargo clippy --offline --workspace --all-targets -- -D warnings` (`0` warnings), staged `scratch/verify-pack/4.1-game/` release smoke runs (`broadsword-studio.exe --smoke-frames 18`: `studios=9 distinct_hashes=18 core_copies=0 adaptive_tris=32768 far_voxels=882 sculpt_refits=1 gpu=true window=win32`; `broadsword-game.exe --level alpine_arena.bslevel --smoke-frames 90`: `score=2/4 dist_moved=26.54 adaptive_tris=4444 drones_moved=2 window=win32`), `python -I scripts/roadmap_status.py` (`71 nodes: 0 not started, 17 in progress, 54 done`), and `broadsword.exe status` (`111.4 GB free`).
+
 ## 2026-12-07 — Adaptive Geometry `AG-8` 10M-Tri Instancing, Multi-Mode Interactive Studios, Game Polish, & Green Forge CI (`1bd3c6e`)
 
 - **`Ryvexuz/forge` CI Green (`1bd3c6e`):** **success** — [`47809103715`](https://github.com/Ryvexuz/forge/actions/runs/47809103715) (`build-test` completed `success` on `windows-latest` across all 55 crates).

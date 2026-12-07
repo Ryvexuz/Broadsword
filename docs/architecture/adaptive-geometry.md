@@ -118,3 +118,16 @@ Building on Section 4, Broadsword now executes a full Nanite + Chlorophyll GPU-d
    - Verified `visbuffer_bench` (`2,065,536` source tris @ `1280×720` on Vulkan RTX 4050): `p95_ms=6.399`, `hiz_build_ms=0.843`, `gpu_cut_ms=0.738`, `gpu_driven_ms=3.542`, `hiz_cull=vis:10321/frustum:30/occ:934`.
 4. **DEM / OBJ World Pipeline (`projects/forge@462bdb2`):**
    - `SourceMesh::from_heightfield`, `SourceMesh::from_obj_str`/`from_obj_path`, ESRI ASCII DEM ↔ `BSLEVEL 1` heightfields (`gis-core`, `live-link`), `broadsword-studio` interactive entity picking/`Shift+Drag` move/Undo/Redo/PIE + `--level <path>`, and `broadsword-game --level <path>` mtime live hot-reload.
+
+---
+
+## 6. Multi-Instance Scene Rendering & Unified 9-Tab Interactive Studio (`AG-8`, 2026-12-07)
+
+1. **`core/adaptive-geom` (`projects/forge@119500f`):**
+   - Added zero-duplication `DagScene` / `DagInstance` instanced scene descriptors, `ParametricSolidKind` (`FilletedBracket`, `FlangedPlate`, `ChamferedBlock`), and `BiomePropKind` (`AlpinePine`, `RedwoodTrunkCanopy`, `BasaltPillar`).
+2. **`groups/render/adaptive-render` & `groups/shell/gpu::visbuffer` (`projects/forge@7f56429`, `projects/forge@753b5ed`):**
+   - Added `GpuInstance` (`176B`), `upload_instanced_scene`, `render_instanced_two_pass`, `dag_meta_buf` partial dirty-cluster refit + Hi-Z invalidation, and `visbuffer_bench --instanced-10m`.
+   - Verified `visbuffer_bench --instanced-10m` (`127,280` unique tris, `849` instances = `11,232,968` instanced tris @ `1280×720` on Vulkan RTX 4050): `active_tris=3,930,975`, `p95_ms=7.287`, `gpu_driven_ms=5.417`; `--budget-p95-ms 0.001` exits `1`.
+3. **Real-Time Win32 Audio + 9/9 Interactive Studio Panels (`broadsword-studio`, `broadsword-game`):**
+   - Shared zero-dependency Win32 `winmm` (`waveOut`) quad-buffered PCM16 audio output (`core/live-link/src/audio_out.rs`) wired into interactive `broadsword-game` (`M` mute toggle + `SFX` HUD badge) and `broadsword-studio` Audio pattern playback.
+   - Interactive UI panels and live state engines across all Studio modes: 3D Adaptive Sculpt/Level/PIE (`Dcc`), Parametric CAD + STEP + VisBuffer (`Cad`), DEM + `BSLEVEL` Terrain (`Geo`), 64×64 Paint + `AssetDb` (`ImageTexture`), Self-Host In-Place Code Editor + `Ctrl+S` Save + `cargo test` (`DevSelfHost`), 16×4 Step Sequencer + WAV (`Audio`), NLE Timeline + EDL Export (`Media`), 2-Layer PCB Trace Router + DRC + RS-274X Gerber/Excellon Export (`Eda`), and Analytical Beam/Truss FEM Solver (`SimAnalysis`).
