@@ -2,6 +2,20 @@
 
 Session snapshots, newest first.
 
+## 2026-12-07 — 4/4 Green CI, Adaptive Geometry `AG-5` GPU Hi-Z, `BSLEVEL` Bridge, & External Verification Pack
+
+- **All 4 GitHub Actions Pipelines Green:**
+  - `Ryvexuz/forge` (`2b08a14`): **success** — [`47779092906`](https://github.com/Ryvexuz/forge/actions/runs/47779092906) (full 55-crate build & test passed on `windows-latest` after `adb1339` layout/config fix and `9a0fa81` `CARGO_PROFILE_DEV_OPT_LEVEL=2` / `rigid-body` dev-opt fix).
+  - `Ryvexuz/Broadsword` (`f6fa3a5`): **success** — [`47770761213`](https://github.com/Ryvexuz/Broadsword/actions/runs/47770761213).
+  - `Ryvexuz/Broadsword` (`render-ci`, `527c92c`): **success** — [`47762249702`](https://github.com/Ryvexuz/Broadsword/actions/runs/47762249702).
+  - `Ryvexuz/crash-sim` (`1f5fc8a`): **success** — [`46800190397`](https://github.com/Ryvexuz/crash-sim/actions/runs/46800190397).
+- **Adaptive Geometry `AG-5` (`projects/forge@81e8073`, `groups/render/adaptive-render`):**
+  - Fixed `sign_flip` polarity in `shaders/visbuffer.wgsl` and added GPU compute Frustum + conservative min-depth Hi-Z Pyramid (`shaders/cull_hiz.wgsl`: `hiz_build_mip0`, `hiz_downsample`, `cull_clusters`, `render_hiz_occluded`).
+  - Verified `5/5` tests on both Vulkan RTX 4050 (`3.59s`) and DX12 WARP (`2.62s`), including pixel-exact Hi-Z occluded equality; `visbuffer_bench` on `2,065,536` source tris @ `1280×720`: `p95_ms=6.188`, `hiz_build_ms=0.778`, `hiz_cull=vis:10321/frustum:30/occ:934`.
+- **`BSLEVEL 1` Studio ↔ Game Editor ↔ Game Runtime Bridge (`projects/forge@2b08a14`):**
+  - Added `core/live-link::level` (`PlayableLevel`, `LevelEntity`, `SculptStamp`), `SceneEditor::export_playable_level`/`import_playable_level`, `broadsword-game --level <path>` with terrain stamp application & fail-closed validation, and `broadsword-studio` `B` tool cycling + `F5` export/launch (`26/26` crate tests passed).
+- **External Verification Pack (`scratch/verify-pack/`):** staged `3.10-cad/filleted_box.step`, `3.13-cam/part_25d.nc`, `3.14-eda/{top_copper.gbr,bottom_copper.gbr,drill.drl}`, and `4.1-game/{broadsword-game.exe,broadsword-studio.exe,alpine_arena.bslevel}` (verified `broadsword-game.exe --level alpine_arena.bslevel --smoke-frames 30`: `score=1/4 dist_moved=8.46 adaptive_tris=5712 drones_moved=2 window=win32`; `--level README.txt` exits `1`).
+
 ## 2026-12-07 — `audio-dsp` CI Fix, Studio GPU VisBuffer + Live Sculpt, & Playable `broadsword-game`
 
 - **`audio-dsp` + `forge` CI (`projects/forge@7b0fae7`):** updated `resolve_plugin_by_name` (`src/plugin.rs`) with `current_exe()` target-dir inference when `CARGO_TARGET_DIR` is unset (verified `plugin` test `2/2` with `CARGO_TARGET_DIR` removed from env) and updated `projects/forge/.github/workflows/ci.yml` to export `CARGO_TARGET_DIR` + run `--all-targets` in `Build`.
