@@ -1,0 +1,90 @@
+# General-Purpose Adaptive Geometry Architecture (`core/adaptive-geom`)
+
+**Status:** Proposed architecture study (2026-12-06) synthesizing **Unreal Engine Nanite** (UE 5.0–5.7 cluster DAG + Visibility Buffer + Nanite Voxels/Assemblies) and **Chlorophyll Engine** (Toni Macaroni's continuous foliage/voxel far-field + hybrid SS/voxel GI pipeline) for **Broadsword** under **ADR 0004**.
+
+---
+
+## 1. Reference Architecture Analysis
+
+### 1.1 Unreal Engine Nanite (UE 5.0–5.7)
+Nanite replaces per-mesh discrete LODs and traditional hardware draw-call loops with a GPU-driven virtualized micropolygon pipeline:
+- **128-Triangle Cluster DAG:** Source meshes are partitioned into cache-friendly clusters (~128 triangles per cluster) paired into a bottom-up Directed Acyclic Graph (DAG). Simplification merges clusters in groups (typically 2–4 clusters) while locking shared group boundary edges so sibling cuts stay crack-free.
+- **Continuous Screen-Space Cut:** Compute shaders traverse the DAG per frame, selecting a wavefront cut where parent error exceeds the pixel-scale tolerance (target ~1 triangle per screen pixel) while child error stays below it—eliminating LOD popping.
+- **Two-Pass HZB GPU Culling:**
+  1. Main pass tests instance and cluster bounds against frustum, sub-pixel area, and the previous frame's Hierarchical Z-Buffer (HZB).
+  2. Post pass builds an updated HZB from pass-1 depth and re-tests newly disoccluded clusters in a single frame.
+- **Hybrid Rasterizer → 64-Bit Visibility Buffer:** Micro-triangles suffer 2×2 quad over-shading on hardware rasterizers. Nanite routes large triangles to hardware rasterization and sub/few-pixel micro-triangles to a compute software rasterizer (`InterlockedMax` packing `[depth | cluster_id | tri_id]` / `[depth | vis_id]` into a 64-bit `R64_UINT` / dual `R32` Visibility Buffer).
+- **Decoupled Material Evaluation:** Material evaluation runs strictly **once per surviving visible pixel** via programmable material classification bins/compute passes, avoiding shading overdraw on overlapping geometry.
+- **UE 5.6 / 5.7 Extensions — Nanite Voxels & Assemblies:**
+  - *Nanite Voxels* solves foliage/needle/grass alpha-card overdraw by transitioning distant/sub-pixel thin geometry from explicit triangle clusters into anisotropic volumetric voxel bricks evaluated with conservative pixel occupancy instead of thin overlapping slivers.
+  - *Nanite Assemblies* batches hierarchical multi-part assemblies (modular architecture, instanced branch/trunk parts) so hierarchical culling and cluster streaming share instance transforms cleanly.
+
+### 1.2 Chlorophyll Engine (Toni Macaroni)
+Chlorophyll Engine demonstrates smooth high-frame-rate rendering of ~10M dense trees across ~15 km² on modest consumer GPUs without hardware ray tracing cores by specializing geometry representation by screen scale:
+- **Continuous Detail Without Billboard Impostors:** Eliminates harsh 2D card cross-fades by smoothly scaling detail along camera distance so silhouettes and canopy gaps remain consistent into the horizon.
+- **Polygon Mid-Field → Volumetric Voxel Far-Field:** Rather than pushing millions of needle/leaf triangles through triangle rasterizers at distance, sub-pixel foliage blocks transition into compact 3D **voxel bricks** storing directional opacity, albedo, and normal/coverage moments.
+- **Instance-Free Ultra-Far Horizon Proxies:** Far-horizon terrain/forest bands collapse per-tree instance transforms into spatial cell/tile proxies with negligible per-object buffer overhead.
+- **Hybrid Screen-Space + Voxel Global Illumination:** Combines short-range screen-space AO/GI with multi-bounce coarse voxel cone/radiance propagation in world/clipmap grids—producing deep forest canopy bounced light and soft shadowing without hardware RT BVH traversal.
+
+### 1.3 Synthesis: Why Both Together Matter for Broadsword
+| Mechanism | Handles Solid Surfaces / CAD / Sculpt | Handles Foliage / Porous / Dense Sets | Handles Mutable / Deforming Meshes |
+| --- | --- | --- | --- |
+| Cluster DAG + VisBuffer (Nanite) | Optimal (~1 tri/px, 0 overdraw) | Struggles on thin/alpha needles | Needs local refit / chunking |
+| Sparse Voxel Brick LOD + GI (Chlorophyll / UE 5.7) | Lossy up close, great far-field GI | Optimal (0 alpha overdraw, cheap canopy GI) | Fast clipmap/brick injection |
+| Chunked Spatial Grid (`32×32`, `sculpt` Node `3.7`) | Works up to 5M+ tris today | N/A | O(dirty chunks) updates (`7.15 ms` @ 5M tris) |
+
+Combining **Cluster DAGs** for close/solid detail, **Anisotropic Voxel Bricks** for sub-pixel/porous/far-field detail + cheap GI, and **Chunk-Scoped Refit** for dynamic authoring gives Broadsword a single geometry backbone spanning **Rendering (`2.5`/`3.5`)**, **Sculpting (`3.7`)**, **CAD B-rep (`3.10`)**, **Simulation/Crash (`3.2`)**, and **Games (`4.1`/`4.2`)**.
+
+---
+
+## 2. Proposed Broadsword Crate: `core/adaptive-geom` (ADR 0004)
+
+Under ADR 0004, geometry representations belong in **`projects/forge/core/adaptive-geom/`**:
+- `core/* -> core/*` (depends only on `mesh-kernel`, `scene`, and optionally `numerics`; **zero** `wgpu` or windowing dependencies in the core representation).
+- Consumer crates in `groups/render/*`, `groups/model/*`, `groups/cad/*`, `groups/game/*`, `groups/geo/*`, plus standalone `projects/render`, consume the packed CPU/GPU-ready buffers via clean traits and bytes.
+
+```
+         CAD B-rep (3.10)        Sculpt 32x32 Chunks (3.7)        Crash-Sim / Soft-Body (3.2)
+                 \                          |                               /
+                  v                         v                              v
+           +----------------------------------------------------------------------+
+           |             core/adaptive-geom (std + core/* only)                   |
+           |  1. Quantized Cluster (<=128 tris, 16-bit local verts, sphere/cone)  |
+           |  2. Lock-Boundary DAG Levels (continuous screen-error cut)           |
+           |  3. Sparse Voxel Brick LOD (4^3 / 8^3 directional coverage/albedo)   |
+           |  4. Chunk Dirty-Bit Refit & Page Eviction API                        |
+           +----------------------------------------------------------------------+
+                  |                                                |
+                  v                                                v
+     Renderers (2.5 VisBuffer, 4.1 Game)             Path Tracer (3.5 BVH Leaf Clusters)
+```
+
+### 2.1 Core Data Layout (Zero Pointer Chasing, Upload-Ready)
+1. **Cluster Page (`ClusterGroup` / `Cluster`):**
+   - Up to `128` triangles and `64–128` vertices per cluster.
+   - Local positions quantized relative to cluster origin/precision exponent (`[u16; 3]` or packed bit-stream in GPU storage buffers), normals in octahedral `u16×2`.
+   - Bounding sphere `(center, radius)`, bounding AABB, backface cone `(axis, cos_half_angle)`, and DAG error metrics `(parent_error, cluster_error)`.
+2. **DAG Edge Lock & Refit Metadata:**
+   - Static assets build full bottom-up DAGs offline/on-import.
+   - Dynamic assets (`sculpt` `3.7`, `crash-sim` `3.2`) pin leaf clusters inside existing **`32×32` spatial chunks** (`groups/model/sculpting/src/mesh.rs`), recomputing only dirty leaf cluster AABBs/cones and dirty chunk vertex pages without touching global DAG topology (`upload_dirty_spans`).
+3. **Anisotropic Voxel Brick (`VoxelBrickLod`):**
+   - Used once a cluster group's projected sphere/extent drops below configurable triangle-vs-voxel cross-over (`~1.5 px` per leaf average edge or foliage flag enabled).
+   - Stores compact `4×4×4` bitmask/opacity-6-direction bricks + base color + roughness + emissive, feeding both far-field splat/raymarch and Chlorophyll-style coarse clipmap GI without hardware RT cores.
+
+### 2.2 `wgpu` Execution Pipeline (`projects/render` / GPU Consumers)
+1. **Pass 1 — Instance & Cluster DAG Walk (Compute):** Evaluates projected screen error `e_px = (error * proj_scale) / dist`; emits visible cluster indices (`< 128` tris each) separated into two indirect queues: `hw_clusters` (larger screen triangles) and `sw_clusters` (micro-triangles `< 16 px` area). Also emits `voxel_bricks` where leaf clusters transition past the voxel threshold.
+2. **Pass 2 — Two-Pass HZB Culling:** Frustum + backface-cone + previous-frame HZB occlusion check; builds current HZB mip pyramid after pass 1 and disoccludes newly visible clusters.
+3. **Pass 3 — Hybrid VisBuffer Rasterization (`64-bit`):**
+   - Note on `wgpu` portability: strict WGSL core does not universally expose `u64` image atomics everywhere without `SHADER_INT64_ATOMIC_MIN_MAX`; on adapters lacking 64-bit storage atomics, fall back cleanly to packed `(depth_u32 << 32)` split via compute atomic max on `atomic<u32>` tile-local shared memory (`16×16` workgroup tile buffer in LDS -> atomic/single write to VisBuffer), guaranteeing Vulkan/DX12 parity (`1.2`).
+4. **Pass 4 — Deferred Material + Hybrid Voxel GI:** Evaluates PBR BRDF + directional/IBL + clipmap voxel GI strictly **once per winning VisBuffer pixel**, reading cluster vertex attributes analytically (with finite-difference screen-space derivatives `ddx`/`ddy` for mip selection).
+
+---
+
+## 3. Phased Adoption Roadmap Inside Broadsword
+
+| Phase | Scope | Target Crates / Nodes | Done Criteria |
+| --- | --- | --- | --- |
+| **AG-1** | Quantized `Cluster` builder + locked-edge DAG simplifier + CPU cut selector | `core/adaptive-geom`, `core/mesh-kernel`, `core/scene` | 10M-tri mesh builds crack-free DAG; any camera cut stays watertight with `<= target_err_px` |
+| **AG-2** | Workgroup compute VisBuffer SW/HW rasterizer + two-pass HZB culling on `wgpu` | `projects/render` (`2.5`), `groups/shell/gpu` (`1.2`) | Renders `>= 10M` source triangles inside `16.7 ms` frame budget on RTX 4050 (`<= 1 px` error vs HW reference) |
+| **AG-3** | `VoxelBrickLod` far-field transition + clipmap SS/voxel GI | `core/adaptive-geom`, `groups/render/*`, `groups/game/*` | Dense 100k–1M tree foliage scene avoids alpha overdraw stalls; voxel GI matches reference bounce direction |
+| **AG-4** | Mutable `32×32` chunk cluster refit + CAD B-rep direct cluster tessellation | `sculpt` (`3.7`), `brep-kernel` (`3.10`), `crash-sim` (`3.2`) | 5M+ sculpted mesh streams via VisBuffer with `<= 16.7 ms` stroke+render p95 |
