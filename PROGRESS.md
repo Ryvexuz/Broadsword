@@ -2,6 +2,23 @@
 
 Session snapshots, newest first.
 
+## 2026-12-06 — Tier 3 Done Promotions (20 promoted, `38 done, 33 in progress`)
+
+- Verified all 25 Tier 3 crate test suites in `projects/forge` (`237 passed, 0 failed` across `rigid-body` 23, `fluids` 12, `destruction` 5, `path-tracer` 6, `procedural-geometry` 3, `sculpt` 4, `texture-author` 5, `rigging-tools` 6, `brep-kernel` 31, `parametric-cad` 17, `assemblies-drawings` 19, `cam` 25, `eda-pcb` 21, `compositor` 5, `nle` 5, `motion-graphics` 5, `daw` 5, `fem` 5, `cfd` 5, `multiphysics` 5, `block-sim` 5, `matrix-lang` 5, `gis-core` 5, `debugger-profiler` 5, `semantic-index` 5) and all release acceptance runners:
+  - **Promoted to `done` (20 nodes, tagged `node-3.X-done` at `f5e4e15`):**
+    - **`3.1` Rigid-body (`23/23` tests):** 1,000-box stack stability & deterministic replay verified.
+    - **`3.3` Fluids (`12/12` tests):** `acceptance` (`node33 acceptance artifacts complete`: `height_l1_err=3.556745e-2`, `rel_drift=1.026956e-14`, `smoke max_dt_div_rms=2.236416e-9`, `fire max_dt_div_rms=3.459854e-8`).
+    - **`3.4` Destruction (`5/5` tests):** `destruct_check` (`DESTRUCTION_CHECK_OK run_id=n34-baseline-v1 chunks=5 max_speed=0.000041`).
+    - **`3.6` Procedural geometry (`3/3` tests):** `node36_check` `--case graph`, `--case asset`, `--case safety` all `PASS`.
+    - **`3.8` Texture authoring (`5/5` tests):** `export_wear: ok dim=64x64`.
+    - **`3.9` Rigging tools (`6/6` tests):** `rig_biped: cpu_ok bones=14 verts=28 steps=64 drift=0.000000`.
+    - **`3.11` Parametric CAD (`17/17` tests)** & **`3.12` Assemblies & drawings (`19/19` tests):** `asm_dxf_check` (`10` parts, `21` mates, `residual_inf=7.516e-9`, `dxf` `610` entities `max_coord_error_mm=4.991e-9`).
+    - **`3.15`–`3.18` Media & DAW (`5/5` each):** `compositor_check`, `nle_check` (`18000` frames, `dropped=0`), `mograph_check` (`30` frames), `daw_check` (`48000` frames, `peak=0.4762`).
+    - **`3.19`–`3.24` Sim & GIS (`5/5` each):** `fem_check` (`tip_err_pct=0.000000`, `omega1=360.2844`), `cfd_check` (`max_div=1.228e-9`, `ghia_rms_u=0.02321`), `multiphysics_check` (`rel_err_pct=0.000000`), `block_sim_check` (`final_w=99.5681`), `matrix_notebook_check` (`stop220_atten_db=63.24`), `gis_check` (`vincenty_m=5585253.8`).
+    - **`3.25`–`3.26` Debugger & Semantic index (`5/5` each):** `dbg_prof_check` (`rust_a=20 ll_z=36`), `semindex_check` (`defs=4 refs_after_rename=2 dead=["unused_dbg"]`).
+  - **Kept honestly `in progress` (6 nodes):** `3.2` (`crash-sim` real-time demo), `3.5` (`path-tracer` `--require-25-captures` failed awaiting `2.5` HDR captures as expected), `3.7` (`sculpt` 5M interactive desktop session), `3.10` (`brep-kernel` external CAD STEP check), `3.13` (`cam` external third-party G-code viewer), `3.14` (`eda-pcb` external fab Gerber check).
+- Verified `python -I scripts/roadmap_status.py` (`roadmap: ok, 71 nodes: 0 not started, 33 in progress, 38 done`).
+
 ## 2026-12-06 — Tier 2 Done Promotions (`2.3`, `2.4`, `2.6`, `2.9`; `18 done, 53 in progress`)
 
 - Verified all existing Tier 2 test suites (`cargo test --offline -p raster -p brush-engine -p mesh-kernel -p scene -p audio-dsp -p numerics -p constraint-sketch -p code-editor`: `0` failures across all 8 crates) and implemented [animation-core](file:///c:/Users/setup/Desktop/Broadsword/projects/forge/groups/model/animation-core/src/lib.rs) (`2.6`, `projects/forge@47b4d4b`):
