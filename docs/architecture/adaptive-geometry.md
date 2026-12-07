@@ -88,3 +88,16 @@ Under ADR 0004, geometry representations belong in **`projects/forge/core/adapti
 | **AG-2** | Workgroup compute VisBuffer SW/HW rasterizer + two-pass HZB culling on `wgpu` | `projects/render` (`2.5`), `groups/shell/gpu` (`1.2`) | Renders `>= 10M` source triangles inside `16.7 ms` frame budget on RTX 4050 (`<= 1 px` error vs HW reference) |
 | **AG-3** | `VoxelBrickLod` far-field transition + clipmap SS/voxel GI | `core/adaptive-geom`, `groups/render/*`, `groups/game/*` | Dense 100k–1M tree foliage scene avoids alpha overdraw stalls; voxel GI matches reference bounce direction |
 | **AG-4** | Mutable `32×32` chunk cluster refit + CAD B-rep direct cluster tessellation | `sculpt` (`3.7`), `brep-kernel` (`3.10`), `crash-sim` (`3.2`) | 5M+ sculpted mesh streams via VisBuffer with `<= 16.7 ms` stroke+render p95 |
+
+---
+
+## 4. Implemented Foundation (2026-12-06)
+
+The initial end-to-end adaptive geometry stack is implemented and verified under ADR 0004 (`forge` workspace `55 crates, 0 violations`, workspace `clippy --all-targets -- -D warnings` `0` warnings):
+
+1. **`core/adaptive-geom` (`projects/forge@78207b9`):** `std`-only core implementing 16-bit local vertex quantization + octahedral normals (`quant.rs`), `<= 128`-triangle spatial clusters + procedural terrain/icosphere/canopy builders (`cluster.rs`), boundary-locked bottom-up DAG + continuous screen-space cut selector (`dag.rs`), `4×4×4` anisotropic `VoxelBrickLod` + coarse `VoxelGiGrid` multi-bounce clipmap (`voxel.rs`), and `32×32` spatial `MutableClusterGrid` (`mutable.rs`).
+   - Verified: `cargo test --offline -p adaptive-geom` (`7/7` passed); `adaptive_bench` (`source_tris=262144 near_tris=113910 mid_sw_tris=130740 far_voxels=396 gi_avg=0.0355 refit_clusters=2 refit_us=55.2 full_rebuild_ms=1068.95`, negative control `--inject-fault` exits `1`).
+2. **`groups/render/adaptive-render` (`projects/forge@96aaf41`):** `wgpu` compute Visibility Buffer (`shaders/visbuffer.wgsl`, `src/lib.rs`) using portable WGSL `atomicMax` visibility rasterization + 2-pass large-cut fallback, `4×4×4` voxel DDA traversal, and `VoxelGiGrid` single-pass deferred shading (`Shaded`, `ClusterIds`, `VoxelBricks`, `GiRadiance`).
+   - Verified: `cargo test --offline -p adaptive-render` (`3/3` passed); `visbuffer_bench` at `1280×720` (`source_tris=2065536 active_tris=1054084 voxel_bricks=3338 frames=60 p95_ms=6.271 backend=Vulkan:NVIDIA_GeForce_RTX_4050_Laptop_GPU`, `--budget-p95-ms 0.001` exits `1`).
+3. **`groups/shell/desktop-studio` (`projects/forge@02086b1`):** Live integration inside `broadsword-studio` with interactive `G` (adaptive toggle), `V` (Lit+GI / ClusterIDs / VoxelFarField visualization cycle), `+`/`-`/mouse wheel camera zoom triggering near→mid→far DAG cuts, and HUD telemetry.
+   - Verified: `cargo test --offline -p desktop-studio` (`5/5` passed); `--smoke-frames 18` (`broadsword_studio: ok frames=18 studios=9 distinct_hashes=18 core_copies=0 adaptive_tris=8192 far_voxels=56 window=win32`, `--corrupt-studio` exits `1`).

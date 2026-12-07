@@ -2,6 +2,13 @@
 
 Session snapshots, newest first.
 
+## 2026-12-06 — Adaptive Geometry Stack (`core/adaptive-geom`, `adaptive-render`, `desktop-studio`) Integrated
+
+- **`core/adaptive-geom` (`projects/forge@78207b9`):** `std`-only crate with 16-bit cluster quantization, `<=128`-tri clusterizer, boundary-locked bottom-up `ClusterDag`, `4×4×4` anisotropic `VoxelBrickLod`, `VoxelGiGrid` multi-bounce clipmap, and `32×32` `MutableClusterGrid` (`7/7` tests; `adaptive_bench`: `source_tris=262144 near_tris=113910 mid_sw_tris=130740 far_voxels=396 gi_avg=0.0355 refit_us=55.2 full_rebuild_ms=1068.95`, `--inject-fault` exits `1`).
+- **`groups/render/adaptive-render` (`projects/forge@96aaf41`):** `wgpu` compute Visibility Buffer (`shaders/visbuffer.wgsl`) with `atomicMax` rasterization, `4×4×4` voxel traversal, and single-pass `VoxelGiGrid` shading (`3/3` tests; `visbuffer_bench` @ `1280×720`: `source_tris=2065536 active_tris=1054084 voxel_bricks=3338 p95_ms=6.271` on Vulkan RTX 4050, `--budget-p95-ms 0.001` exits `1`).
+- **`groups/shell/desktop-studio` (`projects/forge@02086b1`):** Live interactive `ClusterDag` + `VoxelBrickLod` + `VoxelGiGrid` viewport inside `broadsword-studio` (`G` toggle, `V` viz cycle, `+`/`-`/wheel zoom, `5/5` tests, `--smoke-frames 18` -> `studios=9 distinct_hashes=18 core_copies=0 adaptive_tris=8192 far_voxels=56`).
+- **Workspace Gate & Roadmap:** `python -I scripts/forge_merge.py check-deps` (`55 crates, 0 violations`), `cargo clippy --offline --workspace --all-targets -- -D warnings` (`0` warnings), `python -I scripts/roadmap_status.py` (`roadmap: ok, 71 nodes` — `54 done, 17 in progress`), pushed `projects/forge` `02086b1` + root `Broadsword`. See [docs/architecture/adaptive-geometry.md](docs/architecture/adaptive-geometry.md).
+
 ## 2026-12-06 — Node `2.5` GPU PBR Done & `broadsword-studio` Interactive Desktop App (`54 done, 17 in progress`)
 
 - **Promoted Node `2.5` Real-time renderer to `done`** (`projects/render@527c92c`, `tag:node-2.5-done`, [docs/nodes/2.5.md](docs/nodes/2.5.md)):
