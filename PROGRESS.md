@@ -2,6 +2,24 @@
 
 Session snapshots, newest first.
 
+## 2026-12-06 — Tier 1 Done Promotions (`1.2`, `1.4`–`1.9`; `14 done, 57 in progress`)
+
+- Re-verified all 11 Tier 1 crates (`cargo test --offline -p window-input -p gpu -p vector2d -p text -p editor-shell -p reflect -p nodegraph -p timeline -p mediaio -p audio-device -p color`, `71.8 s`, 0 failures) and quiet-board release acceptance runners:
+  - **Promoted to `done`** (with local `node-1.X-done` tags and updated [docs/nodes/1.2.md](file:///c:/Users/setup/Desktop/Broadsword/docs/nodes/1.2.md), [1.4.md](file:///c:/Users/setup/Desktop/Broadsword/docs/nodes/1.4.md)–[1.9.md](file:///c:/Users/setup/Desktop/Broadsword/docs/nodes/1.9.md) at `9e17735`):
+    - **`1.2` GPU abstraction:** Vulkan + DX12 parity on RTX 4050 (`compute-int` 0 mismatches, `compute-float` `ulp_ab=0` / `ulp_acpu=11` <= 16, `render` `bad_ab=0`, identical shader hashes, `--inject-fault` fails).
+    - **`1.4` Text & fonts:** `fonts` 5/5, `shape` 18/18 (+ `--disable-feature liga` fails), `bidi` 228/228, `mixed`, golden `render` 3/3 (`bad_pixels=0`), 1M-line `scroll` (`p50=5.08 ms`, `p99=6.37 ms`, `max=6.54 ms`), `abi` round-trip (`34/34` tests).
+    - **`1.5` UI framework & editor shell:** `layout_roundtrip` `1000/1000` (`--corrupt` fails), `shell_bench` 20 panels @ 1080p (`p99=4222 us`, `max=4670 us`; `--mode-cycle 10` `core_copies=0 p99=2814 us`; `--p99-max-us 1` fails), `plugin_check` (`7/7` contained), `24/24` tests.
+    - **`1.6` Reflection:** `--glue-proof`, `--watch`, `bench`, `--inject-fault` (`FAIL`), and full integration suite passed.
+    - **`1.7` Node graph:** `bench500 --time --max-incremental-ms 50` (`incremental_us=107`, `full_us=297`, `--force-full` fails), `share_editor` (`math,image`), `editor_view --kind math|image`.
+    - **`1.8` Timeline:** `widget_three`, `capi`, `scrub_bench` (`p50=742 us`, `p99=1576 us` <= 2000), `render_timeline` (`1280x360`, `tofu=0`).
+    - **`1.9` Media I/O:** `20/20` codec/ABI tests + 4K 30fps `mediacheck play` (`dropped=0`, `p50=17.93 ms`, `p99=28.47 ms`, FFmpeg 9.1 12 threads).
+  - **Kept honestly `in progress`** after verifying their automated suites:
+    - **`1.1` Window & input:** `latency` (`2000` events, `p50=2 us, p99=4 us, max=70 us`) + `6/6` tests passed; awaiting physical hardware stylus pressure curve check.
+    - **`1.3` 2D vector:** CPU `svgcheck` passed `40/40` + `17/17` tests; GPU path (`c15`) awaits `1.2` integration.
+    - **`1.10` Audio device:** `5/5` tests + `devicecheck negative-controls` passed; awaiting physical audio loopback `< 10 ms` & 1-hour soak.
+    - **`1.11` Color:** `5/5` tests + `acceptance --suite self-check` passed; `--suite all-apps` requires staged cross-app captures.
+- Verified `python -I scripts/roadmap_status.py` (`roadmap: ok, 71 nodes: 0 not started, 57 in progress, 14 done`).
+
 ## 2026-12-06 — Tier 0 Done Promotions (`0.2`, `0.4`–`0.9`; `7 done, 64 in progress`)
 
 - Closed remaining gaps and verified Tier 0 (`0.1`–`0.9`):
