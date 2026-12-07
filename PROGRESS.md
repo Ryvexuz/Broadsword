@@ -2,6 +2,18 @@
 
 Session snapshots, newest first.
 
+## 2026-12-07 — Textured GLB Round-Trip, Live Paint-to-3D Hero Rig/Anim, `--glb` Import, & Dev Undo/Error-Jump (`491a921`)
+- **Verified pure-`std` GLB texture/import pipeline & Studio workflows (`projects/forge@491a921`):**
+  - `live-link` (`core/live-link/src/studio_bridges.rs`, `core/live-link/src/lib.rs`): Added `GlbMeshData`, `export_glb_textured_bytes` (binary glTF 2.0 `.glb` with `TEXCOORD_0` and embedded PNG `baseColorTexture` in `BIN`), and `import_glb_mesh_bytes` (pure-`std` JSON + GLB parser supporting `POSITION`, `NORMAL`, `COLOR_0`, and `u32`/`u16` `indices`).
+  - `studio-shell` & `desktop-studio`: Added `TexturePaintCanvas::sample_rgb_f32`, `DevWorkspaceState` edit undo/redo (`edit_undo_stack`/`edit_redo_stack`, `Ctrl+Z`/`Ctrl+Y`), `parse_rustc_error_location` + `jump_to_first_error` (`DEV_JMP_ERR_BTN` `"JMP"`, `Ctrl+J`), `IMG_VIEW_HERO_BTN` (`"APPLY -> 3D"`) updating `build_dcc_hero_mesh` live from painted canvas strokes, articulated hero walk animation toggle (`ToggleHeroAnim`, `N` key), `load_glb_from_path` + `--glb <path>` CLI flag, and ordered `--export-deliverables` so `4.3-dcc/hero_character.glb` embeds the real `4.4-image/hero_albedo.png`.
+- **Verified checks:**
+  - `.\build\bin\broadsword.exe run forge -- cargo test --offline -p live-link -p studio-shell -p desktop-studio`: `live-link` `15/15` (`2/2` unit + `13/13` integration), `studio-shell` `21/21` (`3/3` + `2/2` + `16/16`), `desktop-studio` `16/16` (`20.16s`) on Vulkan.
+  - Post-fix DX12 WARP (`WGPU_BACKEND=dx12`, `WGPU_ADAPTER_NAME=Microsoft`): `desktop-studio` `16/16` (`64.00s`).
+  - `python -I scripts/forge_merge.py check-deps`: `forge deps: ok (55 crates, 0 violations)`.
+  - `.\build\bin\broadsword.exe run forge -- cargo clippy --offline --workspace --all-targets -- -D warnings`: passed (`0` warnings).
+  - Release `broadsword-studio.exe --export-deliverables scratch\verify-pack`: `glb=91244B png=16516B step=8499B stl=29284B wav=88236B edl=549B mp4=150482B gbr=769B drl=88B svg=135486B core_copies=0` (`glb` v2 with `baseColorTexture` + `image/png` verified via Python); `broadsword-studio.exe --smoke-frames 18`: `ok frames=18 studios=9 distinct_hashes=18 core_copies=0 adaptive_tris=32768 far_voxels=882 sculpt_refits=1 gpu=true window=win32`; updated `scratch\verify-pack\README.txt`.
+  - GitHub Actions `Ryvexuz/forge` run `47945391111` (`491a921`): `completed` / `success`.
+
 ## 2026-12-07 — Pure-Std PNG/GLB Exporters, Paint Eraser, 2D Dev Editor, & Studio `--play` PIE Audio (`3386ffd`)
 - **Verified pure-`std` exporters & DCC/Image bridges (`projects/forge@3386ffd`):**
   - `live-link` (`core/live-link/src/studio_bridges.rs`): Added pure-`std` zero-external-dep `export_rgba_png_bytes` (IEEE CRC-32, stored DEFLATE zlib blocks, Adler-32) and `export_glb_bytes` (binary glTF 2.0 `.glb` with `POSITION`, `NORMAL`, `COLOR_0`, `INDICES`, PBR material, 4-byte padded `JSON` + `BIN\0` chunks).
