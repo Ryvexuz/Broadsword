@@ -2,6 +2,17 @@
 
 Session snapshots, newest first.
 
+## 2026-12-06 — GPU Track Phase 1: Vector2D (`1.3`) & Raster 16k×50-Layer (`2.1`) Done + LL Retired from `2.10` (`44 done, 27 in progress`)
+
+- **Promoted `1.3` (`2D vector renderer`) to `done`** (`projects/forge@a175964`, `tag:node-1.3-done`, `docs/nodes/1.3.md`):
+  - Implemented WGSL compute pipelines (`shaders/vector2d.wgsl`, `src/gpu_render.rs`) for winding/even-odd mask rasterization, framebuffer clear, radial/linear gradient + Porter-Duff layer blending, clip mask intersection, and RGBA8 quantization.
+  - Verified `cargo test --offline -p vector2d` (`18/18` passed), `cargo clippy --offline -p vector2d --all-targets -- -D warnings` (`0` warnings), and hardware Vulkan `svgcheck --suite groups/shell/vector2d/tests/suite --backend gpu --max-diff 2 --max-bad-frac 0.001 --max-image-pixels 16777216` (`conformance: ok backend=gpu cases=40 passed=40`; negative control `--inject-fault` fails exit `1` on `40_checker_edges`).
+- **Promoted `2.1` (`Raster image engine`) to `done`** (`projects/forge@dd4ace6`, `tag:node-2.1-done`, `docs/nodes/2.1.md`):
+  - Implemented 6-layer-batched W3C 12-blend-mode + `BrightnessContrast` WGSL compute compositor (`shaders/composite.wgsl`, `src/gpu_compose.rs`, `examples/gpu_composite.rs`) and GPU viewport path in `examples/bench_stack.rs`.
+  - Verified `cargo test --offline -p raster` (`33/33` passed), `cargo clippy --offline -p raster --all-targets -- -D warnings` (`0` warnings), `gpu_composite --layers 50 --size 1024 --max-abs 0.00001` (`gpu_composite: ok layers=50 size=1024 max_abs_diff=1.192093e-7 backend=Vulkan (NVIDIA GeForce RTX 4050 Laptop GPU)`; `--inject-fault` fails exit `1`), and `bench_stack --size 16384 --layers 50 --layer-coverage 0.0625 --frames 600 --frame-budget-ms 16.7 --max-resident-gib 16` (`bench_stack: ok size=16384 layers=50 frames=600 p99_ms=15.324 resident_gib=7.683`; `--frame-budget-ms 0.001` fails exit `1`).
+- **Retired Lazlo's Language (`ll-lsp`) from `2.10`** (`docs/nodes/2.10.md`, `ROADMAP.md` note): per user decision, `2.10` now awaits only external `rust-analyzer` completion/go-to-definition (`--case rust-lsp`).
+- **Workspace Gate:** `python -I scripts/forge_merge.py check-deps` (`forge deps: ok (51 crates, 0 violations)`), workspace `cargo clippy --offline --workspace --all-targets -- -D warnings` (`0` warnings), and `python -I scripts/roadmap_status.py` (`roadmap: ok, 71 nodes` — `44 done, 27 in progress, 0 not started`).
+
 ## 2026-12-06 — Tier 4 & Tier 5 Verification + Final Workspace Gate (`42 done, 29 in progress`)
 
 - Verified all 6 Tier 4 & Tier 5 crates in `projects/forge` (`27 passed, 0 failed`), all 7 release acceptance examples, `python -I scripts/forge_merge.py check-deps` (`51 crates, 0 violations`), and full workspace `cargo clippy --offline --workspace --all-targets -- -D warnings` (`0` warnings):
