@@ -2,6 +2,19 @@
 
 Session snapshots, newest first.
 
+## 2026-12-07 — GPU Live Albedo Texture, Sun GI Cycling, CAD G-Code, & Audio Track Mute (`04b5b1c`)
+- **Verified GPU & Studio Wave E additions (`projects/forge@04b5b1c`):**
+  - `live-link` (`core/live-link/src/studio_bridges.rs`, `core/live-link/src/lib.rs`): Shared `validate_parametric_part` and added pure-`std` `export_parametric_gcode` emitting 2.5D perimeter + pocket RS-274 CNC toolpaths (`G21`, `G90`, `M3 S12000`, `G1`/`G3`, `M5`, `M30`).
+  - `gpu` (`groups/shell/gpu/shaders/visbuffer.wgsl`, `groups/shell/gpu/src/visbuffer.rs`): Added live RGBA8 `albedo_tex` (`@group(3) @binding(2)`, zero extra storage buffers — preserving the `8`-storage-buffer budget), bilinear `textureLoad`, `set_albedo_texture_rgba8` (256-byte row alignment padding), `clear_albedo_texture`, `set_sun_direction`, and `update_gi_grid`.
+  - `studio-shell` & `desktop-studio`: Added `CadStudioState::export_gcode_and_publish`, `AudioPatternState` per-track `track_muted`/`track_gain`, `CAD_EXPORT_GCODE_BTN` (`GCODE`), `audio_track_mute_rect` mute toggles, `HostEvent::CycleSunAngle` (`L` key) re-propagating `VoxelGiGrid` bounce irradiance, `sync_paint_albedo_to_gpu`, and `4.5-cad/filleted_bracket.nc` in `--export-deliverables`.
+- **Verified checks:**
+  - `.\build\bin\broadsword.exe run forge -- cargo test --offline -p live-link -p gpu -p studio-shell -p desktop-studio`: `live-link` `16/16` (`2/2` unit + `14/14` integration), `gpu` `15/15` (`7.05s`), `studio-shell` `22/22` (`3/3` + `2/2` + `17/17`), `desktop-studio` `17/17` (`24.81s`) on Vulkan.
+  - Post-fix DX12 WARP (`WGPU_BACKEND=dx12`, `WGPU_ADAPTER_NAME=Microsoft`): `desktop-studio` `17/17` (`68.36s`), plus pre-clippy-tidy DX12 WARP `gpu` `15/15` (`22.71s`).
+  - `python -I scripts/forge_merge.py check-deps`: `forge deps: ok (55 crates, 0 violations)`.
+  - `.\build\bin\broadsword.exe run forge -- cargo clippy --offline --workspace --all-targets -- -D warnings`: passed (`0` warnings).
+  - Release `broadsword-studio.exe --export-deliverables scratch\verify-pack`: `glb=91244B png=16516B step=8499B stl=29284B nc=1682B wav=88236B edl=549B mp4=150482B gbr=769B drl=88B svg=135486B core_copies=0` (`filleted_bracket.nc` `G21`/`M30`, `glb` v2 with `baseColorTexture`, and PNG verified via Python); `broadsword-studio.exe --smoke-frames 18`: `ok frames=18 studios=9 distinct_hashes=18 core_copies=0 adaptive_tris=32768 far_voxels=882 sculpt_refits=1 gpu=true window=win32`; updated `scratch\verify-pack\README.txt`.
+  - GitHub Actions `Ryvexuz/forge` run `47950551456` (`04b5b1c`): `completed` / `success`.
+
 ## 2026-12-07 — Textured GLB Round-Trip, Live Paint-to-3D Hero Rig/Anim, `--glb` Import, & Dev Undo/Error-Jump (`491a921`)
 - **Verified pure-`std` GLB texture/import pipeline & Studio workflows (`projects/forge@491a921`):**
   - `live-link` (`core/live-link/src/studio_bridges.rs`, `core/live-link/src/lib.rs`): Added `GlbMeshData`, `export_glb_textured_bytes` (binary glTF 2.0 `.glb` with `TEXCOORD_0` and embedded PNG `baseColorTexture` in `BIN`), and `import_glb_mesh_bytes` (pure-`std` JSON + GLB parser supporting `POSITION`, `NORMAL`, `COLOR_0`, and `u32`/`u16` `indices`).
