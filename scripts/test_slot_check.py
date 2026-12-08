@@ -326,7 +326,11 @@ class HoldConflictTests(unittest.TestCase):
 
         def simulate_replacement(path, *args, **kwargs):
             if path == self.pauses:
-                return mock.Mock(wraps=original_stat, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+                return mock.Mock(
+                    wraps=original_stat,
+                    st_mode=original_stat.st_mode,
+                    st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT,
+                )
             return lstat(path, *args, **kwargs)
 
         def check(root):
