@@ -2,6 +2,32 @@
 
 Session snapshots, newest first.
 
+## 2026-12-08 — Phase A CI Green, Phase B.1 Bedrock Deduplication (`644c130`), Native Option B2 Infra (`3f7a381`), & Wave B2-a Wrappers (`3a38f06`)
+- **Phase A GitHub Actions CI Verified Green:**
+  - `Ryvexuz/forge` (`5f45b70`): run `48135270353` — `completed` / `success` (`https://github.com/Ryvexuz/forge/actions/runs/48135270353`).
+  - `Ryvexuz/Broadsword` (`609b79e`): run `48135220959` — `completed` / `success` (`https://github.com/Ryvexuz/Broadsword/actions/runs/48135220959`).
+- **Phase B.1 Core Bedrock Deduplication (`projects/forge@7070518`, `f91432f`, `83ef5ff`, `644c130`):**
+  - Extended `core/foundation` (`7070518`, strictly `std`-only, `42/42` passed, `0` clippy warnings) with exact-order `Vec3`/`DVec3`/`Quat`/`DQuat`/`Mat3`/`DMat3`/`RowMat3`/`DRowMat3`/`RowMat4`/`DAabb3`/`DBvh`/`DSe3`/`FlatAabbSpatialHash`/`FlatPointSpatialHash`/`point_candidate_pairs`/`aabb_bipartite_pairs`/`History` + `src/native.rs` (`NativeLib`, `NativeLocator` resolving relative paths from env overrides or `broadsword.toml`, rejecting traversal/drive/root escapes).
+  - Migrated `core/mesh-kernel` & `core/scene` (`f91432f`, `143/143` passed) and `domains/render/render`, `domains/physics/crash-sim`, `domains/physics/soft-body`, `domains/cad/assemblies-drawings` (`83ef5ff`, `+272/-1064`, `1,163 passed, 2 pre-existing ignored, 0 failed`), preserving byte-identical `render` goldens and `crash-sim` default CSV determinism.
+- **Native Option B2 Infrastructure & Test Harness Hygiene (root `e34262a`, `3f7a381`):**
+  - Added `native/manifest.toml`, `scripts/native_deps.py` (`verify-manifest`, `fetch`, `status`), `scripts/test_native_deps.py` (`8/8` OK), relative `native_*` keys in `broadsword.toml`, and loader validation in `crates/broadsword/src/config.rs` (`every_key_in_the_real_toml_is_required_by_the_loader_and_used_by_code`).
+  - Staged and SHA-256 verified under `shared/native/`: `ffmpeg-lgpl` (`9.1-15-gf808c539ae`, `LGPL-3.0-or-later`, `dynamic-lgpl`, `192.67 MB`, zero `--enable-gpl`), `clap` (`1.2.11`, `MIT`, `header-only`, `3.78 MB`), and `lldb-dap` (`23.1.7-llvm-mingw-20261202`, `Apache-2.0-with-LLVM-exception`, `tool-process`, `717.33 MB`). `opencolorio` (`native_ocio_dir = ""`) is deferred to Wave B2-b (upstream releases omit Windows x64 headers/libs and expose C++17 without a C ABI).
+  - Fixed `scripts/test_slot_check.py:329` mock `st_mode` for Python 3.13 `pathlib.Path.is_symlink()`, initialized `state/tasks` (`test_dev_metrics` `15/15`), and removed stale `clients/test_codex_coder.py` from `broadsword.toml` `python_tests` (its fixture `templates/coder-prompt-codex.md` was deleted in `7cd1ef0`).
+- **Wave B2-a `[wrap first]` Native Wrappers (`projects/forge@97d7737`, `085bdfd`, `0620cfb`, `3a38f06`):**
+  - `domains/audio/audio-dsp` (`97d7737`, `18/18` passed + `load_plugin` example): verified Rust/C ABI layout against `<clap/clap.h>` `1.2.11`, fixed `ClapProcess.audio_outputs` mutability, added `clap.audio-ports`/`clap.params`/`clap.state`/event lists, and tested dynamic loading + DSP/state round-trip of a real C-compiled `.clap` DLL.
+  - `platform/mediaio` (`085bdfd`, `27/27` passed): dynamically loaded LGPL `ffmpeg-lgpl-9.1` DLLs (`avutil=61.19.100`, `avcodec=63.24.100`, `avformat=63.16.100`, `swscale=10.5.100`, `swresample=7.6.100`) with hard `--enable-gpl`/GPL-encoder guard and verified bit-exact 6-frame `320x180` `ffv1` `.mkv` encode->mux->demux->decode `VideoFrame` round-trip.
+  - `domains/dev/debugger-profiler` (`0620cfb`, `11/11` passed): implemented real `LldbDapClient` over Content-Length stdio framing to `lldb-dap.exe` (`LLVM version 23.1.7`) with bounded timeouts and RAII cleanup, verified E2E against a DWARF C fixture (breakpoint hit, `stackTrace`, `Locals` inspection, `continue` -> `exited`, `disconnect`).
+- **Verified checks (integrated `projects/forge@3a38f06` + root `Broadsword@3f7a381`):**
+  - `python -I scripts/forge_merge.py check-deps`: `forge deps: ok (61 crates, 0 violations)`.
+  - `python -I scripts/test_forge_merge.py`: `17/17` passed.
+  - `python -I scripts/test_native_deps.py`: `8/8` passed.
+  - `python -I scripts/native_deps.py verify-manifest` & `status --strict`: exit `0` (`3 packages`).
+  - `.\build\bin\broadsword.exe run forge -- cargo clippy --offline --workspace --all-targets -- -D warnings`: exit `0` (`0` warnings).
+  - `.\build\bin\broadsword.exe test forge`: exit `0` (`2187 passed, 0 failed, 3 ignored`).
+  - `.\build\bin\broadsword.exe test broadsword`: exit `0` (`1012 passed, 0 failed`; Python `40 script(s) ok (200.6 s)`: `1003 passed, 1 skipped, 0 failed`).
+  - Disk free space: `99.45 GB` free (`>= 20 GB` floor).
+  - **Note before pushing Phase B commits (`3a38f06`):** `projects/forge/.github/workflows/ci.yml` will need `scripts/native_deps.py fetch all` + `native_*_dir` keys added to its staged `broadsword.toml`.
+
 ## 2026-12-08 — Character Checkpoint 32K/Blind Review (`79b732b`) & Broadsword 2.0 Phase A Architectural Reset (`d0f6ffc`)
 - **Verified Character-Experiment Checkpoint (`projects/forge@79b732b`):**
   - Rebuilt release binaries and executed the full Iteration 3 pipeline across the 8 affected crates (`mesh-kernel`, `scene`, `rigging-tools`, `character-assets`, `texture-author`, `path-tracer`, `studio-render`, `soft-body`):

@@ -32,22 +32,25 @@
 
 ## Phase B: Core Bedrock Deduplication & Real `[wrap first]` Native Layer
 
+**Status:** Phase B.1 & Wave B2-a **Verified Done** locally (`projects/forge@3a38f06`, root `Broadsword@3f7a381`; unpushed — CI workflow update needed before pushing); Wave B2-b (`OpenColorIO`, `OpenCASCADE`, `PROJ+GDAL`, `OpenUSD`) pending.
 **Goal:** Eliminate duplicated foundational primitives inside `projects/forge` and establish the shared `shared/native/` + `broadsword.toml` FFI/ABI layer so `platform/*` and `domains/*` wrap proven C/C++ engines instead of `std`-only approximations.
 
-1. **Core Bedrock Deduplication onto `core/foundation` (`0.2`, `0.3`, `0.9`):**
-   - Unify duplicated `f32`/`f64` math types, spatial acceleration structures (`BVH`, `Octree`, `SpatialHash`), and Chrome/frame tracing across `core/foundation`, `core/mesh-kernel`, `core/scene`, `domains/render/render`, and `domains/physics/crash-sim` (as well as duplicated `math`/`spatial_hash` modules in `domains/physics/soft-body` and `domains/cad/assemblies-drawings`).
-   - Preserve byte-identical `crash-sim` default CSV outputs and `render` golden images across migration via strict equivalence gates before removing duplicate modules.
-2. **Native Artifact & Binding Infrastructure (`shared/native/` + `broadsword.toml`, ADR 0003 Option B2):**
-   - Store pinned prebuilt headers/DLLs/import libs under `shared/native/<library>-<version>/` configured via explicit `broadsword.toml` keys (no ad-hoc system probing or per-task C/C++ builds).
-   - Enforce license discipline: permissive MIT/BSD/Apache-2.0 preferred; LGPL permitted only dynamically linked and unmodified with license notices shipped; **zero GPL linking**.
+1. **Core Bedrock Deduplication onto `core/foundation` (`0.2`, `0.3`, `0.9`) — Verified Done (`projects/forge@644c130`):**
+   - Extended `core/foundation` (`7070518`, strictly `std`-only) with exact-order math/spatial/transform/undo/tracing APIs plus `native.rs`, and migrated `core/mesh-kernel`, `core/scene`, `domains/render/render`, `domains/physics/crash-sim`, `domains/physics/soft-body`, and `domains/cad/assemblies-drawings` (`f91432f`, `83ef5ff`).
+   - Preserved byte-identical `crash-sim` default CSV outputs and `render` golden images across migration (`2,172` -> `2,187` Forge tests passing, `0` DAG violations).
+2. **Native Artifact & Binding Infrastructure (`shared/native/` + `broadsword.toml`, ADR 0003 Option B2) — Verified Done (`Broadsword@e34262a`):**
+   - Added `native/manifest.toml`, `scripts/native_deps.py`, `scripts/test_native_deps.py`, and relative `native_*` config keys validated by `crates/broadsword/src/config.rs`, enforcing SHA-256 verification, relative path containment, dynamic-only unmodified LGPL, and **zero GPL linking**.
 3. **Target `[wrap first]` FFI/ABI Crates & Upgrades:**
-   - **OpenColorIO** (BSD-3-Clause) -> `platform/color` (`1.11`): replace the `std`-only 3-enum/`.cube` subset in `ocio.rs` with real OCIO config/view/display processor bindings.
-   - **FFmpeg C ABI** (`libavcodec`, `libavformat`, `libavutil`, `libswscale`, LGPL dynamic) -> `platform/mediaio` (`1.9` upgrade): replace the `ffmpeg` subprocess bridge with in-process LGPL dynamic `-sys` bindings for zero-copy frame decode/muxing.
-   - **OpenUSD** (Modified Apache-2.0) -> `core/scene` (`2.4` upgrade): upgrade from the current `#usda 1.0` subset to real OpenUSD scene graph import/export and composition.
-   - **CLAP** (MIT C ABI) & **VST3** (where SDK terms permit) -> `domains/audio/audio-dsp` (`2.7`): real third-party plugin host scanning, parameter automation, and audio/MIDI processing.
-   - **OpenCASCADE (OCCT)** (LGPL 2.1 with exception, dynamic) -> `domains/cad/brep-kernel` (`3.10`): real NURBS/B-rep solids, fillets, booleans, and STEP/IGES interchange.
-   - **PROJ** (MIT) & **GDAL** (MIT/X) -> `domains/geo/gis-core` (`3.24`): real CRS registry/reprojection and GeoTIFF/vector/OSM I/O.
-   - **LLDB / DAP** -> `domains/dev/debugger-profiler` (`3.25`): real native Rust/binary debugging and symbol/stack/watch inspection over DAP/LLDB instead of synthetic AST interpreters.
+   - **Wave B2-a — Verified Done (`projects/forge@3a38f06`):**
+     - **FFmpeg C ABI** (`ffmpeg-lgpl` `9.1-15-gf808c539ae`, LGPL-3.0-or-later dynamic) -> `platform/mediaio` (`1.9` upgrade, `085bdfd`): in-process dynamic C-ABI loader (`avutil`/`avcodec`/`avformat`/`swscale`), hard `--enable-gpl` guard, bit-exact `ffv1` `.mkv` `VideoFrame` round-trip.
+     - **CLAP** (`1.2.11`, MIT C ABI) -> `domains/audio/audio-dsp` (`2.7`, `97d7737`): ABI layout verified against `<clap/clap.h>`, `clap.audio-ports`/`clap.params`/`clap.state`/events, real C-compiled `.clap` DLL dynamic round-trip.
+     - **LLDB / DAP** (`lldb-dap` `23.1.7-llvm-mingw-20261202`, Apache-2.0-with-LLVM-exception) -> `domains/dev/debugger-profiler` (`3.25`, `0620cfb`): real piped `lldb-dap.exe` DAP client verified E2E with DWARF breakpoint, stack trace, locals, and teardown.
+   - **Wave B2-b — Pending:**
+     - **OpenColorIO** (BSD-3-Clause) -> `platform/color` (`1.11`): deferred from Wave B2-a (`native_ocio_dir = ""`) because upstream releases ship source tarballs only, PyPI wheels omit headers/libs, and OCIO requires a multi-dependency CMake/MSVC C++17 build + `extern "C"` shim.
+     - **OpenCASCADE (OCCT)** (LGPL 2.1 with exception, dynamic) -> `domains/cad/brep-kernel` (`3.10`): real NURBS/B-rep solids, fillets, booleans, and STEP/IGES interchange.
+     - **PROJ** (MIT) & **GDAL** (MIT/X) -> `domains/geo/gis-core` (`3.24`): real CRS registry/reprojection and GeoTIFF/vector/OSM I/O.
+     - **OpenUSD** (Modified Apache-2.0) -> `core/scene` (`2.4` upgrade): upgrade from the current `#usda 1.0` subset to real OpenUSD scene graph import/export and composition.
+   - **CI Follow-Up:** Before pushing Phase B `projects/forge` commits, update `projects/forge/.github/workflows/ci.yml` to run `scripts/native_deps.py fetch all` (or equivalent native cache step) and populate `native_*_dir` keys in its staged `broadsword.toml`.
 
 ---
 
