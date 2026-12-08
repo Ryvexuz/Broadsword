@@ -2,6 +2,21 @@
 
 Session snapshots, newest first.
 
+## 2026-12-08 — Portable Game Packager (`--package-game`), Interactive `nodegraph` Controls, Dev `SYM` Jump, & Audio Master DSP FX (`8041ff7`)
+- **Verified Wave I additions (`projects/forge@8041ff7`):**
+  - `studio-shell` (`groups/shell/studio-shell/src/interactive.rs`, `src/lib.rs`, `tests/studios.rs`): Added `AudioMasterFx` (`Clean`, `WarmDrive` soft-clip saturation, `LowPass` 900 Hz 1-pole IIR) wired into mono/stereo PCM16 step and WAV synthesis + `cycle_master_fx`, and `DevWorkspaceState::jump_next_symbol` cyclic Rust definition navigator (`pub`/`async`/`const`/`unsafe` `fn`/`struct`/`enum`/`trait`/`impl`).
+  - `desktop-studio/session` (`groups/shell/desktop-studio/src/session.rs`): Extended `ProceduralTextureGraph` with `solid_luma`, `set_solid_luma`, `cycle_solid_luma`, and `redo_len`; extended `StudioSessionData` (`BSSESSION 1`) with backwards-compatible `audio_fx` and `nodegraph_solid`; added `GAME_PKG_HEADER` (`BSGAMEPKG 1`), `fnv1a64`, and `verify_portable_game_package` (enforcing relative paths, byte lengths, `fnv1a64` hashes, and `%~dp0` launchers with zero hardcoded drive letters).
+  - `desktop-studio/UI & packager` (`groups/shell/desktop-studio/src/modes_ui.rs`, `src/viewport.rs`, `src/lib.rs`, `src/main.rs`): Added `IMG_NODE_SOLID_BTN` (`SLD`), `IMG_NODE_UNDO_BTN` (`N-UND`), `IMG_NODE_REDO_BTN` (`N-RED`), `DEV_SYM_NEXT_BTN` (`SYM`), `AUDIO_FX_BTN` (`FX:CLN`/`WRM`/`LPF`), `export_portable_game_package`, `run_smoke_session_with_options`, and `--package-game <dir>` CLI flag.
+- **Verified checks:**
+  - `.\build\bin\broadsword.exe run forge -- cargo test --offline -p nodegraph -p studio-shell -p desktop-studio`: `desktop-studio` `22/22` (`1/1` unit + `21/21` integration `50.38s`), `nodegraph` `70/70`, `studio-shell` `25/25` (`3+2+20`) on Vulkan.
+  - DX12 WARP (`WGPU_BACKEND=dx12`, `WGPU_ADAPTER_NAME=Microsoft`): `desktop-studio` `22/22` (`1/1` + `21/21`, `122.82s`).
+  - `python -I scripts/forge_merge.py check-deps`: `forge deps: ok (55 crates, 0 violations)`.
+  - `.\build\bin\broadsword.exe run forge -- cargo clippy --offline --workspace --all-targets -- -D warnings`: passed (`0` warnings).
+  - Release `broadsword-studio.exe` (`6897152B`): `--export-deliverables scratch\verify-pack` exited `0`, `--package-game scratch\verify-pack\4.1-game-portable` exited `0` (`game_pkg_ok files=7 core_copies=0`, `BSGAMEPKG 1` manifest verified), booting `scratch\verify-pack\4.1-game-portable\broadsword-studio.exe --level assets\level.bslevel --glb assets\hero_character.glb --session assets\session.bssession --play --smoke-frames 6` exited `0` (`frames=6 gpu=true core_copies=0`), `--smoke-frames 18` exited `0` (`distinct_hashes=18`), `--smoke-frames 4 --corrupt-studio` exited `1`; updated `scratch\verify-pack\README.txt`.
+  - `python -I scripts/roadmap_status.py`: `roadmap: ok, 71 nodes (0 not started, 17 in progress, 54 done)`.
+  - `.\build\bin\broadsword.exe status`: `disk: 112.3 GB free of 447.5 GB (floor 20 GB) [ok]`.
+  - GitHub Actions `Ryvexuz/forge` run `47968240367` (`8041ff7`): `completed` / `success` (`https://github.com/Ryvexuz/forge/actions/runs/47968240367`).
+
 ## 2026-12-08 — Hosted `nodegraph` Texture Pipeline, `BSSESSION 1` Persistence, `--script` CLI, & `--log-latency` CSV (`5fef5d6`)
 - **Verified Wave H additions (`projects/forge@fdefee6`, CI fix `@5fef5d6`):**
   - `desktop-studio` (`groups/shell/desktop-studio/Cargo.toml`, `src/session.rs`, `src/modes_ui.rs`, `src/viewport.rs`, `src/lib.rs`, `src/main.rs`, `tests/desktop_studio.rs`):
