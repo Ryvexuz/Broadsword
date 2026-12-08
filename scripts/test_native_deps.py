@@ -261,6 +261,20 @@ class NativeDepsTests(unittest.TestCase):
             with self.assertRaises(MOD.NativeDepsError):
                 MOD.extract_archive(tar_path, Path(dest), "clap-1.2.11")
 
+    def test_forge_mirror_in_sync(self):
+        forge_root = ROOT / "projects" / "forge"
+        if not forge_root.is_dir():
+            return
+        for rel in ("native/manifest.toml", "scripts/native_deps.py"):
+            src = ROOT / rel
+            dst = forge_root / rel
+            self.assertTrue(dst.is_file(), f"missing forge mirror file: {dst}")
+            self.assertEqual(
+                dst.read_bytes(),
+                src.read_bytes(),
+                f"forge mirror out of sync with root for {rel}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
