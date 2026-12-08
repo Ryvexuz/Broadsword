@@ -2,6 +2,25 @@
 
 Session snapshots, newest first.
 
+## 2026-12-08 — Live Hosted 3-Track `timeline`, Biome Switcher, & Stereo PCM16 WAV (`d5a3c50`)
+- **Verified Wave F additions (`projects/forge@d5a3c50`):**
+  - `live-link` (`core/live-link/src/studio_bridges.rs`, `core/live-link/src/lib.rs`): Extracted shared `encode_pcm16_wav_with_channels` and added pure-`std` `encode_pcm16_stereo_wav_bytes` writing standard 44-byte RIFF/WAVE headers with 2-channel interleaved PCM16 (`block_align=4`, `byte_rate=sample_rate*4`, odd-sample alignment safety).
+  - `studio-shell` (`groups/shell/studio-shell/src/interactive.rs`): Added `selected_track`, `stereo_export`, `select_next_track`, `toggle_stereo_export`, `track_name`, `render_step_stems`, `synthesize_step_stereo_into` (centered Kick/Bass, panned Snare/Lead), `synthesize_stereo_wav`, and `synthesize_stereo_wav_and_publish`.
+  - `desktop-studio` (`groups/shell/desktop-studio`):
+    - Mounted `timeline = { path = "../timeline" }` (`groups/shell/timeline`) cleanly inside `DesktopStudioApp` (`TimelineView` + `UndoStack`) with a 3-track studio sequence (`HeroAnim` animation keyframes + `Score` audio + `CameraReel` 30fps video), live `AnimationDriver` / `AudioDriver` / `VideoDriver` sampling driving `hero_anim_phase` + NLE readout, and `Ctrl+Z`/`Ctrl+Y` timeline undo/redo in `StudioId::Media`.
+    - Added interactive Biome switcher (`M` key / `HostEvent::CycleBiome` / `GEO_BIOME_BTN`) cycling `Alpine -> Forest -> Volcanic`, re-tinting sculpted terrain geometry and re-propagating biome-matched `VoxelGiGrid` radiance to GPU VisBuffer with `BSLEVEL 1` round-trip persistence.
+    - Added Audio track select (`TRK:...`), per-track gain `-`/`+` (`AUDIO_GAIN_DEC_BTN`/`INC_BTN`), and `STEREO`/`MONO` export toggle, plus stereo PCM16 `4.7-audio/track_01_master.wav` in `--export-deliverables`.
+  - Root architecture docs (`docs/architecture/adaptive-geometry.md`): Appended Section 7 documenting `AG-9` GPU VisBuffer `albedo_tex` texture sampling (`@group(3) @binding(2)`, zero extra storage buffers), dynamic sun GI cycling, and Wave F biome/timeline hosting.
+- **Verified checks:**
+  - `.\build\bin\broadsword.exe run forge -- cargo test --offline -p live-link -p timeline -p studio-shell -p desktop-studio`: `live-link` `17/17` (`2/2` unit + `15/15` integration), `timeline` `36/36` (`4+2+4+5+3+5+2+2+7+2`), `studio-shell` `23/23` (`3+2+18`), `desktop-studio` `18/18` (`29.77s`) on Vulkan; `cargo test --offline -p studio-shell` re-run passed `23/23` after final `studios.rs` clippy lint tidy.
+  - DX12 WARP (`WGPU_BACKEND=dx12`, `WGPU_ADAPTER_NAME=Microsoft`): `desktop-studio` `18/18` (`92.37s`).
+  - `python -I scripts/forge_merge.py check-deps`: `forge deps: ok (55 crates, 0 violations)`.
+  - `.\build\bin\broadsword.exe run forge -- cargo clippy --offline --workspace --all-targets -- -D warnings`: passed (`0` warnings).
+  - Release `broadsword-studio.exe` (`6572032B`) `--export-deliverables scratch\verify-pack` (`export_exit=0`): stereo `4.7-audio/track_01_master.wav` (`176428B`, `2 ch`, `16-bit`, `22050 Hz`, `44096 frames`), `hero_character.glb` (`91244B`), `hero_albedo.png` (`16516B`), `filleted_bracket.nc` (`1682B`), `reel_master.mp4` (`155643B`); `--smoke-frames 18` exited `0`; `--smoke-frames 4 --corrupt-studio` exited `1`; updated `scratch\verify-pack\README.txt`.
+  - `python -I scripts/roadmap_status.py`: `roadmap: ok, 71 nodes (0 not started, 17 in progress, 54 done)`.
+  - `.\build\bin\broadsword.exe status`: `disk: 113.7 GB free of 447.5 GB (floor 20 GB) [ok]`.
+  - GitHub Actions `Ryvexuz/forge` run `47954512467` (`d5a3c50`): `completed` / `success`.
+
 ## 2026-12-07 — GPU Live Albedo Texture, Sun GI Cycling, CAD G-Code, & Audio Track Mute (`04b5b1c`)
 - **Verified GPU & Studio Wave E additions (`projects/forge@04b5b1c`):**
   - `live-link` (`core/live-link/src/studio_bridges.rs`, `core/live-link/src/lib.rs`): Shared `validate_parametric_part` and added pure-`std` `export_parametric_gcode` emitting 2.5D perimeter + pocket RS-274 CNC toolpaths (`G21`, `G90`, `M3 S12000`, `G1`/`G3`, `M5`, `M30`).

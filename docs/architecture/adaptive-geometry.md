@@ -131,3 +131,16 @@ Building on Section 4, Broadsword now executes a full Nanite + Chlorophyll GPU-d
 3. **Real-Time Win32 Audio + 9/9 Interactive Studio Panels (`broadsword-studio`, `broadsword-game`):**
    - Shared zero-dependency Win32 `winmm` (`waveOut`) quad-buffered PCM16 audio output (`core/live-link/src/audio_out.rs`) wired into interactive `broadsword-game` (`M` mute toggle + `SFX` HUD badge) and `broadsword-studio` Audio pattern playback.
    - Interactive UI panels and live state engines across all Studio modes: 3D Adaptive Sculpt/Level/PIE (`Dcc`), Parametric CAD + STEP + VisBuffer (`Cad`), DEM + `BSLEVEL` Terrain (`Geo`), 64×64 Paint + `AssetDb` (`ImageTexture`), Self-Host In-Place Code Editor + `Ctrl+S` Save + `cargo test` (`DevSelfHost`), 16×4 Step Sequencer + WAV (`Audio`), NLE Timeline + EDL Export (`Media`), 2-Layer PCB Trace Router + DRC + RS-274X Gerber/Excellon Export (`Eda`), and Analytical Beam/Truss FEM Solver (`SimAnalysis`).
+
+---
+
+## 7. Live GPU Albedo Sampling & Dynamic Sun/Biome GI (`AG-9`, `projects/forge@04b5b1c`, 2026-12-08)
+
+1. **`groups/shell/gpu::visbuffer` (`projects/forge@04b5b1c`):**
+   - **Zero-extra-storage-buffer `albedo_tex` binding:** `bgl_frame (1) + bgl_scene (5) + bgl_output (2)` already sits at `wgpu`'s portable `8`-storage-buffer limit across Vulkan and DX12 WARP. Live GPU texture sampling therefore binds an `Rgba8Unorm` 2D texture at `@group(3) @binding(2)` (`wgpu::BindingType::Texture`, zero storage buffer cost) with a default `1×1` white fallback (`[255, 255, 255, 255]`).
+   - **Bilinear `textureLoad` shading in `shaders/visbuffer.wgsl`:** Compute shade pass maps surface positions into normalized `(u, v)` coordinates and performs clamped bilinear `textureLoad` without requiring non-filterable sampler bindings; `set_albedo_texture_rgba8(width, height, rgba, world_half_extent, blend_weight)` and `clear_albedo_texture()` control live paint-to-3D texture overlays from `broadsword-studio`.
+   - **Dynamic sun direction & GI grid upload:** `set_sun_direction(dir)` and `update_gi_grid(&VoxelGiGrid)` update the directional light uniform and `gi_grid` storage buffer in place on both Vulkan and DX12 WARP without re-uploading cluster geometry.
+2. **`groups/shell/desktop-studio` Interactive Lighting, Biome & Timeline Integration (`AG-9` + Wave F):**
+   - `L` (`HostEvent::CycleSunAngle`) cycles 4 lighting presets (`MORNING`, `NOON`, `GOLDEN`, `SUNSET`), rebuilding multi-bounce `VoxelGiGrid` sky/sun irradiance and updating GPU VisBuffer live.
+   - `M` / `GEO_BIOME_BTN` (`HostEvent::CycleBiome`) cycles `Alpine -> Forest -> Volcanic -> Alpine`, re-tinting sculpted terrain geometry vertices, re-propagating biome-matched `VoxelGiGrid` radiance to GPU, and persisting biome metadata through `BSLEVEL 1`.
+   - Live `groups/shell/timeline` hosting (`TimelineView` + `UndoStack` + `AnimationDriver` / `AudioDriver` / `VideoDriver`) inside `broadsword-studio` drives articulated hero animation phases (`N` / `Media` scrubbing) and reversible timeline edits (`Ctrl+Z`/`Ctrl+Y`).
