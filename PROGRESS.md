@@ -2,6 +2,21 @@
 
 Session snapshots, newest first.
 
+## 2026-12-08 — Win32 `WM_POINTER` Stylus Pressure, Latency Telemetry, Stereo Playback/MP4, & Dev IDE Polish (`7f5ec10`)
+- **Verified Wave G additions (`projects/forge@7f5ec10`):**
+  - `studio-shell` (`groups/shell/studio-shell/src/interactive.rs`): Added `TexturePaintCanvas::paint_dab_with_pressure` (`0.05..=1.0` radius + opacity modulation with `paint_dab` delegating at `1.0`), `DevWorkspaceState::run_clippy_selected`, and `AudioPatternState::synthesize_step_stereo_pcm16`.
+  - `desktop-studio/win32_host` (`groups/shell/desktop-studio/src/win32_host.rs`): Added `HostEvent::PenPressure`, Win32 `WM_POINTERDOWN`/`WM_POINTERUPDATE`/`WM_POINTERUP` (`GetPointerType` / `GetPointerPenInfo`, ABI-verified 64-bit `PointerInfo` 96B & `PointerPenInfo` 120B), and input-to-`StretchDIBits` latency tracking (`take_last_present_latency_ms`).
+  - `desktop-studio` (`groups/shell/desktop-studio`): Wired `pen_pressure` into both `ImagePaintStart`/`ImagePaintDrag` and `apply_sculpt_brush`, upgraded interactive `WinmmAudioOut` playback to stereo (`22_050 Hz, 2 ch`) with `synthesize_pie_chime_stereo_pcm16`, upgraded `export_media_mp4` to mux stereo WAV into AAC stereo, added `DEV_RUN_CLIPPY_BTN` (`CLIP`) + syntax-tinted line-number gutter in `DevSelfHost`, and surfaced `PEN` + `LAT` telemetry in the Studio HUD.
+- **Verified checks:**
+  - `.\build\bin\broadsword.exe run forge -- cargo test --offline -p studio-shell -p desktop-studio -p game-runtime`: `studio-shell` `24/24` (`3/3` + `2/2` + `19/19`), `desktop-studio` `20/20` (`1/1` unit `pointer_pen_info_matches_win64_abi_size` + `19/19` integration `38.89s`), `game-runtime` `16/16` (`6/6` + `10/10`) on Vulkan.
+  - DX12 WARP (`WGPU_BACKEND=dx12`, `WGPU_ADAPTER_NAME=Microsoft`): `desktop-studio` `20/20` (`1/1` + `19/19`, `83.79s`).
+  - `python -I scripts/forge_merge.py check-deps`: `forge deps: ok (55 crates, 0 violations)`.
+  - `.\build\bin\broadsword.exe run forge -- cargo clippy --offline --workspace --all-targets -- -D warnings`: passed (`0` warnings).
+  - Release `broadsword-studio.exe` (`6578176B`) `--export-deliverables scratch\verify-pack` (`export_exit=0`): stereo `4.7-audio/track_01_master.wav` (`176428B`, `2 ch`, `16-bit`, `22050 Hz`, `44096 frames`), stereo `4.6-media/reel_master.mp4` (`163778B`, `ffprobe`: `codec_name=aac`, `channels=2`, `sample_rate=22050`); `--smoke-frames 18` exited `0`; `--smoke-frames 4 --corrupt-studio` exited `1`; updated `scratch\verify-pack\README.txt`.
+  - `python -I scripts/roadmap_status.py`: `roadmap: ok, 71 nodes (0 not started, 17 in progress, 54 done)`.
+  - `.\build\bin\broadsword.exe status`: `disk: 113.5 GB free of 447.5 GB (floor 20 GB) [ok]`.
+  - GitHub Actions `Ryvexuz/forge` run `47957729568` (`7f5ec10`): `completed` / `success`.
+
 ## 2026-12-08 — Live Hosted 3-Track `timeline`, Biome Switcher, & Stereo PCM16 WAV (`d5a3c50`)
 - **Verified Wave F additions (`projects/forge@d5a3c50`):**
   - `live-link` (`core/live-link/src/studio_bridges.rs`, `core/live-link/src/lib.rs`): Extracted shared `encode_pcm16_wav_with_channels` and added pure-`std` `encode_pcm16_stereo_wav_bytes` writing standard 44-byte RIFF/WAVE headers with 2-channel interleaved PCM16 (`block_align=4`, `byte_rate=sample_rate*4`, odd-sample alignment safety).
