@@ -180,3 +180,107 @@ fn a_workspace_with_no_crates_is_an_error_not_a_vacuous_pass() {
         Err(DepRuleError::Metadata(_))
     ));
 }
+
+#[test]
+fn four_layer_dag_allows_valid_downward_and_same_layer_edges() {
+    let md = metadata(&[
+        ("foundation", false, &[]),
+        ("numerics", false, &["foundation"]),
+        ("gpu", false, &["numerics"]),
+        ("editor-shell", false, &["gpu", "foundation"]),
+        ("raster", false, &["numerics", "gpu"]),
+        ("brush-engine", false, &["raster", "editor-shell"]),
+        ("crash-sim", false, &["foundation"]),
+        ("desktop-studio", false, &["studio-shell", "brush-engine", "crash-sim", "gpu", "foundation"]),
+        ("studio-shell", false, &["editor-shell", "raster"]),
+    ]);
+    let r = Rules::four_layer_dag(&[
+        ("foundation", "core"),
+        ("numerics", "core"),
+        ("gpu", "platform"),
+        ("editor-shell", "platform"),
+        ("raster", "domains/image"),
+        ("brush-engine", "domains/image"),
+        ("crash-sim", "domains/physics"),
+        ("desktop-studio", "host"),
+        ("studio-shell", "host"),
+    ]);
+    check(&md, &r).unwrap();
+}
+
+#[test]
+fn four_layer_dag_rejects_upward_and_cross_domain_edges() {
+    let md = metadata(&[
+        ("numerics", false, &["gpu"]),
+        ("gpu", false, &["raster"]),
+        ("raster", false, &["crash-sim", "studio-shell"]),
+        ("crash-sim", false, &[]),
+        ("studio-shell", false, &[]),
+    ]);
+    let r = Rules::four_layer_dag(&[
+        ("numerics", "core"),
+        ("gpu", "platform"),
+        ("raster", "domains/image"),
+        ("crash-sim", "domains/physics"),
+        ("studio-shell", "host"),
+    ]);
+    let DepRuleError::Forbidden(v) = check(&md, &r).unwrap_err() else {
+        panic!("expected Forbidden");
+    };
+    let pairs: Vec<(&str, &str)> = v.iter().map(|x| (x.from.as_str(), x.to.as_str())).collect();
+    assert_eq!(
+        pairs,
+        [
+            ("gpu", "raster"),
+            ("numerics", "gpu"),
+            ("raster", "crash-sim"),
+            ("raster", "studio-shell"),
+        ]
+    );
+}
+
+#[test]
+fn four_layer_dag_rejects_unknown_legacy_group_names() {
+    let md = metadata(&[("legacy", false, &[])]);
+    let r = Rules::four_layer_dag(&[("legacy", "groups/cad")]);
+    assert_eq!(
+        check(&md, &r).unwrap_err(),
+        DepRuleError::UnknownGroup(vec![("legacy".into(), "groups/cad".into())])
+    );
+}
+
+#[test]
+fn four_layer_dag_rejects_same_layer_and_multi_node_cycles() {
+    let md2 = metadata(&[
+        ("a", false, &["b"]),
+        ("b", false, &["a"]),
+    ]);
+    let r2 = Rules::four_layer_dag(&[("a", "core"), ("b", "core")]);
+    let err2 = check(&md2, &r2).unwrap_err();
+    assert_eq!(
+        err2,
+        DepRuleError::Cycle(vec![vec!["a".into(), "b".into(), "a".into()]])
+    );
+    assert!(err2.to_string().contains("a -> b -> a"), "{err2}");
+
+    let md3 = metadata(&[
+        ("text", false, &["vector2d"]),
+        ("vector2d", false, &["window-input"]),
+        ("window-input", false, &["text"]),
+    ]);
+    let r3 = Rules::four_layer_dag(&[
+        ("text", "platform"),
+        ("vector2d", "platform"),
+        ("window-input", "platform"),
+    ]);
+    let err3 = check(&md3, &r3).unwrap_err();
+    assert_eq!(
+        err3,
+        DepRuleError::Cycle(vec![vec![
+            "text".into(),
+            "vector2d".into(),
+            "window-input".into(),
+            "text".into(),
+        ]])
+    );
+}

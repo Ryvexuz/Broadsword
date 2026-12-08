@@ -2,6 +2,29 @@
 
 Session snapshots, newest first.
 
+## 2026-12-08 — Character Checkpoint 32K/Blind Review (`79b732b`) & Broadsword 2.0 Phase A Architectural Reset (`d0f6ffc`)
+- **Verified Character-Experiment Checkpoint (`projects/forge@79b732b`):**
+  - Rebuilt release binaries and executed the full Iteration 3 pipeline across the 8 affected crates (`mesh-kernel`, `scene`, `rigging-tools`, `character-assets`, `texture-author`, `path-tracer`, `studio-render`, `soft-body`):
+    - `soft_body_sim` (`evidence/character_physics_report.json`): `steps=80`, `dt=0.01`, `substeps=2`, `max_cloth_skin_penetration_m=0.0`, `max_cloth_layer_inversion_m=0.0`, `max_joint_limit_violation_rad=0.0`, `max_hair_skin_penetration_m=0.000191608` (panel 2), `max_vertex_speed=0.001143587` m/s, `deterministic_hash=af571032e588c016`.
+    - Iteration 3 1080p re-render (`scratch/character_render/settled_1080p_iter3.png`: `1920x1080` RGB8, `--spp 24 --denoise --tonemap khronos --seed 1`, `645.52 s`), 32K turnaround (`scratch/character_render/settled_32k.png`: `32768x18432` RGB8, `2304` `512x512` tiles, `--spp 2 --denoise --tonemap khronos --seed 1`, `6572.73 s`), and `16 spp` `1024x1024` 1:1 `--crop` close-ups.
+    - Independent blind side-by-side review (`evidence/character_blind_review.md`): `A=cand 13/70` (`settled_32k.png`) vs `B=ref 60/70` (`3d image test/32k.png`, kept untracked), documenting genuine procedural-vs-photorealistic gaps on a clean, tile-seamless render pipeline.
+- **Broadsword 2.0 Phase A Architectural Reset (`projects/forge@d0f6ffc`, root ADR 0005 & roadmap audit):**
+  - Adopted **ADR 0005** (`docs/adr/0005-four-layer-dag-and-wrap-first.md`, superseding ADR 0004) defining the 4-layer acyclic DAG (`core/*` `9` crates with zero-dependency `core/foundation` L0 bedrock, `platform/*` `10` crates, `domains/*/*` `40` crates across `12` domains, `host/*` `2` crates) and the **`[wrap first]`** policy (ADR 0003 Option B2) for mature C/C++ engines (FFmpeg C ABI, OpenColorIO, OpenCASCADE, PROJ/GDAL, CLAP/VST3, OpenUSD, LLDB/DAP).
+  - Updated `scripts/forge_merge.py` (`classify_member`, `check_workspace_deps`, DFS cycle detection), `scripts/test_forge_merge.py` (`17/17`), and `crates/broadsword/src/deprule.rs` (`Rules::four_layer_dag`, `deprule` `21/21` passed).
+  - Consolidated standalone sibling repos into `projects/forge` via history-preserving subtree merges (`b391a6f` `projects/foundation` -> `core/foundation`, `c3d31a1` `projects/render` -> `domains/render/render`, `3198ebe` `projects/crash-sim` -> `domains/physics/crash-sim`, `d0f6ffc` 4-layer DAG restructuring), leaving standalone `projects/{foundation,render,crash-sim}` intact and read-only on disk.
+  - Audited `ROADMAP.md` and `docs/nodes/*.md`: updated moved `projects/forge/` paths, downgraded 20 false-green `done` nodes (`1.11`, `3.11`, `3.12`, `3.15`–`3.26`, `4.8`, `5.1`–`5.4`) to `in progress` (`34 done, 37 in progress, 0 not started`), closed the 2026-12-01 waiver on `0.6`/`1.5`/`1.8`, and retained `1.9` (`mediaio`) as `done` with its Phase B/D C-ABI upgrade tracked in `ROADMAP_V2.md`.
+  - Published `ROADMAP_V2.md` (Phases A–F; flagship vertical slice selection deferred until after Phases A+B+C) and updated `AGENTS.md`.
+- **Verified checks:**
+  - `python -I scripts/forge_merge.py check-deps`: `forge deps: ok (61 crates, 0 violations)`.
+  - `python -I scripts/test_forge_merge.py`: `17/17` passed.
+  - `.\build\bin\broadsword.exe run broadsword -- cargo test --offline --locked -p broadsword --test deprule`: `21/21` passed.
+  - `.\build\bin\broadsword.exe run forge -- cargo clippy --offline --workspace --all-targets -- -D warnings`: exited `0` (`0` warnings).
+  - `.\build\bin\broadsword.exe run forge -- cargo test --offline --locked --workspace`: exited `0` (`2161 passed, 0 failed, 3 ignored` across `501` suites).
+  - `python -I scripts/roadmap_status.py`: `roadmap: ok, 71 nodes` (`0 not started, 37 in progress, 34 done`).
+  - `python -I scripts/roadmap_status.py --plans`: `plans: 71 of 71 nodes have a plan`.
+  - `python -I scripts/test_roadmap_status.py`: `25/25` passed.
+  - `.\build\bin\broadsword.exe status`: `disk: 103.0 GB free of 447.5 GB (floor 20 GB) [ok]`.
+
 ## 2026-12-08 — End-to-End `.bs` Script Parity, `F6`/`F7`/`F8` Quicksave & `PKG GAME`, Authored Course, & `--analyze-latency` (`aaa121c`)
 - **Verified Wave J additions (`projects/forge@aaa121c`):**
   - `studio-shell` (`groups/shell/studio-shell/src/script.rs`, `tests/script_parity.rs`): Added `set_audio_fx <clean|warm|lowpass>` and `query audio_fx` with strict `AudioMasterFx::parse` error handling.

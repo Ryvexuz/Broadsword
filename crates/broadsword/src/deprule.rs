@@ -37,6 +37,8 @@ pub enum DepRuleError {
     UnknownGroup(Vec<(String, String)>),
     /// Every forbidden edge.
     Forbidden(Vec<Violation>),
+    /// Directed dependency cycles among workspace crates.
+    Cycle(Vec<Vec<String>>),
 }
 
 impl fmt::Display for DepRuleError {
@@ -68,6 +70,10 @@ impl fmt::Display for DepRuleError {
                     })
                     .collect();
                 write!(f, "forbidden dependency: {}", items.join("; "))
+            }
+            DepRuleError::Cycle(cycles) => {
+                let items: Vec<String> = cycles.iter().map(|c| c.join(" -> ")).collect();
+                write!(f, "dependency cycle: {}", items.join("; "))
             }
         }
     }
@@ -111,6 +117,62 @@ impl Rules {
                 ("app", &["core", "render", "physics", "game"]),
             ],
         )
+    }
+
+    /// ADR 0005 4-layer DAG table for `core`, `platform`, `domains/<domain>`, and `host`.
+    /// - `core`: may depend only on `core`
+    /// - `platform`: may depend on `core` and `platform`
+    /// - `domains/<domain>`: may depend on `core`, `platform`, and the same `domains/<domain>`
+    /// - `host`: may depend on `core`, `platform`, all `domains/<domain>`, and `host`
+    pub fn four_layer_dag(groups: &[(&str, &str)]) -> Rules {
+        const CANONICAL_DOMAINS: [&str; 12] = [
+            "domains/audio",
+            "domains/cad",
+            "domains/dev",
+            "domains/eda",
+            "domains/game",
+            "domains/geo",
+            "domains/image",
+            "domains/media",
+            "domains/model",
+            "domains/physics",
+            "domains/render",
+            "domains/sim",
+        ];
+
+        let mut domain_groups: BTreeSet<String> =
+            CANONICAL_DOMAINS.iter().map(|d| (*d).to_string()).collect();
+        for &(_, g) in groups {
+            if let Some(rest) = g.strip_prefix("domains/") {
+                if !rest.is_empty() && !rest.contains('/') {
+                    domain_groups.insert(g.to_string());
+                }
+            }
+        }
+
+        let mut allow: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        allow.insert("core".to_string(), BTreeSet::new());
+        allow.insert(
+            "platform".to_string(),
+            ["core".to_string()].into_iter().collect(),
+        );
+        let dom_allow: BTreeSet<String> = ["core".to_string(), "platform".to_string()]
+            .into_iter()
+            .collect();
+        for dom in &domain_groups {
+            allow.insert(dom.clone(), dom_allow.clone());
+        }
+        let mut host_allow = dom_allow;
+        host_allow.extend(domain_groups);
+        allow.insert("host".to_string(), host_allow);
+
+        Rules {
+            groups: groups
+                .iter()
+                .map(|(c, g)| (c.to_string(), g.to_string()))
+                .collect(),
+            allow,
+        }
     }
 }
 
@@ -178,8 +240,82 @@ pub fn workspace_edges(metadata: &str) -> Result<WorkspaceGraph, DepRuleError> {
     Ok((local, edges))
 }
 
+/// Detect directed dependency cycles among workspace crates via deterministic DFS.
+pub fn find_cycles(crates: &BTreeSet<String>, edges: &BTreeSet<(String, String)>) -> Vec<Vec<String>> {
+    let mut adj: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (from, to) in edges {
+        if crates.contains(from) && crates.contains(to) {
+            adj.entry(from.as_str()).or_default().push(to.as_str());
+        }
+    }
+
+    let mut state: BTreeMap<&str, u8> = BTreeMap::new();
+    let mut seen_canon: BTreeSet<Vec<String>> = BTreeSet::new();
+    let mut cycles: Vec<Vec<String>> = Vec::new();
+
+    #[allow(clippy::too_many_arguments)]
+    fn dfs<'a>(
+        node: &'a str,
+        adj: &BTreeMap<&'a str, Vec<&'a str>>,
+        state: &mut BTreeMap<&'a str, u8>,
+        stack: &mut Vec<&'a str>,
+        on_stack: &mut BTreeMap<&'a str, usize>,
+        seen_canon: &mut BTreeSet<Vec<String>>,
+        cycles: &mut Vec<Vec<String>>,
+    ) {
+        state.insert(node, 1);
+        on_stack.insert(node, stack.len());
+        stack.push(node);
+        if let Some(neighbors) = adj.get(node) {
+            for &nxt in neighbors {
+                match state.get(nxt).copied().unwrap_or(0) {
+                    1 => {
+                        let start_idx = on_stack[nxt];
+                        let body: Vec<String> =
+                            stack[start_idx..].iter().map(|s| (*s).to_string()).collect();
+                        let min_idx = (0..body.len())
+                            .min_by(|&i, &j| body[i].cmp(&body[j]))
+                            .unwrap_or(0);
+                        let mut canon = body[min_idx..].to_vec();
+                        canon.extend_from_slice(&body[..min_idx]);
+                        if seen_canon.insert(canon) {
+                            let mut cyc = body;
+                            cyc.push(nxt.to_string());
+                            cycles.push(cyc);
+                        }
+                    }
+                    0 => dfs(nxt, adj, state, stack, on_stack, seen_canon, cycles),
+                    _ => {}
+                }
+            }
+        }
+        stack.pop();
+        on_stack.remove(node);
+        state.insert(node, 2);
+    }
+
+    let mut stack = Vec::new();
+    let mut on_stack = BTreeMap::new();
+    for c in crates {
+        let s = c.as_str();
+        if state.get(s).copied().unwrap_or(0) == 0 {
+            dfs(
+                s,
+                &adj,
+                &mut state,
+                &mut stack,
+                &mut on_stack,
+                &mut seen_canon,
+                &mut cycles,
+            );
+        }
+    }
+    cycles.sort();
+    cycles
+}
+
 /// Check workspace crates and edges against the rules. Order of errors: unmapped crates, then unknown groups, then
-/// forbidden edges.
+/// forbidden edges, then dependency cycles.
 pub fn check_edges(
     crates: &BTreeSet<String>,
     edges: &BTreeSet<(String, String)>,
@@ -213,11 +349,15 @@ pub fn check_edges(
             });
         }
     }
-    if bad.is_empty() {
+    if !bad.is_empty() {
+        bad.sort();
+        return Err(DepRuleError::Forbidden(bad));
+    }
+    let cycles = find_cycles(crates, edges);
+    if cycles.is_empty() {
         Ok(())
     } else {
-        bad.sort();
-        Err(DepRuleError::Forbidden(bad))
+        Err(DepRuleError::Cycle(cycles))
     }
 }
 

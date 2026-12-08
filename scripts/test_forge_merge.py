@@ -1,4 +1,4 @@
-"""Tests for scripts/forge_merge.py (pure rules, live forge check, and real Git merge-tree batches)."""
+"""Tests for scripts/forge_merge.py (ADR 0005 4-layer DAG rules, cycles, live forge check, and Git merge-tree batches)."""
 
 import sys
 
@@ -28,14 +28,25 @@ def _sample_metadata() -> dict:
     return {
         "workspace_root": root,
         "workspace_members": [
+            "id-found",
             "id-num",
             "id-scene",
+            "id-gpu",
+            "id-shell",
             "id-cad",
             "id-img",
             "id-brush",
+            "id-studio-shell",
+            "id-desktop",
         ],
         "packages": [
-            _pkg("id-num", "numerics", f"{root}/core/numerics/Cargo.toml", []),
+            _pkg("id-found", "foundation", f"{root}/core/foundation/Cargo.toml", []),
+            _pkg(
+                "id-num",
+                "numerics",
+                f"{root}/core/numerics/Cargo.toml",
+                [{"name": "foundation", "path": "../foundation"}],
+            ),
             _pkg(
                 "id-scene",
                 "scene",
@@ -43,71 +54,216 @@ def _sample_metadata() -> dict:
                 [{"name": "numerics", "path": "../numerics"}],
             ),
             _pkg(
+                "id-gpu",
+                "gpu",
+                f"{root}/platform/gpu/Cargo.toml",
+                [{"name": "numerics", "path": "../../core/numerics"}],
+            ),
+            _pkg(
+                "id-shell",
+                "editor-shell",
+                f"{root}/platform/editor-shell/Cargo.toml",
+                [{"name": "gpu", "path": "../gpu"}],
+            ),
+            _pkg(
                 "id-cad",
                 "constraint-sketch",
-                f"{root}/groups/cad/constraint-sketch/Cargo.toml",
-                [{"name": "numerics", "path": "../../core/numerics"}],
+                f"{root}/domains/cad/constraint-sketch/Cargo.toml",
+                [
+                    {"name": "numerics", "path": "../../../core/numerics"},
+                    {"name": "gpu", "path": "../../../platform/gpu"},
+                ],
             ),
             _pkg(
                 "id-img",
                 "raster",
-                f"{root}/groups/image/raster/Cargo.toml",
-                [{"name": "scene", "path": "../../../core/scene"}],
+                f"{root}/domains/image/raster/Cargo.toml",
+                [
+                    {"name": "scene", "path": "../../../core/scene"},
+                    {"name": "gpu", "path": "../../../platform/gpu"},
+                ],
             ),
             _pkg(
                 "id-brush",
                 "brush-engine",
-                f"{root}/groups/image/brush-engine/Cargo.toml",
-                [{"name": "raster", "path": "../raster"}],
+                f"{root}/domains/image/brush-engine/Cargo.toml",
+                [
+                    {"name": "raster", "path": "../raster"},
+                    {"name": "editor-shell", "path": "../../../platform/editor-shell"},
+                ],
+            ),
+            _pkg(
+                "id-studio-shell",
+                "studio-shell",
+                f"{root}/host/studio-shell/Cargo.toml",
+                [
+                    {"name": "scene", "path": "../../core/scene"},
+                    {"name": "editor-shell", "path": "../../platform/editor-shell"},
+                    {"name": "raster", "path": "../../domains/image/raster"},
+                ],
+            ),
+            _pkg(
+                "id-desktop",
+                "desktop-studio",
+                f"{root}/host/desktop-studio/Cargo.toml",
+                [
+                    {"name": "studio-shell", "path": "../studio-shell"},
+                    {"name": "constraint-sketch", "path": "../../domains/cad/constraint-sketch"},
+                ],
             ),
         ],
     }
 
 
 class TestDepRules(unittest.TestCase):
+    def test_classify_member_four_layers_and_fail_closed(self):
+        self.assertEqual(forge_merge.classify_member("core/foundation"), "core")
+        self.assertEqual(forge_merge.classify_member("platform/gpu"), "platform")
+        self.assertEqual(forge_merge.classify_member("domains/render/render"), "domains/render")
+        self.assertEqual(forge_merge.classify_member("host/desktop-studio"), "host")
+        for bad in (
+            "",
+            "core",
+            "core/a/b",
+            "platform",
+            "platform/a/b",
+            "domains/cad",
+            "domains/cad/a/b",
+            "groups/cad/constraint-sketch",
+            "tools/stray",
+            "../core/foundation",
+        ):
+            self.assertIsNone(forge_merge.classify_member(bad), f"expected None for {bad!r}")
+
     def test_valid_edges_pass(self):
         meta = _sample_metadata()
         self.assertEqual(forge_merge.check_workspace_deps(meta), [])
 
-    def test_strict_intra_group_catches_same_mode_dep(self):
+    def test_strict_intra_group_catches_same_domain_dep(self):
         meta = _sample_metadata()
         errs = forge_merge.check_workspace_deps(meta, strict_no_intra_group=True)
-        self.assertTrue(any("brush-engine" in e and "raster" in e for e in errs), errs)
+        self.assertEqual(len(errs), 1, errs)
+        self.assertTrue("brush-engine" in errs[0] and "raster" in errs[0], errs)
 
-    def test_core_to_group_forbidden(self):
-        meta = _sample_metadata()
-        meta["packages"][1]["dependencies"].append(
-            {"name": "constraint-sketch", "path": "../../groups/cad/constraint-sketch"}
-        )
-        errs = forge_merge.check_workspace_deps(meta)
-        self.assertTrue(any("forbidden ADR 0004 edge" in e and "scene" in e for e in errs), errs)
+    def test_core_to_platform_domain_or_host_forbidden(self):
+        for idx, dep in [
+            (2, {"name": "gpu", "path": "../../platform/gpu"}),
+            (2, {"name": "constraint-sketch", "path": "../../domains/cad/constraint-sketch"}),
+            (2, {"name": "studio-shell", "path": "../../host/studio-shell"}),
+        ]:
+            meta = _sample_metadata()
+            meta["packages"][idx]["dependencies"].append(dep)
+            errs = forge_merge.check_workspace_deps(meta)
+            self.assertTrue(
+                any("forbidden ADR 0005 edge" in e and "scene" in e for e in errs),
+                f"dep={dep} errs={errs}",
+            )
 
-    def test_cross_group_forbidden(self):
+    def test_platform_to_domain_or_host_forbidden(self):
+        for dep in [
+            {"name": "raster", "path": "../../domains/image/raster"},
+            {"name": "studio-shell", "path": "../../host/studio-shell"},
+        ]:
+            meta = _sample_metadata()
+            meta["packages"][3]["dependencies"].append(dep)
+            errs = forge_merge.check_workspace_deps(meta)
+            self.assertTrue(
+                any("forbidden ADR 0005 edge" in e and "gpu" in e for e in errs),
+                f"dep={dep} errs={errs}",
+            )
+
+    def test_cross_domain_forbidden(self):
         meta = _sample_metadata()
-        meta["packages"][2]["dependencies"].append(
+        meta["packages"][5]["dependencies"].append(
             {"name": "raster", "path": "../../image/raster"}
         )
         errs = forge_merge.check_workspace_deps(meta)
         self.assertTrue(
-            any("cross-group" in e and "constraint-sketch" in e and "raster" in e for e in errs),
+            any("cross-domain" in e and "constraint-sketch" in e and "raster" in e for e in errs),
             errs,
         )
 
-    def test_outside_layout_member_fails(self):
+    def test_domain_to_host_forbidden(self):
         meta = _sample_metadata()
-        meta["workspace_members"].append("id-stray")
-        meta["packages"].append(_pkg("id-stray", "stray", "C:/ws/forge/tools/stray/Cargo.toml"))
+        meta["packages"][5]["dependencies"].append(
+            {"name": "studio-shell", "path": "../../../host/studio-shell"}
+        )
         errs = forge_merge.check_workspace_deps(meta)
-        self.assertTrue(any("outside `core/*` and `groups/*/*`" in e for e in errs), errs)
+        self.assertTrue(
+            any("forbidden ADR 0005 edge" in e and "constraint-sketch" in e and "studio-shell" in e for e in errs),
+            errs,
+        )
+
+    def test_foundation_l0_bedrock_forbids_internal_and_external_deps(self):
+        meta = _sample_metadata()
+        meta["packages"][0]["dependencies"].append({"name": "serde"})
+        errs = forge_merge.check_workspace_deps(meta)
+        self.assertTrue(any("L0 bedrock" in e and "serde" in e for e in errs), errs)
+
+        meta2 = _sample_metadata()
+        meta2["packages"][0]["dependencies"].append({"name": "numerics", "path": "../numerics"})
+        errs2 = forge_merge.check_workspace_deps(meta2)
+        self.assertTrue(any("L0 bedrock" in e and "numerics" in e for e in errs2), errs2)
+
+    def test_outside_layout_member_fails(self):
+        for stray_path in (
+            "C:/ws/forge/tools/stray/Cargo.toml",
+            "C:/ws/forge/groups/cad/legacy/Cargo.toml",
+        ):
+            meta = _sample_metadata()
+            meta["workspace_members"].append("id-stray")
+            meta["packages"].append(_pkg("id-stray", "stray", stray_path))
+            errs = forge_merge.check_workspace_deps(meta)
+            self.assertTrue(any("outside `core/*`, `platform/*`" in e for e in errs), errs)
 
     def test_escaping_path_dep_fails(self):
         meta = _sample_metadata()
-        meta["packages"][2]["dependencies"].append({"name": "ext", "path": "../../../../outside"})
+        meta["packages"][5]["dependencies"].append({"name": "ext", "path": "../../../../outside"})
         errs = forge_merge.check_workspace_deps(meta)
         self.assertTrue(any("escapes workspace_root" in e for e in errs), errs)
 
+    def test_cycle_detection_catches_same_layer_and_resolve_cycles(self):
+        meta = _sample_metadata()
+        # numerics -> scene -> numerics inside core/*
+        meta["packages"][1]["dependencies"].append({"name": "scene", "path": "../scene"})
+        errs = forge_merge.check_workspace_deps(meta)
+        self.assertTrue(
+            any("dependency cycle detected" in e and "numerics" in e and "scene" in e for e in errs),
+            errs,
+        )
+
+        # 3-node cycle via resolve.nodes: text -> vector2d -> window-input -> text
+        meta3 = _sample_metadata()
+        root = meta3["workspace_root"]
+        meta3["workspace_members"].extend(["id-text", "id-vec", "id-win"])
+        meta3["packages"].extend([
+            _pkg("id-text", "text", f"{root}/platform/text/Cargo.toml", []),
+            _pkg("id-vec", "vector2d", f"{root}/platform/vector2d/Cargo.toml", []),
+            _pkg("id-win", "window-input", f"{root}/platform/window-input/Cargo.toml", []),
+        ])
+        meta3["resolve"] = {
+            "nodes": [
+                {"id": "id-text", "dependencies": ["id-vec"]},
+                {"id": "id-vec", "dependencies": ["id-win"]},
+                {"id": "id-win", "dependencies": ["id-text"]},
+            ]
+        }
+        errs3 = forge_merge.check_workspace_deps(meta3)
+        self.assertTrue(
+            any(
+                "dependency cycle detected" in e
+                and "text" in e
+                and "vector2d" in e
+                and "window-input" in e
+                for e in errs3
+            ),
+            errs3,
+        )
+
     def test_live_forge_passes_check_deps(self):
         forge_dir = Path(__file__).resolve().parent.parent / "projects" / "forge"
+        if (forge_dir / "groups").is_dir() and not (forge_dir / "domains").is_dir():
+            self.skipTest("projects/forge is still on pre-M3 groups/*/* layout; live ADR 0005 check runs in M3")
         rc = forge_merge.main(["check-deps", "--forge", str(forge_dir)])
         self.assertEqual(rc, 0)
 
@@ -116,11 +272,11 @@ class TestAffectedSelection(unittest.TestCase):
     def test_single_crate_edit_is_scoped(self):
         meta = _sample_metadata()
         mode, direct, affected, _ = forge_merge.select_affected(
-            meta, ["groups/cad/constraint-sketch/src/solver.rs"]
+            meta, ["domains/cad/constraint-sketch/src/solver.rs"]
         )
         self.assertEqual(mode, "SCOPED")
         self.assertEqual(direct, ["constraint-sketch"])
-        self.assertEqual(affected, ["constraint-sketch"])
+        self.assertEqual(affected, ["constraint-sketch", "desktop-studio"])
 
     def test_core_edit_fans_out_transitively(self):
         meta = _sample_metadata()
@@ -129,7 +285,17 @@ class TestAffectedSelection(unittest.TestCase):
         self.assertEqual(direct, ["numerics"])
         self.assertEqual(
             affected,
-            ["brush-engine", "constraint-sketch", "numerics", "raster", "scene"],
+            [
+                "brush-engine",
+                "constraint-sketch",
+                "desktop-studio",
+                "editor-shell",
+                "gpu",
+                "numerics",
+                "raster",
+                "scene",
+                "studio-shell",
+            ],
         )
 
     def test_global_and_unmapped_files_fail_closed_to_full(self):
@@ -137,7 +303,7 @@ class TestAffectedSelection(unittest.TestCase):
         for case in (
             [],
             ["Cargo.toml"],
-            ["groups/image/raster/Cargo.lock"],
+            ["domains/image/raster/Cargo.lock"],
             [".cargo/config.toml"],
             ["README.md"],
         ):

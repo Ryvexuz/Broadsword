@@ -1,4 +1,4 @@
-"""Low-conflict merge preflight, ADR 0004 dependency check, and scoped test selector for forge.
+"""Low-conflict merge preflight, ADR 0005 4-layer DAG dependency check, and scoped test selector for forge.
 
 Python 3.11+, stdlib only. Zero hardcoded absolute paths.
 When running cargo checks via `affected --run` or `merge-batch --verify`, invokes
@@ -95,14 +95,18 @@ def _rel_dir_components(manifest_path: str, workspace_root: str) -> list[str] | 
 
 
 def classify_member(rel_manifest_dir: str) -> str | None:
-    """Map `core/<crate>` -> `'core'`, `groups/<mode>/<crate>` -> `'groups/<mode>'`, else `None`."""
+    """Map ADR 0005 paths: `core/<c>` -> `'core'`, `platform/<c>` -> `'platform'`, `domains/<d>/<c>` -> `'domains/<d>'`, `host/<c>` -> `'host'`, else `None`."""
     parts = [p for p in _norm_slash(rel_manifest_dir).strip("/").split("/") if p]
     if any(p in (".", "..") for p in parts):
         return None
     if len(parts) == 2 and parts[0] == "core":
         return "core"
-    if len(parts) == 3 and parts[0] == "groups":
-        return f"groups/{parts[1]}"
+    if len(parts) == 2 and parts[0] == "platform":
+        return "platform"
+    if len(parts) == 3 and parts[0] == "domains":
+        return f"domains/{parts[1]}"
+    if len(parts) == 2 and parts[0] == "host":
+        return "host"
     return None
 
 
@@ -134,8 +138,42 @@ def _workspace_member_map(metadata: dict) -> tuple[str, dict[str, dict], list[st
     return ws_root_norm, member_pkgs, errors
 
 
+def _find_member_cycles(members: set[str], adj: dict[str, set[str]]) -> list[list[str]]:
+    """Detect directed cycles across workspace members via deterministic DFS."""
+    state: dict[str, int] = {}  # 0=unvisited, 1=visiting, 2=visited
+    seen_cycles: set[tuple[str, ...]] = set()
+    cycles: list[list[str]] = []
+
+    def _dfs(node: str, stack: list[str], on_stack: dict[str, int]) -> None:
+        state[node] = 1
+        on_stack[node] = len(stack)
+        stack.append(node)
+        for nxt in sorted(adj.get(node, ())):
+            if nxt not in members:
+                continue
+            st = state.get(nxt, 0)
+            if st == 1:
+                cyc = stack[on_stack[nxt]:] + [nxt]
+                body = cyc[:-1]
+                min_idx = min(range(len(body)), key=lambda i: body[i])
+                canon = tuple(body[min_idx:] + body[:min_idx])
+                if canon not in seen_cycles:
+                    seen_cycles.add(canon)
+                    cycles.append(cyc)
+            elif st == 0:
+                _dfs(nxt, stack, on_stack)
+        stack.pop()
+        del on_stack[node]
+        state[node] = 2
+
+    for start in sorted(members):
+        if state.get(start, 0) == 0:
+            _dfs(start, [], {})
+    return cycles
+
+
 def check_workspace_deps(metadata: dict, strict_no_intra_group: bool = False) -> list[str]:
-    """Validate ADR 0004 layout, edge boundaries, and relative dependency paths."""
+    """Validate ADR 0005 4-layer DAG layout, edge boundaries, L0 bedrock, relative paths, and acyclicity."""
     ws_root_norm, member_pkgs, errors = _workspace_member_map(metadata)
     if errors:
         return errors
@@ -143,12 +181,15 @@ def check_workspace_deps(metadata: dict, strict_no_intra_group: bool = False) ->
         return ["workspace contains zero members"]
 
     pkg_group: dict[str, str] = {}
+    pkg_rel_dir: dict[str, str] = {}
     pkg_dir_norm: dict[str, str] = {}
     dir_to_pkg_name: dict[str, str] = {}
     by_name: dict[str, str] = {}
+    id_to_name: dict[str, str] = {}
 
     for pkg in sorted(member_pkgs.values(), key=lambda p: str(p.get("name", ""))):
         name = pkg.get("name", "")
+        pid = pkg.get("id", "")
         manifest = pkg.get("manifest_path", "")
         comps = _rel_dir_components(manifest, ws_root_norm)
         if comps is None:
@@ -158,14 +199,19 @@ def check_workspace_deps(metadata: dict, strict_no_intra_group: bool = False) ->
         grp = classify_member(rel_dir)
         if grp is None:
             errors.append(
-                f"member `{name}` at `{rel_dir}` is outside `core/*` and `groups/*/*`"
+                f"member `{name}` at `{rel_dir}` is outside `core/*`, `platform/*`, `domains/*/*`, and `host/*`"
             )
             continue
         full_dir = f"{ws_root_norm}/{rel_dir}".rstrip("/")
         pkg_group[name] = grp
+        pkg_rel_dir[name] = rel_dir
         pkg_dir_norm[name] = full_dir
         dir_to_pkg_name[full_dir.lower() if (len(full_dir) >= 2 and full_dir[1] == ":") else full_dir] = name
         by_name[name] = grp
+        if isinstance(pid, str):
+            id_to_name[pid] = name
+
+    adj: dict[str, set[str]] = defaultdict(set)
 
     for pkg in sorted(member_pkgs.values(), key=lambda p: str(p.get("name", ""))):
         from_name = pkg.get("name", "")
@@ -173,11 +219,19 @@ def check_workspace_deps(metadata: dict, strict_no_intra_group: bool = False) ->
             continue
         from_grp = pkg_group[from_name]
         from_dir = pkg_dir_norm[from_name]
+        is_foundation = pkg_rel_dir[from_name] == "core/foundation"
         for dep in pkg.get("dependencies", []):
             if not isinstance(dep, dict):
                 continue
             dep_name = dep.get("name", "")
             dep_path = dep.get("path")
+            dep_kind = dep.get("kind")
+
+            if is_foundation:
+                errors.append(
+                    f"forbidden L0 bedrock edge: `{from_name}` (`core/foundation`) must have zero dependencies, found `{dep_name}`"
+                )
+
             resolved_target_name = dep_name if dep_name in by_name else None
 
             if isinstance(dep_path, str):
@@ -191,23 +245,69 @@ def check_workspace_deps(metadata: dict, strict_no_intra_group: bool = False) ->
                 if resolved_target_name is None and target_key in dir_to_pkg_name:
                     resolved_target_name = dir_to_pkg_name[target_key]
 
-            if resolved_target_name is None or resolved_target_name == from_name:
+            if resolved_target_name is None:
+                continue
+            if resolved_target_name == from_name:
+                if dep_kind != "dev":
+                    errors.append(f"dependency cycle detected: {from_name} -> {from_name}")
                 continue
 
+            adj[from_name].add(resolved_target_name)
             to_grp = by_name[resolved_target_name]
-            if from_grp == "core" and to_grp != "core":
-                errors.append(
-                    f"forbidden ADR 0004 edge: `{from_name}` (`core`) depends on `{resolved_target_name}` (`{to_grp}`)"
-                )
-            elif from_grp.startswith("groups/") and to_grp.startswith("groups/"):
-                if from_grp != to_grp:
+
+            if from_grp == "core":
+                if to_grp != "core":
                     errors.append(
-                        f"forbidden ADR 0004 cross-group edge: `{from_name}` (`{from_grp}`) depends on `{resolved_target_name}` (`{to_grp}`)"
+                        f"forbidden ADR 0005 edge: `{from_name}` (`core`) depends on `{resolved_target_name}` (`{to_grp}`)"
                     )
-                elif strict_no_intra_group:
+            elif from_grp == "platform":
+                if to_grp not in ("core", "platform"):
                     errors.append(
-                        f"strict intra-group edge: `{from_name}` (`{from_grp}`) depends on `{resolved_target_name}` (`{to_grp}`)"
+                        f"forbidden ADR 0005 edge: `{from_name}` (`platform`) depends on `{resolved_target_name}` (`{to_grp}`)"
                     )
+            elif from_grp.startswith("domains/"):
+                if to_grp == "host":
+                    errors.append(
+                        f"forbidden ADR 0005 edge: `{from_name}` (`{from_grp}`) depends on `{resolved_target_name}` (`host`)"
+                    )
+                elif to_grp.startswith("domains/"):
+                    if from_grp != to_grp:
+                        errors.append(
+                            f"forbidden ADR 0005 cross-domain edge: `{from_name}` (`{from_grp}`) depends on `{resolved_target_name}` (`{to_grp}`)"
+                        )
+                    elif strict_no_intra_group:
+                        errors.append(
+                            f"strict intra-group edge: `{from_name}` (`{from_grp}`) depends on `{resolved_target_name}` (`{to_grp}`)"
+                        )
+                elif to_grp not in ("core", "platform"):
+                    errors.append(
+                        f"forbidden ADR 0005 edge: `{from_name}` (`{from_grp}`) depends on `{resolved_target_name}` (`{to_grp}`)"
+                    )
+            elif from_grp == "host":
+                # Layer 3 (host/*) may depend on core/*, platform/*, domains/*/*, and host/* (acyclic).
+                pass
+
+    resolve = metadata.get("resolve")
+    if isinstance(resolve, dict) and isinstance(resolve.get("nodes"), list):
+        for node in resolve["nodes"]:
+            if not isinstance(node, dict):
+                continue
+            nid = node.get("id")
+            if not isinstance(nid, str) or nid not in id_to_name:
+                continue
+            from_name = id_to_name[nid]
+            dep_ids: list[str] = list(node.get("dependencies") or [])
+            for item in node.get("deps") or []:
+                if isinstance(item, dict) and isinstance(item.get("pkg"), str):
+                    dep_ids.append(item["pkg"])
+            for did in dep_ids:
+                if isinstance(did, str) and did in id_to_name:
+                    to_name = id_to_name[did]
+                    if to_name != from_name:
+                        adj[from_name].add(to_name)
+
+    for cyc in _find_member_cycles(set(pkg_group.keys()), adj):
+        errors.append(f"dependency cycle detected: {' -> '.join(cyc)}")
 
     return errors
 
@@ -406,7 +506,7 @@ def _broadsword_project_name(root: Path, forge_dir: Path) -> str:
 
 def cmd_check_deps(args: argparse.Namespace) -> int:
     forge_dir = Path(args.forge).resolve()
-    meta = _run_cargo_metadata(forge_dir, no_deps=True)
+    meta = _run_cargo_metadata(forge_dir, no_deps=False)
     violations = check_workspace_deps(meta, strict_no_intra_group=args.strict_no_intra_group)
     count = len(meta.get("workspace_members", []))
     if violations:
@@ -653,16 +753,16 @@ def cmd_merge_batch(args: argparse.Namespace, root: Path) -> int:
 def build_parser(default_forge: Path) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="forge_merge.py",
-        description="ADR 0004 dependency validation, affected-crate selection, and zero-checkout merge preflight",
+        description="ADR 0005 4-layer DAG dependency validation, affected-crate selection, and zero-checkout merge preflight",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_deps = sub.add_parser("check-deps", help="Validate workspace layout and ADR 0004 boundaries")
+    p_deps = sub.add_parser("check-deps", help="Validate workspace layout and ADR 0005 4-layer DAG boundaries")
     p_deps.add_argument("--forge", default=str(default_forge), help="Path to forge workspace")
     p_deps.add_argument(
         "--strict-no-intra-group",
         action="store_true",
-        help="Also flag dependencies between two crates in the same groups/<mode>",
+        help="Also flag dependencies between two crates in the same domains/<domain>",
     )
 
     p_aff = sub.add_parser("affected", help="Select direct & transitive affected crates")

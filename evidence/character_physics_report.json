@@ -1,0 +1,68 @@
+{
+  "steps": 80,
+  "dt": 0.010000000,
+  "substeps": 2,
+  "gravity": [0.0, -9.810000000, 0.0],
+  "max_cloth_skin_penetration_m": 0.0,
+  "max_hair_skin_penetration_m": 0.000191608,
+  "max_cloth_layer_inversion_m": 0.0,
+  "max_joint_limit_violation_rad": 0.0,
+  "max_vertex_speed": 0.001143587,
+  "kinetic_energy_initial": 0.955729659,
+  "kinetic_energy_final": 1.424129998e-6,
+  "deterministic_hash": "af571032e588c016",
+  "per_panel": [
+    {
+      "panel_index": 0,
+      "max_cloth_skin_penetration_m": 0.0,
+      "max_hair_skin_penetration_m": 0.0,
+      "max_cloth_layer_inversion_m": 0.0,
+      "max_joint_limit_violation_rad": 0.0,
+      "max_vertex_speed": 0.001143587,
+      "kinetic_energy_initial": 0.240164567,
+      "kinetic_energy_final": 3.756505105e-7,
+      "bone_count": 42,
+      "submesh_vertex_count": 71907,
+      "hair_point_count": 233920
+    },
+    {
+      "panel_index": 1,
+      "max_cloth_skin_penetration_m": 0.0,
+      "max_hair_skin_penetration_m": 0.0,
+      "max_cloth_layer_inversion_m": 0.0,
+      "max_joint_limit_violation_rad": 0.0,
+      "max_vertex_speed": 0.000966324,
+      "kinetic_energy_initial": 0.237841538,
+      "kinetic_energy_final": 3.185140265e-7,
+      "bone_count": 42,
+      "submesh_vertex_count": 71907,
+      "hair_point_count": 233920
+    },
+    {
+      "panel_index": 2,
+      "max_cloth_skin_penetration_m": 0.0,
+      "max_hair_skin_penetration_m": 0.000191608,
+      "max_cloth_layer_inversion_m": 0.0,
+      "max_joint_limit_violation_rad": 0.0,
+      "max_vertex_speed": 0.000986143,
+      "kinetic_energy_initial": 0.237565764,
+      "kinetic_energy_final": 3.734734977e-7,
+      "bone_count": 42,
+      "submesh_vertex_count": 71907,
+      "hair_point_count": 233920
+    },
+    {
+      "panel_index": 3,
+      "max_cloth_skin_penetration_m": 0.0,
+      "max_hair_skin_penetration_m": 0.0,
+      "max_cloth_layer_inversion_m": 0.0,
+      "max_joint_limit_violation_rad": 0.0,
+      "max_vertex_speed": 0.000970171,
+      "kinetic_energy_initial": 0.240157789,
+      "kinetic_energy_final": 3.564919638e-7,
+      "bone_count": 42,
+      "submesh_vertex_count": 71907,
+      "hair_point_count": 233920
+    }
+  ]
+}

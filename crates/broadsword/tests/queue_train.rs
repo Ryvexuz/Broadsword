@@ -201,13 +201,62 @@ impl Drop for Root {
     }
 }
 
-/// Kill a process and everything it started (the reviewer child too).
+/// Kill a process and everything it started (the reviewer / cargo / git children too).
+///
+/// On Windows, the parent process (`c`) must be terminated and reaped BEFORE any descendant is
+/// killed: `taskkill /T` kills children concurrently with or ahead of the parent, allowing a live
+/// `broadsword` under load to observe its child dying and mutate queue state before `broadsword`
+/// itself dies.
 fn kill_tree(c: &mut Child) {
-    if cfg!(windows) {
-        let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &c.id().to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status();
-    }
+    let descendants: Vec<u32> = if cfg!(windows) {
+        let script = format!(
+            "$p = Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId; \
+             $by = @{{}}; \
+             foreach ($x in $p) {{ \
+                 $pp = [int]$x.ParentProcessId; \
+                 if (-not $by.ContainsKey($pp)) {{ $by[$pp] = New-Object System.Collections.Generic.List[int] }}; \
+                 $by[$pp].Add([int]$x.ProcessId) \
+             }}; \
+             $q = New-Object System.Collections.Generic.Queue[int]; \
+             $q.Enqueue({pid}); \
+             $seen = New-Object System.Collections.Generic.HashSet[int]; \
+             while ($q.Count -gt 0) {{ \
+                 $cur = $q.Dequeue(); \
+                 if ($by.ContainsKey($cur)) {{ \
+                     foreach ($ch in $by[$cur]) {{ \
+                         if ($seen.Add($ch)) {{ $ch; $q.Enqueue($ch) }} \
+                     }} \
+                 }} \
+             }}",
+            pid = c.id()
+        );
+        Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .stdin(Stdio::null())
+            .output()
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .filter_map(|l| l.trim().parse::<u32>().ok())
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
     let _ = c.kill();
     let _ = c.wait();
+
+    if cfg!(windows) {
+        for pid in descendants {
+            let _ = Command::new("taskkill")
+                .args(["/T", "/F", "/PID", &pid.to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
 }
 
 /// Every wait ceiling in this file is multiplied by this. At 97-100% CPU the unchanged code failed only here, on ceilings of 60 to 240 s
