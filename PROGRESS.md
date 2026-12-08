@@ -2,6 +2,22 @@
 
 Session snapshots, newest first.
 
+## 2026-12-08 — End-to-End `.bs` Script Parity, `F6`/`F7`/`F8` Quicksave & `PKG GAME`, Authored Course, & `--analyze-latency` (`aaa121c`)
+- **Verified Wave J additions (`projects/forge@aaa121c`):**
+  - `studio-shell` (`groups/shell/studio-shell/src/script.rs`, `tests/script_parity.rs`): Added `set_audio_fx <clean|warm|lowpass>` and `query audio_fx` with strict `AudioMasterFx::parse` error handling.
+  - `desktop-studio/session` (`groups/shell/desktop-studio/src/session.rs`): Added pure-`std` `LatencyCsvReport`, `analyze_latency_csv_text`, and `analyze_latency_csv_path` computing sample count, active-pen count, pressure bounds, `p50`/`p95`/`p99`/`max` latency in ms, and `p99 <= 16.67 ms` budget pass/fail with strict CSV schema validation.
+  - `desktop-studio/UI & hotkeys` (`groups/shell/desktop-studio/src/win32_host.rs`, `src/modes_ui.rs`): Added Win32 `VK_F6` (`QuickSaveSession`), `VK_F7` (`QuickLoadSession`), and `VK_F8` (`PackagePortableGame`) hotkeys, plus non-overlapping `GEO_PKG_GAME_BTN` (`PKG GAME [F8]`) in the Geo panel.
+  - `desktop-studio/script, course & CLI` (`groups/shell/desktop-studio/src/lib.rs`, `src/main.rs`, `tests/desktop_studio.rs`): Added `run_script_text` support for `set_biome`, `set_nodegraph`, `save_session`, `package_game`, `query biome`, and `query nodegraph`; added `populate_authored_demo_course` (8 entities: `1` spawn, `4` crystals, `2` patrol drones, `1` prop) into `export_portable_game_package`; added `--analyze-latency <csv>` CLI command exiting `0` on budget pass and `1` on over-budget or parse error.
+- **Verified checks:**
+  - `.\build\bin\broadsword.exe run forge -- cargo test --offline -p nodegraph -p studio-shell -p desktop-studio`: `desktop-studio` `23/23` (`1/1` unit + `22/22` integration `76.02s`), `nodegraph` `70/70`, `studio-shell` `26/26` (`4+2+20`) on Vulkan.
+  - DX12 WARP (`WGPU_BACKEND=dx12`, `WGPU_ADAPTER_NAME=Microsoft`): `desktop-studio` `23/23` (`1/1` + `22/22`, `144.15s`).
+  - `python -I scripts/forge_merge.py check-deps`: `forge deps: ok (55 crates, 0 violations)`.
+  - `.\build\bin\broadsword.exe run forge -- cargo clippy --offline --workspace --all-targets -- -D warnings`: passed (`0` warnings).
+  - Release `broadsword-studio.exe` (`6928384B`): `--export-deliverables scratch\verify-pack` exited `0`, `--package-game scratch\verify-pack\4.1-game-portable` exited `0` (`game_pkg_ok files=7 core_copies=0`, `assets/level.bslevel` `655B` with 8 entities), booting `scratch\verify-pack\4.1-game-portable\broadsword-studio.exe --level assets\level.bslevel --glb assets\hero_character.glb --session assets\session.bssession --play --smoke-frames 6` exited `0`, `--analyze-latency` exited `0` (`budget_16ms=true`) on passing CSV and `1` (`exceeded 16.670 ms budget`) on over-budget CSV, `--smoke-frames 18` exited `0`, `--smoke-frames 4 --corrupt-studio` exited `1`; updated `scratch\verify-pack\README.txt`.
+  - `python -I scripts/roadmap_status.py`: `roadmap: ok, 71 nodes (0 not started, 17 in progress, 54 done)`.
+  - `.\build\bin\broadsword.exe status`: `disk: 112.2 GB free of 447.5 GB (floor 20 GB) [ok]`.
+  - GitHub Actions `Ryvexuz/forge` run `47971721720` (`aaa121c`): `completed` / `success` (`https://github.com/Ryvexuz/forge/actions/runs/47971721720`).
+
 ## 2026-12-08 — Portable Game Packager (`--package-game`), Interactive `nodegraph` Controls, Dev `SYM` Jump, & Audio Master DSP FX (`8041ff7`)
 - **Verified Wave I additions (`projects/forge@8041ff7`):**
   - `studio-shell` (`groups/shell/studio-shell/src/interactive.rs`, `src/lib.rs`, `tests/studios.rs`): Added `AudioMasterFx` (`Clean`, `WarmDrive` soft-clip saturation, `LowPass` 900 Hz 1-pole IIR) wired into mono/stereo PCM16 step and WAV synthesis + `cycle_master_fx`, and `DevWorkspaceState::jump_next_symbol` cyclic Rust definition navigator (`pub`/`async`/`const`/`unsafe` `fn`/`struct`/`enum`/`trait`/`impl`).
