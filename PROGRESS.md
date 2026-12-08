@@ -2,6 +2,25 @@
 
 Session snapshots, newest first.
 
+## 2026-12-08 — Hosted `nodegraph` Texture Pipeline, `BSSESSION 1` Persistence, `--script` CLI, & `--log-latency` CSV (`5fef5d6`)
+- **Verified Wave H additions (`projects/forge@fdefee6`, CI fix `@5fef5d6`):**
+  - `desktop-studio` (`groups/shell/desktop-studio/Cargo.toml`, `src/session.rs`, `src/modes_ui.rs`, `src/viewport.rs`, `src/lib.rs`, `src/main.rs`, `tests/desktop_studio.rs`):
+    - Hosted `groups/shell/nodegraph` (`ProceduralTextureGraph`: 4-node `image.gradient -> image.blur -> image.blend <- image.solid` with lazy `Evaluator` and `History` undo/redo) behind `IMG_PROC_GRAPH_BTN` (`"NODE+"`) and `apply_procedural_nodegraph_to_canvas` (auto-syncing to painted albedo + active 3D hero viewport).
+    - Added unified cross-studio session persistence (`BSSESSION 1` in `StudioSessionData`) with `--session <path>` CLI load/save and hostile-input validation.
+    - Added headless CLI batch script execution (`--script <path>` invoking `studio_shell::exec_script` via `run_studio_script_file`).
+    - Added versioned Win32 input-to-present latency & stylus pressure CSV logging (`LatencyCsvLogger`, `--log-latency <csv>`).
+  - `code-editor` (`groups/dev/code-editor/tests/lsp.rs`): Widened Windows PowerShell subprocess startup timeouts in `lsp_hostile_streams_and_versions` so loaded CI runners do not spuriously time out before PowerShell emits stdio/stderr.
+- **Verified checks:**
+  - `.\build\bin\broadsword.exe run forge -- cargo test --offline -p nodegraph -p studio-shell -p desktop-studio`: `desktop-studio` `21/21` (`1/1` unit + `20/20` integration `36.33s`), `nodegraph` `70/70` (`4+5+1+6+8+7+9+6+1+9+7+2+5`), `studio-shell` `24/24` (`3+2+19`) on Vulkan.
+  - DX12 WARP (`WGPU_BACKEND=dx12`, `WGPU_ADAPTER_NAME=Microsoft`): `desktop-studio` `21/21` (`89.61s`).
+  - `.\build\bin\broadsword.exe run forge -- cargo test --offline --locked --workspace`: passed across all 55 crates (`run: ok (445.3 s)`).
+  - After `@5fef5d6` test timeout hardening: `code-editor` `13/13` (`2+2+1+5+1+1+1`), `cargo clippy --offline -p code-editor --all-targets -- -D warnings` (`0` warnings); workspace clippy `--workspace --all-targets -- -D warnings` passed (`0` warnings) on `@fdefee6`.
+  - `python -I scripts/forge_merge.py check-deps`: `forge deps: ok (55 crates, 0 violations)`.
+  - Release `broadsword-studio.exe` (`6859776B`) in `scratch\verify-pack\4.1-game\broadsword-studio.exe`: `--script` exited `0`, `--export-deliverables scratch\verify-pack` exited `0`, `--smoke-frames 18` exited `0`, `--smoke-frames 4 --corrupt-studio` exited `1`; updated `scratch\verify-pack\README.txt`.
+  - `python -I scripts/roadmap_status.py`: `roadmap: ok, 71 nodes (0 not started, 17 in progress, 54 done)`.
+  - `.\build\bin\broadsword.exe status`: `disk: 112.4 GB free of 447.5 GB (floor 20 GB) [ok]`.
+  - GitHub Actions `Ryvexuz/forge` run `47964939359` (`5fef5d6`): `completed` / `success` (`https://github.com/Ryvexuz/forge/actions/runs/47964939359`).
+
 ## 2026-12-08 — Win32 `WM_POINTER` Stylus Pressure, Latency Telemetry, Stereo Playback/MP4, & Dev IDE Polish (`7f5ec10`)
 - **Verified Wave G additions (`projects/forge@7f5ec10`):**
   - `studio-shell` (`groups/shell/studio-shell/src/interactive.rs`): Added `TexturePaintCanvas::paint_dab_with_pressure` (`0.05..=1.0` radius + opacity modulation with `paint_dab` delegating at `1.0`), `DevWorkspaceState::run_clippy_selected`, and `AudioPatternState::synthesize_step_stereo_pcm16`.
