@@ -375,6 +375,12 @@ impl Config {
         }
         // read only by scripts/readiness.py: validate here, without storing an unused field
         get_str(&m, "ready_lint_args")?;
+        // read by scripts/native_deps.py and core/foundation/src/native.rs: validated here so missing or unsafe relative paths fail at load
+        Self::check_relative_path("native_dir", &get_str(&m, "native_dir")?, false)?;
+        Self::check_relative_path("native_manifest", &get_str(&m, "native_manifest")?, false)?;
+        for k in ["native_ffmpeg_dir", "native_ocio_dir", "native_clap_dir", "native_lldb_dap_dir"] {
+            Self::check_relative_path(k, &get_str(&m, k)?, true)?;
+        }
         let reviewer_backend = get_str(&m, "reviewer_backend")?;
         if reviewer_backend != "claude" {
             return Err(format!("reviewer_backend = \"{reviewer_backend}\": only \"claude\" is supported"));
@@ -507,11 +513,14 @@ impl Config {
         })
     }
 
-    // Check only the path syntax; the empty string (off) needs no special case.
-    fn check_flaky_path(value: &str) -> Result<(), String> {
+    // Check relative path syntax (using `/`, no `..`, no drive prefix, no `\`, no control chars).
+    fn check_relative_path(key: &str, value: &str, allow_empty: bool) -> Result<(), String> {
         let has_drive_prefix =
             matches!(value.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic());
-        if value.starts_with('/')
+        let no_normal = !value.is_empty() && value.split('/').all(|p| p.is_empty() || p == ".");
+        if (!allow_empty && value.is_empty())
+            || no_normal
+            || value.starts_with('/')
             || value.contains('\\')
             || has_drive_prefix
             || value.split('/').any(|part| part == "..")
@@ -520,10 +529,15 @@ impl Config {
                 .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
         {
             return Err(format!(
-                "flaky_tests_file = {value:?}: expected a root-relative path using `/`, without `..`, a drive prefix, control characters, or line breaks"
+                "{key} = {value:?}: expected a root-relative path using `/`, without `..`, a drive prefix, control characters, or line breaks"
             ));
         }
         Ok(())
+    }
+
+    // Check only the path syntax; the empty string (off) needs no special case.
+    fn check_flaky_path(value: &str) -> Result<(), String> {
+        Self::check_relative_path("flaky_tests_file", value, true)
     }
 
     /// THE ONE place the queue reads `merge_fast_tests`: the test names listed for `project` (any case), or None (the full check).
@@ -727,6 +741,12 @@ auto_agent_timeout_minutes = 90
 auto_agent_min_gap_minutes = 150
 auto_agent_max_starts_per_day = 6
 ready_lint_args = \"--max-lines 30 --max-bullets 8 --max-files 2 --max-done-lines 10 --min-hard-cases 2 --big-file-lines 1000\"
+native_dir = \"shared/native\"
+native_manifest = \"native/manifest.toml\"
+native_ffmpeg_dir = \"shared/native/ffmpeg-lgpl-9.1\"
+native_ocio_dir = \"\"
+native_clap_dir = \"shared/native/clap-1.2.11\"
+native_lldb_dap_dir = \"shared/native/lldb-dap-23.1.7\"
 install_dir=\"build/bin\"\n";
         assert!(Config::from_text(&format!("{base}worktrees_dir=\"worktrees\"\n"), Path::new("p")).is_ok());
         assert!(Config::from_text(&format!("{base}worktrees_dir=\"a/wt\"\n"), Path::new("p")).is_ok());
@@ -1134,6 +1154,12 @@ auto_agent_timeout_minutes = 90
 auto_agent_min_gap_minutes = 150
 auto_agent_max_starts_per_day = 6
 ready_lint_args = \"--max-lines 30 --max-bullets 8 --max-files 2 --max-done-lines 10 --min-hard-cases 2 --big-file-lines 1000\"
+native_dir = \"shared/native\"
+native_manifest = \"native/manifest.toml\"
+native_ffmpeg_dir = \"shared/native/ffmpeg-lgpl-9.1\"
+native_ocio_dir = \"\"
+native_clap_dir = \"shared/native/clap-1.2.11\"
+native_lldb_dap_dir = \"shared/native/lldb-dap-23.1.7\"
 worktrees_dir = \"worktrees\"\n";
         assert!(Config::from_text(&format!("{base}install_dir=\"build/bin\"\n"), Path::new("p")).is_ok());
         for bad in ["../b", "/b", "C:/b", ".", "scratch/bin", "state/x", "a/../../b"] {
@@ -1208,6 +1234,12 @@ auto_agent_min_gap_minutes = 150
 auto_agent_max_starts_per_day = 6
 ready_lint_args = \"--max-lines 30 --max-bullets 8 --max-files 2 --max-done-lines 10 --min-hard-cases 2 --big-file-lines 1000\"
 merge_train_lanes = 1
+native_dir = \"shared/native\"
+native_manifest = \"native/manifest.toml\"
+native_ffmpeg_dir = \"shared/native/ffmpeg-lgpl-9.1\"
+native_ocio_dir = \"\"
+native_clap_dir = \"shared/native/clap-1.2.11\"
+native_lldb_dap_dir = \"shared/native/lldb-dap-23.1.7\"
 worktrees_dir = \"worktrees\"\n";
         for bad in ["../x", "C:/abs", "/abs", ".", "a/../../b"] {
             let t = format!("{base}scratch_dir = \"{bad}\"\n");
@@ -1295,9 +1327,35 @@ worktrees_dir = \"worktrees\"\n";
         let stale_py = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/stale_claims.py")).unwrap();
         let auto_agent_py = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/auto_agent.py")).unwrap();
         let readiness_py = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/readiness.py")).unwrap();
-        let used_by_python = |k: &str| py.contains(&format!("\"{k}\"")) || (k.starts_with("hotspot_") && hotspots_py.contains(&format!("\"{k}\""))) || (k.starts_with("stall_restart_") && stall_py.contains(&format!("\"{k}\""))) || (k == "stale_claim_hours" && stale_py.contains(&format!("\"{k}\""))) || (k == "auto_agent_timeout_minutes" && auto_agent_py.contains("\"auto_agent_timeout_minutes\"")) || (k == "auto_agent_min_gap_minutes" && auto_agent_py.contains("\"auto_agent_min_gap_minutes\"")) || (k == "auto_agent_max_starts_per_day" && auto_agent_py.contains("\"auto_agent_max_starts_per_day\"")) || (k == "ready_lint_args" && readiness_py.contains("\"ready_lint_args\""));
+        let native_deps_py = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/native_deps.py")).unwrap();
+        let used_by_python = |k: &str| py.contains(&format!("\"{k}\"")) || (k.starts_with("hotspot_") && hotspots_py.contains(&format!("\"{k}\""))) || (k.starts_with("stall_restart_") && stall_py.contains(&format!("\"{k}\""))) || (k == "stale_claim_hours" && stale_py.contains(&format!("\"{k}\""))) || (k == "auto_agent_timeout_minutes" && auto_agent_py.contains("\"auto_agent_timeout_minutes\"")) || (k == "auto_agent_min_gap_minutes" && auto_agent_py.contains("\"auto_agent_min_gap_minutes\"")) || (k == "auto_agent_max_starts_per_day" && auto_agent_py.contains("\"auto_agent_max_starts_per_day\"")) || (k == "ready_lint_args" && readiness_py.contains("\"ready_lint_args\"")) || (k.starts_with("native_") && native_deps_py.contains(&format!("\"{k}\"")));
         let unused: Vec<&String> = keys.iter().filter(|k| !used(k) && !used(accessor(k)) && !used_by_python(k)).collect();
-        assert!(unused.is_empty(), "keys in broadsword.toml that no Rust code outside config.rs uses as `.key` and no clients/*.py reads by its quoted name (hotspot_* keys: scripts/hotspots.py; stall_restart_* keys: scripts/stall_restart.py; auto_agent_timeout_minutes, auto_agent_min_gap_minutes, auto_agent_max_starts_per_day: scripts/auto_agent.py; ready_lint_args: scripts/readiness.py): {unused:?}");
+        assert!(unused.is_empty(), "keys in broadsword.toml that no Rust code outside config.rs uses as `.key` and no clients/*.py reads by its quoted name (hotspot_* keys: scripts/hotspots.py; stall_restart_* keys: scripts/stall_restart.py; auto_agent_timeout_minutes, auto_agent_min_gap_minutes, auto_agent_max_starts_per_day: scripts/auto_agent.py; ready_lint_args: scripts/readiness.py; native_* keys: scripts/native_deps.py): {unused:?}");
+    }
+
+    #[test]
+    fn native_keys_are_required_and_relative() {
+        let text = include_str!("../../../broadsword.toml");
+        for key in ["native_dir", "native_manifest", "native_ffmpeg_dir", "native_ocio_dir", "native_clap_dir", "native_lldb_dap_dir"] {
+            let e = Config::from_text(&without_key(text, key), Path::new("p")).unwrap_err();
+            assert!(e.contains(key) && e.contains("missing"), "{key}: {e}");
+            for bad in ["../escape", "/abs", "C:/abs", "a\\b", ".", "shared/../../evil"] {
+                let mutated: String = text
+                    .lines()
+                    .map(|l| if l.split_once('=').is_some_and(|(k, _)| k.trim() == key) { format!("{key} = \"{bad}\"") } else { l.to_string() })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                assert!(Config::from_text(&mutated, Path::new("p")).is_err(), "{key}={bad}");
+            }
+        }
+        for required_non_empty in ["native_dir", "native_manifest"] {
+            let empty: String = text
+                .lines()
+                .map(|l| if l.split_once('=').is_some_and(|(k, _)| k.trim() == required_non_empty) { format!("{required_non_empty} = \"\"") } else { l.to_string() })
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(Config::from_text(&empty, Path::new("p")).is_err(), "{required_non_empty} empty");
+        }
     }
 
     #[test]
