@@ -378,7 +378,15 @@ impl Config {
         // read by scripts/native_deps.py and core/foundation/src/native.rs: validated here so missing or unsafe relative paths fail at load
         Self::check_relative_path("native_dir", &get_str(&m, "native_dir")?, false)?;
         Self::check_relative_path("native_manifest", &get_str(&m, "native_manifest")?, false)?;
-        for k in ["native_ffmpeg_dir", "native_ocio_dir", "native_clap_dir", "native_lldb_dap_dir"] {
+        for k in [
+            "native_ffmpeg_dir",
+            "native_ocio_dir",
+            "native_clap_dir",
+            "native_lldb_dap_dir",
+            "native_occt_dir",
+            "native_proj_gdal_dir",
+            "native_usd_fixtures_dir",
+        ] {
             Self::check_relative_path(k, &get_str(&m, k)?, true)?;
         }
         let reviewer_backend = get_str(&m, "reviewer_backend")?;
@@ -744,9 +752,12 @@ ready_lint_args = \"--max-lines 30 --max-bullets 8 --max-files 2 --max-done-line
 native_dir = \"shared/native\"
 native_manifest = \"native/manifest.toml\"
 native_ffmpeg_dir = \"shared/native/ffmpeg-lgpl-9.1\"
-native_ocio_dir = \"\"
+native_ocio_dir = \"shared/native/opencolorio-2.6.0\"
 native_clap_dir = \"shared/native/clap-1.2.11\"
 native_lldb_dap_dir = \"shared/native/lldb-dap-23.1.7\"
+native_occt_dir = \"shared/native/occt-8.0.2\"
+native_proj_gdal_dir = \"shared/native/proj-gdal-3.13.3\"
+native_usd_fixtures_dir = \"shared/native/openusd-fixtures\"
 install_dir=\"build/bin\"\n";
         assert!(Config::from_text(&format!("{base}worktrees_dir=\"worktrees\"\n"), Path::new("p")).is_ok());
         assert!(Config::from_text(&format!("{base}worktrees_dir=\"a/wt\"\n"), Path::new("p")).is_ok());
@@ -1157,9 +1168,12 @@ ready_lint_args = \"--max-lines 30 --max-bullets 8 --max-files 2 --max-done-line
 native_dir = \"shared/native\"
 native_manifest = \"native/manifest.toml\"
 native_ffmpeg_dir = \"shared/native/ffmpeg-lgpl-9.1\"
-native_ocio_dir = \"\"
+native_ocio_dir = \"shared/native/opencolorio-2.6.0\"
 native_clap_dir = \"shared/native/clap-1.2.11\"
 native_lldb_dap_dir = \"shared/native/lldb-dap-23.1.7\"
+native_occt_dir = \"shared/native/occt-8.0.2\"
+native_proj_gdal_dir = \"shared/native/proj-gdal-3.13.3\"
+native_usd_fixtures_dir = \"shared/native/openusd-fixtures\"
 worktrees_dir = \"worktrees\"\n";
         assert!(Config::from_text(&format!("{base}install_dir=\"build/bin\"\n"), Path::new("p")).is_ok());
         for bad in ["../b", "/b", "C:/b", ".", "scratch/bin", "state/x", "a/../../b"] {
@@ -1237,9 +1251,12 @@ merge_train_lanes = 1
 native_dir = \"shared/native\"
 native_manifest = \"native/manifest.toml\"
 native_ffmpeg_dir = \"shared/native/ffmpeg-lgpl-9.1\"
-native_ocio_dir = \"\"
+native_ocio_dir = \"shared/native/opencolorio-2.6.0\"
 native_clap_dir = \"shared/native/clap-1.2.11\"
 native_lldb_dap_dir = \"shared/native/lldb-dap-23.1.7\"
+native_occt_dir = \"shared/native/occt-8.0.2\"
+native_proj_gdal_dir = \"shared/native/proj-gdal-3.13.3\"
+native_usd_fixtures_dir = \"shared/native/openusd-fixtures\"
 worktrees_dir = \"worktrees\"\n";
         for bad in ["../x", "C:/abs", "/abs", ".", "a/../../b"] {
             let t = format!("{base}scratch_dir = \"{bad}\"\n");
@@ -1336,7 +1353,17 @@ worktrees_dir = \"worktrees\"\n";
     #[test]
     fn native_keys_are_required_and_relative() {
         let text = include_str!("../../../broadsword.toml");
-        for key in ["native_dir", "native_manifest", "native_ffmpeg_dir", "native_ocio_dir", "native_clap_dir", "native_lldb_dap_dir"] {
+        for key in [
+            "native_dir",
+            "native_manifest",
+            "native_ffmpeg_dir",
+            "native_ocio_dir",
+            "native_clap_dir",
+            "native_lldb_dap_dir",
+            "native_occt_dir",
+            "native_proj_gdal_dir",
+            "native_usd_fixtures_dir",
+        ] {
             let e = Config::from_text(&without_key(text, key), Path::new("p")).unwrap_err();
             assert!(e.contains(key) && e.contains("missing"), "{key}: {e}");
             for bad in ["../escape", "/abs", "C:/abs", "a\\b", ".", "shared/../../evil"] {

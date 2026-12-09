@@ -13,6 +13,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -51,6 +52,57 @@ def _make_tar_gz_bytes(entries: dict[str, bytes]) -> bytes:
     return buf.getvalue()
 
 
+def _make_tar_zst_bytes(entries: dict[str, bytes], *, symlinks: dict[str, str] | None = None) -> bytes:
+    tar_bin = MOD._find_tar_bin()
+    with tempfile.TemporaryDirectory() as td:
+        td_path = Path(td)
+        raw_tar = td_path / "payload.tar"
+        zst_tar = td_path / "payload.tar.zst"
+        with tarfile.open(raw_tar, mode="w") as tf:
+            for name, data in entries.items():
+                info = tarfile.TarInfo(name=name)
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+            if symlinks:
+                for link_name, target in symlinks.items():
+                    info = tarfile.TarInfo(name=link_name)
+                    info.type = tarfile.SYMTYPE
+                    info.linkname = target
+                    tf.addfile(info)
+        res = subprocess.run(
+            [tar_bin, "--zstd", "-cf", str(zst_tar), "-C", str(td_path), raw_tar.name],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode == 0:
+            pass
+        # Create proper zstd-compressed tar directly from a staging tree (or tar entries via @raw_tar)
+        tree = td_path / "tree"
+        tree.mkdir()
+        # Use bsdtar `@archive` syntax so slip paths like `../outside.txt` and symlinks are preserved verbatim
+        res2 = subprocess.run(
+            [tar_bin, "--zstd", "-cf", str(zst_tar), f"@{raw_tar}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res2.returncode != 0:
+            raise RuntimeError(f"failed to create .tar.zst fixture: {res2.stderr}")
+        return zst_tar.read_bytes()
+
+
+def _make_conda_bytes(
+    pkg_entries: dict[str, bytes],
+    info_entries: dict[str, bytes] | None = None,
+) -> bytes:
+    pkg_zst = _make_tar_zst_bytes(pkg_entries)
+    zip_entries: dict[str, bytes] = {"pkg-fixture-1.0-0.tar.zst": pkg_zst}
+    if info_entries is not None:
+        zip_entries["info-fixture-1.0-0.tar.zst"] = _make_tar_zst_bytes(info_entries)
+    return _make_zip_bytes(zip_entries)
+
+
 class NativeDepsTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -67,9 +119,12 @@ class NativeDepsTests(unittest.TestCase):
             "native_dir": "shared/native",
             "native_manifest": "native/manifest.toml",
             "native_ffmpeg_dir": "shared/native/ffmpeg-lgpl-9.1",
-            "native_ocio_dir": "",
+            "native_ocio_dir": "shared/native/opencolorio-2.6.0",
             "native_clap_dir": "shared/native/clap-1.2.11",
             "native_lldb_dap_dir": "shared/native/lldb-dap-23.1.7",
+            "native_occt_dir": "shared/native/occt-8.0.2",
+            "native_proj_gdal_dir": "shared/native/proj-gdal-3.13.3",
+            "native_usd_fixtures_dir": "shared/native/openusd-fixtures",
         }
         if overrides:
             cfg.update(overrides)
@@ -93,9 +148,11 @@ class NativeDepsTests(unittest.TestCase):
         broadsword_key: str = "native_clap_dir",
         license_files: list[str] | None = None,
         required_paths: list[str] | None = None,
+        include_paths: list[str] | None = None,
     ) -> str:
         lic_list = json.dumps(license_files if license_files is not None else ["LICENSE"])
         req_list = json.dumps(required_paths if required_paths is not None else ["include/clap/clap.h"])
+        extra = f"include_paths = {json.dumps(include_paths)}\n" if include_paths is not None else ""
         return (
             "schema_version = 1\n\n"
             "[[packages]]\n"
@@ -108,6 +165,7 @@ class NativeDepsTests(unittest.TestCase):
             f"sha256 = {json.dumps(sha256)}\n"
             f"rel_dir = {json.dumps(rel_dir)}\n"
             f"strip_prefix = {json.dumps(strip_prefix)}\n"
+            f"{extra}"
             f"license_files = {lic_list}\n"
             f"required_paths = {req_list}\n"
         )
@@ -115,11 +173,33 @@ class NativeDepsTests(unittest.TestCase):
     def test_repo_manifest_and_config_verify_cleanly(self):
         manifest = MOD.verify_manifest(root=ROOT)
         ids = [p.id for p in manifest.packages]
-        self.assertEqual(ids, ["ffmpeg-lgpl", "clap", "lldb-dap"])
-        self.assertEqual(manifest.config_native_dirs["native_ocio_dir"], "")
+        self.assertEqual(
+            ids,
+            [
+                "ffmpeg-lgpl",
+                "clap",
+                "lldb-dap",
+                "opencolorio",
+                "occt",
+                "proj-gdal",
+                "openusd-fixtures",
+            ],
+        )
+        self.assertEqual(manifest.config_native_dirs["native_ocio_dir"], "shared/native/opencolorio-2.6.0")
+        self.assertEqual(manifest.config_native_dirs["native_occt_dir"], "shared/native/occt-8.0.2")
+        self.assertEqual(manifest.config_native_dirs["native_proj_gdal_dir"], "shared/native/proj-gdal-3.13.3")
+        self.assertEqual(manifest.config_native_dirs["native_usd_fixtures_dir"], "shared/native/openusd-fixtures")
 
     def test_gpl_and_unknown_licenses_rejected(self):
-        for bad_lic in ("GPL-3.0", "GPL-2.0-or-later", "AGPL-3.0-only", "LGPL-2.1-with-GPL", "Proprietary"):
+        for bad_lic in (
+            "GPL-3.0",
+            "GPL-2.0-or-later",
+            "AGPL-3.0-only",
+            "LGPL-2.1-with-GPL",
+            "GPL-2.0-or-later OR FIPL-1.0",
+            "GPL-2.0-only OR FTL",
+            "Proprietary",
+        ):
             with self.subTest(license=bad_lic):
                 self._write_manifest(
                     self._valid_pkg_toml(lic=bad_lic, linkage="dynamic-permissive")
@@ -127,9 +207,38 @@ class NativeDepsTests(unittest.TestCase):
                 with self.assertRaises(MOD.NativeDepsError):
                     MOD.verify_manifest(root=self.root)
 
+    def test_newly_allowlisted_permissive_licenses_accepted(self):
+        new_permissive = (
+            "BSD-2-Clause",
+            "Zlib",
+            "zlib-acknowledgement",
+            "0BSD",
+            "ISC",
+            "HPND",
+            "blessing",
+            "curl",
+            "bzip2-1.0.6",
+            "IJG",
+            "TOST-1.0",
+            "MPL-1.1",
+            "MPL-2.0",
+            "BSL-1.0",
+            "FTL",
+            "FIPL-1.0",
+            "IJG AND BSD-3-Clause AND Zlib",
+            "Apache-2.0 OR BSD-3-Clause",
+        )
+        for lic in new_permissive:
+            with self.subTest(license=lic):
+                self._write_manifest(
+                    self._valid_pkg_toml(lic=lic, linkage="dynamic-permissive")
+                )
+                mf = MOD.verify_manifest(root=self.root)
+                self.assertEqual(mf.packages[0].license, lic)
+
     def test_static_or_non_dynamic_lgpl_rejected(self):
         for bad_linkage in ("static", "static-lgpl", "header-only", "dynamic-permissive", "tool-process"):
-            for lgpl in ("LGPL-2.1", "LGPL-2.1-or-later", "LGPL-3.0", "LGPL-3.0-or-later"):
+            for lgpl in ("LGPL-2.1", "LGPL-2.1-only", "LGPL-2.1-or-later", "LGPL-3.0", "LGPL-3.0-or-later"):
                 with self.subTest(license=lgpl, linkage=bad_linkage):
                     self._write_manifest(
                         self._valid_pkg_toml(
@@ -144,7 +253,7 @@ class NativeDepsTests(unittest.TestCase):
                         MOD.verify_manifest(root=self.root)
 
     def test_dynamic_lgpl_accepted_for_lgpl_licenses(self):
-        for lgpl in ("LGPL-2.1", "LGPL-2.1-or-later", "LGPL-3.0", "LGPL-3.0-or-later"):
+        for lgpl in ("LGPL-2.1", "LGPL-2.1-only", "LGPL-2.1-or-later", "LGPL-3.0", "LGPL-3.0-or-later"):
             with self.subTest(license=lgpl):
                 self._write_manifest(
                     self._valid_pkg_toml(
@@ -260,6 +369,153 @@ class NativeDepsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as dest:
             with self.assertRaises(MOD.NativeDepsError):
                 MOD.extract_archive(tar_path, Path(dest), "clap-1.2.11")
+
+    def test_tar_zst_extraction_include_paths_and_slip_symlink_rejection(self):
+        zst_bytes = _make_tar_zst_bytes({
+            "clang64/bin/liblzma-5.dll": b"MZ-liblzma",
+            "clang64/bin/xz.exe": b"MZ-gpl-tool",
+            "clang64/share/licenses/xz/COPYING.0BSD": b"0BSD license\n",
+            "clang64/share/licenses/xz/COPYING.GPLv2": b"GPLv2 text\n",
+        })
+        zst_path = self.root / "scratch" / "xz.pkg.tar.zst"
+        zst_path.write_bytes(zst_bytes)
+
+        with tempfile.TemporaryDirectory() as dest:
+            dest_p = Path(dest)
+            MOD.extract_archive(
+                zst_path,
+                dest_p,
+                "",
+                include_paths=("clang64/bin/liblzma-5.dll", "clang64/share/licenses/xz/COPYING.0BSD"),
+            )
+            self.assertTrue((dest_p / "clang64" / "bin" / "liblzma-5.dll").is_file())
+            self.assertTrue((dest_p / "clang64" / "share" / "licenses" / "xz" / "COPYING.0BSD").is_file())
+            self.assertFalse((dest_p / "clang64" / "bin" / "xz.exe").exists())
+            self.assertFalse((dest_p / "clang64" / "share" / "licenses" / "xz" / "COPYING.GPLv2").exists())
+
+        # Traversal in .tar.zst rejected before extraction
+        slip_zst = self.root / "scratch" / "slip.tar.zst"
+        slip_zst.write_bytes(_make_tar_zst_bytes({"../evil.txt": b"nope"}))
+        with tempfile.TemporaryDirectory() as dest:
+            with self.assertRaises(MOD.NativeDepsError):
+                MOD.extract_archive(slip_zst, Path(dest), "")
+
+        # Symlink in .tar.zst rejected before extraction
+        sym_zst = self.root / "scratch" / "sym.tar.zst"
+        sym_zst.write_bytes(_make_tar_zst_bytes({"a.txt": b"ok"}, symlinks={"escape": "../secret"}))
+        with tempfile.TemporaryDirectory() as dest:
+            with self.assertRaises(MOD.NativeDepsError):
+                MOD.extract_archive(sym_zst, Path(dest), "")
+
+    def test_conda_extraction_and_info_license_staging(self):
+        conda_bytes = _make_conda_bytes(
+            {
+                "Library/bin/geos_c.dll": b"MZ-geos",
+                "Library/include/geos_c.h": b"/* geos */",
+            },
+            {
+                "info/licenses/COPYING": b"LGPL-2.1-only\n",
+                "info/recipe/ignored.txt": b"ignored\n",
+            },
+        )
+        conda_path = self.root / "scratch" / "geos-3.15.1.conda"
+        conda_path.write_bytes(conda_bytes)
+
+        with tempfile.TemporaryDirectory() as dest:
+            dest_p = Path(dest)
+            MOD.extract_archive(
+                conda_path,
+                dest_p,
+                "",
+                info_paths=("info/licenses/COPYING",),
+                comp_id="geos",
+            )
+            self.assertTrue((dest_p / "Library" / "bin" / "geos_c.dll").is_file())
+            self.assertTrue((dest_p / "licenses" / "geos" / "COPYING").is_file())
+            self.assertFalse((dest_p / "licenses" / "geos" / "recipe" / "ignored.txt").exists())
+
+        # Conda archive containing tar.zst slip is rejected
+        bad_conda = self.root / "scratch" / "bad.conda"
+        bad_conda.write_bytes(_make_conda_bytes({"../escape.dll": b"bad"}))
+        with tempfile.TemporaryDirectory() as dest:
+            with self.assertRaises(MOD.NativeDepsError):
+                MOD.extract_archive(bad_conda, Path(dest), "")
+
+    def test_bundle_staging_receipt_and_stale_detection(self):
+        c1 = _make_conda_bytes(
+            {"Library/bin/proj_9.dll": b"MZ-proj"},
+            {"info/licenses/COPYING": b"MIT\n"},
+        )
+        c2 = _make_conda_bytes(
+            {"Library/bin/geos_c.dll": b"MZ-geos"},
+            {"info/licenses/COPYING": b"LGPL-2.1-only\n"},
+        )
+        p1 = self.root / "scratch" / "proj.conda"
+        p2 = self.root / "scratch" / "geos.conda"
+        p1.write_bytes(c1)
+        p2.write_bytes(c2)
+        sha1 = _sha256_bytes(c1)
+        sha2 = _sha256_bytes(c2)
+
+        def bundle_toml(s1: str, s2: str, c2_lic: str = "LGPL-2.1-only", c2_link: str = "dynamic-lgpl", pkg_link: str = "dynamic-lgpl") -> str:
+            return (
+                "schema_version = 1\n\n"
+                "[[packages]]\n"
+                'id = "proj-gdal"\n'
+                'version = "9.9.0-3.13.3"\n'
+                'license = "LGPL-2.1-only"\n'
+                f'linkage = {json.dumps(pkg_link)}\n'
+                'broadsword_key = "native_proj_gdal_dir"\n'
+                'rel_dir = "shared/native/proj-gdal-3.13.3"\n'
+                'license_files = ["licenses/proj/COPYING", "licenses/geos/COPYING"]\n'
+                'required_paths = ["Library/bin/proj_9.dll", "Library/bin/geos_c.dll"]\n'
+                "components = [\n"
+                f'  {{ id = "proj", version = "9.9.0", license = "MIT", linkage = "dynamic-permissive", url = {json.dumps(p1.as_uri())}, sha256 = {json.dumps(s1)}, info_paths = ["info/licenses/COPYING"] }},\n'
+                f'  {{ id = "geos", version = "3.15.1", license = {json.dumps(c2_lic)}, linkage = {json.dumps(c2_link)}, url = {json.dumps(p2.as_uri())}, sha256 = {json.dumps(s2)}, info_paths = ["info/licenses/COPYING"] }},\n'
+                "]\n"
+            )
+
+        # Permissive bundle cannot sneak in a dynamic-lgpl component
+        self._write_manifest(
+            bundle_toml(sha1, sha2, pkg_link="dynamic-permissive").replace(
+                'license = "LGPL-2.1-only"', 'license = "MIT"', 1
+            )
+        )
+        with self.assertRaises(MOD.NativeDepsError):
+            MOD.verify_manifest(root=self.root, allow_local_urls=True)
+
+        # Component checksum mismatch cleans up and fails
+        self._write_manifest(bundle_toml(sha1, "0" * 64))
+        mf_bad = MOD.verify_manifest(root=self.root, allow_local_urls=True)
+        with self.assertRaises(MOD.NativeDepsError) as ctx:
+            MOD.fetch_package(mf_bad, mf_bad.packages[0])
+        self.assertIn("SHA-256 mismatch", str(ctx.exception))
+        self.assertFalse((self.root / "shared" / "native" / "proj-gdal-3.13.3").exists())
+
+        # Valid bundle stages, writes component receipts, and caches
+        self._write_manifest(bundle_toml(sha1, sha2))
+        mf = MOD.verify_manifest(root=self.root, allow_local_urls=True)
+        msg1 = MOD.fetch_package(mf, mf.packages[0])
+        self.assertIn("2 components", msg1)
+        staged = self.root / "shared" / "native" / "proj-gdal-3.13.3"
+        receipt = json.loads((staged / MOD.RECEIPT_NAME).read_text(encoding="utf-8"))
+        self.assertEqual([c["sha256"] for c in receipt["components"]], [sha1, sha2])
+        self.assertIn("cached", MOD.fetch_package(mf, mf.packages[0]))
+        self.assertEqual(MOD.package_status(mf)[0]["state"], "staged")
+
+        # Updating a component SHA-256 marks bundle stale and triggers re-fetch
+        c2_new = _make_conda_bytes(
+            {"Library/bin/geos_c.dll": b"MZ-geos-v2"},
+            {"info/licenses/COPYING": b"LGPL-2.1-only\n"},
+        )
+        p2.write_bytes(c2_new)
+        sha2_new = _sha256_bytes(c2_new)
+        self._write_manifest(bundle_toml(sha1, sha2_new))
+        mf_updated = MOD.verify_manifest(root=self.root, allow_local_urls=True)
+        self.assertEqual(MOD.package_status(mf_updated)[0]["state"], "stale")
+        msg2 = MOD.fetch_package(mf_updated, mf_updated.packages[0])
+        self.assertIn("staged", msg2)
+        self.assertEqual((staged / "Library" / "bin" / "geos_c.dll").read_bytes(), b"MZ-geos-v2")
 
     def test_forge_mirror_in_sync(self):
         forge_root = ROOT / "projects" / "forge"

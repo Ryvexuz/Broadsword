@@ -28,9 +28,12 @@ state_dir = "state"        # durable job records (state/jobs/*.rec); never clean
 native_dir = "shared/native"             # prebuilt wrap-first native C/C++ libraries and headers (git-ignored)
 native_manifest = "native/manifest.toml" # pinned upstream manifest for scripts/native_deps.py
 native_ffmpeg_dir = "shared/native/ffmpeg-lgpl-9.1"
-native_ocio_dir = ""                     # unstaged: upstream OpenColorIO ships source-only without prebuilt Windows SDK/C-ABI
+native_ocio_dir = "shared/native/opencolorio-2.6.0"
 native_clap_dir = "shared/native/clap-1.2.11"
 native_lldb_dap_dir = "shared/native/lldb-dap-23.1.7"
+native_occt_dir = "shared/native/occt-8.0.2"
+native_proj_gdal_dir = "shared/native/proj-gdal-3.13.3"
+native_usd_fixtures_dir = "shared/native/openusd-fixtures"
 
 # Resource monitor
 disk_check_every_seconds = 60   # how often `broadsword watch` checks free space
