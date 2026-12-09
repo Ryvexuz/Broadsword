@@ -125,6 +125,7 @@ class NativeDepsTests(unittest.TestCase):
             "native_occt_dir": "shared/native/occt-8.0.2",
             "native_proj_gdal_dir": "shared/native/proj-gdal-3.13.3",
             "native_usd_fixtures_dir": "shared/native/openusd-fixtures",
+            "native_openusd_dir": "shared/native/openusd-26.08",
         }
         if overrides:
             cfg.update(overrides)
@@ -149,10 +150,13 @@ class NativeDepsTests(unittest.TestCase):
         license_files: list[str] | None = None,
         required_paths: list[str] | None = None,
         include_paths: list[str] | None = None,
+        optional: bool | None = None,
     ) -> str:
         lic_list = json.dumps(license_files if license_files is not None else ["LICENSE"])
         req_list = json.dumps(required_paths if required_paths is not None else ["include/clap/clap.h"])
         extra = f"include_paths = {json.dumps(include_paths)}\n" if include_paths is not None else ""
+        if optional is not None:
+            extra += f"optional = {'true' if optional else 'false'}\n"
         return (
             "schema_version = 1\n\n"
             "[[packages]]\n"
@@ -183,12 +187,17 @@ class NativeDepsTests(unittest.TestCase):
                 "occt",
                 "proj-gdal",
                 "openusd-fixtures",
+                "openusd-native",
             ],
         )
         self.assertEqual(manifest.config_native_dirs["native_ocio_dir"], "shared/native/opencolorio-2.6.0")
         self.assertEqual(manifest.config_native_dirs["native_occt_dir"], "shared/native/occt-8.0.2")
         self.assertEqual(manifest.config_native_dirs["native_proj_gdal_dir"], "shared/native/proj-gdal-3.13.3")
         self.assertEqual(manifest.config_native_dirs["native_usd_fixtures_dir"], "shared/native/openusd-fixtures")
+        self.assertEqual(manifest.config_native_dirs["native_openusd_dir"], "shared/native/openusd-26.08")
+        opt_map = {p.id: p.optional for p in manifest.packages}
+        self.assertTrue(opt_map["openusd-native"])
+        self.assertFalse(opt_map["openusd-fixtures"])
 
     def test_gpl_and_unknown_licenses_rejected(self):
         for bad_lic in (
@@ -516,6 +525,101 @@ class NativeDepsTests(unittest.TestCase):
         msg2 = MOD.fetch_package(mf_updated, mf_updated.packages[0])
         self.assertIn("staged", msg2)
         self.assertEqual((staged / "Library" / "bin" / "geos_c.dll").read_bytes(), b"MZ-geos-v2")
+
+    def test_optional_package_fetch_and_strict_status_behavior(self):
+        req_zip = _make_zip_bytes({
+            "clap-1.2.11/LICENSE": b"MIT\n",
+            "clap-1.2.11/include/clap/clap.h": b"#pragma once\n",
+        })
+        opt_zip = _make_zip_bytes({
+            "usd-26.08/LICENSE": b"TOST-1.0\n",
+            "usd-26.08/bin/usd.dll": b"MZ-usd\n",
+        })
+        req_path = self.root / "scratch" / "req.zip"
+        opt_path = self.root / "scratch" / "opt.zip"
+        req_path.write_bytes(req_zip)
+        opt_path.write_bytes(opt_zip)
+        req_sha = _sha256_bytes(req_zip)
+        opt_sha = _sha256_bytes(opt_zip)
+
+        manifest_body = (
+            "schema_version = 1\n\n"
+            "[[packages]]\n"
+            'id = "clap"\n'
+            'version = "1.2.11"\n'
+            'license = "MIT"\n'
+            'linkage = "header-only"\n'
+            'broadsword_key = "native_clap_dir"\n'
+            f'url = {json.dumps(req_path.as_uri())}\n'
+            f'sha256 = {json.dumps(req_sha)}\n'
+            'rel_dir = "shared/native/clap-1.2.11"\n'
+            'strip_prefix = "clap-1.2.11"\n'
+            'license_files = ["LICENSE"]\n'
+            'required_paths = ["include/clap/clap.h"]\n\n'
+            "[[packages]]\n"
+            'id = "openusd-native"\n'
+            'version = "26.08"\n'
+            'license = "TOST-1.0"\n'
+            'linkage = "dynamic-permissive"\n'
+            "optional = true\n"
+            'broadsword_key = "native_openusd_dir"\n'
+            f'url = {json.dumps(opt_path.as_uri())}\n'
+            f'sha256 = {json.dumps(opt_sha)}\n'
+            'rel_dir = "shared/native/openusd-26.08"\n'
+            'strip_prefix = "usd-26.08"\n'
+            'license_files = ["LICENSE"]\n'
+            'required_paths = ["bin/usd.dll"]\n'
+        )
+        self._write_manifest(manifest_body)
+        mf = MOD.verify_manifest(root=self.root, allow_local_urls=True)
+
+        # `fetch all` skips optional by default (test via main() with https:// URL + urlopen mock)
+        from unittest import mock
+
+        https_manifest = manifest_body.replace(
+            req_path.as_uri(), "https://example.invalid/req.zip"
+        ).replace(opt_path.as_uri(), "https://example.invalid/opt.zip")
+        self._write_manifest(https_manifest)
+
+        def fake_urlopen(req, timeout=180):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            payload = req_zip if url.endswith("/req.zip") else opt_zip
+            return io.BytesIO(payload)
+
+        with mock.patch.object(MOD, "urlopen", side_effect=fake_urlopen):
+            self.assertEqual(MOD.main(["--root", str(self.root), "fetch", "all"]), 0)
+            self.assertTrue((self.root / "shared" / "native" / "clap-1.2.11" / "include" / "clap" / "clap.h").is_file())
+            self.assertFalse((self.root / "shared" / "native" / "openusd-26.08").exists())
+
+            # `status --strict` passes when required is staged and optional is absent
+            self.assertEqual(MOD.main(["--root", str(self.root), "status", "--strict"]), 0)
+
+            # Corrupt/partial optional directory MUST fail `status --strict` loudly
+            opt_dir = self.root / "shared" / "native" / "openusd-26.08"
+            opt_dir.mkdir(parents=True)
+            (opt_dir / "LICENSE").write_text("partial\n", encoding="utf-8")
+            self.assertEqual(MOD.main(["--root", str(self.root), "status", "--strict"]), 1)
+
+            # Explicitly fetching optional package stages it cleanly and passes `status --strict`
+            self.assertEqual(MOD.main(["--root", str(self.root), "fetch", "openusd-native"]), 0)
+            self.assertTrue((opt_dir / "bin" / "usd.dll").is_file())
+            self.assertEqual(MOD.main(["--root", str(self.root), "status", "--strict"]), 0)
+
+            # Stale receipt on staged optional package also fails `status --strict`
+            (opt_dir / MOD.RECEIPT_NAME).write_text("{}", encoding="utf-8")
+            self.assertEqual(MOD.main(["--root", str(self.root), "status", "--strict"]), 1)
+
+            # `fetch all --include-optional` re-stages the stale optional package cleanly
+            self.assertEqual(
+                MOD.main(["--root", str(self.root), "fetch", "all", "--include-optional"]),
+                0,
+            )
+            self.assertEqual(MOD.main(["--root", str(self.root), "status", "--strict"]), 0)
+
+        # Invalid non-boolean `optional` value is rejected
+        self._write_manifest(https_manifest.replace("optional = true", 'optional = "yes"'))
+        with self.assertRaises(MOD.NativeDepsError):
+            MOD.verify_manifest(root=self.root)
 
     def test_forge_mirror_in_sync(self):
         forge_root = ROOT / "projects" / "forge"

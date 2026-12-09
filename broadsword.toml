@@ -34,6 +34,7 @@ native_lldb_dap_dir = "shared/native/lldb-dap-23.1.7"
 native_occt_dir = "shared/native/occt-8.0.2"
 native_proj_gdal_dir = "shared/native/proj-gdal-3.13.3"
 native_usd_fixtures_dir = "shared/native/openusd-fixtures"
+native_openusd_dir = "shared/native/openusd-26.08"
 
 # Resource monitor
 disk_check_every_seconds = 60   # how often `broadsword watch` checks free space

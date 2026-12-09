@@ -386,6 +386,7 @@ impl Config {
             "native_occt_dir",
             "native_proj_gdal_dir",
             "native_usd_fixtures_dir",
+            "native_openusd_dir",
         ] {
             Self::check_relative_path(k, &get_str(&m, k)?, true)?;
         }
@@ -758,6 +759,7 @@ native_lldb_dap_dir = \"shared/native/lldb-dap-23.1.7\"
 native_occt_dir = \"shared/native/occt-8.0.2\"
 native_proj_gdal_dir = \"shared/native/proj-gdal-3.13.3\"
 native_usd_fixtures_dir = \"shared/native/openusd-fixtures\"
+native_openusd_dir = \"shared/native/openusd-26.08\"
 install_dir=\"build/bin\"\n";
         assert!(Config::from_text(&format!("{base}worktrees_dir=\"worktrees\"\n"), Path::new("p")).is_ok());
         assert!(Config::from_text(&format!("{base}worktrees_dir=\"a/wt\"\n"), Path::new("p")).is_ok());
@@ -1174,6 +1176,7 @@ native_lldb_dap_dir = \"shared/native/lldb-dap-23.1.7\"
 native_occt_dir = \"shared/native/occt-8.0.2\"
 native_proj_gdal_dir = \"shared/native/proj-gdal-3.13.3\"
 native_usd_fixtures_dir = \"shared/native/openusd-fixtures\"
+native_openusd_dir = \"shared/native/openusd-26.08\"
 worktrees_dir = \"worktrees\"\n";
         assert!(Config::from_text(&format!("{base}install_dir=\"build/bin\"\n"), Path::new("p")).is_ok());
         for bad in ["../b", "/b", "C:/b", ".", "scratch/bin", "state/x", "a/../../b"] {
@@ -1257,6 +1260,7 @@ native_lldb_dap_dir = \"shared/native/lldb-dap-23.1.7\"
 native_occt_dir = \"shared/native/occt-8.0.2\"
 native_proj_gdal_dir = \"shared/native/proj-gdal-3.13.3\"
 native_usd_fixtures_dir = \"shared/native/openusd-fixtures\"
+native_openusd_dir = \"shared/native/openusd-26.08\"
 worktrees_dir = \"worktrees\"\n";
         for bad in ["../x", "C:/abs", "/abs", ".", "a/../../b"] {
             let t = format!("{base}scratch_dir = \"{bad}\"\n");
@@ -1363,6 +1367,7 @@ worktrees_dir = \"worktrees\"\n";
             "native_occt_dir",
             "native_proj_gdal_dir",
             "native_usd_fixtures_dir",
+            "native_openusd_dir",
         ] {
             let e = Config::from_text(&without_key(text, key), Path::new("p")).unwrap_err();
             assert!(e.contains(key) && e.contains("missing"), "{key}: {e}");

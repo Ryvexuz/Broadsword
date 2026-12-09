@@ -111,6 +111,7 @@ const BASE: &[(&str, &str)] = &[
     ("native_occt_dir", "\"shared/native/occt-8.0.2\""),
     ("native_proj_gdal_dir", "\"shared/native/proj-gdal-3.13.3\""),
     ("native_usd_fixtures_dir", "\"shared/native/openusd-fixtures\""),
+    ("native_openusd_dir", "\"shared/native/openusd-26.08\""),
     ("shadow_reviewer", "\"off\""),
     ("shadow_reviewer_model", "\"gpt-5.6-sol\""),
     ("shadow_reviewer_timeout_seconds", "5"),
