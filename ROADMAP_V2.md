@@ -32,8 +32,8 @@
 
 ## Phase B: Core Bedrock Deduplication & Real `[wrap first]` Native Layer
 
-**Status:** Phase B.1 & Wave B2-a **Verified Done** locally (`projects/forge@3a38f06`, root `Broadsword@3f7a381`; unpushed — CI workflow update needed before pushing); Wave B2-b (`OpenColorIO`, `OpenCASCADE`, `PROJ+GDAL`, `OpenUSD`) pending.
-**Goal:** Eliminate duplicated foundational primitives inside `projects/forge` and establish the shared `shared/native/` + `broadsword.toml` FFI/ABI layer so `platform/*` and `domains/*` wrap proven C/C++ engines instead of `std`-only approximations.
+**Status:** Phase B.1, Wave B2-a, & Wave B2-b **Verified Done** locally (`projects/forge@9cd4658`, root `Broadsword@19611a7`; Wave B2-b CI gates updated locally in `projects/forge@2789a94` — Option 1 CI already green on `7056576`/`b307df5`, Wave B2-b push pending user approval).
+**Goal:** Eliminate duplicated foundational primitives inside `projects/forge` and establish the shared `shared/native/` + `broadsword.toml` FFI/ABI layer (`foundation::dynlib::DynLib`, `native_deps.py`) so `platform/*` and `domains/*` wrap proven engines instead of `std`-only approximations.
 
 1. **Core Bedrock Deduplication onto `core/foundation` (`0.2`, `0.3`, `0.9`) — Verified Done (`projects/forge@644c130`):**
    - Extended `core/foundation` (`7070518`, strictly `std`-only) with exact-order math/spatial/transform/undo/tracing APIs plus `native.rs`, and migrated `core/mesh-kernel`, `core/scene`, `domains/render/render`, `domains/physics/crash-sim`, `domains/physics/soft-body`, and `domains/cad/assemblies-drawings` (`f91432f`, `83ef5ff`).
@@ -45,27 +45,27 @@
      - **FFmpeg C ABI** (`ffmpeg-lgpl` `9.1-15-gf808c539ae`, LGPL-3.0-or-later dynamic) -> `platform/mediaio` (`1.9` upgrade, `085bdfd`): in-process dynamic C-ABI loader (`avutil`/`avcodec`/`avformat`/`swscale`), hard `--enable-gpl` guard, bit-exact `ffv1` `.mkv` `VideoFrame` round-trip.
      - **CLAP** (`1.2.11`, MIT C ABI) -> `domains/audio/audio-dsp` (`2.7`, `97d7737`): ABI layout verified against `<clap/clap.h>`, `clap.audio-ports`/`clap.params`/`clap.state`/events, real C-compiled `.clap` DLL dynamic round-trip.
      - **LLDB / DAP** (`lldb-dap` `23.1.7-llvm-mingw-20261202`, Apache-2.0-with-LLVM-exception) -> `domains/dev/debugger-profiler` (`3.25`, `0620cfb`): real piped `lldb-dap.exe` DAP client verified E2E with DWARF breakpoint, stack trace, locals, and teardown.
-   - **Wave B2-b — Pending:**
-     - **OpenColorIO** (BSD-3-Clause) -> `platform/color` (`1.11`): deferred from Wave B2-a (`native_ocio_dir = ""`) because upstream releases ship source tarballs only, PyPI wheels omit headers/libs, and OCIO requires a multi-dependency CMake/MSVC C++17 build + `extern "C"` shim.
-     - **OpenCASCADE (OCCT)** (LGPL 2.1 with exception, dynamic) -> `domains/cad/brep-kernel` (`3.10`): real NURBS/B-rep solids, fillets, booleans, and STEP/IGES interchange.
-     - **PROJ** (MIT) & **GDAL** (MIT/X) -> `domains/geo/gis-core` (`3.24`): real CRS registry/reprojection and GeoTIFF/vector/OSM I/O.
-     - **OpenUSD** (Modified Apache-2.0) -> `core/scene` (`2.4` upgrade): upgrade from the current `#usda 1.0` subset to real OpenUSD scene graph import/export and composition.
-   - **CI Follow-Up:** Before pushing Phase B `projects/forge` commits, update `projects/forge/.github/workflows/ci.yml` to run `scripts/native_deps.py fetch all` (or equivalent native cache step) and populate `native_*_dir` keys in its staged `broadsword.toml`.
+   - **Wave B2-b — Verified Done Locally (`projects/forge@9cd4658`, root `Broadsword@19611a7`):**
+     - **Shared `DynLib` & Provisioning (`projects/forge@fe8d843`, `9cd4658`, `2789a94`; root `19611a7`):** Added cross-platform `foundation::dynlib::DynLib` (deduplicating `mediaio`), fixed `[crate]` `broadsword.toml` shadowing in `NativeLocator`, and upgraded `native_deps.py` for `.tar.zst`/`.conda` multi-component SHA-256 bundles + zero-GPL verification (`7/7` staged, `test_native_deps.py` `13/13`).
+     - **OpenColorIO (`2.6.0-3`, BSD-3-Clause)** -> `platform/color` (`1.11`, `eced01f`): Exception-safe `ocio_c_bridge.dll` (`29` exports, `clang++ 23.1.7`) + `!Send`/`OcioStaticCpuProcessor`, `ocio_native` `6/6` (`8.417e-7` max abs err vs `f64`/`ociowrite.exe`, 4K ACES 2.0 `13.90 MPix/s` 8T). Note: `ocioconvert.exe` lacks `OpenEXR`/`glut` runtime DLLs.
+     - **OpenCASCADE (`8.0.2-novtk`, LGPL-2.1-only dynamic)** -> `domains/cad/brep-kernel` (`3.10`, `d6b282d`): `broadsword_occt.dll` (`vswhere` MSVC `14.52.37025`, 18 OCCT libs) + `mesh-kernel` watertight tessellation + AP214 STEP round-trip (`35/35`, `occt_native` `4/4`).
+     - **PROJ (`9.9.0`, MIT) & GDAL (`3.13.3`, MIT/X + dynamic-lgpl `geos`/`libiconv`)** -> `domains/geo/gis-core` (`3.24`, `7d0a756`): Dynamic `proj_9.dll` + `gdal.dll`, `proj_geod` parity, `1024x1024` `GDALWarp` bilinear (`9.06 MPix/s`), GeoPackage/GeoJSON round-trips (`11/11`, `proj_gdal_native` `5/5`).
+     - **OpenUSD (`openusd 0.9.0`, MIT / schema `TOST-1.0`)** -> `core/scene` (`2.4` upgrade, `ead430f`): Pure-Rust USD/.usdc/.usdz composition + `UsdShade`/`UsdSkel` + `Send+Sync` `UsdSceneSnapshot` (`57/57`, `openusd_bridge` `4/4`). Head-to-head vs Pixar `pxr.Usd 26.11`: exact `Kitchen_set` & complex-composition parity (`5.116e-13` matrix diff, `0` issues across 30 `UsdValidation` validators), while `~2.6x–4.2x` slower than Pixar C++ and lacking Hydra/MaterialX/`plugInfo`.
+   - **CI Status:** Option 1 CI passed on exact SHAs (`forge@7056576`, `Broadsword@b307df5`); Wave B2-b CI workflow (`build_bridge.py` + 7 non-skip native suites) is updated locally in `projects/forge@2789a94` and awaiting push approval.
 
 ---
 
 ## Phase C: Platform & Shell Integration
 
+**Status:** Software, GPU Swapchain & Platform Service Integration **Verified Done** locally (`projects/forge@03a6572`, unpushed); Live Physical Hardware Calibration (`1.1`/`2.2` physical stylus, `1.10` physical audio loopback) remains open pending physical hardware.
 **Goal:** Turn `platform/*` from standalone verified libraries into live, hardware-backed platform services consumed by domain engines and studio hosts.
 
-1. **Real GPU Surface, Multi-Window & Shell Hosting (`1.1`, `1.2`, `1.5`):**
-   - Wire `platform/window-input` (`1.1`), `platform/gpu` (`1.2`), and `platform/editor-shell` (`1.5`) into unified multi-window swapchain presentation, docking, and input dispatch (removing direct Win32/GDI fallback bottlenecks where GPU presentation applies).
-2. **Live Hardware I/O Calibration (`1.1`, `1.10`, `2.2`):**
-   - Complete physical stylus/tablet pressure and tilt curve verification in `platform/window-input` (`1.1`) and tablet stroke-lag parity against Krita in `domains/image/brush-engine` (`2.2`).
-   - Complete physical audio loopback soak (`< 10 ms` round-trip, zero dropouts over 1 hour) in `platform/audio-device` (`1.10`).
-3. **Platform Service Wiring (`1.7`, `1.8`, `0.6`):**
-   - Consume `platform/nodegraph` (`1.7`) as a shared evaluation/UI service for materials, procedural geometry, compositing, audio graphs, and block simulation.
-   - Consume `platform/timeline` (`1.8`) as the shared animation/audio/video transport, unifying its local `UndoStack` onto shared `core/foundation::undo::History` (`0.6`) across studio modes.
+1. **Real GPU Surface, Multi-Window & Shell Hosting (`1.1`, `1.2`, `1.5`) — Verified Done Locally (`6a787fb`, `359ee03`):**
+   - Added `platform/gpu::SurfacePresenter` (`wgpu::Surface` Win32 HWND swapchain via `wgpu::rwh` + explicit `gdi-fallback`), and integrated `platform/text`, `platform/vector2d`, `platform/editor-shell`, and `platform/window-input` into `host/desktop-studio` (`127/127` Vulkan RTX 4050, `28/28` DX12 WARP). Multi-window tear-off docking and live interactive release display profiling remain Phase D/E follow-ups.
+2. **Live Hardware I/O Calibration (`1.1`, `1.10`, `2.2`) — Open Pending Physical Hardware:**
+   - Software `WM_POINTER*`/`window-input::pen` scaling and `LatencyRecorder` integration are wired (`desktop-studio` `28/28`), while physical stylus/tablet pressure/tilt calibration (`1.1`), Krita tablet stroke-lag parity (`2.2`), and physical audio loopback 1-hour soak (`1.10` in `platform/audio-device`) remain unverified without attached physical tablet/audio-loopback hardware.
+3. **Platform Service Wiring (`1.7`, `1.8`, `0.6`) — Verified Done Locally (`b474600`, `116/116`):**
+   - Unified `platform/timeline::edit::UndoStack` (`1.8`) and `platform/nodegraph::history::History` (`1.7`) onto shared `core/foundation::undo::History` (`0.6`), added `EvalMetrics` (`nodes_evaluated`, `cache_hits`, `elapsed_us`), and preserved host/C-ABI compatibility (`check-deps` 0 violations). Domain-side nodegraph consumers remain Phase D (`3.15`, `3.22`, `3.6`).
 
 ---
 
