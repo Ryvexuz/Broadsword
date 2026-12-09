@@ -69,17 +69,24 @@
 
 ---
 
-## Flagship Vertical Slice Selection Gate (Deferred Until After Phases A+B+C)
+## Flagship Vertical Slice Selection (`R3`) & Phase D DCC/Render Kickoff
 
-**Policy Decision (`R3`):** Selection of the first flagship vertical slice after Phases A+B+C is **explicitly deferred until Phases A+B+C are scoped (or left to the team)**.
+**Policy Decision:** With Phases A+B+C verified on both local hardware and remote Windows CI (`projects/forge@069e1e4`, `Broadsword@2624e22`), **DCC/Render** is selected as the flagship Phase D/E vertical slice, built strictly over shared `core/*` and `platform/*` capabilities (`UsdBackend`, `asset-db`, `color::ocio_lut`, `gpu::compute_rt`, `mediaio::exr`).
 
-No single studio or domain product (`4.1`–`4.11`) is pre-committed as the flagship vertical slice prior to completing Phase B (shared bedrock + `[wrap first]` FFI layer) and Phase C (live platform services). Once Phases A+B+C are scoped and verified, the team selects the vertical slice based on the strongest verified platform and native-wrapper foundation.
+**Verification Classification Discipline:** Broadsword distinguishes four maturity levels: **Software Verified**, **Simulated Hardware Verified** (DX12 WARP `71/71`), **Physical Hardware Verified** (deferred for `1.1`/`2.2` physical stylus & `1.10` physical audio loopback), and **Production-Qualified**.
 
 ---
 
 ## Phase D: Domain Engine Productionization
 
 **Goal:** Replace standalone `std`-only domain prototypes with real engines wired to `core/*`, `platform/*`, and Phase B `[wrap first]` libraries.
+
+**In-Progress Verified Foundations & Flagship Vertical Slice (`projects/forge@5d49b24`, root `e77c467` — local-only):**
+- **OpenUSD Abstraction (`core/scene`, `2.4` upgrade):** Added backend-agnostic `UsdBackend` (`PureRustUsdBackend` default + opt-in `PixarNativeUsdBackend` C-ABI `bsw_usd_c_abi.h`), extracted camera/light/shader/Skel data, and benchmarked 13 criteria against `conda-forge` `openusd 26.08` C++ and PyPI `pxr.Usd 26.11` (`62/62` tests).
+- **Shared Color LUT & GPU Compute Path Tracing (`platform/color`, `platform/gpu`):** Added `ocio_lut` (`33^3`/`65^3` `Log2Shaper` HDR 3D LUTs) and `compute_rt` (BVH2, GGX, NEE+MIS, thin-lens DoF, Dome+Sun, 3D LUT pass) verified at `236.37 Mrays/s` (Vulkan RTX 4050) and `71/71` on DX12 WARP.
+- **Persistent Content-Addressed Assets & Cleanliness (`core/asset-db` `5.1`, `brep-kernel`, `gis-core`, `character-assets`):** Added FIPS 180-4 SHA-256 `save_to_dir`/`load_from_dir` (`bsdb-v1`), eliminated the pre-existing `numerics` unused-dep warning, and deduplicated crate-local config discovery loops.
+- **DCC/Render Flagship Slice (`domains/render/{path-tracer, studio-render}` `3.5`):** Wired shared `foundation`, `scene`, `color`, `gpu`, and `mediaio` (`exr`/`png`), added `ThinLensCamera` + 2D-CDF `EnvironmentMap` + headless CLI (`--usd`, `--backend`, `--color-pipeline ocio-aces2`, `--exr`, `--json-report`), and demonstrated `137.497x` GPU speedup on `Kitchen_set.usd` (`462.6 ms`, `42.952 dB` PSNR) and `39.064x` on `BSCHAR01` (`569.6 ms`, `62.699 dB` PSNR). GPU 2D texturing, GPU random-walk SSS, GPU denoising, and alpha cutout remain queued before Production-Qualified sign-off.
+- **Storage Governance:** Added `scripts/housekeeping.py` + `scripts/test_housekeeping.py` (`8/8` in `broadsword.toml`), auditing logical & allocated bytes and reclaiming `1.828 GiB` safely.
 
 1. **CAD & Fabrication (`domains/cad/*`, `domains/eda/*`):**
    - `3.10` `brep-kernel` backed by OpenCASCADE (STEP round-trip verified in external CAD).
@@ -126,7 +133,7 @@ No single studio or domain product (`4.1`–`4.11`) is pre-committed as the flag
 
 **Goal:** Deliver real cross-studio Tier 5 integration (`5.1`–`5.4`) across production Phase E studios.
 
-1. **`5.1` Unified Asset Database:** Upgrade `core/asset-db` from an in-memory `HashMap` to persistent, versioned asset storage with OS file-watching and live cross-studio propagation (Image Studio edit updates DCC and Game Engine live).
+1. **`5.1` Unified Asset Database:** Content-addressed disk persistence (`core/asset-db/src/{sha256.rs, store.rs}`, `bsdb-v1`) verified in Phase D kickoff (`8/8`); live OS file-watching and cross-studio propagation (Image Studio edit updating DCC and Game Engine live) remain to complete `5.1`.
 2. **`5.2` Live Link and Round-Trip:** Real CAD (`3.10`) -> FEM (`3.19`) -> Game (`4.1`/`4.2`) physical round-trip preserving material/mass/safety-factor state.
 3. **`5.3` AI Agent Layer & `core/agent-api` Evaluation:** Evaluate moving or splitting `core/agent-api` orchestration into `host/*` once agents drive real domain studios (`4.1`–`4.11`) through `0.8` rather than keyword struct builders.
 4. **`5.4` Studio UI Shell:** Unify `host/studio-shell` and `host/desktop-studio` over real Phase D/E studios so switching `Model -> Paint -> Engine -> Edit` preserves live GPU/asset/undo context with zero core copies.
