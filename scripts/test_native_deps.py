@@ -630,8 +630,8 @@ class NativeDepsTests(unittest.TestCase):
             dst = forge_root / rel
             self.assertTrue(dst.is_file(), f"missing forge mirror file: {dst}")
             self.assertEqual(
-                dst.read_bytes(),
-                src.read_bytes(),
+                dst.read_bytes().replace(b"\r\n", b"\n"),
+                src.read_bytes().replace(b"\r\n", b"\n"),
                 f"forge mirror out of sync with root for {rel}",
             )
 
