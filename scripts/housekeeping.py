@@ -1,0 +1,1120 @@
+#!/usr/bin/env python3
+"""Broadsword Stage 0 Storage Audit & Automated Housekeeping.
+
+Std-only utility providing:
+1. `audit`: Measures BOTH logical size (`st_size`) and actual on-disk allocated
+   size (`GetCompressedFileSizeW` on Windows; `st_blocks * 512` fallback on POSIX)
+   across `build/`, `scratch/`, `shared/native/` (including duplicate DLL
+   detection), `worktrees/`, `state/`, `projects/` (with stray `target/`
+   detection), `.git/`, and `%USERPROFILE%/.cargo`.
+2. `clean`: Fail-closed housekeeping (`--dry-run` default, `--apply` explicit)
+   operating ONLY inside verified `scratch/` and reproducible stale `build/`
+   cache paths while preserving `build/bin/`, `build/main.bins/`, `evidence/`,
+   `projects/`, `state/`, `shared/native/`, `3d image test/`,
+   `scratch/usd-oracle-venv`, symlinks/reparse points, and uncertain files.
+
+Integration note:
+This complements `crates/broadsword/src/cleanup.rs` (`broadsword cleanup` /
+`broadsword watch`, which runs `cargo sweep --time 7` + raw scratch expiry +
+50 MB log capping) without requiring recompilation of `build/bin/broadsword.exe`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+from ctypes import wintypes
+from dataclasses import dataclass, asdict
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import sys
+import time
+import tomllib
+from collections import defaultdict
+
+
+# ---------------------------------------------------------------------------
+# Immutable safety allowlists / denylists
+# ---------------------------------------------------------------------------
+
+FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+
+PROTECTED_ROOT_NAMES = frozenset({
+    ".git",
+    ".github",
+    ".cargo",
+    ".claude",
+    ".vscode",
+    "projects",
+    "evidence",
+    "3d image test",
+    "state",
+    "docs",
+    "native",
+    "shared",
+    "crates",
+    "scripts",
+    "clients",
+    "bench",
+    "templates",
+    "worktrees",
+    "LL",
+    "LRM",
+    "LGRM",
+    "publish",
+    "broadsword.toml",
+    "Cargo.toml",
+    "Cargo.lock",
+    "AGENTS.md",
+    "ROADMAP.md",
+    "ROADMAP_V2.md",
+    "PROGRESS.md",
+    "README.md",
+})
+
+PROTECTED_BUILD_SUBDIRS = frozenset({"bin", "main.bins"})
+PROTECTED_BUILD_ROOT_FILES = frozenset({
+    ".gitkeep",
+    "CACHEDIR.TAG",
+    ".rustc_info.json",
+    ".cargo-lock",
+    ".cargo-build-lock",
+    ".cargo-artifact-lock",
+})
+
+PROTECTED_SCRATCH_NAMES = frozenset({
+    "usd-oracle-venv",
+    "usd_oracle_eval.py",
+    ".gitkeep",
+})
+
+DISPOSABLE_SCRATCH_DIR_EXACT = frozenset({
+    "logs",
+    "traces",
+    "auto-agent",
+    "character_render",
+    "verify-pack",
+    "path-tracer",
+    "openusd-eval",
+    "drive",
+})
+
+DISPOSABLE_SCRATCH_DIR_PREFIXES = (
+    "test-",
+    "test_",
+    "git-",
+    "pg-",
+    "sec-",
+    "queue-",
+    "child-",
+    "slot-",
+    "tools-",
+    "cli-",
+    "jobs-",
+    "bisect-",
+    "train-",
+    "wt-",
+    "recover-",
+    "perfgate-",
+    "donecheck-",
+    "install-",
+    "buildsrc-",
+    "affected-",
+    "flake-",
+    "mcp-",
+    "secrets-",
+    "tasks-",
+    "worktrees-",
+    "text14-",
+    "v2d-",
+    "color-",
+)
+
+DISPOSABLE_SCRATCH_DIR_RE = re.compile(r"^node\d+-.*$")
+
+DISPOSABLE_SCRATCH_ROOT_EXTS = frozenset({
+    ".log",
+    ".tmp",
+    ".bak",
+    ".pdb",
+    ".ppm",
+    ".stderr",
+    ".stdout",
+    ".part",
+})
+
+DISPOSABLE_SCRATCH_ROOT_RES = (
+    re.compile(r"^(?:n\d+|t\d+|a\d+|final)-.*\.(?:txt|bin|gltf)$"),
+    re.compile(r"^crop_.*\.png$"),
+    re.compile(r"^ref_\d+p\.png$"),
+)
+
+# Inside verified reproducible build subtrees only these subdirs may be swept.
+CLEANABLE_BUILD_SUBDIRS = frozenset({
+    "debug",
+    "release",
+    "tmp",
+    "miri",
+    "flycheck0",
+    "x86_64-pc-windows-msvc",
+})
+
+
+class SafetyError(ValueError):
+    """Raised when a path fails traversal, symlink, or protected-path checks."""
+
+
+# ---------------------------------------------------------------------------
+# OS size measurement (logical + allocated)
+# ---------------------------------------------------------------------------
+
+if os.name == "nt":
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _GetCompressedFileSizeW = _kernel32.GetCompressedFileSizeW
+    _GetCompressedFileSizeW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.DWORD)]
+    _GetCompressedFileSizeW.restype = wintypes.DWORD
+else:
+    _GetCompressedFileSizeW = None
+
+
+def allocated_file_size(path: Path, stat_result: os.stat_result) -> int:
+    """Return actual on-disk allocated bytes for a regular file."""
+    if _GetCompressedFileSizeW is not None:
+        high = wintypes.DWORD(0)
+        ctypes.set_last_error(0)
+        low = _GetCompressedFileSizeW(str(path), ctypes.byref(high))
+        if low == 0xFFFFFFFF and ctypes.get_last_error() != 0:
+            return stat_result.st_size
+        return (high.value << 32) | low
+    blocks = getattr(stat_result, "st_blocks", None)
+    if blocks is not None:
+        return int(blocks) * 512
+    return stat_result.st_size
+
+
+def is_link_or_reparse(path: Path, st: os.stat_result | None = None) -> bool:
+    """Return True if path is a symlink or Windows reparse point/junction."""
+    try:
+        if st is None:
+            st = path.lstat()
+    except FileNotFoundError:
+        return False
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    attrs = getattr(st, "st_file_attributes", 0)
+    return bool(attrs & FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def validated_root(root: Path) -> Path:
+    """Resolve and validate the workspace root."""
+    p = Path(root)
+    if is_link_or_reparse(p):
+        raise SafetyError(f"root cannot be a symlink/reparse point: {p}")
+    resolved = p.resolve(strict=True)
+    if not resolved.is_dir():
+        raise SafetyError(f"root is not a directory: {resolved}")
+    return resolved
+
+
+def validate_clean_path(
+    root: Path,
+    candidate: Path,
+    allowed_bases: tuple[Path, ...],
+) -> Path:
+    """Fail-closed validation for any deletion candidate or path argument.
+
+    Refuses:
+    - control chars / NUL / '..' components
+    - symlinks or Windows reparse points on candidate or any ancestor up to root
+    - protected root entries, build/bin, build/main.bins, protected scratch names
+    - any path outside or equal to `allowed_bases`
+    """
+    raw = str(candidate)
+    if not raw or "\0" in raw or any(ord(c) < 32 for c in raw):
+        raise SafetyError(f"invalid control characters in path: {raw!r}")
+    if ".." in Path(raw).parts:
+        raise SafetyError(f"path traversal '..' rejected: {raw}")
+
+    root_resolved = root.resolve(strict=True)
+    # Build normalized path without resolving symlinks first so symlink check runs.
+    joined = candidate if candidate.is_absolute() else (root_resolved / candidate)
+    norm = Path(os.path.normpath(str(joined)))
+
+    try:
+        rel_root = norm.relative_to(root_resolved)
+    except ValueError as exc:
+        raise SafetyError(f"path escapes root: {candidate}") from exc
+
+    if not rel_root.parts:
+        raise SafetyError("cannot operate on root itself")
+
+    # Check every existing ancestor from norm up to root for symlinks/reparse points.
+    cur = norm
+    while True:
+        if cur == root_resolved:
+            break
+        if is_link_or_reparse(cur):
+            raise SafetyError(f"symlink/reparse point rejected: {cur}")
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+
+    top = rel_root.parts[0]
+    if top in PROTECTED_ROOT_NAMES:
+        raise SafetyError(f"protected root path refused: {rel_root}")
+
+    if top == "build" and len(rel_root.parts) >= 2:
+        if rel_root.parts[1] in PROTECTED_BUILD_SUBDIRS:
+            raise SafetyError(f"protected build subdir refused: {rel_root}")
+        if len(rel_root.parts) == 2 and rel_root.parts[1] in PROTECTED_BUILD_ROOT_FILES:
+            raise SafetyError(f"protected build metadata refused: {rel_root}")
+
+    if top == "scratch" and len(rel_root.parts) >= 2:
+        if rel_root.parts[1] in PROTECTED_SCRATCH_NAMES or rel_root.name == ".gitkeep":
+            raise SafetyError(f"protected scratch entry refused: {rel_root}")
+
+    # Must lie strictly inside one of allowed_bases.
+    allowed_resolved = [b.resolve() for b in allowed_bases]
+    matched = False
+    for base in allowed_resolved:
+        if norm == base:
+            raise SafetyError(f"cannot delete base directory itself: {norm}")
+        if norm.is_relative_to(base):
+            matched = True
+            break
+    if not matched:
+        raise SafetyError(f"path outside allowed cleanup bases: {norm}")
+
+    return norm
+
+
+# ---------------------------------------------------------------------------
+# Config reading
+# ---------------------------------------------------------------------------
+
+@dataclass
+class ConfigValues:
+    disk_floor_gb: float = 20.0
+    scratch_max_age_hours: float = 24.0
+    sweep_older_than_days: float = 7.0
+    scratch_dir: str = "scratch"
+    build_dir: str = "build"
+    projects_dir: str = "projects"
+    state_dir: str = "state"
+    worktrees_dir: str = "worktrees"
+    native_dir: str = "shared/native"
+
+
+def load_config(root: Path) -> ConfigValues:
+    cfg = ConfigValues()
+    toml_path = root / "broadsword.toml"
+    if not toml_path.is_file() or is_link_or_reparse(toml_path):
+        return cfg
+    with toml_path.open("rb") as f:
+        data = tomllib.load(f)
+    if isinstance(data.get("disk_floor_gb"), (int, float)):
+        cfg.disk_floor_gb = float(data["disk_floor_gb"])
+    if isinstance(data.get("scratch_max_age_hours"), (int, float)):
+        cfg.scratch_max_age_hours = float(data["scratch_max_age_hours"])
+    if isinstance(data.get("sweep_older_than_days"), (int, float)):
+        cfg.sweep_older_than_days = float(data["sweep_older_than_days"])
+    for attr in ("scratch_dir", "build_dir", "projects_dir", "state_dir", "worktrees_dir", "native_dir"):
+        val = data.get(attr)
+        if isinstance(val, str) and val:
+            p = Path(val)
+            if p.is_absolute() or ".." in p.parts:
+                raise SafetyError(f"unsafe relative path in broadsword.toml {attr}={val!r}")
+            setattr(cfg, attr, val)
+    return cfg
+
+
+# ---------------------------------------------------------------------------
+# Tree scanning & Audit
+# ---------------------------------------------------------------------------
+
+@dataclass
+class SizeStats:
+    files: int = 0
+    logical_bytes: int = 0
+    allocated_bytes: int = 0
+    symlinks_skipped: int = 0
+
+    def add(self, logical: int, allocated: int) -> None:
+        self.files += 1
+        self.logical_bytes += logical
+        self.allocated_bytes += allocated
+
+    def merge(self, other: "SizeStats") -> None:
+        self.files += other.files
+        self.logical_bytes += other.logical_bytes
+        self.allocated_bytes += other.allocated_bytes
+        self.symlinks_skipped += other.symlinks_skipped
+
+
+def scan_tree(path: Path) -> SizeStats:
+    """Measure files, logical bytes, and allocated bytes without following links."""
+    stats = SizeStats()
+    if not path.exists() or is_link_or_reparse(path):
+        if is_link_or_reparse(path):
+            stats.symlinks_skipped += 1
+        return stats
+    if path.is_file():
+        st = path.lstat()
+        stats.add(st.st_size, allocated_file_size(path, st))
+        return stats
+
+    stack = [path]
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    p = Path(entry.path)
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if is_link_or_reparse(p, st):
+                        stats.symlinks_skipped += 1
+                        continue
+                    if stat.S_ISDIR(st.st_mode):
+                        stack.append(p)
+                    elif stat.S_ISREG(st.st_mode):
+                        stats.add(st.st_size, allocated_file_size(p, st))
+        except OSError:
+            continue
+    return stats
+
+
+def classify_scratch_entry(scratch_root: Path, rel_path: Path) -> str:
+    """Classify a scratch-relative path into a known category or 'uncertain'."""
+    parts = rel_path.parts
+    if not parts:
+        return "uncertain"
+    top = parts[0]
+    if top in PROTECTED_SCRATCH_NAMES or rel_path.name == ".gitkeep":
+        return "protected"
+    if len(parts) == 1:
+        # Top-level file directly inside scratch/
+        ext = rel_path.suffix.lower()
+        if ext in DISPOSABLE_SCRATCH_ROOT_EXTS:
+            if ext == ".log":
+                return "logs"
+            return "captured_outputs" if ext == ".ppm" else "temp_artifacts"
+        for rx in DISPOSABLE_SCRATCH_ROOT_RES:
+            if rx.match(top):
+                return "captured_outputs"
+        return "uncertain"
+
+    # Inside a subdirectory under scratch/
+    if top == "character_render":
+        return "character_render"
+    if top == "logs":
+        return "logs"
+    if top == "traces" or top == "auto-agent" or top == "drive":
+        return "temp_artifacts"
+    if top in DISPOSABLE_SCRATCH_DIR_EXACT:
+        return "temp_artifacts"
+    if top.startswith("test-bins-"):
+        return "test_binary_copies"
+    if top.startswith(DISPOSABLE_SCRATCH_DIR_PREFIXES) or DISPOSABLE_SCRATCH_DIR_RE.match(top):
+        return "test_binary_copies"
+    return "uncertain"
+
+
+def audit_build(build_dir: Path) -> dict:
+    total = scan_tree(build_dir)
+    sub_keys = {
+        "debug": scan_tree(build_dir / "debug"),
+        "release": scan_tree(build_dir / "release"),
+        "incremental": SizeStats(),
+        "deps": SizeStats(),
+        "build_cache": SizeStats(),
+        "examples": SizeStats(),
+        "pdb": SizeStats(),
+        "bin": scan_tree(build_dir / "bin"),
+        "main_bins": scan_tree(build_dir / "main.bins"),
+        "tmp": scan_tree(build_dir / "tmp"),
+        "miri": scan_tree(build_dir / "miri"),
+        "flycheck0": scan_tree(build_dir / "flycheck0"),
+    }
+    for prof in ("debug", "release"):
+        pdir = build_dir / prof
+        sub_keys["incremental"].merge(scan_tree(pdir / "incremental"))
+        sub_keys["deps"].merge(scan_tree(pdir / "deps"))
+        sub_keys["build_cache"].merge(scan_tree(pdir / "build"))
+        sub_keys["examples"].merge(scan_tree(pdir / "examples"))
+
+    if build_dir.exists() and not is_link_or_reparse(build_dir):
+        for dp, dns, fns in os.walk(build_dir, followlinks=False):
+            dns[:] = [d for d in dns if not is_link_or_reparse(Path(dp) / d)]
+            for fn in fns:
+                if fn.lower().endswith(".pdb"):
+                    fp = Path(dp) / fn
+                    try:
+                        st = fp.lstat()
+                    except OSError:
+                        continue
+                    if not is_link_or_reparse(fp, st):
+                        sub_keys["pdb"].add(st.st_size, allocated_file_size(fp, st))
+
+    return {
+        "total": asdict(total),
+        "breakdown": {k: asdict(v) for k, v in sub_keys.items()},
+    }
+
+
+def audit_scratch(scratch_dir: Path) -> dict:
+    total = SizeStats()
+    categories: dict[str, SizeStats] = defaultdict(SizeStats)
+    if scratch_dir.exists() and not is_link_or_reparse(scratch_dir):
+        stack = [scratch_dir]
+        while stack:
+            cur = stack.pop()
+            try:
+                with os.scandir(cur) as it:
+                    for entry in it:
+                        p = Path(entry.path)
+                        try:
+                            st = entry.stat(follow_symlinks=False)
+                        except OSError:
+                            continue
+                        if is_link_or_reparse(p, st):
+                            total.symlinks_skipped += 1
+                            continue
+                        if stat.S_ISDIR(st.st_mode):
+                            stack.append(p)
+                        elif stat.S_ISREG(st.st_mode):
+                            rel = p.relative_to(scratch_dir)
+                            cat = classify_scratch_entry(scratch_dir, rel)
+                            al = allocated_file_size(p, st)
+                            total.add(st.st_size, al)
+                            categories[cat].add(st.st_size, al)
+            except OSError:
+                continue
+    return {
+        "total": asdict(total),
+        "categories": {k: asdict(v) for k, v in sorted(categories.items())},
+    }
+
+
+def audit_native(native_dir: Path) -> dict:
+    total = SizeStats()
+    bundles: dict[str, dict] = {}
+    dll_map: dict[str, list[dict]] = defaultdict(list)
+
+    if native_dir.exists() and not is_link_or_reparse(native_dir):
+        for entry in sorted(native_dir.iterdir(), key=lambda p: p.name):
+            if is_link_or_reparse(entry):
+                total.symlinks_skipped += 1
+                continue
+            if entry.is_dir():
+                b_stats = SizeStats()
+                for dp, dns, fns in os.walk(entry, followlinks=False):
+                    dns[:] = [d for d in dns if not is_link_or_reparse(Path(dp) / d)]
+                    for fn in fns:
+                        fp = Path(dp) / fn
+                        try:
+                            st = fp.lstat()
+                        except OSError:
+                            continue
+                        if is_link_or_reparse(fp, st):
+                            b_stats.symlinks_skipped += 1
+                            continue
+                        al = allocated_file_size(fp, st)
+                        b_stats.add(st.st_size, al)
+                        if fn.lower().endswith(".dll"):
+                            sha = hashlib.sha256(fp.read_bytes()).hexdigest()[:16]
+                            dll_map[fn.lower()].append({
+                                "bundle": entry.name,
+                                "relative_path": str(fp.relative_to(native_dir)).replace("\\", "/"),
+                                "logical_bytes": st.st_size,
+                                "allocated_bytes": al,
+                                "sha256_prefix": sha,
+                            })
+                bundles[entry.name] = asdict(b_stats)
+                total.merge(b_stats)
+
+    duplicates = {}
+    cross_excess_l = 0
+    cross_excess_a = 0
+    for dll_name, occ in sorted(dll_map.items()):
+        if len(occ) > 1:
+            unique_bundles = {o["bundle"] for o in occ}
+            unique_hashes = {o["sha256_prefix"] for o in occ}
+            duplicates[dll_name] = {
+                "count": len(occ),
+                "cross_bundle": len(unique_bundles) > 1,
+                "same_sha256": len(unique_hashes) == 1,
+                "copies": occ,
+            }
+            if len(unique_bundles) > 1:
+                cross_excess_l += sum(o["logical_bytes"] for o in occ[1:])
+                cross_excess_a += sum(o["allocated_bytes"] for o in occ[1:])
+
+    return {
+        "total": asdict(total),
+        "bundles": bundles,
+        "duplicate_dlls": duplicates,
+        "cross_bundle_excess_logical_bytes": cross_excess_l,
+        "cross_bundle_excess_allocated_bytes": cross_excess_a,
+    }
+
+
+def detect_stray_targets(root: Path, subdirs: tuple[str, ...]) -> list[dict]:
+    """Detect any `target/` directories under projects/ or worktrees/."""
+    found = []
+    for sub in subdirs:
+        base = root / sub
+        if not base.exists() or is_link_or_reparse(base):
+            continue
+        for dp, dns, _ in os.walk(base, followlinks=False):
+            dns[:] = [d for d in dns if d != ".git" and not is_link_or_reparse(Path(dp) / d)]
+            if "target" in dns:
+                tpath = Path(dp) / "target"
+                stats = scan_tree(tpath)
+                found.append({
+                    "path": str(tpath.relative_to(root)).replace("\\", "/"),
+                    **asdict(stats),
+                })
+                dns.remove("target")
+    return found
+
+
+def audit_git(git_dir: Path) -> dict:
+    total = scan_tree(git_dir)
+    pack = scan_tree(git_dir / "objects" / "pack")
+    objects = scan_tree(git_dir / "objects")
+    loose_logical = max(0, objects.logical_bytes - pack.logical_bytes)
+    loose_alloc = max(0, objects.allocated_bytes - pack.allocated_bytes)
+    return {
+        "total": asdict(total),
+        "pack": asdict(pack),
+        "loose_objects_logical_bytes": loose_logical,
+        "loose_objects_allocated_bytes": loose_alloc,
+    }
+
+
+def audit_cargo_home(cargo_home: Path | None = None) -> dict:
+    ch = cargo_home if cargo_home is not None else (Path.home() / ".cargo")
+    total = scan_tree(ch)
+    return {
+        "path": str(ch),
+        "total": asdict(total),
+        "registry": asdict(scan_tree(ch / "registry")),
+        "git": asdict(scan_tree(ch / "git")),
+        "bin": asdict(scan_tree(ch / "bin")),
+    }
+
+
+def run_audit(root: Path, *, cargo_home: Path | None = None) -> dict:
+    root = validated_root(root)
+    cfg = load_config(root)
+    du = shutil.disk_usage(root)
+    free_gib = du.free / (1024 ** 3)
+    return {
+        "root": str(root),
+        "disk": {
+            "total_bytes": du.total,
+            "used_bytes": du.used,
+            "free_bytes": du.free,
+            "free_gib": round(free_gib, 3),
+            "free_gb_decimal": round(du.free / 1_000_000_000, 3),
+            "disk_floor_gb": cfg.disk_floor_gb,
+            "below_floor": free_gib < cfg.disk_floor_gb,
+        },
+        "build": audit_build(root / cfg.build_dir),
+        "scratch": audit_scratch(root / cfg.scratch_dir),
+        "shared_native": audit_native(root / cfg.native_dir),
+        "worktrees": asdict(scan_tree(root / cfg.worktrees_dir)),
+        "state": asdict(scan_tree(root / cfg.state_dir)),
+        "projects": asdict(scan_tree(root / cfg.projects_dir)),
+        "stray_targets": detect_stray_targets(root, (cfg.projects_dir, cfg.worktrees_dir)),
+        "git": audit_git(root / ".git"),
+        "cargo_cache": audit_cargo_home(cargo_home),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Cleanup selection & execution
+# ---------------------------------------------------------------------------
+
+def _is_preserved(rel_from_area: Path, area_name: str, preserve_set: set[str]) -> bool:
+    if not preserve_set:
+        return False
+    norm_rel = str(rel_from_area).replace("\\", "/")
+    full_rel = f"{area_name}/{norm_rel}"
+    if norm_rel in preserve_set or full_rel in preserve_set:
+        return True
+    for part in rel_from_area.parts:
+        if part in preserve_set:
+            return True
+    return False
+
+
+def collect_cleanup_candidates(
+    root: Path,
+    cfg: ConfigValues,
+    *,
+    now: float | None = None,
+    max_scratch_age_hours: float,
+    max_build_age_days: float,
+    include_reproducible_build: bool,
+    preserve: list[str] | None = None,
+) -> dict:
+    """Identify verified disposable candidates without mutating the filesystem."""
+    now_ts = time.time() if now is None else now
+    preserve_set = {p.replace("\\", "/").strip("/") for p in (preserve or []) if p.strip()}
+
+    scratch_dir = root / cfg.scratch_dir
+    build_dir = root / cfg.build_dir
+    allowed_bases: list[Path] = []
+    if scratch_dir.exists() and not is_link_or_reparse(scratch_dir):
+        allowed_bases.append(scratch_dir)
+    if include_reproducible_build and build_dir.exists() and not is_link_or_reparse(build_dir):
+        allowed_bases.append(build_dir)
+    allowed_tuple = tuple(allowed_bases)
+
+    candidates: list[dict] = []
+    preserved_uncertain = SizeStats()
+    preserved_protected = SizeStats()
+    symlinks_skipped = 0
+
+    scratch_cutoff = now_ts - max_scratch_age_hours * 3600.0
+    build_cutoff = now_ts - max_build_age_days * 86400.0
+
+    # 1. Scratch candidates
+    if scratch_dir.exists() and not is_link_or_reparse(scratch_dir):
+        for dp, dns, fns in os.walk(scratch_dir, followlinks=False):
+            dp_path = Path(dp)
+            kept_dns = []
+            for d in dns:
+                sub = dp_path / d
+                if is_link_or_reparse(sub):
+                    symlinks_skipped += 1
+                    continue
+                rel_dir = sub.relative_to(scratch_dir)
+                if d in PROTECTED_SCRATCH_NAMES or _is_preserved(rel_dir, cfg.scratch_dir, preserve_set):
+                    preserved_protected.merge(scan_tree(sub))
+                    continue
+                kept_dns.append(d)
+            dns[:] = kept_dns
+
+            for fn in fns:
+                fp = dp_path / fn
+                try:
+                    st = fp.lstat()
+                except OSError:
+                    continue
+                if is_link_or_reparse(fp, st):
+                    symlinks_skipped += 1
+                    continue
+                rel = fp.relative_to(scratch_dir)
+                if _is_preserved(rel, cfg.scratch_dir, preserve_set):
+                    preserved_protected.add(st.st_size, allocated_file_size(fp, st))
+                    continue
+                cat = classify_scratch_entry(scratch_dir, rel)
+                al = allocated_file_size(fp, st)
+                if cat == "protected":
+                    preserved_protected.add(st.st_size, al)
+                    continue
+                if cat == "uncertain":
+                    preserved_uncertain.add(st.st_size, al)
+                    continue
+                if st.st_mtime < scratch_cutoff:
+                    validate_clean_path(root, fp, allowed_tuple)
+                    candidates.append({
+                        "path": str(fp),
+                        "rel": str(fp.relative_to(root)).replace("\\", "/"),
+                        "area": "scratch",
+                        "category": cat,
+                        "logical_bytes": st.st_size,
+                        "allocated_bytes": al,
+                    })
+
+    # 2. Reproducible stale build cache candidates (only when opted in)
+    if include_reproducible_build and build_dir.exists() and not is_link_or_reparse(build_dir):
+        for entry in sorted(build_dir.iterdir(), key=lambda p: p.name):
+            if is_link_or_reparse(entry):
+                symlinks_skipped += 1
+                continue
+            if entry.is_file():
+                # Never touch build root files (.gitkeep, CACHEDIR.TAG, .rustc_info.json, locks)
+                continue
+            if entry.name in PROTECTED_BUILD_SUBDIRS or entry.name not in CLEANABLE_BUILD_SUBDIRS:
+                continue
+            if _is_preserved(Path(entry.name), cfg.build_dir, preserve_set):
+                continue
+
+            cutoff = scratch_cutoff if entry.name == "tmp" else build_cutoff
+            for dp, dns, fns in os.walk(entry, followlinks=False):
+                dp_path = Path(dp)
+                kept_dns = []
+                for d in dns:
+                    sub = dp_path / d
+                    if is_link_or_reparse(sub):
+                        symlinks_skipped += 1
+                        continue
+                    rel_sub = sub.relative_to(build_dir)
+                    if _is_preserved(rel_sub, cfg.build_dir, preserve_set):
+                        continue
+                    kept_dns.append(d)
+                dns[:] = kept_dns
+
+                for fn in fns:
+                    fp = dp_path / fn
+                    try:
+                        st = fp.lstat()
+                    except OSError:
+                        continue
+                    if is_link_or_reparse(fp, st):
+                        symlinks_skipped += 1
+                        continue
+                    rel_file = fp.relative_to(build_dir)
+                    if _is_preserved(rel_file, cfg.build_dir, preserve_set):
+                        continue
+                    if fn in PROTECTED_BUILD_ROOT_FILES:
+                        continue
+                    if st.st_mtime < cutoff:
+                        validate_clean_path(root, fp, allowed_tuple)
+                        candidates.append({
+                            "path": str(fp),
+                            "rel": str(fp.relative_to(root)).replace("\\", "/"),
+                            "area": "build",
+                            "category": f"build/{entry.name}",
+                            "logical_bytes": st.st_size,
+                            "allocated_bytes": allocated_file_size(fp, st),
+                        })
+
+    return {
+        "candidates": candidates,
+        "preserved_uncertain": asdict(preserved_uncertain),
+        "preserved_protected": asdict(preserved_protected),
+        "symlinks_skipped": symlinks_skipped,
+        "allowed_bases": allowed_tuple,
+    }
+
+
+def _prune_empty_dirs(
+    root: Path,
+    base: Path,
+    *,
+    protected_top: frozenset[str],
+    preserve_set: set[str],
+    area_name: str,
+    keep_dirs: frozenset[str],
+    only_disposable_scratch: bool = False,
+) -> int:
+    """Remove empty subdirectories inside `base` bottom-up, never touching links or protected dirs."""
+    if not base.exists() or is_link_or_reparse(base):
+        return 0
+    pruned = 0
+    for dp, dns, _ in os.walk(base, topdown=False, followlinks=False):
+        dp_path = Path(dp)
+        if dp_path == base or is_link_or_reparse(dp_path):
+            continue
+        rel = dp_path.relative_to(base)
+        if rel.parts[0] in protected_top:
+            continue
+        if len(rel.parts) == 1 and rel.parts[0] in keep_dirs:
+            continue
+        if _is_preserved(rel, area_name, preserve_set):
+            continue
+        if only_disposable_scratch and classify_scratch_entry(base, rel / "_probe") == "uncertain":
+            continue
+        try:
+            if not any(dp_path.iterdir()):
+                dp_path.rmdir()
+                pruned += 1
+        except OSError:
+            pass
+    return pruned
+
+
+def run_clean(
+    root: Path,
+    *,
+    apply: bool = False,
+    max_scratch_age_hours: float | None = None,
+    max_build_age_days: float | None = None,
+    include_reproducible_build: bool = False,
+    auto_if_below_gb: float | None = None,
+    preserve: list[str] | None = None,
+    now: float | None = None,
+    free_bytes_override: int | None = None,
+) -> dict:
+    root = validated_root(root)
+    cfg = load_config(root)
+    scratch_hours = cfg.scratch_max_age_hours if max_scratch_age_hours is None else max_scratch_age_hours
+    build_days = cfg.sweep_older_than_days if max_build_age_days is None else max_build_age_days
+
+    du_before = shutil.disk_usage(root)
+    free_before_bytes = du_before.free if free_bytes_override is None else free_bytes_override
+    free_before_gib = free_before_bytes / (1024 ** 3)
+
+    if auto_if_below_gb is not None and free_before_gib >= auto_if_below_gb:
+        return {
+            "mode": "apply" if apply else "dry-run",
+            "skipped": True,
+            "skip_reason": f"free space {free_before_gib:.3f} GiB >= threshold {auto_if_below_gb:.3f} GiB",
+            "free_before_bytes": free_before_bytes,
+            "free_after_bytes": free_before_bytes,
+            "candidate_files": 0,
+            "deleted_files": 0,
+            "pruned_dirs": 0,
+            "freed_logical_bytes": 0,
+            "freed_allocated_bytes": 0,
+            "errors": [],
+        }
+
+    plan = collect_cleanup_candidates(
+        root,
+        cfg,
+        now=now,
+        max_scratch_age_hours=scratch_hours,
+        max_build_age_days=build_days,
+        include_reproducible_build=include_reproducible_build,
+        preserve=preserve,
+    )
+    candidates = plan["candidates"]
+    allowed_tuple = plan["allowed_bases"]
+    preserve_set = {p.replace("\\", "/").strip("/") for p in (preserve or []) if p.strip()}
+
+    cand_logical = sum(c["logical_bytes"] for c in candidates)
+    cand_alloc = sum(c["allocated_bytes"] for c in candidates)
+
+    deleted_files = 0
+    freed_logical = 0
+    freed_allocated = 0
+    pruned_dirs = 0
+    errors: list[str] = []
+
+    if apply:
+        for item in candidates:
+            fp = Path(item["path"])
+            try:
+                validate_clean_path(root, fp, allowed_tuple)
+                try:
+                    fp.unlink()
+                except PermissionError:
+                    # Git objects in disposable test repos are marked read-only on Windows.
+                    os.chmod(fp, stat.S_IWRITE | stat.S_IREAD)
+                    fp.unlink()
+                deleted_files += 1
+                freed_logical += item["logical_bytes"]
+                freed_allocated += item["allocated_bytes"]
+            except (OSError, SafetyError) as exc:
+                errors.append(f"{item['rel']}: {exc}")
+
+        scratch_dir = root / cfg.scratch_dir
+        pruned_dirs += _prune_empty_dirs(
+            root,
+            scratch_dir,
+            protected_top=PROTECTED_SCRATCH_NAMES,
+            preserve_set=preserve_set,
+            area_name=cfg.scratch_dir,
+            keep_dirs=frozenset({"logs", "character_render"}),
+            only_disposable_scratch=True,
+        )
+        if include_reproducible_build:
+            build_dir = root / cfg.build_dir
+            pruned_dirs += _prune_empty_dirs(
+                root,
+                build_dir,
+                protected_top=PROTECTED_BUILD_SUBDIRS,
+                preserve_set=preserve_set,
+                area_name=cfg.build_dir,
+                keep_dirs=frozenset({"debug", "release", "tmp"}),
+            )
+
+    du_after = shutil.disk_usage(root)
+    free_after_bytes = du_after.free if free_bytes_override is None else free_bytes_override
+
+    by_category: dict[str, dict] = defaultdict(lambda: {"files": 0, "logical_bytes": 0, "allocated_bytes": 0})
+    for c in candidates:
+        b = by_category[c["category"]]
+        b["files"] += 1
+        b["logical_bytes"] += c["logical_bytes"]
+        b["allocated_bytes"] += c["allocated_bytes"]
+
+    return {
+        "mode": "apply" if apply else "dry-run",
+        "skipped": False,
+        "max_scratch_age_hours": scratch_hours,
+        "max_build_age_days": build_days,
+        "include_reproducible_build": include_reproducible_build,
+        "free_before_bytes": free_before_bytes,
+        "free_before_gib": round(free_before_gib, 3),
+        "free_after_bytes": free_after_bytes,
+        "free_after_gib": round(free_after_bytes / (1024 ** 3), 3),
+        "candidate_files": len(candidates),
+        "candidate_logical_bytes": cand_logical,
+        "candidate_allocated_bytes": cand_alloc,
+        "deleted_files": deleted_files,
+        "pruned_dirs": pruned_dirs,
+        "freed_logical_bytes": freed_logical,
+        "freed_allocated_bytes": freed_allocated,
+        "by_category": dict(sorted(by_category.items())),
+        "preserved_uncertain": plan["preserved_uncertain"],
+        "preserved_protected": plan["preserved_protected"],
+        "symlinks_skipped": plan["symlinks_skipped"],
+        "errors": errors,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Human formatting
+# ---------------------------------------------------------------------------
+
+def _fmt_gib(n: int) -> str:
+    return f"{n / (1024 ** 3):.3f} GiB"
+
+
+def _fmt_mib(n: int) -> str:
+    return f"{n / (1024 ** 2):.2f} MiB"
+
+
+def print_audit_human(report: dict) -> None:
+    d = report["disk"]
+    print(f"Root: {report['root']}")
+    print(
+        f"Disk free: {d['free_gib']:.3f} GiB ({d['free_gb_decimal']:.2f} GB) "
+        f"| floor={d['disk_floor_gb']} GB | below_floor={d['below_floor']}"
+    )
+    print("\n--- Directory Summary (Logical / Allocated) ---")
+    rows = [
+        ("build/", report["build"]["total"]),
+        ("scratch/", report["scratch"]["total"]),
+        ("shared/native/", report["shared_native"]["total"]),
+        ("worktrees/", report["worktrees"]),
+        ("state/", report["state"]),
+        ("projects/", report["projects"]),
+        (".git/", report["git"]["total"]),
+        ("~/.cargo", report["cargo_cache"]["total"]),
+    ]
+    for name, s in rows:
+        print(f"  {name:16s} files={s['files']:7d}  logical={_fmt_gib(s['logical_bytes']):>11s}  alloc={_fmt_gib(s['allocated_bytes']):>11s}")
+
+    print("\n--- build/ Breakdown ---")
+    for k, s in report["build"]["breakdown"].items():
+        print(f"  {k:14s} files={s['files']:6d}  logical={_fmt_gib(s['logical_bytes']):>11s}  alloc={_fmt_gib(s['allocated_bytes']):>11s}")
+
+    print("\n--- scratch/ Categories ---")
+    for k, s in report["scratch"]["categories"].items():
+        print(f"  {k:22s} files={s['files']:6d}  logical={_fmt_gib(s['logical_bytes']):>11s}  alloc={_fmt_gib(s['allocated_bytes']):>11s}")
+
+    sn = report["shared_native"]
+    print("\n--- shared/native/ Bundles & Duplicate DLLs ---")
+    for b, s in sn["bundles"].items():
+        print(f"  {b:22s} files={s['files']:5d}  logical={_fmt_mib(s['logical_bytes']):>10s}  alloc={_fmt_mib(s['allocated_bytes']):>10s}")
+    print(
+        f"  Duplicate DLL filenames: {len(sn['duplicate_dlls'])} "
+        f"(cross-bundle excess: {_fmt_mib(sn['cross_bundle_excess_logical_bytes'])} logical / "
+        f"{_fmt_mib(sn['cross_bundle_excess_allocated_bytes'])} alloc)"
+    )
+
+    stray = report["stray_targets"]
+    print(f"\nStray target/ directories: {len(stray)}")
+    for st in stray:
+        print(f"  - {st['path']} (files={st['files']}, logical={_fmt_mib(st['logical_bytes'])})")
+
+
+def print_clean_human(res: dict) -> None:
+    print(f"Mode: {res['mode']}")
+    if res["skipped"]:
+        print(f"Skipped: {res['skip_reason']}")
+        return
+    print(
+        f"Thresholds: scratch>{res['max_scratch_age_hours']}h, "
+        f"build>{res['max_build_age_days']}d (include_build={res['include_reproducible_build']})"
+    )
+    print(
+        f"Candidates: {res['candidate_files']} files "
+        f"({_fmt_gib(res['candidate_logical_bytes'])} logical / {_fmt_gib(res['candidate_allocated_bytes'])} alloc)"
+    )
+    if res["mode"] == "apply":
+        print(
+            f"Deleted: {res['deleted_files']} files, {res['pruned_dirs']} empty dirs "
+            f"(freed {_fmt_gib(res['freed_logical_bytes'])} logical / {_fmt_gib(res['freed_allocated_bytes'])} alloc)"
+        )
+    print(f"Disk free: {res['free_before_gib']:.3f} GiB -> {res['free_after_gib']:.3f} GiB")
+    print(f"Preserved uncertain files: {res['preserved_uncertain']['files']} ({_fmt_mib(res['preserved_uncertain']['logical_bytes'])})")
+    print(f"Preserved protected files: {res['preserved_protected']['files']} ({_fmt_mib(res['preserved_protected']['logical_bytes'])})")
+    if res["by_category"]:
+        print("By category:")
+        for cat, s in res["by_category"].items():
+            print(f"  {cat:22s} files={s['files']:6d}  logical={_fmt_mib(s['logical_bytes']):>10s}  alloc={_fmt_mib(s['allocated_bytes']):>10s}")
+    if res["errors"]:
+        print(f"Errors ({len(res['errors'])}):")
+        for e in res["errors"][:10]:
+            print(f"  ! {e}")
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+def build_parser() -> argparse.ArgumentParser:
+    default_root = Path(__file__).resolve().parent.parent
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_audit = sub.add_parser("audit", help="Audit storage sizes, native DLL duplicates, and stray targets.")
+    p_audit.add_argument("--root", type=Path, default=default_root)
+    p_audit.add_argument("--json", action="store_true", help="Emit JSON report.")
+
+    p_clean = sub.add_parser("clean", help="Clean expired disposable scratch and optional stale build cache.")
+    p_clean.add_argument("--root", type=Path, default=default_root)
+    mode = p_clean.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="Report candidates without deleting (default).")
+    mode.add_argument("--apply", action="store_true", help="Actually delete verified candidates.")
+    p_clean.add_argument("--max-scratch-age-hours", type=float, default=None)
+    p_clean.add_argument("--max-build-age-days", type=float, default=None)
+    p_clean.add_argument("--include-reproducible-build", action="store_true")
+    p_clean.add_argument("--auto-if-below-gb", type=float, default=None)
+    p_clean.add_argument("--preserve", action="append", default=[])
+    p_clean.add_argument("--json", action="store_true", help="Emit JSON result.")
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "audit":
+            report = run_audit(args.root)
+            if args.json:
+                print(json.dumps(report, indent=2))
+            else:
+                print_audit_human(report)
+            return 0
+
+        if args.command == "clean":
+            res = run_clean(
+                args.root,
+                apply=bool(args.apply),
+                max_scratch_age_hours=args.max_scratch_age_hours,
+                max_build_age_days=args.max_build_age_days,
+                include_reproducible_build=bool(args.include_reproducible_build),
+                auto_if_below_gb=args.auto_if_below_gb,
+                preserve=list(args.preserve),
+            )
+            if args.json:
+                print(json.dumps(res, indent=2))
+            else:
+                print_clean_human(res)
+            return 1 if res.get("errors") else 0
+    except (OSError, SafetyError, ValueError) as exc:
+        print(f"housekeeping: ERROR: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,342 @@
+#!/usr/bin/env python3
+"""Unit and integration tests for scripts/housekeeping.py."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import housekeeping as hk  # noqa: E402
+
+
+def _make_old(path: Path, hours: float) -> None:
+    ts = time.time() - hours * 3600.0
+    os.utime(path, (ts, ts))
+
+
+class HousekeepingTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="hk_test_")
+        self.root = Path(self._tmp.name)
+        for d in (
+            "scratch/logs",
+            "scratch/usd-oracle-venv",
+            "build/bin",
+            "build/main.bins",
+            "build/debug/build/demo",
+            "build/tmp/run-1",
+            "projects/demo",
+            "evidence",
+            "3d image test",
+            "state",
+            "shared/native/occt-8.0.2/Library/bin",
+            "shared/native/proj-gdal-3.13.3/Library/bin",
+            "worktrees",
+            ".git",
+        ):
+            (self.root / d).mkdir(parents=True, exist_ok=True)
+        (self.root / "broadsword.toml").write_text(
+            'disk_floor_gb = 20\nscratch_max_age_hours = 24\nsweep_older_than_days = 7\n',
+            encoding="utf-8",
+        )
+        (self.root / "scratch/.gitkeep").write_text("", encoding="utf-8")
+        (self.root / "build/bin/broadsword.exe").write_bytes(b"MZ_BIN")
+        (self.root / "build/main.bins/demo.exe").write_bytes(b"MAIN_BIN")
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_protected_paths_refused_by_validator(self) -> None:
+        allowed = (self.root / "scratch", self.root / "build")
+        protected_rel_paths = [
+            ".git/HEAD",
+            "projects/demo/Cargo.toml",
+            "evidence/report.md",
+            "3d image test/ref.png",
+            "state/jobs/j1.rec",
+            "docs/nodes/0.1.md",
+            "native/manifest.toml",
+            "shared/native/occt-8.0.2/Library/bin/zlib.dll",
+            "LL/data.txt",
+            "LRM/data.txt",
+            "LGRM/data.txt",
+            "broadsword.toml",
+            "build/bin/broadsword.exe",
+            "build/main.bins/demo.exe",
+            "build/.rustc_info.json",
+            "scratch/usd-oracle-venv/pyvenv.cfg",
+            "scratch/usd_oracle_eval.py",
+            "scratch/.gitkeep",
+            "scratch",
+            "build",
+        ]
+        for rel in protected_rel_paths:
+            with self.subTest(rel=rel):
+                with self.assertRaises(hk.SafetyError):
+                    hk.validate_clean_path(self.root, Path(rel), allowed)
+
+    def test_traversal_and_control_char_rejected(self) -> None:
+        allowed = (self.root / "scratch",)
+        for bad in ("scratch/../projects/demo", "../outside", "scratch/a\x00b", ""):
+            with self.subTest(bad=bad):
+                with self.assertRaises(hk.SafetyError):
+                    hk.validate_clean_path(self.root, Path(bad), allowed)
+
+        bad_toml = self.root / "broadsword.toml"
+        bad_toml.write_text('scratch_dir = "../escape"\n', encoding="utf-8")
+        with self.assertRaises(hk.SafetyError):
+            hk.load_config(self.root)
+
+    def test_reparse_junction_rejected_and_not_traversed(self) -> None:
+        target_protected = self.root / "evidence"
+        secret_file = target_protected / "do_not_delete.log"
+        secret_file.write_text("evidence log", encoding="utf-8")
+        _make_old(secret_file, 200)
+
+        junction = self.root / "scratch/test-junction"
+        if os.name == "nt":
+            res = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(junction), str(target_protected)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if res.returncode != 0:
+                self.skipTest(f"mklink /J unavailable: {res.stderr}")
+        else:
+            os.symlink(target_protected, junction)
+
+        try:
+            allowed = (self.root / "scratch",)
+            with self.assertRaises(hk.SafetyError):
+                hk.validate_clean_path(self.root, junction / "do_not_delete.log", allowed)
+
+            report = hk.run_clean(self.root, apply=True, max_scratch_age_hours=1)
+            self.assertGreaterEqual(report["symlinks_skipped"], 1)
+            self.assertTrue(secret_file.exists(), "junction target must never be deleted")
+        finally:
+            if junction.exists() or hk.is_link_or_reparse(junction):
+                if os.name == "nt":
+                    subprocess.run(["cmd", "/c", "rmdir", str(junction)], check=False)
+                else:
+                    junction.unlink()
+
+    def test_dry_run_zero_deletion_invariant(self) -> None:
+        old_log = self.root / "scratch/logs/old.log"
+        old_log.write_bytes(b"A" * 4096)
+        _make_old(old_log, 100)
+
+        old_test_file = self.root / "scratch/test-123/artifact.bin"
+        old_test_file.parent.mkdir(parents=True)
+        old_test_file.write_bytes(b"B" * 2048)
+        _make_old(old_test_file, 100)
+
+        res = hk.run_clean(self.root, apply=False, max_scratch_age_hours=24)
+        self.assertEqual(res["mode"], "dry-run")
+        self.assertEqual(res["candidate_files"], 2)
+        self.assertEqual(res["candidate_logical_bytes"], 6144)
+        self.assertEqual(res["deleted_files"], 0)
+        self.assertEqual(res["freed_logical_bytes"], 0)
+        self.assertTrue(old_log.exists())
+        self.assertTrue(old_test_file.exists())
+
+    def test_uncertain_files_and_protected_entries_preserved(self) -> None:
+        # Old disposable files (must be deleted)
+        old_log = self.root / "scratch/logs/old.log"
+        old_log.write_bytes(b"X" * 512)
+        _make_old(old_log, 48)
+
+        old_dump = self.root / "scratch/n13-tests.txt"
+        old_dump.write_bytes(b"Y" * 1024)
+        _make_old(old_dump, 48)
+
+        old_temp_dir_file = self.root / "scratch/pg-run-1/out.dat"
+        old_temp_dir_file.parent.mkdir(parents=True)
+        old_temp_dir_file.write_bytes(b"Z" * 256)
+        _make_old(old_temp_dir_file, 48)
+
+        # Read-only git object file inside disposable test repo (Windows PermissionError case)
+        ro_git_obj = self.root / "scratch/pg-run-1/.git/objects/ab/cdef01"
+        ro_git_obj.parent.mkdir(parents=True)
+        ro_git_obj.write_bytes(b"G" * 128)
+        _make_old(ro_git_obj, 48)
+        os.chmod(ro_git_obj, 0o444)
+
+        # Fresh disposable file (must survive by age)
+        fresh_log = self.root / "scratch/logs/fresh.log"
+        fresh_log.write_bytes(b"F" * 100)
+
+        # Protected venv + eval script (must survive even when very old)
+        venv_file = self.root / "scratch/usd-oracle-venv/lib.py"
+        venv_file.write_bytes(b"V" * 300)
+        _make_old(venv_file, 500)
+        eval_script = self.root / "scratch/usd_oracle_eval.py"
+        eval_script.write_bytes(b"E" * 200)
+        _make_old(eval_script, 500)
+
+        # Uncertain / unclassified files and folders (must survive even when very old)
+        uncertain_root = self.root / "scratch/important_notes.md"
+        uncertain_root.write_bytes(b"U" * 400)
+        _make_old(uncertain_root, 500)
+
+        uncertain_script = self.root / "scratch/custom_tool.py"
+        uncertain_script.write_bytes(b"P" * 300)
+        _make_old(uncertain_script, 500)
+
+        uncertain_dir_file = self.root / "scratch/user_bundle/notes.log"
+        uncertain_dir_file.parent.mkdir(parents=True)
+        uncertain_dir_file.write_bytes(b"D" * 500)
+        _make_old(uncertain_dir_file, 500)
+
+        uncertain_empty_dir = self.root / "scratch/user_empty_folder"
+        uncertain_empty_dir.mkdir()
+
+        # Explicit --preserve inside disposable category
+        preserved_render = self.root / "scratch/character_render/keep.png"
+        preserved_render.parent.mkdir(parents=True)
+        preserved_render.write_bytes(b"R" * 700)
+        _make_old(preserved_render, 500)
+
+        res = hk.run_clean(
+            self.root,
+            apply=True,
+            max_scratch_age_hours=24,
+            preserve=["character_render"],
+        )
+        self.assertEqual(res["deleted_files"], 4)
+        self.assertEqual(res["freed_logical_bytes"], 512 + 1024 + 256 + 128)
+        self.assertFalse(old_log.exists())
+        self.assertFalse(old_dump.exists())
+        self.assertFalse(old_temp_dir_file.exists())
+        self.assertFalse(ro_git_obj.exists())
+        self.assertFalse(old_temp_dir_file.parent.exists(), "empty disposable subdir should be pruned")
+
+        self.assertTrue(fresh_log.exists())
+        self.assertTrue(venv_file.exists())
+        self.assertTrue(eval_script.exists())
+        self.assertTrue(uncertain_root.exists())
+        self.assertTrue(uncertain_script.exists())
+        self.assertTrue(uncertain_dir_file.exists())
+        self.assertTrue(uncertain_empty_dir.exists())
+        self.assertTrue(preserved_render.exists())
+        self.assertEqual(res["preserved_uncertain"]["files"], 3)
+        self.assertEqual(res["preserved_uncertain"]["logical_bytes"], 1200)
+
+    def test_auto_if_below_gb_threshold(self) -> None:
+        old_log = self.root / "scratch/logs/old.log"
+        old_log.write_bytes(b"L" * 1024)
+        _make_old(old_log, 100)
+
+        gib = 1024 ** 3
+        skipped = hk.run_clean(
+            self.root,
+            apply=True,
+            max_scratch_age_hours=24,
+            auto_if_below_gb=20.0,
+            free_bytes_override=25 * gib,
+        )
+        self.assertTrue(skipped["skipped"])
+        self.assertEqual(skipped["deleted_files"], 0)
+        self.assertTrue(old_log.exists())
+
+        triggered = hk.run_clean(
+            self.root,
+            apply=True,
+            max_scratch_age_hours=24,
+            auto_if_below_gb=20.0,
+            free_bytes_override=15 * gib,
+        )
+        self.assertFalse(triggered["skipped"])
+        self.assertEqual(triggered["deleted_files"], 1)
+        self.assertFalse(old_log.exists())
+
+    def test_reproducible_build_clean_protects_bin_and_main_bins(self) -> None:
+        stale_obj = self.root / "build/debug/build/demo/old.rlib"
+        stale_obj.write_bytes(b"R" * 2048)
+        _make_old(stale_obj, 10 * 24)
+
+        fresh_obj = self.root / "build/debug/build/demo/fresh.rlib"
+        fresh_obj.write_bytes(b"N" * 1024)
+
+        stale_tmp = self.root / "build/tmp/run-1/temp.txt"
+        stale_tmp.write_bytes(b"T" * 512)
+        _make_old(stale_tmp, 48)
+
+        _make_old(self.root / "build/bin/broadsword.exe", 500)
+        _make_old(self.root / "build/main.bins/demo.exe", 500)
+
+        # Without --include-reproducible-build, build/ is untouched
+        no_build = hk.run_clean(self.root, apply=True, max_scratch_age_hours=24, max_build_age_days=7)
+        self.assertEqual(no_build["deleted_files"], 0)
+        self.assertTrue(stale_obj.exists())
+        self.assertTrue(stale_tmp.exists())
+
+        # With --include-reproducible-build, stale build artifacts are removed while bin/main.bins/fresh survive
+        with_build = hk.run_clean(
+            self.root,
+            apply=True,
+            max_scratch_age_hours=24,
+            max_build_age_days=7,
+            include_reproducible_build=True,
+        )
+        self.assertEqual(with_build["deleted_files"], 2)
+        self.assertFalse(stale_obj.exists())
+        self.assertFalse(stale_tmp.exists())
+        self.assertTrue(fresh_obj.exists())
+        self.assertTrue((self.root / "build/bin/broadsword.exe").exists())
+        self.assertTrue((self.root / "build/main.bins/demo.exe").exists())
+
+    def test_audit_logical_allocated_duplicates_and_stray_target(self) -> None:
+        # Identical DLL in two native bundles
+        dll_bytes = b"MZ" + b"\xab" * 4094
+        p1 = self.root / "shared/native/occt-8.0.2/Library/bin/zlib.dll"
+        p2 = self.root / "shared/native/proj-gdal-3.13.3/Library/bin/zlib.dll"
+        p1.write_bytes(dll_bytes)
+        p2.write_bytes(dll_bytes)
+
+        # Stray target/ inside projects/
+        stray_file = self.root / "projects/demo/target/debug/out.bin"
+        stray_file.parent.mkdir(parents=True)
+        stray_file.write_bytes(b"S" * 1024)
+
+        cargo_home = self.root / "fake_cargo"
+        (cargo_home / "registry").mkdir(parents=True)
+        (cargo_home / "registry/crate.crate").write_bytes(b"C" * 512)
+
+        report = hk.run_audit(self.root, cargo_home=cargo_home)
+        self.assertEqual(report["shared_native"]["total"]["files"], 2)
+        self.assertEqual(report["shared_native"]["total"]["logical_bytes"], 8192)
+        self.assertGreaterEqual(report["shared_native"]["total"]["allocated_bytes"], 0)
+        self.assertIn("zlib.dll", report["shared_native"]["duplicate_dlls"])
+        dup = report["shared_native"]["duplicate_dlls"]["zlib.dll"]
+        self.assertTrue(dup["cross_bundle"])
+        self.assertTrue(dup["same_sha256"])
+        self.assertEqual(report["shared_native"]["cross_bundle_excess_logical_bytes"], 4096)
+
+        self.assertEqual(len(report["stray_targets"]), 1)
+        self.assertEqual(report["stray_targets"][0]["path"], "projects/demo/target")
+        self.assertEqual(report["stray_targets"][0]["logical_bytes"], 1024)
+        self.assertEqual(report["cargo_cache"]["registry"]["logical_bytes"], 512)
+
+        # CLI --json smoke check
+        cli_proc = subprocess.run(
+            [sys.executable, "-I", "-B", str(Path(__file__).resolve().parent / "housekeeping.py"), "audit", "--root", str(self.root), "--json"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(cli_proc.returncode, 0, cli_proc.stderr)
+        parsed = json.loads(cli_proc.stdout)
+        self.assertEqual(parsed["disk"]["disk_floor_gb"], 20.0)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
