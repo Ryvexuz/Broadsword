@@ -239,14 +239,108 @@ impl Drop for Root {
     }
 }
 
+#[cfg(windows)]
+mod win_proc {
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; 260],
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> isize;
+        fn Process32FirstW(snap: isize, entry: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(snap: isize, entry: *mut ProcessEntry32W) -> i32;
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
+        fn TerminateProcess(handle: isize, exit_code: u32) -> i32;
+        fn WaitForSingleObject(handle: isize, millis: u32) -> u32;
+        fn CloseHandle(handle: isize) -> i32;
+    }
+
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const INVALID_HANDLE_VALUE: isize = -1;
+    const PROCESS_TERMINATE: u32 = 0x0001;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+
+    /// Snapshot `(pid, parent_pid)` pairs for all live processes.
+    fn process_pairs() -> Vec<(u32, u32)> {
+        let mut pairs = Vec::new();
+        // SAFETY: standard Win32 toolhelp snapshot with size-initialized PROCESSENTRY32W.
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap == INVALID_HANDLE_VALUE || snap == 0 {
+                return pairs;
+            }
+            let mut entry: ProcessEntry32W = std::mem::zeroed();
+            entry.dw_size = std::mem::size_of::<ProcessEntry32W>() as u32;
+            if Process32FirstW(snap, &mut entry) != 0 {
+                loop {
+                    pairs.push((entry.th32_process_id, entry.th32_parent_process_id));
+                    entry.dw_size = std::mem::size_of::<ProcessEntry32W>() as u32;
+                    if Process32NextW(snap, &mut entry) == 0 {
+                        break;
+                    }
+                }
+            }
+            CloseHandle(snap);
+        }
+        pairs
+    }
+
+    pub fn direct_children(pid: u32) -> Vec<u32> {
+        process_pairs().into_iter().filter_map(|(p, pp)| (pp == pid && p != pid).then_some(p)).collect()
+    }
+
+    pub fn descendants(root_pid: u32) -> Vec<u32> {
+        let pairs = process_pairs();
+        let mut queue = std::collections::VecDeque::from([root_pid]);
+        let mut seen = std::collections::HashSet::from([root_pid]);
+        let mut out = Vec::new();
+        while let Some(cur) = queue.pop_front() {
+            for &(p, pp) in &pairs {
+                if pp == cur && seen.insert(p) {
+                    out.push(p);
+                    queue.push_back(p);
+                }
+            }
+        }
+        out
+    }
+
+    pub fn terminate_and_wait(pid: u32) {
+        // SAFETY: OpenProcess/TerminateProcess/WaitForSingleObject/CloseHandle on valid handle.
+        unsafe {
+            let h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, 0, pid);
+            if h == 0 {
+                return;
+            }
+            let _ = TerminateProcess(h, 1);
+            let _ = WaitForSingleObject(h, 5000);
+            CloseHandle(h);
+        }
+    }
+}
+
 /// The pids of the direct children of `pid` (the reviewer the queue run started). Empty if there are none.
 fn child_pids(pid: u32) -> Vec<u32> {
-    let o = if cfg!(windows) {
-        Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &format!("(Get-CimInstance Win32_Process -Filter 'ParentProcessId={pid}').ProcessId")]).stdin(Stdio::null()).output().unwrap()
-    } else {
-        Command::new("pgrep").args(["-P", &pid.to_string()]).stdin(Stdio::null()).output().unwrap()
-    };
-    String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| l.trim().parse().ok()).collect()
+    #[cfg(windows)]
+    {
+        win_proc::direct_children(pid)
+    }
+    #[cfg(not(windows))]
+    {
+        let o = Command::new("pgrep").args(["-P", &pid.to_string()]).stdin(Stdio::null()).output().unwrap();
+        String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| l.trim().parse().ok()).collect()
+    }
 }
 
 /// Kill a `queue run` the way a crash does: the run process dies and nothing in it gets to react. Its reviewer child is NOT killed
@@ -260,12 +354,39 @@ fn kill_run_only(c: &mut Child) {
 }
 
 /// Kill a process and everything it started (the reviewer child too).
+///
+/// The parent process (`c`) MUST be terminated and reaped BEFORE any descendant is killed:
+/// `taskkill /T` kills children concurrently with or ahead of the parent, allowing a live
+/// `broadsword` under load to observe its reviewer child exiting with code 1 and write
+/// `status = blocked` before `broadsword` itself dies.
 fn kill_tree(c: &mut Child) {
-    if cfg!(windows) {
-        let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &c.id().to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status();
-    }
+    let root_pid = c.id();
+    #[cfg(windows)]
+    let descendants = win_proc::descendants(root_pid);
+    #[cfg(not(windows))]
+    let descendants = child_pids(root_pid);
+
     let _ = c.kill();
     let _ = c.wait();
+
+    #[cfg(windows)]
+    {
+        // Re-check once while `c` is still alive as a handle (preventing PID reuse) in case a
+        // descendant spawned a child just before `c.kill()`.
+        let mut all = descendants;
+        for pid in win_proc::descendants(root_pid) {
+            if !all.contains(&pid) {
+                all.push(pid);
+            }
+        }
+        for pid in all {
+            win_proc::terminate_and_wait(pid);
+        }
+    }
+    #[cfg(not(windows))]
+    for pid in descendants {
+        let _ = Command::new("kill").args(["-9", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    }
 }
 
 /// Every wait ceiling in this file is multiplied by this. At 97-100% CPU the unchanged code failed only here, on ceilings of 60 to 240 s

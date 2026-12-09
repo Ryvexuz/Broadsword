@@ -27,11 +27,13 @@ from ctypes import wintypes
 from dataclasses import dataclass, asdict
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
 import shutil
 import stat
+import subprocess
 import sys
 import time
 import tomllib
@@ -443,12 +445,44 @@ def audit_build(build_dir: Path) -> dict:
         "miri": scan_tree(build_dir / "miri"),
         "flycheck0": scan_tree(build_dir / "flycheck0"),
     }
+    unit_hash_dirs = 0
+    top_crates: list[dict] = []
     for prof in ("debug", "release"):
         pdir = build_dir / prof
         sub_keys["incremental"].merge(scan_tree(pdir / "incremental"))
         sub_keys["deps"].merge(scan_tree(pdir / "deps"))
         sub_keys["build_cache"].merge(scan_tree(pdir / "build"))
         sub_keys["examples"].merge(scan_tree(pdir / "examples"))
+        broot = pdir / "build"
+        if broot.is_dir() and not is_link_or_reparse(broot):
+            try:
+                for crate_dir in broot.iterdir():
+                    if not crate_dir.is_dir() or is_link_or_reparse(crate_dir):
+                        continue
+                    c_stats = scan_tree(crate_dir)
+                    hashes = 0
+                    try:
+                        for sub in crate_dir.iterdir():
+                            if sub.is_dir() and not is_link_or_reparse(sub) and (
+                                (sub / "fingerprint").is_dir() or (sub / "out").is_dir()
+                            ):
+                                hashes += 1
+                    except OSError:
+                        pass
+                    unit_hash_dirs += hashes
+                    if hashes > 0:
+                        top_crates.append({
+                            "profile": prof,
+                            "crate": crate_dir.name,
+                            "hash_dirs": hashes,
+                            "logical_bytes": c_stats.logical_bytes,
+                            "allocated_bytes": c_stats.allocated_bytes,
+                        })
+            except OSError:
+                pass
+
+    top_crates.sort(key=lambda x: x["logical_bytes"], reverse=True)
+    layout = "build-dir-unit-cache" if (unit_hash_dirs > 0 and sub_keys["deps"].files == 0) else "legacy-deps"
 
     if build_dir.exists() and not is_link_or_reparse(build_dir):
         for dp, dns, fns in os.walk(build_dir, followlinks=False):
@@ -465,6 +499,9 @@ def audit_build(build_dir: Path) -> dict:
 
     return {
         "total": asdict(total),
+        "layout": layout,
+        "unit_hash_dirs": unit_hash_dirs,
+        "top_crates": top_crates[:10],
         "breakdown": {k: asdict(v) for k, v in sub_keys.items()},
     }
 
@@ -637,6 +674,208 @@ def run_audit(root: Path, *, cargo_home: Path | None = None) -> dict:
         "stray_targets": detect_stray_targets(root, (cfg.projects_dir, cfg.worktrees_dir)),
         "git": audit_git(root / ".git"),
         "cargo_cache": audit_cargo_home(cargo_home),
+        "cargo_sweep": cargo_sweep_info(),
+    }
+
+
+_MAXSIZE_RE = re.compile(r"^\d+(?:\.\d+)?(?:[KMG]?B)?$", re.IGNORECASE)
+
+
+def find_cargo_sweep(cargo_sweep_bin: Path | None = None) -> Path | None:
+    """Locate cargo-sweep safely without following symlinks/reparse points."""
+    candidates: list[Path] = []
+    if cargo_sweep_bin is not None:
+        candidates.append(Path(cargo_sweep_bin))
+    else:
+        which = shutil.which("cargo-sweep")
+        if which:
+            candidates.append(Path(which))
+        cargo_home = Path(os.environ.get("CARGO_HOME") or (Path.home() / ".cargo"))
+        exe_name = "cargo-sweep.exe" if os.name == "nt" else "cargo-sweep"
+        candidates.append(cargo_home / "bin" / exe_name)
+
+    for cand in candidates:
+        if is_link_or_reparse(cand):
+            raise SafetyError(f"cargo-sweep binary cannot be a symlink/reparse point: {cand}")
+        if cand.is_file():
+            return cand
+    return None
+
+
+def cargo_sweep_info(cargo_sweep_bin: Path | None = None) -> dict:
+    """Return read-only cargo-sweep availability and version metadata."""
+    try:
+        exe = find_cargo_sweep(cargo_sweep_bin)
+    except SafetyError as exc:
+        return {"available": False, "path": None, "version": None, "error": str(exc)}
+    if exe is None:
+        return {"available": False, "path": None, "version": None}
+    version = None
+    try:
+        proc = subprocess.run(
+            [str(exe), "--version"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if proc.returncode == 0:
+            version = proc.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return {"available": True, "path": str(exe), "version": version}
+
+
+def _validate_manifest_dir(root: Path, candidate: Path) -> Path:
+    raw = str(candidate)
+    if not raw or "\0" in raw or any(ord(c) < 32 for c in raw):
+        raise SafetyError(f"invalid control characters in manifest path: {raw!r}")
+    if ".." in Path(raw).parts:
+        raise SafetyError(f"path traversal '..' rejected in manifest path: {raw}")
+    root_resolved = root.resolve(strict=True)
+    joined = candidate if candidate.is_absolute() else (root_resolved / candidate)
+    norm = Path(os.path.normpath(str(joined)))
+    try:
+        norm.relative_to(root_resolved)
+    except ValueError as exc:
+        raise SafetyError(f"manifest path escapes root: {candidate}") from exc
+    cur = norm
+    while True:
+        if cur == root_resolved:
+            break
+        if is_link_or_reparse(cur):
+            raise SafetyError(f"symlink/reparse point rejected in manifest path: {cur}")
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    if not (norm / "Cargo.toml").is_file() or is_link_or_reparse(norm / "Cargo.toml"):
+        raise SafetyError(f"manifest directory lacks regular Cargo.toml: {norm}")
+    return norm
+
+
+def run_cargo_sweep(
+    root: Path,
+    *,
+    apply: bool = False,
+    older_than_days: float | None = None,
+    max_size: str | None = None,
+    manifests: list[Path] | None = None,
+    cargo_sweep_bin: Path | None = None,
+) -> dict:
+    """Run cargo-sweep fail-closed against verified workspace manifests (--dry-run default)."""
+    root = validated_root(root)
+    cfg = load_config(root)
+    days = cfg.sweep_older_than_days if older_than_days is None else float(older_than_days)
+    if not math.isfinite(days) or days < 0:
+        raise ValueError(f"older_than_days must be finite and >= 0, got {days!r}")
+    if max_size is not None and not _MAXSIZE_RE.match(max_size.strip()):
+        raise ValueError(f"invalid --maxsize format: {max_size!r}")
+
+    build_dir = Path(os.path.normpath(str(root / cfg.build_dir)))
+    try:
+        build_dir.relative_to(root)
+    except ValueError as exc:
+        raise SafetyError(f"build_dir escapes root: {build_dir}") from exc
+    if is_link_or_reparse(build_dir):
+        raise SafetyError(f"build_dir cannot be a symlink/reparse point: {build_dir}")
+
+    if manifests is None:
+        manifest_dirs: list[Path] = []
+        for cand in (root, root / cfg.projects_dir / "forge"):
+            if (cand / "Cargo.toml").is_file() and not is_link_or_reparse(cand):
+                manifest_dirs.append(_validate_manifest_dir(root, cand))
+    else:
+        manifest_dirs = [_validate_manifest_dir(root, m) for m in manifests]
+
+    exe = find_cargo_sweep(cargo_sweep_bin)
+    mode = "apply" if apply else "dry-run"
+    if exe is None:
+        return {
+            "available": False,
+            "mode": mode,
+            "applied": False,
+            "older_than_days": days,
+            "max_size": max_size,
+            "build_dir": str(build_dir),
+            "manifests": [str(m) for m in manifest_dirs],
+            "runs": [],
+            "errors": ["cargo-sweep binary not found"],
+        }
+    if not manifest_dirs:
+        return {
+            "available": True,
+            "path": str(exe),
+            "mode": mode,
+            "applied": False,
+            "older_than_days": days,
+            "max_size": max_size,
+            "build_dir": str(build_dir),
+            "manifests": [],
+            "runs": [],
+            "errors": ["no Cargo.toml manifest directories found under root"],
+        }
+
+    # Note Cargo 1.100+ unit-dir build layout vs legacy .fingerprint/deps layout expected by cargo-sweep 0.8.
+    build_info = audit_build(build_dir)
+    layout = build_info.get("layout", "legacy-deps")
+
+    env = os.environ.copy()
+    env["CARGO_TARGET_DIR"] = str(build_dir)
+
+    runs: list[dict] = []
+    errors: list[str] = []
+    # cargo-sweep only supports integer days for --time; clamp sub-day positive values cleanly.
+    days_int = int(days) if days >= 1 or days == 0 else 1
+
+    for mdir in manifest_dirs:
+        cmd = [str(exe), "sweep"]
+        if not apply:
+            cmd.append("--dry-run")
+        if max_size is not None:
+            cmd.extend(["--maxsize", max_size.strip()])
+        else:
+            cmd.extend(["--time", str(days_int)])
+        cmd.append(str(mdir))
+        proc = subprocess.run(
+            cmd,
+            cwd=str(root),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        run_rec = {
+            "manifest": str(mdir),
+            "command": cmd,
+            "returncode": proc.returncode,
+            "stdout": proc.stdout.strip(),
+            "stderr": proc.stderr.strip(),
+        }
+        runs.append(run_rec)
+        if proc.returncode != 0:
+            errors.append(f"cargo-sweep exited {proc.returncode} for {mdir}: {proc.stderr.strip() or proc.stdout.strip()}")
+
+    layout_note = None
+    if layout == "build-dir-unit-cache":
+        layout_note = (
+            "build/ uses Cargo per-unit layout (<profile>/build/<crate>/<hash>/{fingerprint,out} with 0 files in <profile>/deps); "
+            "cargo-sweep 0.8.x only sweeps legacy <profile>/{.fingerprint,deps}, so use --include-reproducible-build to prune stale unit caches."
+        )
+
+    return {
+        "available": True,
+        "path": str(exe),
+        "mode": mode,
+        "applied": bool(apply and not errors),
+        "older_than_days": days_int,
+        "max_size": max_size,
+        "build_dir": str(build_dir),
+        "build_layout": layout,
+        "layout_note": layout_note,
+        "manifests": [str(m) for m in manifest_dirs],
+        "runs": runs,
+        "errors": errors,
     }
 
 
@@ -843,6 +1082,8 @@ def run_clean(
     max_scratch_age_hours: float | None = None,
     max_build_age_days: float | None = None,
     include_reproducible_build: bool = False,
+    include_cargo_sweep: bool = False,
+    cargo_sweep_bin: Path | None = None,
     auto_if_below_gb: float | None = None,
     preserve: list[str] | None = None,
     now: float | None = None,
@@ -932,6 +1173,17 @@ def run_clean(
                 keep_dirs=frozenset({"debug", "release", "tmp"}),
             )
 
+    if include_cargo_sweep:
+        sweep_res = run_cargo_sweep(
+            root,
+            apply=apply,
+            older_than_days=build_days,
+            cargo_sweep_bin=cargo_sweep_bin,
+        )
+        errors.extend(sweep_res.get("errors", []))
+    else:
+        sweep_res = None
+
     du_after = shutil.disk_usage(root)
     free_after_bytes = du_after.free if free_bytes_override is None else free_bytes_override
 
@@ -942,12 +1194,13 @@ def run_clean(
         b["logical_bytes"] += c["logical_bytes"]
         b["allocated_bytes"] += c["allocated_bytes"]
 
-    return {
+    res = {
         "mode": "apply" if apply else "dry-run",
         "skipped": False,
         "max_scratch_age_hours": scratch_hours,
         "max_build_age_days": build_days,
         "include_reproducible_build": include_reproducible_build,
+        "include_cargo_sweep": include_cargo_sweep,
         "free_before_bytes": free_before_bytes,
         "free_before_gib": round(free_before_gib, 3),
         "free_after_bytes": free_after_bytes,
@@ -965,6 +1218,9 @@ def run_clean(
         "symlinks_skipped": plan["symlinks_skipped"],
         "errors": errors,
     }
+    if sweep_res is not None:
+        res["cargo_sweep"] = sweep_res
+    return res
 
 
 # ---------------------------------------------------------------------------
@@ -1001,8 +1257,13 @@ def print_audit_human(report: dict) -> None:
         print(f"  {name:16s} files={s['files']:7d}  logical={_fmt_gib(s['logical_bytes']):>11s}  alloc={_fmt_gib(s['allocated_bytes']):>11s}")
 
     print("\n--- build/ Breakdown ---")
+    print(f"  layout={report['build'].get('layout')}  unit_hash_dirs={report['build'].get('unit_hash_dirs', 0)}")
     for k, s in report["build"]["breakdown"].items():
         print(f"  {k:14s} files={s['files']:6d}  logical={_fmt_gib(s['logical_bytes']):>11s}  alloc={_fmt_gib(s['allocated_bytes']):>11s}")
+    if report["build"].get("top_crates"):
+        print("  Top crates in build/*/build/:")
+        for c in report["build"]["top_crates"][:5]:
+            print(f"    {c['profile']}/{c['crate']:20s} hashes={c['hash_dirs']:3d}  logical={_fmt_mib(c['logical_bytes']):>10s}")
 
     print("\n--- scratch/ Categories ---")
     for k, s in report["scratch"]["categories"].items():
@@ -1076,11 +1337,35 @@ def build_parser() -> argparse.ArgumentParser:
     p_clean.add_argument("--max-scratch-age-hours", type=float, default=None)
     p_clean.add_argument("--max-build-age-days", type=float, default=None)
     p_clean.add_argument("--include-reproducible-build", action="store_true")
+    p_clean.add_argument("--cargo-sweep", action="store_true", help="Also run cargo-sweep against workspace manifests.")
     p_clean.add_argument("--auto-if-below-gb", type=float, default=None)
     p_clean.add_argument("--preserve", action="append", default=[])
     p_clean.add_argument("--json", action="store_true", help="Emit JSON result.")
 
+    p_sweep = sub.add_parser("sweep", help="Run cargo-sweep safely against build/ (--dry-run default).")
+    p_sweep.add_argument("--root", type=Path, default=default_root)
+    sweep_mode = p_sweep.add_mutually_exclusive_group()
+    sweep_mode.add_argument("--dry-run", action="store_true", help="Preview without deleting (default).")
+    sweep_mode.add_argument("--apply", action="store_true", help="Delete stale artifacts with cargo-sweep.")
+    p_sweep.add_argument("--days", type=float, default=None, help="Delete artifacts older than N days (default: config).")
+    p_sweep.add_argument("--maxsize", type=str, default=None, help="Limit target dir size (e.g. 12GB).")
+    p_sweep.add_argument("--manifest", action="append", type=Path, default=None, help="Workspace dir with Cargo.toml.")
+    p_sweep.add_argument("--json", action="store_true", help="Emit JSON result.")
+
     return parser
+
+
+def print_sweep_human(res: dict) -> None:
+    print(f"cargo-sweep mode: {res['mode']} | available={res['available']} | applied={res['applied']}")
+    if res.get("path"):
+        print(f"Binary: {res['path']}")
+    print(f"Build dir: {res['build_dir']} (layout={res.get('build_layout', 'unknown')})")
+    if res.get("layout_note"):
+        print(f"Note: {res['layout_note']}")
+    for r in res.get("runs", []):
+        print(f"  [{r['returncode']}] {r['manifest']}: {r['stdout'] or r['stderr']}")
+    for e in res.get("errors", []):
+        print(f"  ! {e}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1102,6 +1387,7 @@ def main(argv: list[str] | None = None) -> int:
                 max_scratch_age_hours=args.max_scratch_age_hours,
                 max_build_age_days=args.max_build_age_days,
                 include_reproducible_build=bool(args.include_reproducible_build),
+                include_cargo_sweep=bool(args.cargo_sweep),
                 auto_if_below_gb=args.auto_if_below_gb,
                 preserve=list(args.preserve),
             )
@@ -1109,6 +1395,20 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(res, indent=2))
             else:
                 print_clean_human(res)
+            return 1 if res.get("errors") else 0
+
+        if args.command == "sweep":
+            res = run_cargo_sweep(
+                args.root,
+                apply=bool(args.apply),
+                older_than_days=args.days,
+                max_size=args.maxsize,
+                manifests=list(args.manifest) if args.manifest else None,
+            )
+            if args.json:
+                print(json.dumps(res, indent=2))
+            else:
+                print_sweep_human(res)
             return 1 if res.get("errors") else 0
     except (OSError, SafetyError, ValueError) as exc:
         print(f"housekeeping: ERROR: {exc}", file=sys.stderr)

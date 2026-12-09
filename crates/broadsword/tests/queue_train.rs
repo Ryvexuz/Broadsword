@@ -201,6 +201,92 @@ impl Drop for Root {
     }
 }
 
+#[cfg(windows)]
+mod win_proc {
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; 260],
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> isize;
+        fn Process32FirstW(snap: isize, entry: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(snap: isize, entry: *mut ProcessEntry32W) -> i32;
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
+        fn TerminateProcess(handle: isize, exit_code: u32) -> i32;
+        fn WaitForSingleObject(handle: isize, millis: u32) -> u32;
+        fn CloseHandle(handle: isize) -> i32;
+    }
+
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const INVALID_HANDLE_VALUE: isize = -1;
+    const PROCESS_TERMINATE: u32 = 0x0001;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+
+    fn process_pairs() -> Vec<(u32, u32)> {
+        let mut pairs = Vec::new();
+        // SAFETY: standard Win32 toolhelp snapshot with size-initialized PROCESSENTRY32W.
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap == INVALID_HANDLE_VALUE || snap == 0 {
+                return pairs;
+            }
+            let mut entry: ProcessEntry32W = std::mem::zeroed();
+            entry.dw_size = std::mem::size_of::<ProcessEntry32W>() as u32;
+            if Process32FirstW(snap, &mut entry) != 0 {
+                loop {
+                    pairs.push((entry.th32_process_id, entry.th32_parent_process_id));
+                    entry.dw_size = std::mem::size_of::<ProcessEntry32W>() as u32;
+                    if Process32NextW(snap, &mut entry) == 0 {
+                        break;
+                    }
+                }
+            }
+            CloseHandle(snap);
+        }
+        pairs
+    }
+
+    pub fn descendants(root_pid: u32) -> Vec<u32> {
+        let pairs = process_pairs();
+        let mut queue = std::collections::VecDeque::from([root_pid]);
+        let mut seen = std::collections::HashSet::from([root_pid]);
+        let mut out = Vec::new();
+        while let Some(cur) = queue.pop_front() {
+            for &(p, pp) in &pairs {
+                if pp == cur && seen.insert(p) {
+                    out.push(p);
+                    queue.push_back(p);
+                }
+            }
+        }
+        out
+    }
+
+    pub fn terminate_and_wait(pid: u32) {
+        // SAFETY: OpenProcess/TerminateProcess/WaitForSingleObject/CloseHandle on valid handle.
+        unsafe {
+            let h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, 0, pid);
+            if h == 0 {
+                return;
+            }
+            let _ = TerminateProcess(h, 1);
+            let _ = WaitForSingleObject(h, 5000);
+            CloseHandle(h);
+        }
+    }
+}
+
 /// Kill a process and everything it started (the reviewer / cargo / git children too).
 ///
 /// On Windows, the parent process (`c`) must be terminated and reaped BEFORE any descendant is
@@ -208,53 +294,23 @@ impl Drop for Root {
 /// `broadsword` under load to observe its child dying and mutate queue state before `broadsword`
 /// itself dies.
 fn kill_tree(c: &mut Child) {
-    let descendants: Vec<u32> = if cfg!(windows) {
-        let script = format!(
-            "$p = Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId; \
-             $by = @{{}}; \
-             foreach ($x in $p) {{ \
-                 $pp = [int]$x.ParentProcessId; \
-                 if (-not $by.ContainsKey($pp)) {{ $by[$pp] = New-Object System.Collections.Generic.List[int] }}; \
-                 $by[$pp].Add([int]$x.ProcessId) \
-             }}; \
-             $q = New-Object System.Collections.Generic.Queue[int]; \
-             $q.Enqueue({pid}); \
-             $seen = New-Object System.Collections.Generic.HashSet[int]; \
-             while ($q.Count -gt 0) {{ \
-                 $cur = $q.Dequeue(); \
-                 if ($by.ContainsKey($cur)) {{ \
-                     foreach ($ch in $by[$cur]) {{ \
-                         if ($seen.Add($ch)) {{ $ch; $q.Enqueue($ch) }} \
-                     }} \
-                 }} \
-             }}",
-            pid = c.id()
-        );
-        Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-            .stdin(Stdio::null())
-            .output()
-            .map(|o| {
-                String::from_utf8_lossy(&o.stdout)
-                    .lines()
-                    .filter_map(|l| l.trim().parse::<u32>().ok())
-                    .collect()
-            })
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
+    let root_pid = c.id();
+    #[cfg(windows)]
+    let descendants = win_proc::descendants(root_pid);
 
     let _ = c.kill();
     let _ = c.wait();
 
-    if cfg!(windows) {
-        for pid in descendants {
-            let _ = Command::new("taskkill")
-                .args(["/T", "/F", "/PID", &pid.to_string()])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+    #[cfg(windows)]
+    {
+        let mut all = descendants;
+        for pid in win_proc::descendants(root_pid) {
+            if !all.contains(&pid) {
+                all.push(pid);
+            }
+        }
+        for pid in all {
+            win_proc::terminate_and_wait(pid);
         }
     }
 }

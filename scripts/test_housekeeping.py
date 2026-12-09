@@ -336,6 +336,110 @@ class HousekeepingTests(unittest.TestCase):
         self.assertEqual(cli_proc.returncode, 0, cli_proc.stderr)
         parsed = json.loads(cli_proc.stdout)
         self.assertEqual(parsed["disk"]["disk_floor_gb"], 20.0)
+        self.assertIn("layout", parsed["build"])
+        self.assertIn("cargo_sweep", parsed)
+
+    def test_cargo_sweep_validation_dry_run_and_protected_preservation(self) -> None:
+        (self.root / "Cargo.toml").write_text(
+            '[package]\nname = "hk_demo"\nversion = "0.1.0"\nedition = "2021"\n\n[workspace]\n',
+            encoding="utf-8",
+        )
+        (self.root / "src").mkdir(exist_ok=True)
+        (self.root / "src/lib.rs").write_text("pub fn ok() -> i32 { 1 }\n", encoding="utf-8")
+
+        # Create legacy cargo layout decoy artifact + uncertain scratch file
+        fp_dir = self.root / "build/debug/.fingerprint/decoy-0123456789abcdef"
+        fp_dir.mkdir(parents=True, exist_ok=True)
+        fp_file = fp_dir / "lib-decoy"
+        fp_file.write_text("x", encoding="utf-8")
+        _make_old(fp_file, 30 * 24)
+        deps_dir = self.root / "build/debug/deps"
+        deps_dir.mkdir(parents=True, exist_ok=True)
+        decoy_rlib = deps_dir / "libdecoy-0123456789abcdef.rlib"
+        decoy_rlib.write_bytes(b"R" * 1024)
+        _make_old(decoy_rlib, 30 * 24)
+
+        uncertain_file = self.root / "scratch/keep_uncertain.dat"
+        uncertain_file.write_bytes(b"U" * 128)
+        _make_old(uncertain_file, 500)
+
+        # Validation rejects traversal, bad maxsize, negative/NaN days, and missing Cargo.toml
+        with self.assertRaises(hk.SafetyError):
+            hk.run_cargo_sweep(self.root, manifests=[Path("../outside")])
+        with self.assertRaises(hk.SafetyError):
+            hk.run_cargo_sweep(self.root, manifests=[Path("projects/demo")])
+        with self.assertRaises(ValueError):
+            hk.run_cargo_sweep(self.root, older_than_days=-1)
+        with self.assertRaises(ValueError):
+            hk.run_cargo_sweep(self.root, older_than_days=float("nan"))
+        with self.assertRaises(ValueError):
+            hk.run_cargo_sweep(self.root, max_size="10GB;rm")
+
+        # Missing binary fails closed cleanly without deleting anything
+        missing = hk.run_cargo_sweep(
+            self.root,
+            apply=True,
+            cargo_sweep_bin=self.root / "no-such-cargo-sweep.exe",
+        )
+        self.assertFalse(missing["available"])
+        self.assertFalse(missing["applied"])
+        self.assertTrue(decoy_rlib.exists())
+
+        # Dry-run with a fake sweep wrapper verifies flags and zero deletion
+        log_file = self.root / "scratch/sweep-args.txt"
+        wrapper_py = self.root / "scratch/fake_sweep.py"
+        wrapper_py.write_text(
+            f'import os, sys\nopen(r"{log_file}", "a", encoding="utf-8").write(os.environ.get("CARGO_TARGET_DIR", "") + "|" + " ".join(sys.argv[1:]) + "\\n")\nprint("Would clean: 1024 bytes")\n',
+            encoding="utf-8",
+        )
+        if os.name == "nt":
+            wrapper = self.root / "scratch/fake_sweep.cmd"
+            wrapper.write_text(f'@echo off\r\n"{sys.executable}" -I -B "{wrapper_py}" %*\r\n', encoding="utf-8")
+        else:
+            wrapper = wrapper_py
+            os.chmod(wrapper, 0o755)
+
+        dry = hk.run_cargo_sweep(
+            self.root,
+            apply=False,
+            older_than_days=7,
+            manifests=[self.root],
+            cargo_sweep_bin=wrapper,
+        )
+        self.assertTrue(dry["available"])
+        self.assertEqual(dry["mode"], "dry-run")
+        self.assertFalse(dry["applied"])
+        self.assertEqual(dry["errors"], [])
+        recorded = log_file.read_text(encoding="utf-8")
+        self.assertIn("--dry-run", recorded)
+        self.assertIn("--time 7", recorded)
+        self.assertIn(str(self.root / "build"), recorded)
+        self.assertTrue(decoy_rlib.exists())
+
+        # If real cargo-sweep is installed, verify real dry-run preserves decoy and apply removes ONLY stale decoy
+        real_sweep = hk.find_cargo_sweep()
+        if real_sweep is not None:
+            real_dry = hk.run_cargo_sweep(self.root, apply=False, older_than_days=7, manifests=[self.root])
+            self.assertEqual(real_dry["errors"], [], real_dry)
+            self.assertTrue(decoy_rlib.exists(), "dry-run must never delete")
+            real_apply = hk.run_cargo_sweep(self.root, apply=True, older_than_days=7, manifests=[self.root])
+            self.assertEqual(real_apply["errors"], [], real_apply)
+            self.assertTrue(real_apply["applied"])
+            self.assertFalse(decoy_rlib.exists(), "real cargo-sweep should remove stale legacy decoy")
+            self.assertTrue((self.root / "build/bin/broadsword.exe").exists())
+            self.assertTrue((self.root / "build/main.bins/demo.exe").exists())
+            self.assertTrue(uncertain_file.exists())
+
+        # CLI `sweep --json` smoke check
+        sweep_cli = subprocess.run(
+            [sys.executable, "-I", "-B", str(Path(__file__).resolve().parent / "housekeeping.py"), "sweep", "--root", str(self.root), "--dry-run", "--json"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(sweep_cli.returncode, 0, sweep_cli.stderr)
+        sweep_parsed = json.loads(sweep_cli.stdout)
+        self.assertEqual(sweep_parsed["mode"], "dry-run")
 
 
 if __name__ == "__main__":
