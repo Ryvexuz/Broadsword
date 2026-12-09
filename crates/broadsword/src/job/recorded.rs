@@ -45,9 +45,18 @@ pub(super) fn run_job_recorded(cfg: &Config, spec: JobSpec, info: &mut JobInfo, 
         }
     };
 
+    let secrets = Arc::new(scrub::secrets(cfg));
     // The record comes first: from here on a kill at any moment leaves something to recover from.
     let command_text = match &spec.command {
-        Some(c) => c.clone(),
+        Some(c) => {
+            let parts: Vec<String> = c.split_whitespace().map(str::to_string).collect();
+            let red = secrets.redact_args(&parts);
+            if red != parts {
+                red.join(" ")
+            } else {
+                secrets.redact(c)
+            }
+        }
         None => {
             let mut parts: Vec<String> = steps.iter().map(|s| format!("cargo {s} --offline")).collect();
             if steps.contains(&"test") {
@@ -97,7 +106,7 @@ pub(super) fn run_job_recorded(cfg: &Config, spec: JobSpec, info: &mut JobInfo, 
     info.id = Some(job_id.clone());
     info.log = Some(log_path.clone());
     let panic_hook = panic_hook_active(cfg);
-    let secrets = Arc::new(scrub::secrets(cfg));
+    let job_groups: super::child::GroupKeepAlive = Arc::new(Mutex::new(Vec::new()));
     // From here the record exists: a panic must leave a truthful record (see the handling after this block).
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
     if let Some(old) = &spec.resumed_from {
@@ -310,6 +319,7 @@ pub(super) fn run_job_recorded(cfg: &Config, spec: JobSpec, info: &mut JobInfo, 
                 flaky: &mut flaky,
                 main_bins_failed: &mut main_bins_failed,
                 step_bins: step_bins.as_ref(),
+                job_groups: &job_groups,
             };
             // the project's Python tests (SCALING F9) run once cargo's tests pass (side by side: in the same pool, after the
             // copies), always after the build lock is released
@@ -322,7 +332,7 @@ pub(super) fn run_job_recorded(cfg: &Config, spec: JobSpec, info: &mut JobInfo, 
                 Err(e) => Err(e),
             }
         } else {
-            run_child(cfg, cmd, &log, &mut *free_src, poll, &mut |pid| on_live(&[pid]), &secrets)
+            run_child_opts(cfg, cmd, &log, &mut *free_src, poll, &mut |pid| on_live(&[pid]), &secrets, true, Some(&job_groups))
         };
         if let Some(u) = &flaky {
             rec.set("flaky_rerun", teststep::flakerun::record(u));

@@ -40,14 +40,28 @@ pub fn walk_files(dir: &Path, out: &mut Vec<(PathBuf, fs::Metadata)>) {
     }
 }
 
-/// Files in `scratch` older than `max_age`; `.gitkeep` is never selected.
+const PROTECTED_SCRATCH_NAMES: &[&str] = &[
+    ".gitkeep",
+    "usd-oracle-venv",
+    "usd_oracle_eval.py",
+    "references",
+    "evidence",
+    "3d image test",
+];
+
+/// Files in `scratch` older than `max_age`; `.gitkeep` and protected reference/evidence dirs are never selected.
 pub fn select_expired(scratch: &Path, now: SystemTime, max_age: Duration) -> Vec<(PathBuf, u64)> {
     let mut files = Vec::new();
     walk_files(scratch, &mut files);
     files
         .into_iter()
-        .filter(|(p, _)| p.file_name().is_some_and(|n| n != ".gitkeep"))
-        .filter(|(p, _)| p.starts_with(scratch))
+        .filter(|(p, _)| {
+            let Ok(rel) = p.strip_prefix(scratch) else { return false };
+            !rel.components().any(|c| {
+                let s = c.as_os_str().to_string_lossy();
+                PROTECTED_SCRATCH_NAMES.iter().any(|name| s.eq_ignore_ascii_case(name))
+            })
+        })
         .filter(|(_, md)| match md.modified() {
             Ok(m) => now.duration_since(m).is_ok_and(|age| age > max_age),
             Err(_) => false,
@@ -213,6 +227,30 @@ mod tests {
         let mut names: Vec<_> = sel.iter().map(|(p, _)| p.file_name().unwrap().to_string_lossy().to_string()).collect();
         names.sort();
         assert_eq!(names, vec!["old.txt", "old2.txt"]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn select_expired_protects_references_evidence_and_oracle_dirs() {
+        let root = tmp("protected");
+        let scratch = root.join("scratch");
+        for protected in ["references", "evidence", "3d image test", "usd-oracle-venv"] {
+            let dir = scratch.join(protected);
+            fs::create_dir_all(&dir).unwrap();
+            let f = dir.join("keep.bin");
+            fs::write(&f, "keep").unwrap();
+            age(&f, 500);
+        }
+        let oracle = scratch.join("usd_oracle_eval.py");
+        fs::write(&oracle, "# keep").unwrap();
+        age(&oracle, 500);
+        let old = scratch.join("disposable.tmp");
+        fs::write(&old, "drop").unwrap();
+        age(&old, 500);
+
+        let sel = select_expired(&scratch, SystemTime::now(), Duration::from_secs(24 * 3600));
+        assert_eq!(sel.len(), 1, "{sel:?}");
+        assert_eq!(sel[0].0.file_name().unwrap().to_string_lossy(), "disposable.tmp");
         fs::remove_dir_all(&root).unwrap();
     }
 

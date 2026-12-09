@@ -441,6 +441,79 @@ class HousekeepingTests(unittest.TestCase):
         sweep_parsed = json.loads(sweep_cli.stdout)
         self.assertEqual(sweep_parsed["mode"], "dry-run")
 
+    def test_references_evidence_protected_and_prune_cargo_age_respects_active_locks(self):
+        # 1. Protected directories inside scratch (`references`, `evidence`, `3d image test`) must survive cleanup.
+        for pdir in ("references", "evidence", "3d image test"):
+            f = self.root / "scratch" / pdir / "asset.bin"
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(b"PROTECTED" * 100)
+            _make_old(f, 500)
+        self.assertIn("references", hk.PROTECTED_ROOT_NAMES)
+
+        # 2. Cargo 1.100 per-unit cache dirs: one wholly stale, one mixed-age (fresh out file), one fresh.
+        old_unit = self.root / "build/debug/build/old_crate/0123456789abcdef"
+        (old_unit / "out").mkdir(parents=True, exist_ok=True)
+        old_fp = old_unit / "fingerprint"
+        old_out = old_unit / "out/gen.rs"
+        old_fp.write_text("fp", encoding="utf-8")
+        old_out.write_text("gen" * 500, encoding="utf-8")
+        _make_old(old_fp, 20 * 24)
+        _make_old(old_out, 20 * 24)
+        os.utime(old_unit, (time.time() - 20 * 86400, time.time() - 20 * 86400))
+
+        mixed_unit = self.root / "build/debug/build/mixed_crate/abcdef0123456789"
+        (mixed_unit / "out").mkdir(parents=True, exist_ok=True)
+        mix_old = mixed_unit / "fingerprint"
+        mix_new = mixed_unit / "out/active.rs"
+        mix_old.write_text("fp", encoding="utf-8")
+        mix_new.write_text("active", encoding="utf-8")
+        _make_old(mix_old, 20 * 24)
+
+        # Hold build.lock -> prune_cargo_age must skip cleanly with zero deletions.
+        build_lock = self.root / "state/build.lock"
+        build_lock.parent.mkdir(parents=True, exist_ok=True)
+        lf = open(build_lock, "a+b")
+        try:
+            if os.name == "nt":
+                import msvcrt
+                lf.seek(0)
+                msvcrt.locking(lf.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            locked_res = hk.run_clean(
+                self.root,
+                apply=True,
+                max_scratch_age_hours=24,
+                max_build_age_days=7,
+                prune_cargo_age=True,
+            )
+            self.assertTrue(locked_res["cargo_unit_prune"]["skipped_active_lock"])
+            self.assertTrue(old_unit.exists(), "must never prune while build.lock is held")
+        finally:
+            if os.name == "nt":
+                import msvcrt
+                lf.seek(0)
+                msvcrt.locking(lf.fileno(), msvcrt.LK_UNLCK, 1)
+            lf.close()
+
+        # Unlock -> apply prunes ONLY the wholly stale unit dir, preserves mixed unit and protected scratch dirs.
+        res = hk.run_clean(
+            self.root,
+            apply=True,
+            max_scratch_age_hours=24,
+            max_build_age_days=7,
+            prune_cargo_age=True,
+        )
+        prune = res["cargo_unit_prune"]
+        self.assertFalse(prune["skipped_active_lock"])
+        self.assertEqual(prune["deleted_units"], 1)
+        self.assertFalse(old_unit.exists())
+        self.assertTrue(mix_old.exists(), "mixed-age unit must stay intact atomically")
+        self.assertTrue(mix_new.exists())
+        for pdir in ("references", "evidence", "3d image test"):
+            self.assertTrue((self.root / "scratch" / pdir / "asset.bin").is_file())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

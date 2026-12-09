@@ -115,6 +115,7 @@ mod tests {
         let mut live = Vec::new();
         let mut on_live = |pids: &[u32]| live.push(pids.to_vec());
         let mut main_bins_failed = None;
+        let job_groups = Arc::new(Mutex::new(Vec::new()));
         let result = TestStep {
             cfg: &cfg,
             project: tag,
@@ -131,6 +132,7 @@ mod tests {
             flaky: &mut None,
             main_bins_failed: &mut main_bins_failed,
             step_bins: None,
+            job_groups: &job_groups,
         }
         .run_python_pool(&scripts)
         .unwrap();

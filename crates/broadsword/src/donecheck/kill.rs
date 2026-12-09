@@ -39,7 +39,7 @@ mod tests {
             .stderr(Stdio::null());
         group::prepare(&mut cmd);
         let mut child = cmd.spawn().unwrap();
-        let g = Group::start(&child, &cfg).unwrap_or_else(|e| {
+        let g = Group::start(&child).unwrap_or_else(|e| {
             let _ = child.kill();
             let _ = child.wait();
             panic!("cannot start the kill group: {e}");

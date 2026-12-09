@@ -252,12 +252,16 @@ fn kill_mid_run_job_then_recover_rolls_back_and_keeps_partial_work() {
     assert_eq!(Root::field(&rec, "pid"), bs_pid.to_string());
 
     kill_hard(bs_pid);
+    #[cfg(windows)]
+    wait_until("Windows Job Object to kill child tree immediately on crash", 10, || !child.alive());
+    #[cfg(not(windows))]
     assert!(child.alive(), "the orphaned command should still be running after the crash: {child:?}");
 
-    // plain `recover` only lists the interrupted run (and kills its verified orphan): no file changes, exit 1
+    // plain `recover` only lists the interrupted run (and on non-Windows kills its verified orphan): no file changes, exit 1
     let listed = r.run(&["recover"]);
     assert_eq!(listed.status.code(), Some(1), "{}{}", text(&listed.stdout), text(&listed.stderr));
     assert!(text(&listed.stdout).contains(&format!("broadsword recover {id}")), "{}", text(&listed.stdout));
+    #[cfg(not(windows))]
     assert!(text(&listed.stdout).contains("killing orphaned process tree"), "{}", text(&listed.stdout));
     assert_eq!(fs::read_to_string(p.join("tracked.txt")).unwrap().trim(), "changed", "plain recover must not roll back");
     assert!(p.join("new.txt").exists(), "plain recover must not roll back");
@@ -312,6 +316,9 @@ fn kill_mid_check_job_then_recover_resumes_and_completes() {
     let rec = r.only_record();
     let (old_id, child) = (Root::field(&rec, "id"), recorded_child(&rec));
     kill_hard(bs_pid);
+    #[cfg(windows)]
+    wait_until("Windows Job Object to kill cargo test tree immediately on crash", 10, || !child.alive());
+    #[cfg(not(windows))]
     assert!(child.alive(), "orphaned cargo test should still be running: {child:?}");
     fs::remove_file(p.join("sleep.flag")).unwrap();
 
@@ -319,6 +326,7 @@ fn kill_mid_check_job_then_recover_resumes_and_completes() {
     let so = text(&out.stdout);
     println!("{so}{}", text(&out.stderr));
     assert_eq!(out.status.code(), Some(0), "{so}{}", text(&out.stderr));
+    #[cfg(not(windows))]
     assert!(so.contains("killing orphaned process tree"), "{so}");
     assert!(so.contains("resuming `check p` from step `test`"), "{so}");
     assert!(so.contains("test: ok"), "{so}");
@@ -941,4 +949,48 @@ fn a_pending_run_whose_broadsword_may_be_alive_is_never_settled() {
     }
     assert_eq!(Root::field(&r.record(reused), "status"), "rolled_back", "a reused pid (creation time differs) is dead: {so}");
     assert!(Proc::now(a).alive() && Proc::now(b).alive() && Proc::now(c).alive(), "no live process is killed");
+}
+
+#[cfg(windows)]
+#[test]
+fn adversarial_windows_job_object_kills_detached_grandchildren_on_hard_kill_stress() {
+    let mut r = Root::new("jobobj-stress");
+    r.project("", true);
+    let p = r.project_dir();
+    for iter in 0..5 {
+        let marker = r.dir.join(format!("scratch/escaped-{iter}.txt"));
+        let ready = r.dir.join(format!("scratch/ready-{iter}.txt"));
+        // Spawn a child shell that immediately detaches a grandchild writing a marker 3 s later, then holds alive.
+        let inner = format!("ping -n 4 127.0.0.1 >nul & echo ESCAPED> \"{}\"", marker.display());
+        let cmdline = format!(
+            "echo ready> \"{}\" & start /b \"\" cmd /C \"{inner}\" & ping -n 30 127.0.0.1 >nul",
+            ready.display()
+        );
+        let bs_pid = r.spawn(&["run", "p", "--", &cmdline]);
+        wait_until(&format!("iteration {iter} child and detached grandchild ready"), 60, || {
+            r.records().len() == 1 && !Root::field(&r.records()[0].1, "child_pid").is_empty() && ready.exists()
+        });
+        let rec = r.only_record();
+        let id = Root::field(&rec, "id");
+        let child = recorded_child(&rec);
+        assert!(child.alive(), "iter {iter}: direct child should be alive before kill_hard");
+
+        // Kill ONLY broadsword.exe (NOT /T): Windows Job Object must terminate child + detached grandchild at once.
+        kill_hard(bs_pid);
+        wait_until(&format!("iter {iter} Job Object kill"), 10, || !child.alive());
+        let rec_out = r.run(&["recover", &id]);
+        assert_eq!(rec_out.status.code(), Some(0), "iter {iter}: {}{}", text(&rec_out.stdout), text(&rec_out.stderr));
+        // Clean record for next iteration
+        let _ = fs::remove_file(r.dir.join(format!("state/jobs/{id}.rec")));
+        let _ = fs::remove_file(&ready);
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!marker.exists(), "iter {iter}: detached grandchild escaped Job Object and wrote marker!");
+        let _ = p;
+    }
+    std::thread::sleep(Duration::from_secs(4));
+    for iter in 0..5 {
+        let marker = r.dir.join(format!("scratch/escaped-{iter}.txt"));
+        assert!(!marker.exists(), "iter {iter}: delayed detached grandchild escaped Job Object!");
+    }
+    r.children.clear();
 }

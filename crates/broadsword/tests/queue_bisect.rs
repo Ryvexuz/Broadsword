@@ -573,6 +573,12 @@ fn always_fails() {
         let start = Instant::now();
         r.run(&["queue", "run", "--all"], 6);
         let elapsed = start.elapsed();
+        #[cfg(windows)]
+        {
+            assert!(r.dir.join("pid").is_file(), "the re-run must have started the pipe holder");
+            assert!(!r.kill_orphan(), "Windows Job Object already terminated the pipe holder when run_pool closed");
+        }
+        #[cfg(not(windows))]
         assert!(r.kill_orphan(), "the re-run must have started a still-live pipe holder");
         let entry = r.entry(&entry);
         println!("async={asynchronous}: elapsed={elapsed:?}; verdict={}", entry["main_bisect"]);

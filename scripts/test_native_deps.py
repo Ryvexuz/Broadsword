@@ -126,6 +126,7 @@ class NativeDepsTests(unittest.TestCase):
             "native_proj_gdal_dir": "shared/native/proj-gdal-3.13.3",
             "native_usd_fixtures_dir": "shared/native/openusd-fixtures",
             "native_openusd_dir": "shared/native/openusd-26.08",
+            "native_oidn_dir": "shared/native/oidn-2.5.1",
         }
         if overrides:
             cfg.update(overrides)
@@ -188,6 +189,7 @@ class NativeDepsTests(unittest.TestCase):
                 "proj-gdal",
                 "openusd-fixtures",
                 "openusd-native",
+                "oidn",
             ],
         )
         self.assertEqual(manifest.config_native_dirs["native_ocio_dir"], "shared/native/opencolorio-2.6.0")
@@ -195,8 +197,10 @@ class NativeDepsTests(unittest.TestCase):
         self.assertEqual(manifest.config_native_dirs["native_proj_gdal_dir"], "shared/native/proj-gdal-3.13.3")
         self.assertEqual(manifest.config_native_dirs["native_usd_fixtures_dir"], "shared/native/openusd-fixtures")
         self.assertEqual(manifest.config_native_dirs["native_openusd_dir"], "shared/native/openusd-26.08")
+        self.assertEqual(manifest.config_native_dirs["native_oidn_dir"], "shared/native/oidn-2.5.1")
         opt_map = {p.id: p.optional for p in manifest.packages}
         self.assertTrue(opt_map["openusd-native"])
+        self.assertTrue(opt_map["oidn"])
         self.assertFalse(opt_map["openusd-fixtures"])
 
     def test_gpl_and_unknown_licenses_rejected(self):
@@ -621,12 +625,94 @@ class NativeDepsTests(unittest.TestCase):
         with self.assertRaises(MOD.NativeDepsError):
             MOD.verify_manifest(root=self.root)
 
-    def test_forge_mirror_in_sync(self):
-        forge_root = ROOT / "projects" / "forge"
-        if not forge_root.is_dir():
-            return
+    def test_exclude_globs_strip_gpl_and_cross_arch_and_rollback_preserves_good_install(self):
+        payload_v1 = _make_zip_bytes(
+            {
+                "pkg-1.0/LICENSE.TXT": b"Apache-2.0\n",
+                "pkg-1.0/bin/lldb-dap.exe": b"v1-dap",
+                "pkg-1.0/busybox/LICENSE.txt": b"GPLv2",
+                "pkg-1.0/busybox/bin/busybox.exe": b"gpl",
+                "pkg-1.0/bin/mingw32-make.exe": b"gplv3",
+                "pkg-1.0/bin/aarch64-w64-mingw32-gcc.exe": b"cross",
+                "pkg-1.0/aarch64-w64-mingw32/lib/liba.a": b"crosslib",
+            }
+        )
+        archive_path = self.root / "scratch" / "lldb.zip"
+        archive_path.write_bytes(payload_v1)
+        sha_v1 = _sha256_bytes(payload_v1)
+
+        manifest_toml = (
+            "schema_version = 1\n\n"
+            "[[packages]]\n"
+            'id = "lldb-dap"\n'
+            'version = "1.0"\n'
+            'license = "Apache-2.0-with-LLVM-exception"\n'
+            'linkage = "tool-process"\n'
+            'broadsword_key = "native_lldb_dap_dir"\n'
+            f'url = {json.dumps(archive_path.as_uri())}\n'
+            f'sha256 = {json.dumps(sha_v1)}\n'
+            'rel_dir = "shared/native/lldb-dap-23.1.7"\n'
+            'strip_prefix = "pkg-1.0"\n'
+            'exclude_globs = ["busybox/*", "bin/*make*", "bin/aarch64-*", "aarch64-w64-mingw32/*"]\n'
+            'license_files = ["LICENSE.TXT"]\n'
+            'required_paths = ["bin/lldb-dap.exe"]\n'
+        )
+        self._write_manifest(manifest_toml)
+        manifest = MOD.verify_manifest(root=self.root, allow_local_urls=True)
+        pkg = manifest.packages[0]
+        res = MOD.fetch_package(manifest, pkg)
+        self.assertIn("staged", res)
+
+        # Switch manifest URL to https:// before invoking strict CLI status (CLI enforces https://).
+        https_toml = manifest_toml.replace(archive_path.as_uri(), "https://example.invalid/lldb.zip")
+        self._write_manifest(https_toml)
+        manifest = MOD.verify_manifest(root=self.root)
+        pkg = manifest.packages[0]
+
+        target_dir = self.root / pkg.rel_dir
+        self.assertTrue((target_dir / "bin" / "lldb-dap.exe").is_file())
+        self.assertFalse((target_dir / "busybox").exists())
+        self.assertFalse((target_dir / "bin" / "mingw32-make.exe").exists())
+        self.assertFalse((target_dir / "aarch64-w64-mingw32").exists())
+        self.assertEqual(MOD.verify_staged_tree(target_dir, pkg), [])
+
+        # If an uncleaned GPL file appears on disk, strict status fails until sanitized.
+        (target_dir / "bin" / "gendef.exe").write_bytes(b"gpl")
+        self.assertNotEqual(MOD.verify_staged_tree(target_dir, pkg), [])
+        self.assertEqual(MOD.main(["--root", str(self.root), "status", "--strict"]), 1)
+
+        # Failed health check aborts atomic swap and keeps previous working install untouched.
+        def failing_check(_staging_dir: Path) -> None:
+            raise MOD.NativeDepsError("simulated health check failure")
+
+        with self.assertRaises(MOD.NativeDepsError):
+            MOD.sanitize_staged_package(manifest, pkg, health_check=failing_check)
+        self.assertTrue((target_dir / "bin" / "lldb-dap.exe").is_file())
+
+        # Passing sanitize removes forbidden files atomically and recovers interrupted backup.
+        out = MOD.sanitize_staged_package(manifest, pkg)
+        self.assertIn("sanitized", out)
+        self.assertFalse((target_dir / "bin" / "gendef.exe").exists())
+        self.assertEqual(MOD.main(["--root", str(self.root), "status", "--strict"]), 0)
+
+        # Simulated interrupted swap: target missing while .rollback-<id>-* backup exists.
+        backup = target_dir.parent / f".rollback-{pkg.id}-99999"
+        target_dir.rename(backup)
+        self.assertFalse(target_dir.exists())
+        self.assertEqual(MOD.main(["--root", str(self.root), "status", "--strict"]), 1)
+        self.assertTrue(MOD.recover_interrupted_install(target_dir, pkg.id))
+        self.assertTrue((target_dir / "bin" / "lldb-dap.exe").is_file())
+        self.assertEqual(MOD.main(["--root", str(self.root), "status", "--strict"]), 0)
+
+    def test_forge_mirror_in_sync(self, root_override: Path | None = None):
+        base = ROOT if root_override is None else root_override
+        forge_root = base / "projects" / "forge"
+        self.assertTrue(
+            forge_root.is_dir(),
+            f"missing projects/forge directory at {forge_root}; native mirror check cannot silently skip",
+        )
         for rel in ("native/manifest.toml", "scripts/native_deps.py"):
-            src = ROOT / rel
+            src = base / rel
             dst = forge_root / rel
             self.assertTrue(dst.is_file(), f"missing forge mirror file: {dst}")
             self.assertEqual(
@@ -634,6 +720,15 @@ class NativeDepsTests(unittest.TestCase):
                 src.read_bytes().replace(b"\r\n", b"\n"),
                 f"forge mirror out of sync with root for {rel}",
             )
+
+    def test_forge_mirror_check_fails_when_projects_forge_missing(self):
+        empty_root = self.root / "no-forge"
+        (empty_root / "native").mkdir(parents=True)
+        (empty_root / "scripts").mkdir(parents=True)
+        (empty_root / "native" / "manifest.toml").write_text("schema_version = 1\n", encoding="utf-8")
+        (empty_root / "scripts" / "native_deps.py").write_text("# stub\n", encoding="utf-8")
+        with self.assertRaises(AssertionError):
+            self.test_forge_mirror_in_sync(root_override=empty_root)
 
 
 if __name__ == "__main__":

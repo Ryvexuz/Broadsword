@@ -22,30 +22,262 @@ use std::process::Command;
 // ---- the rule ---------------------------------------------------------------------------------
 
 /// Names that carry a secret (case-insensitive, as Windows treats them): `*_API_KEY`, `*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PAT`,
-/// `*_PASSWORD`, `*_PASS`, `*_CREDENTIAL*`, `*_AUTH*`, and the bare `API_KEY`, `TOKEN`, `SECRET`, `PAT`, `PASSWORD`, `PASS`.
+/// `*_PASSWORD`, `*_PASS`, `*_CREDENTIAL*`, `*_AUTH*`, `*_ACCESS_KEY_ID`, `*_SECRET_ACCESS_KEY`, `*_CONNECTION_STRING`,
+/// `*_CONN_STR`, `*_PRIVATE_KEY`, `*_DSN`, `*_DATABASE_URL`, `*_DB_URL`, and bare names like `API_KEY`, `TOKEN`, `SECRET`,
+/// `PAT`, `PASSWORD`, `PASS`, `AUTHORIZATION`, `DATABASE_URL`, `CONNECTION_STRING`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`.
 pub fn secret_name(name: &str) -> bool {
     let n = name.to_uppercase();
-    ["_KEY", "_TOKEN", "_SECRET", "_PAT", "_PASSWORD", "_PASS"].iter().any(|suffix| n.ends_with(suffix))
+    [
+        "_KEY",
+        "_TOKEN",
+        "_SECRET",
+        "_PAT",
+        "_PASSWORD",
+        "_PASS",
+        "_ACCESS_KEY_ID",
+        "_SECRET_ACCESS_KEY",
+        "_CONNECTION_STRING",
+        "_CONN_STR",
+        "_PRIVATE_KEY",
+        "_DSN",
+        "_DATABASE_URL",
+        "_DB_URL",
+    ]
+    .iter()
+    .any(|suffix| n.ends_with(suffix))
         || n.contains("_CREDENTIAL")
         || n.contains("_AUTH")
-        || ["API_KEY", "TOKEN", "SECRET", "PAT", "PASSWORD", "PASS"].contains(&n.as_str())
+        || [
+            "API_KEY",
+            "TOKEN",
+            "SECRET",
+            "PAT",
+            "PASSWORD",
+            "PASS",
+            "AUTHORIZATION",
+            "DATABASE_URL",
+            "CONNECTION_STRING",
+            "AWS_ACCESS_KEY_ID",
+            "AWS_SECRET_ACCESS_KEY",
+            "AWS_SESSION_TOKEN",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+        ]
+        .contains(&n.as_str())
 }
 
-/// Every secret value this process knows of.
+const DB_SCHEMES: &[&str] = &[
+    "postgres://",
+    "postgresql://",
+    "mysql://",
+    "mongodb+srv://",
+    "mongodb://",
+    "redis://",
+    "rediss://",
+    "amqp://",
+    "amqps://",
+    "mssql://",
+    "sqlserver://",
+];
+
+fn is_token_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'+' | b'/' | b'=')
+}
+
+fn is_word_boundary_before(bytes: &[u8], idx: usize) -> bool {
+    idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric()
+}
+
+/// Scan `text` for high-confidence credential patterns (DB connection URLs with userinfo,
+/// HTTP `Bearer` tokens, OpenAI/GitHub/AWS/GCP/Slack API keys) without external regex crates.
+/// Calls `on_span(start, end)` for every byte span that should be replaced with `[REDACTED]`.
+fn find_pattern_spans(text: &str, mut on_span: impl FnMut(usize, usize)) {
+    let bytes = text.as_bytes();
+    let lower = text.to_ascii_lowercase();
+    let lbytes = lower.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        // 1. DB connection string userinfo: `<scheme>://<user[:pass]>@host`
+        if let Some(scheme) = DB_SCHEMES.iter().find(|s| lbytes[i..].starts_with(s.as_bytes())) {
+            let auth_start = i + scheme.len();
+            let mut j = auth_start;
+            let mut at_pos = None;
+            while j < bytes.len() {
+                let c = bytes[j];
+                if c.is_ascii_whitespace() || matches!(c, b'"' | b'\'' | b'<' | b'>' | b'/' | b'?' | b'#') {
+                    break;
+                }
+                if c == b'@' {
+                    at_pos = Some(j);
+                    break;
+                }
+                j += 1;
+            }
+            if let Some(at) = at_pos {
+                if at > auth_start {
+                    on_span(auth_start, at);
+                }
+                i = at + 1;
+                continue;
+            }
+        }
+
+        // 2. HTTP `Bearer <token>` (case-insensitive keyword, boundary before `Bearer`)
+        if is_word_boundary_before(bytes, i) && lbytes[i..].starts_with(b"bearer ") {
+            let mut tok_start = i + 7;
+            while tok_start < bytes.len() && bytes[tok_start] == b' ' {
+                tok_start += 1;
+            }
+            let mut tok_end = tok_start;
+            while tok_end < bytes.len() && is_token_byte(bytes[tok_end]) {
+                tok_end += 1;
+            }
+            if tok_end - tok_start >= 8 && &text[tok_start..tok_end] != "[REDACTED]" {
+                on_span(tok_start, tok_end);
+                i = tok_end;
+                continue;
+            }
+        }
+
+        // 3. Vendor tokens (`sk-...`, `ghp_...`, `github_pat_...`, `AKIA...`, `ASIA...`, `AIza...`, `xox[baprs]-...`)
+        if is_word_boundary_before(bytes, i) {
+            let token_prefix_len = ["github_pat_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "sk-"]
+                .iter()
+                .find(|p| bytes[i..].starts_with(p.as_bytes()))
+                .map(|p| (p.len(), 12usize))
+                .or_else(|| {
+                    (bytes[i..].starts_with(b"AIza")).then_some((4, 20))
+                })
+                .or_else(|| {
+                    (bytes.len() >= i + 5
+                        && bytes[i..].starts_with(b"xox")
+                        && matches!(bytes[i + 3], b'b' | b'a' | b'p' | b'r' | b's')
+                        && bytes[i + 4] == b'-')
+                        .then_some((5, 10))
+                });
+            if let Some((plen, min_rest)) = token_prefix_len {
+                let mut end = i + plen;
+                while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'_' | b'-')) {
+                    end += 1;
+                }
+                if end - (i + plen) >= min_rest {
+                    on_span(i, end);
+                    i = end;
+                    continue;
+                }
+            }
+            if (bytes[i..].starts_with(b"AKIA") || bytes[i..].starts_with(b"ASIA"))
+                && bytes.len() >= i + 20
+                && bytes[i + 4..i + 20].iter().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            {
+                let mut end = i + 20;
+                while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'_' | b'-')) {
+                    end += 1;
+                }
+                if end == i + 20 {
+                    on_span(i, end);
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+}
+
+/// True if `val` contains any embedded connection credential or high-confidence secret token pattern.
+pub fn contains_secret_pattern(val: &str) -> bool {
+    let mut found = false;
+    find_pattern_spans(val, |_, _| found = true);
+    found
+}
+
+/// Replace embedded secret patterns inside `text` with `[REDACTED]`.
+pub fn redact_patterns(text: &str) -> String {
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    find_pattern_spans(text, |s, e| spans.push((s, e)));
+    if spans.is_empty() {
+        return text.to_string();
+    }
+    spans.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (s, e) in spans {
+        match merged.last_mut() {
+            Some(last) if s <= last.1 => last.1 = last.1.max(e),
+            _ => merged.push((s, e)),
+        }
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0usize;
+    for (s, e) in merged {
+        out.push_str(&text[at..s]);
+        out.push_str("[REDACTED]");
+        at = e;
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
+/// Every secret value this process knows of:
 /// - EVERY value in `<root>/.env` is a secret, whatever its name (`GITHUB_PAT`, `DB_PASSWORD`, `REGION`...);
-/// - so is the value of every secret-named variable of the process environment.
-///
-/// Values of `redact_min_chars` characters or more are replaced by `[REDACTED]` in any text; shorter `.env` values are not (they
-/// would redact common words), but a variable of the reviewer's environment that EQUALS one is still removed.
+/// - so is the value of every secret-named variable of the process environment;
+/// - if `.env` exists and is unreadable or malformed (e.g. JSON/YAML/broken quotes), `env_error` records the failure so
+///   fail-closed spawn helpers refuse or restrict environment inheritance to minimal OS keys.
 #[derive(Debug, Default, Clone)]
 pub struct Secrets {
     redact: Vec<String>,
     short_env: Vec<String>,
+    env_error: Option<String>,
 }
 
-fn env_file_values(root: &Path) -> Vec<String> {
+fn parse_env_file_strict(path: &Path) -> Result<Vec<String>, String> {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+    };
+    let trimmed_doc = raw.trim_start();
+    if trimmed_doc.starts_with('{') || trimmed_doc.starts_with('[') {
+        return Err(format!("{} looks like JSON rather than dotenv KEY=VALUE", path.display()));
+    }
     let mut v = Vec::new();
-    if let Ok(text) = std::fs::read_to_string(root.join(".env")) {
+    for (idx, raw_line) in raw.lines().enumerate() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.strip_prefix("export ").unwrap_or(line).trim_start();
+        let Some((key, val)) = line.split_once('=') else {
+            return Err(format!("{}:{}: invalid dotenv entry (expected KEY=VALUE, got non-dotenv/YAML syntax)", path.display(), idx + 1));
+        };
+        let key = key.trim();
+        if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            return Err(format!("{}:{}: invalid variable name `{key}`", path.display(), idx + 1));
+        }
+        let val_trimmed = val.trim();
+        let unquoted = if let Some(inner) = val_trimmed.strip_prefix('"') {
+            let Some(u) = inner.strip_suffix('"') else {
+                return Err(format!("{}:{}: unterminated double quote", path.display(), idx + 1));
+            };
+            u
+        } else if let Some(inner) = val_trimmed.strip_prefix('\'') {
+            let Some(u) = inner.strip_suffix('\'') else {
+                return Err(format!("{}:{}: unterminated single quote", path.display(), idx + 1));
+            };
+            u
+        } else {
+            val_trimmed
+        };
+        if !unquoted.is_empty() {
+            v.push(unquoted.to_string());
+        }
+    }
+    Ok(v)
+}
+
+/// Best-effort extraction fallback only for recovering arbitrary KEY=VALUE pairs after a strict parse check failed.
+fn env_file_values_lenient(path: &Path) -> Vec<String> {
+    let mut v = Vec::new();
+    if let Ok(text) = std::fs::read_to_string(path) {
         for line in text.lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -69,7 +301,12 @@ impl Secrets {
     pub fn collect(root: &Path, env: &[(String, String)], min_len: usize) -> Secrets {
         let mut redact: Vec<String> = Vec::new();
         let mut short_env: Vec<String> = Vec::new();
-        for val in env_file_values(root) {
+        let dotenv_path = root.join(".env");
+        let (vals, env_error) = match parse_env_file_strict(&dotenv_path) {
+            Ok(v) => (v, None),
+            Err(e) => (env_file_values_lenient(&dotenv_path), Some(e)),
+        };
+        for val in vals {
             if val.chars().count() >= min_len {
                 redact.push(val);
             } else {
@@ -86,7 +323,12 @@ impl Secrets {
         redact.dedup();
         short_env.sort();
         short_env.dedup();
-        Secrets { redact, short_env }
+        Secrets { redact, short_env, env_error }
+    }
+
+    /// Non-None when `<root>/.env` existed and could not be read or parsed strictly as dotenv `KEY=VALUE`.
+    pub fn env_error(&self) -> Option<&str> {
+        self.env_error.as_deref()
     }
 
     /// How many `.env` values are too short to redact from text.
@@ -94,13 +336,13 @@ impl Secrets {
         self.short_env.len()
     }
 
-    /// `text` with every known secret value replaced by `[REDACTED]`.
+    /// `text` with every known secret value and embedded credential pattern replaced by `[REDACTED]`.
     pub fn redact(&self, text: &str) -> String {
         let mut out = text.to_string();
         for s in &self.redact {
             out = out.replace(s.as_str(), "[REDACTED]");
         }
-        out
+        redact_patterns(&out)
     }
 
     /// `kept`, a piece of a longer RAW (not yet redacted) text that was cut at its start, its end or both, made safe to show:
@@ -154,14 +396,55 @@ impl Secrets {
             at = en;
         }
         out.push_str(&kept[at..]);
+        redact_patterns(&out)
+    }
+
+    /// Scrub a CLI argument slice before logging or passing to diagnostic output.
+    pub fn redact_args(&self, args: &[String]) -> Vec<String> {
+        let mut out = Vec::with_capacity(args.len());
+        let mut mask_next = false;
+        for arg in args {
+            if mask_next {
+                out.push("[REDACTED]".to_string());
+                mask_next = false;
+                continue;
+            }
+            let lower = arg.to_ascii_lowercase();
+            if ["--api-key", "--token", "--password", "--secret", "--bearer", "--auth"]
+                .contains(&lower.as_str())
+            {
+                out.push(arg.clone());
+                mask_next = true;
+                continue;
+            }
+            if let Some((flag, val)) = arg.split_once('=') {
+                let fl = flag.to_ascii_lowercase();
+                if !val.is_empty()
+                    && (fl.contains("key")
+                        || fl.contains("token")
+                        || fl.contains("secret")
+                        || fl.contains("pass")
+                        || fl.contains("auth"))
+                {
+                    out.push(format!("{flag}=[REDACTED]"));
+                    continue;
+                }
+            }
+            out.push(self.redact(arg));
+        }
         out
     }
 
     /// Which variables of `env` the reviewer CLI must NOT inherit: secret-named ones; any whose value equals or contains a
-    /// secret value; any whose value equals a short `.env` value.
+    /// secret value or embedded secret pattern; any whose value equals a short `.env` value.
     pub fn scrub_names(&self, env: &[(String, String)]) -> Vec<String> {
         env.iter()
-            .filter(|(k, v)| secret_name(k) || self.redact.iter().any(|s| v.contains(s.as_str())) || self.short_env.iter().any(|s| v == s))
+            .filter(|(k, v)| {
+                secret_name(k)
+                    || self.redact.iter().any(|s| v.contains(s.as_str()))
+                    || self.short_env.iter().any(|s| v == s)
+                    || contains_secret_pattern(v)
+            })
             .map(|(k, _)| k.clone())
             .collect()
     }
@@ -169,16 +452,50 @@ impl Secrets {
 
 // ---- the boundary -----------------------------------------------------------------------------
 
+const FAIL_CLOSED_SAFE_VARS: &[&str] = &[
+    "PATH",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "TMP",
+    "TEMP",
+    "CARGO_TARGET_DIR",
+];
+
 /// Every secret this process knows of: the root's `.env` values and the secret-named variables of the current environment.
 pub fn secrets(cfg: &Config) -> Secrets {
     let env: Vec<(String, String)> = std::env::vars_os().map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())).collect();
     Secrets::collect(&cfg.root, &env, cfg.redact_min_chars as usize)
 }
 
-/// The parent's environment minus every secret-named variable and every variable holding a `.env` value.
+/// Fail-closed variant: returns Err when `<root>/.env` exists and cannot be read or parsed strictly.
+pub fn try_secrets(cfg: &Config) -> Result<Secrets, String> {
+    let s = secrets(cfg);
+    if let Some(err) = s.env_error() {
+        return Err(err.to_string());
+    }
+    Ok(s)
+}
+
+/// The parent's environment minus every secret-named variable and every variable holding a `.env` or secret-pattern value.
+/// Fail closed on malformed/unreadable `.env`: keep ONLY minimal OS path/temp/target execution variables.
 pub fn child_env(cfg: &Config) -> Vec<(OsString, OsString)> {
     let all: Vec<(OsString, OsString)> = std::env::vars_os().collect();
-    filter_env(&secrets(cfg), all)
+    let s = secrets(cfg);
+    if let Some(err) = s.env_error() {
+        eprintln!("broadsword: fail-closed env scrub ({err}); keeping minimal OS variables only");
+        return all
+            .into_iter()
+            .filter(|(k, v)| {
+                let ks = k.to_string_lossy();
+                let vs = v.to_string_lossy();
+                FAIL_CLOSED_SAFE_VARS.iter().any(|allowed| ks.eq_ignore_ascii_case(allowed))
+                    && !contains_secret_pattern(&vs)
+            })
+            .collect();
+    }
+    filter_env(&s, all)
 }
 
 fn filter_env(secrets: &Secrets, all: Vec<(OsString, OsString)>) -> Vec<(OsString, OsString)> {
@@ -261,6 +578,7 @@ pub fn command_in(dir: &Path, program: impl AsRef<OsStr>) -> Result<Command, Str
         )
     })?;
     let cfg = Config::load_from(&main_checkout_root(&found)).map_err(|e| format!("refusing to start `{}`: the settings that say which secrets to keep from it do not load: {e}", program.as_ref().to_string_lossy()))?;
+    try_secrets(&cfg).map_err(|e| format!("refusing to start `{}`: {e}", program.as_ref().to_string_lossy()))?;
     Ok(command(&cfg, program))
 }
 
@@ -430,5 +748,61 @@ mod tests {
         let e = command_in(&d, "git").expect_err("must refuse");
         assert!(e.contains("refusing to start `git`"), "{e}");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn redacts_db_urls_bearer_and_vendor_tokens_and_cli_args() {
+        let s = Secrets::collect(Path::new("no-such-root-for-scrub-test"), &[], 6);
+        let msg = "db=postgres://alice:s3cr3tPass@db.internal:5432/app auth=Bearer tok_abc123456 key=sk-live012345678901 gh=ghp_AbCdEf0123456789 aws=AKIAIOSFODNN7EXAMPLE gcp=AIzaSyA1234567890abcdefghij";
+        let red = s.redact(msg);
+        assert!(!red.contains("s3cr3tPass") && red.contains("postgres://[REDACTED]@db.internal:5432/app"), "{red}");
+        assert!(!red.contains("tok_abc123456") && red.contains("Bearer [REDACTED]"), "{red}");
+        assert!(!red.contains("sk-live012345678901"), "{red}");
+        assert!(!red.contains("ghp_AbCdEf0123456789"), "{red}");
+        assert!(!red.contains("AKIAIOSFODNN7EXAMPLE"), "{red}");
+        assert!(!red.contains("AIzaSyA1234567890abcdefghij"), "{red}");
+
+        let scrubbed_env = s.scrub_names(&[
+            ("DATABASE_URL".into(), "postgres://u:p@h/db".into()),
+            ("MY_CUSTOM_DSN".into(), "mysql://admin:pw99@host/app".into()),
+            ("SAFE_URL".into(), "https://example.com/api".into()),
+        ]);
+        assert_eq!(scrubbed_env, ["DATABASE_URL", "MY_CUSTOM_DSN"]);
+
+        let args: Vec<String> = vec![
+            "--api-key=secret-value-123".into(),
+            "--token".into(),
+            "my-secret-tok".into(),
+            "postgres://u:pw@db/prod".into(),
+            "normal-arg".into(),
+        ];
+        assert_eq!(
+            s.redact_args(&args),
+            vec!["--api-key=[REDACTED]", "--token", "[REDACTED]", "postgres://[REDACTED]@db/prod", "normal-arg"]
+        );
+    }
+
+    #[test]
+    fn malformed_or_json_dotenv_fails_closed() {
+        for (tag, bad_content) in [
+            ("json", "{\"API_KEY\": \"abc\"}\n"),
+            ("yaml", "api_key: secret_value\n"),
+            ("quote", "API_KEY=\"unterminated\n"),
+        ] {
+            let d = planted::config_root(&format!("scrub-badenv-{tag}"));
+            let sub = d.join("sub");
+            std::fs::create_dir_all(&sub).unwrap();
+            std::fs::write(d.join(".env"), bad_content).unwrap();
+            let s = Secrets::collect(&d, &[], 6);
+            assert!(s.env_error().is_some(), "{tag} must flag env_error");
+            let err = command_in(&sub, "git").expect_err("command_in must fail closed on unparseable .env");
+            assert!(err.contains("refusing to start `git`"), "{tag}: {err}");
+            let cfg = Config::load_from(&d).unwrap();
+            std::env::set_var("BS_CUSTOM_LEAK_PROBE", "plain-custom-value");
+            let env = child_env(&cfg);
+            assert!(!env.iter().any(|(k, _)| k == "BS_CUSTOM_LEAK_PROBE"), "{tag}: fail-closed env must drop non-OS vars");
+            std::env::remove_var("BS_CUSTOM_LEAK_PROBE");
+            let _ = std::fs::remove_dir_all(&d);
+        }
     }
 }

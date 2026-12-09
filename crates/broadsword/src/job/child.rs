@@ -61,6 +61,8 @@ pub(super) fn kill_tree(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
+pub(super) type GroupKeepAlive = Arc<Mutex<Vec<Arc<sys::group::Group>>>>;
+
 /// Run a prepared command, polling `free` every `poll`; below the floor the job is killed.
 /// `on_spawn` gets the child's pid as soon as it exists (recorded so recovery can find an orphan).
 pub fn run_child(
@@ -72,7 +74,7 @@ pub fn run_child(
     on_spawn: &mut dyn FnMut(u32),
     secrets: &Arc<Secrets>,
 ) -> Result<StepRun, String> {
-    run_child_opts(cfg, cmd, log, free, poll, on_spawn, secrets, true)
+    run_child_opts(cfg, cmd, log, free, poll, on_spawn, secrets, true, None)
 }
 
 /// `run_child`, with `echo_stdout` false for machine output (cargo's JSON): stdout is then only kept (redacted), never printed
@@ -87,14 +89,23 @@ pub(super) fn run_child_opts(
     on_spawn: &mut dyn FnMut(u32),
     secrets: &Arc<Secrets>,
     echo_stdout: bool,
+    keep_alive: Option<&GroupKeepAlive>,
 ) -> Result<StepRun, String> {
     let start = Instant::now();
-    let mut child = cmd
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("cannot start `{}`: {e}", cmd.get_program().to_string_lossy()))?;
+    let prog = cmd.get_program().to_string_lossy().into_owned();
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let (mut child, group) = if crate::donecheck::in_verified_donecheck_group(cfg) {
+        // An enclosing `donecheck` Job Object already contains the whole tree and monitors detached descendants.
+        let child = cmd.spawn().map_err(|e| format!("cannot start `{prog}`: {e}"))?;
+        (child, None)
+    } else {
+        sys::group::spawn_contained(&mut cmd, 0, &format!("cannot start `{prog}`"))?
+    };
+    if let (Some(ka), Some(g)) = (keep_alive, &group) {
+        if let Ok(mut guard) = ka.lock() {
+            guard.push(Arc::clone(g));
+        }
+    }
     on_spawn(child.id());
     let kept = Arc::new(Mutex::new(Vec::new()));
     let (out, err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
@@ -111,11 +122,24 @@ pub(super) fn run_child_opts(
         match child.try_wait() {
             Ok(Some(status)) => break Outcome::Exited(status.code()),
             Ok(None) => {}
-            Err(e) => return Err(format!("waiting for the job failed: {e}")),
+            Err(e) => {
+                if let Some(g) = &group {
+                    g.kill();
+                }
+                if let (Some(ka), Some(g)) = (keep_alive, &group) {
+                    if let Ok(mut guard) = ka.lock() {
+                        guard.retain(|item| !Arc::ptr_eq(item, g));
+                    }
+                }
+                return Err(format!("waiting for the job failed: {e}"));
+            }
         }
         if Instant::now() >= next_poll {
             let f = free();
             if pause::below_floor(f, cfg.floor_bytes()) {
+                if let Some(g) = &group {
+                    g.kill();
+                }
                 kill_tree(&mut child);
                 break Outcome::DiskDropped(f);
             }
@@ -149,6 +173,12 @@ pub(super) fn run_child_opts(
             std::thread::sleep(poll.min(remaining));
         }
     } // on timeout or kill the readers are left to finish on their own
+    if let (Some(ka), Some(g)) = (keep_alive, &group) {
+        if let Ok(mut guard) = ka.lock() {
+            guard.retain(|item| !Arc::ptr_eq(item, g));
+        }
+    }
+    drop(group);
     let stdout = String::from_utf8_lossy(&kept.lock().map(|k| k.clone()).unwrap_or_default()).into_owned();
     Ok(StepRun { outcome, stdout, secs: start.elapsed().as_secs_f64() })
 }

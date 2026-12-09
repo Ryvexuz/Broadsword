@@ -685,11 +685,18 @@ impl<W: Write> Server<'_, W> {
         cmd.args(&p.args).current_dir(&cfg.root).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         scrub::apply(&mut cmd, cfg); // the tool child gets the scrubbed environment (scrub.rs), never the server's own
         #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console window flashes up for a windowless server
-        }
-        let mut child = cmd.spawn().map_err(|e| format!("cannot start `{} {}`: {e}", exe.display(), p.args.join(" ")))?;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        #[cfg(not(windows))]
+        const CREATE_NO_WINDOW: u32 = 0;
+        let (mut child, group) = sys::group::spawn_contained(
+            &mut cmd,
+            CREATE_NO_WINDOW,
+            &format!(
+                "cannot start `{} {}`",
+                exe.display(),
+                scrub::secrets(cfg).redact_args(&p.args).join(" ")
+            ),
+        )?;
         let cap = (cfg.mcp_output_max_kb as usize).saturating_mul(1024);
         let (out_tail, err_tail) = (Arc::new(Mutex::new(Tail::new(cap))), Arc::new(Mutex::new(Tail::new(cap))));
         let t_out = child.stdout.take().map(|s| {
@@ -706,8 +713,10 @@ impl<W: Write> Server<'_, W> {
         let mut exited: Option<(Option<i32>, Instant)> = None;
         let mut timed_out = false;
         let kill = |child: &mut std::process::Child| {
-            // The tool starts cargo, rustc and shells: take the whole tree down. The pid cannot have been reused:
-            // the child has not been waited on yet, so its handle is still ours (as in job.rs).
+            // The tool starts cargo, rustc and shells: kill via the Windows Job Object first, then tree-kill backstop.
+            if let Some(g) = &group {
+                g.kill();
+            }
             sys::kill_tree(child.id());
             let _ = child.kill();
             let _ = child.wait();

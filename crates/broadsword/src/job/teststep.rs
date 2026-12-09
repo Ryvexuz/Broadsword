@@ -238,6 +238,7 @@ pub(super) struct TestStep<'a> {
     /// What cargo's folder held for main's bin exes before this step (taken by `run_job_info` while it holds the build lock;
     /// `None` without the lock): the refresh after the compile keeps only the exes the compile produced.
     pub(super) step_bins: Option<&'a buildsrc::StepBins>,
+    pub(super) job_groups: &'a super::child::GroupKeepAlive,
 }
 
 
@@ -249,10 +250,10 @@ impl TestStep<'_> {
         }
     }
 
-    /// One child, streamed, through `run_child` (the disk poll, the log, redaction, the recorded pid).
+    /// One child, streamed, through `run_child_opts` (the disk poll, the log, redaction, the recorded pid, and Windows Job Object).
     fn child(&mut self, cmd: Command) -> Result<StepRun, String> {
         let on_live = &mut *self.on_live;
-        run_child(self.cfg, cmd, self.log, &mut *self.free, self.poll, &mut |pid| on_live(&[pid]), self.secrets)
+        run_child_opts(self.cfg, cmd, self.log, &mut *self.free, self.poll, &mut |pid| on_live(&[pid]), self.secrets, true, Some(self.job_groups))
     }
 
     /// The test step (see the module comment). `cmd` is the prepared `cargo test --offline` (scrubbed environment, shared build
@@ -265,7 +266,7 @@ impl TestStep<'_> {
         // 1. compile (under the lock)
         cmd.args(["--no-run", "--message-format=json-render-diagnostics"]);
         let on_live = &mut *self.on_live;
-        let compiled = run_child_opts(self.cfg, cmd, self.log, &mut *self.free, self.poll, &mut |pid| on_live(&[pid]), self.secrets, false)?;
+        let compiled = run_child_opts(self.cfg, cmd, self.log, &mut *self.free, self.poll, &mut |pid| on_live(&[pid]), self.secrets, false, Some(self.job_groups))?;
         match compiled.outcome {
             Outcome::Exited(Some(0)) => {}
             o => return Ok((done(o, String::new()), None)),
@@ -527,6 +528,7 @@ impl TestStep<'_> {
         struct Live {
             idx: usize,
             child: std::process::Child,
+            group: Option<Arc<sys::group::Group>>,
             out: Buf,
             err: Buf,
             readers: Vec<std::thread::JoinHandle<()>>,
@@ -535,6 +537,7 @@ impl TestStep<'_> {
         /// An exited child whose output may still be arriving.
         struct Draining {
             idx: usize,
+            group: Option<Arc<sys::group::Group>>,
             out: Buf,
             err: Buf,
             readers: Vec<std::thread::JoinHandle<()>>,
@@ -557,15 +560,28 @@ impl TestStep<'_> {
         }
         /// Kill every running child and close every buffer (running and draining), so readers left to end on their own (never
         /// block on orphaned pipes) keep nothing.
-        fn kill_all(live: &mut Vec<Live>, draining: &mut Vec<Draining>) {
+        fn kill_all(
+            live: &mut Vec<Live>,
+            draining: &mut Vec<Draining>,
+            job_groups: &super::child::GroupKeepAlive,
+        ) {
             for l in live.iter_mut() {
+                if let Some(g) = &l.group {
+                    g.kill();
+                }
                 kill_tree(&mut l.child);
                 close(&l.out);
                 close(&l.err);
             }
             for d in draining.iter() {
+                if let Some(g) = &d.group {
+                    g.kill();
+                }
                 close(&d.out);
                 close(&d.err);
+            }
+            if let Ok(mut guard) = job_groups.lock() {
+                guard.clear();
             }
             live.clear();
             draining.clear();
@@ -588,18 +604,28 @@ impl TestStep<'_> {
             let mut changed = false;
             while !failed && next < n && live.len() < width {
                 let PoolItem { title, mut cmd, fail_line, counts } = items[next].take().expect("each item starts once");
-                let spawned = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
-                let mut child = match spawned {
-                    Ok(c) => c,
+                let prog = cmd.get_program().to_string_lossy().into_owned();
+                cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+                let (mut child, group) = match sys::group::spawn_contained(
+                    &mut cmd,
+                    0,
+                    &format!("cannot start `{prog}`"),
+                ) {
+                    Ok(pair) => pair,
                     Err(e) => {
-                        kill_all(&mut live, &mut draining);
+                        kill_all(&mut live, &mut draining, self.job_groups);
                         (self.on_live)(&[]);
-                        return Err(format!("cannot start `{}`: {e}", cmd.get_program().to_string_lossy()));
+                        return Err(e);
                     }
                 };
+                if let Some(g) = &group {
+                    if let Ok(mut guard) = self.job_groups.lock() {
+                        guard.push(Arc::clone(g));
+                    }
+                }
                 let (out, err): (Buf, Buf) = (Arc::new(Mutex::new(Some(Vec::new()))), Arc::new(Mutex::new(Some(Vec::new()))));
                 let readers = vec![reader(child.stdout.take().expect("piped"), Arc::clone(&out)), reader(child.stderr.take().expect("piped"), Arc::clone(&err))];
-                live.push(Live { idx: next, child, out, err, readers, from: start.elapsed().as_secs_f64() });
+                live.push(Live { idx: next, child, group, out, err, readers, from: start.elapsed().as_secs_f64() });
                 lines.push((title, fail_line, counts));
                 next += 1;
                 changed = true;
@@ -610,7 +636,7 @@ impl TestStep<'_> {
                 let status = match live[i].child.try_wait() {
                     Ok(s) => s,
                     Err(e) => {
-                        kill_all(&mut live, &mut draining);
+                        kill_all(&mut live, &mut draining, self.job_groups);
                         (self.on_live)(&[]);
                         return Err(format!("waiting for a test child failed: {e}"));
                     }
@@ -623,7 +649,7 @@ impl TestStep<'_> {
                 let code = status.code();
                 failed |= code != Some(0);
                 finished[l.idx] = Some(Finished { code, from: l.from, to: start.elapsed().as_secs_f64() });
-                draining.push(Draining { idx: l.idx, out: l.out, err: l.err, readers: l.readers, exited: Instant::now() });
+                draining.push(Draining { idx: l.idx, group: l.group, out: l.out, err: l.err, readers: l.readers, exited: Instant::now() });
                 changed = true;
             }
             // collect the output of exited children, never blocking: complete once its readers ended, else cut at the wait
@@ -640,6 +666,12 @@ impl TestStep<'_> {
                         let _ = r.join(); // already finished: returns at once
                     }
                 }
+                if let Some(g) = &d.group {
+                    if let Ok(mut guard) = self.job_groups.lock() {
+                        guard.retain(|item| !Arc::ptr_eq(item, g));
+                    }
+                }
+                drop(d.group);
                 // closing takes the bytes so far; after a cut the readers keep reading but discard (memory stays bounded)
                 let text = |b: &Buf| self.secrets.redact(&String::from_utf8_lossy(&close(b)));
                 let (out, mut err) = (text(&d.out), text(&d.err));
@@ -670,7 +702,7 @@ impl TestStep<'_> {
             if Instant::now() >= next_poll {
                 let f = (self.free)();
                 if pause::below_floor(f, self.cfg.floor_bytes()) {
-                    kill_all(&mut live, &mut draining);
+                    kill_all(&mut live, &mut draining, self.job_groups);
                     (self.on_live)(&[]);
                     return Ok(PoolEnd::DiskDropped(f));
                 }

@@ -468,6 +468,51 @@ fn fit(lines: &[String], max_bytes: usize, secrets: &Secrets) -> (Vec<String>, u
     (out, cut)
 }
 
+pub(crate) const DONECHECK_GROUP_ENV: &str = "BROADSWORD_DONECHECK_GROUP";
+
+struct DoneCheckProof {
+    _file: std::fs::File,
+    path: std::path::PathBuf,
+}
+
+impl Drop for DoneCheckProof {
+    fn drop(&mut self) {
+        let _ = self._file.unlock();
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn acquire_donecheck_proof(cfg: &crate::config::Config) -> Option<(String, DoneCheckProof)> {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let token = format!("donecheck-{}-{seq}", std::process::id());
+    let dir = cfg.state_dir.join("queue");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(format!("{token}.lock"));
+    let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path).ok()?;
+    file.try_lock().ok()?;
+    Some((token, DoneCheckProof { _file: file, path }))
+}
+
+/// Returns true only when this process is genuinely running inside an active `donecheck` Job Object
+/// (verified via OS lock held by `donecheck` + `IsProcessInJob` on Windows).
+pub(crate) fn in_verified_donecheck_group(cfg: &crate::config::Config) -> bool {
+    let Ok(token) = std::env::var(DONECHECK_GROUP_ENV) else { return false };
+    let valid_token = token.starts_with("donecheck-")
+        && token.len() <= 64
+        && token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    if !valid_token {
+        return false;
+    }
+    #[cfg(windows)]
+    if !crate::sys::group::current_process_in_job() {
+        return false;
+    }
+    let path = cfg.state_dir.join("queue").join(format!("{token}.lock"));
+    let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(&path) else { return false };
+    matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+}
+
 /// Run `exe args` in `dir` under `limits`. Every line of output is redacted with `secrets` before it is kept.
 pub fn run_one(cfg: &Config, exe: &Path, dir: &Path, args: &[String], limits: &Limits, secrets: &Secrets) -> Ran {
     let start = Instant::now();
@@ -477,6 +522,10 @@ pub fn run_one(cfg: &Config, exe: &Path, dir: &Path, args: &[String], limits: &L
         return Ran { ended: Ended::NotStarted(NEEDS_WINDOWS.into()), secs: 0.0, tail: Vec::new(), dropped: 0, step_failed: false };
     }
     let mut cmd = scrub::command(cfg, exe); // the one spawn helper: the scrubbed environment, never a shell
+    let _dc_proof = acquire_donecheck_proof(cfg).map(|(token, proof)| {
+        cmd.env(DONECHECK_GROUP_ENV, token);
+        proof
+    });
     cmd.args(args).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     group::prepare(&mut cmd);
     let mut child = match cmd.spawn() {
@@ -486,7 +535,7 @@ pub fn run_one(cfg: &Config, exe: &Path, dir: &Path, args: &[String], limits: &L
     // Everything the command starts, so it can all be killed even after the command itself has exited (when `kill_tree` can
     // no longer find the tree from its pid). The child is still suspended here (Windows): it runs only once it is in the group,
     // and if that fails it never runs at all.
-    let group = match group::Group::start(&child, cfg) {
+    let group = match group::Group::start(&child) {
         Ok(g) => g,
         Err(e) => {
             let _ = child.kill();
@@ -558,228 +607,8 @@ pub fn run_one(cfg: &Config, exe: &Path, dir: &Path, args: &[String], limits: &L
     Ran { ended, secs, tail: lines, dropped: dropped + cut, step_failed }
 }
 
-/// Everything a done-check command starts, as one unit that can be killed at once, even after the command itself has exited
-/// (its descendants then no longer form a tree `sys::kill_tree` can find from its pid: checked on Windows, where `taskkill /T`
-/// on an exited parent says "not found" and its grandchild runs on).
-/// Windows: the child is created suspended, put in a new Job Object, and only then resumed (`prepare`, `Group::start`), so it
-/// runs no instruction outside the job and everything it starts joins the job by itself. The job is set to kill everything in
-/// it when its last handle closes (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), so a dropped `Group` never leaves a process alive. If
-/// the job cannot be made, limited, joined or the child resumed, the still-suspended child is killed and the command does not
-/// run (NO VERDICT). `running` asks the job how many processes in it are still alive (`ActiveProcesses`).
-/// Elsewhere: no group exists (a process group cannot hold a child that calls setsid()), and nothing is run there.
-mod group {
-    use std::process::{Child, Command};
-
-    /// Windows: the child is created SUSPENDED (`CREATE_SUSPENDED`), so it runs no instruction until `Group::start` has put it
-    /// in the job and resumed it: nothing it starts can be outside the job.
-    #[cfg(windows)]
-    pub fn prepare(cmd: &mut Command) {
-        use std::os::windows::process::CommandExt;
-        const CREATE_SUSPENDED: u32 = 0x0000_0004;
-        cmd.creation_flags(CREATE_SUSPENDED);
-    }
-
-    /// Elsewhere nothing is ever spawned (`classify_for`, `run_one`): no containment exists, so this does nothing.
-    #[cfg(not(windows))]
-    pub fn prepare(_cmd: &mut Command) {}
-
-    #[cfg(windows)]
-    pub struct Group(isize);
-
-    /// `THREADENTRY32` (tlhelp32.h).
-    #[cfg(windows)]
-    #[repr(C)]
-    struct ThreadEntry {
-        size: u32,
-        usage: u32,
-        thread_id: u32,
-        owner_pid: u32,
-        base_pri: i32,
-        delta_pri: i32,
-        flags: u32,
-    }
-
-    /// `JOBOBJECT_BASIC_ACCOUNTING_INFORMATION` (winnt.h), information class 1.
-    #[cfg(windows)]
-    #[repr(C)]
-    #[derive(Default)]
-    struct Accounting {
-        total_user: i64,
-        total_kernel: i64,
-        period_user: i64,
-        period_kernel: i64,
-        page_faults: u32,
-        total_processes: u32,
-        active_processes: u32,
-        terminated_processes: u32,
-    }
-
-    /// `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` (winnt.h), information class 9: `JOBOBJECT_BASIC_LIMIT_INFORMATION`, then
-    /// `IO_COUNTERS` (six u64) and the four memory fields, flattened.
-    #[cfg(windows)]
-    #[repr(C)]
-    #[derive(Default)]
-    struct ExtendedLimit {
-        per_process_user_time: i64,
-        per_job_user_time: i64,
-        limit_flags: u32,
-        min_working_set: usize,
-        max_working_set: usize,
-        active_process_limit: u32,
-        affinity: usize,
-        priority_class: u32,
-        scheduling_class: u32,
-        io: [u64; 6],
-        process_memory_limit: usize,
-        job_memory_limit: usize,
-        peak_process_memory: usize,
-        peak_job_memory: usize,
-    }
-
-    #[cfg(windows)]
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn CreateJobObjectW(attributes: *const core::ffi::c_void, name: *const u16) -> isize;
-        fn AssignProcessToJobObject(job: isize, process: isize) -> i32;
-        fn TerminateJobObject(job: isize, exit_code: u32) -> i32;
-        fn SetInformationJobObject(job: isize, class: i32, info: *const core::ffi::c_void, len: u32) -> i32;
-        fn QueryInformationJobObject(job: isize, class: i32, info: *mut core::ffi::c_void, len: u32, ret_len: *mut u32) -> i32;
-        fn CloseHandle(h: isize) -> i32;
-        fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> isize;
-        fn Thread32First(snapshot: isize, entry: *mut ThreadEntry) -> i32;
-        fn Thread32Next(snapshot: isize, entry: *mut ThreadEntry) -> i32;
-        fn OpenThread(access: u32, inherit: i32, thread_id: u32) -> isize;
-        fn ResumeThread(thread: isize) -> u32;
-        fn GetLastError() -> u32;
-    }
-
-    #[cfg(windows)]
-    impl Group {
-        /// Put the SUSPENDED `child` (see `prepare`) in a new job, then resume it. Any failure is an error, and the caller kills
-        /// the still-suspended child (fail closed: a command is never run outside its kill group).
-        pub fn start(child: &Child, _cfg: &crate::config::Config) -> Result<Group, String> {
-            use std::os::windows::io::AsRawHandle;
-            // SAFETY: plain kernel32 calls on a handle we own (the job) and the child's process handle, which `child` keeps open.
-            let group = unsafe {
-                let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-                if job == 0 {
-                    return Err(format!("cannot create its kill group (CreateJobObjectW: error {})", GetLastError()));
-                }
-                let g = Group(job); // closed on every return below
-                const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: i32 = 9;
-                const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
-                let limit = ExtendedLimit { limit_flags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, ..ExtendedLimit::default() };
-                let len = std::mem::size_of::<ExtendedLimit>() as u32;
-                if SetInformationJobObject(job, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, &limit as *const ExtendedLimit as *const _, len) == 0 {
-                    return Err(format!("cannot make its kill group kill on close (SetInformationJobObject: error {})", GetLastError()));
-                }
-                if AssignProcessToJobObject(job, child.as_raw_handle() as isize) == 0 {
-                    return Err(format!("cannot put it in its kill group (AssignProcessToJobObject: error {})", GetLastError()));
-                }
-                g
-            };
-            let why = match resume(child.id()) {
-                Ok(n) if n >= 1 => return Ok(group),
-                Ok(_) => "cannot resume it: no thread of it was found".to_string(),
-                Err(e) => format!("cannot resume it: {e}"),
-            };
-            // It is in the job: kill everything in it before refusing, so nothing it may have started outlives the refusal.
-            group.kill();
-            Err(why)
-        }
-
-        /// Kill every process in the job. True if the call succeeded.
-        pub fn kill(&self) -> bool {
-            // SAFETY: self.0 is a job handle this value owns.
-            unsafe { TerminateJobObject(self.0, 1) != 0 }
-        }
-
-        /// How many processes in the job are still running (`ActiveProcesses`); an error if the job cannot be asked.
-        pub fn running(&self) -> Result<u32, String> {
-            const JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION: i32 = 1;
-            let mut info = Accounting::default();
-            let len = std::mem::size_of::<Accounting>() as u32;
-            // SAFETY: self.0 is a job handle this value owns; `info` is a sized, writable JOBOBJECT_BASIC_ACCOUNTING_INFORMATION.
-            let ok = unsafe { QueryInformationJobObject(self.0, JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION, &mut info as *mut Accounting as *mut _, len, std::ptr::null_mut()) };
-            if ok == 0 {
-                // SAFETY: a plain kernel call with no arguments.
-                return Err(format!("QueryInformationJobObject: error {}", unsafe { GetLastError() }));
-            }
-            Ok(info.active_processes)
-        }
-    }
-
-    /// Resume every thread of process `pid` (a process created suspended has one, its main thread); how many were resumed.
-    #[cfg(windows)]
-    fn resume(pid: u32) -> Result<usize, String> {
-        const TH32CS_SNAPTHREAD: u32 = 0x0000_0004;
-        const THREAD_SUSPEND_RESUME: u32 = 0x0002;
-        // SAFETY: the snapshot and thread handles are ours and closed before returning; `entry` is a sized THREADENTRY32.
-        unsafe {
-            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-            if snap == -1 {
-                return Err(format!("CreateToolhelp32Snapshot: error {}", GetLastError()));
-            }
-            let mut entry = ThreadEntry { size: std::mem::size_of::<ThreadEntry>() as u32, usage: 0, thread_id: 0, owner_pid: 0, base_pri: 0, delta_pri: 0, flags: 0 };
-            let mut resumed = 0usize;
-            let mut failed: Option<String> = None;
-            let mut more = Thread32First(snap, &mut entry) != 0;
-            while more {
-                if entry.owner_pid == pid {
-                    let t = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.thread_id);
-                    if t == 0 {
-                        failed = Some(format!("OpenThread {}: error {}", entry.thread_id, GetLastError()));
-                    } else {
-                        match ResumeThread(t) {
-                            u32::MAX => failed = Some(format!("ResumeThread {}: error {}", entry.thread_id, GetLastError())),
-                            // its previous suspend count: 0 means it was already running, so it may have run outside the job
-                            0 => failed = Some(format!("thread {} was already running: the command was not created suspended", entry.thread_id)),
-                            _ => resumed += 1,
-                        }
-                        CloseHandle(t);
-                    }
-                }
-                entry.size = std::mem::size_of::<ThreadEntry>() as u32;
-                more = Thread32Next(snap, &mut entry) != 0;
-            }
-            CloseHandle(snap);
-            match failed {
-                Some(e) => Err(e),
-                None => Ok(resumed),
-            }
-        }
-    }
-
-    #[cfg(windows)]
-    impl Drop for Group {
-        fn drop(&mut self) {
-            // SAFETY: closing the job handle this value owns. The job was set to kill on close (`start`), so closing its last
-            // handle kills anything still in it: a dropped Group never leaves a process alive.
-            unsafe {
-                CloseHandle(self.0);
-            }
-        }
-    }
-
-    /// Elsewhere there is no containment, so no group can be made and nothing runs.
-    #[cfg(not(windows))]
-    pub struct Group;
-
-    #[cfg(not(windows))]
-    impl Group {
-        pub fn start(_child: &Child, _cfg: &crate::config::Config) -> Result<Group, String> {
-            Err(super::NEEDS_WINDOWS.into())
-        }
-
-        pub fn kill(&self) -> bool {
-            false
-        }
-
-        pub fn running(&self) -> Result<u32, String> {
-            Err(super::NEEDS_WINDOWS.into())
-        }
-    }
-}
+/// Everything a done-check command starts, as one unit that can be killed at once (`sys::group`).
+use crate::sys::group;
 mod kill;
 
 /// The result of the whole done check.
@@ -1114,12 +943,12 @@ mod tests {
         };
         let mut running = spawn(false);
         std::thread::sleep(Duration::from_millis(200));
-        let e = group::Group::start(&running, &cfg).err().expect("a running child is refused");
+        let e = group::Group::start(&running).err().expect("a running child is refused");
         assert!(e.contains("was already running"), "{e}");
         let _ = running.kill();
         let _ = running.wait();
         let mut held = spawn(true);
-        let g = group::Group::start(&held, &cfg).expect("a suspended child is put in the group and resumed");
+        let g = group::Group::start(&held).expect("a suspended child is put in the group and resumed");
         assert!(g.kill(), "the group can be killed");
         assert!(held.wait().is_ok());
     }
@@ -1134,7 +963,7 @@ mod tests {
         c.args(["/C", "ping -n 30 127.0.0.1 >nul"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         group::prepare(&mut c);
         let mut child = c.spawn().unwrap();
-        let g = group::Group::start(&child, &cfg).expect("in the group");
+        let g = group::Group::start(&child).expect("in the group");
         std::thread::sleep(Duration::from_millis(500));
         let n = g.running().expect("the group can be asked");
         assert!(n >= 1, "cmd (and its ping) are running: {n}");
