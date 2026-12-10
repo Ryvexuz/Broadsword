@@ -37,7 +37,7 @@
 use crate::config::Config;
 use crate::record::Record;
 use crate::task::{self, DONE};
-use crate::{git, job, wtgit};
+use crate::{buildsrc, git, job, wtgit};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -568,6 +568,29 @@ fn print_kept(reasons: &[String], advice: &[String], to_stderr: bool) {
     }
 }
 
+fn invalidate_worktree_build_state(cfg: &Config, t: &Record) {
+    let rel = t.get("worktree");
+    if rel.is_empty() {
+        return;
+    }
+    let Ok(dir) = project_dir(cfg, t) else {
+        return;
+    };
+    let Ok(abs) = abs_path(cfg, rel) else {
+        return;
+    };
+    match buildsrc::invalidate_worktree(cfg, &dir, rel, &abs) {
+        Ok(lines) => {
+            for l in lines {
+                println!("{l}");
+            }
+        }
+        Err(e) => {
+            eprintln!("broadsword: WARNING: could not invalidate build-source state for `{rel}`: {e}");
+        }
+    }
+}
+
 /// What `task done` does about the worktree after the task is marked done (called WITHOUT the board lock). Never an
 /// error: the task is done either way. Returns the exit code to use (0, or the lock error if recording failed).
 pub fn after_done(cfg: &Config, t: &Record) -> ExitCode {
@@ -577,6 +600,7 @@ pub fn after_done(cfg: &Config, t: &Record) -> ExitCode {
                 return c;
             }
             println!("{}", say_removed(t, &branch, &kept_refs));
+            invalidate_worktree_build_state(cfg, t);
         }
         Ok(Removal::Kept { reasons, advice }) => {
             println!("worktree kept: {}", t.get("worktree"));
@@ -684,6 +708,7 @@ pub fn cmd_remove(cfg: &Config, id: &str, keep_branch: bool) -> ExitCode {
                 return c;
             }
             println!("{}", say_removed(&t, &branch, &kept_refs));
+            invalidate_worktree_build_state(cfg, &t);
             ExitCode::SUCCESS
         }
         Ok(Removal::Kept { reasons, advice }) => {
@@ -720,6 +745,7 @@ pub fn cmd_prune(cfg: &Config) -> ExitCode {
                 }
                 removed += 1;
                 println!("removed {id}: {}", say_removed(&t, &branch, &kept_refs));
+                invalidate_worktree_build_state(cfg, &t);
             }
             Ok(Removal::Kept { reasons, advice }) => {
                 kept += 1;
@@ -745,6 +771,16 @@ pub fn cmd_prune(cfg: &Config) -> ExitCode {
                 eprintln!("broadsword: {name}: {e}");
                 failed = true;
             }
+        }
+    }
+    match buildsrc::prune_stale_worktree_notes(cfg) {
+        Ok(lines) => {
+            for l in lines {
+                println!("{l}");
+            }
+        }
+        Err(e) => {
+            eprintln!("broadsword: WARNING: could not prune stale build-source state: {e}");
         }
     }
     println!("prune: {removed} removed, {kept} kept, {skipped} running or open task(s) left alone; stale git worktree records cleared in {pruned} repo(s)");

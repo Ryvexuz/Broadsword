@@ -30,6 +30,7 @@ impl Root {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../scratch")
             .join(format!("queue-bash-{tag}-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("scratch/empty-path")).unwrap();
         let dir = fs::canonicalize(dir).unwrap();
         let dir = PathBuf::from(dir.to_string_lossy().trim_start_matches(r"\\?\"));

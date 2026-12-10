@@ -348,11 +348,35 @@ fn manifest_package_names(dir: &Path) -> (Vec<String>, bool) {
     (names, complete)
 }
 
+enum StaleReason {
+    Note(Option<String>),
+    Contaminated(provenance::Contamination),
+}
+
+fn run_selective_package_clean(cfg: &Config, dir: &Path, pkg: &str) -> Result<(), String> {
+    for profile in CLEAN_PROFILES {
+        let flag = if profile == Profile::Release { " --release" } else { "" };
+        let out = clean_command(cfg, dir, pkg, profile)?
+            .output()
+            .map_err(|e| format!("cannot start `cargo clean -p {pkg}{flag}`: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "`cargo clean -p {pkg}{flag}` failed in {}: {}\nnothing was built. The old copy of `{pkg}` in the build folder could not be removed; on Windows a binary that is running cannot be deleted, so stop whatever runs it (run the installed copy under install_dir, not the one in the build folder) and repeat",
+                dir.display(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Packages are noted by name AND by each binary target's name (`bin.<name>` notes): two packages can build the same exe
 /// name (a renamed package with `[[bin]] name = "broadsword"`), the later build overwrites the exe, and the package note of
 /// the first stays valid. A package is stale when its own note OR any of its bin notes differs from it (another folder, a
-/// `run:` note, or missing), and cleaning it (`cargo clean -p`, which removes the exes of ITS bin targets) is what removes a
-/// same-named exe another package left. Every note of a cleaned package, bins included, is then written before the build.
+/// `run:` note, or missing), OR when any compiled artifact in `build_dir` for that package references a foreign checkout
+/// path (e.g. raw `cargo` bypassed `broadsword.exe`). Cleaning it (`cargo clean -p`, which removes the exes of ITS bin targets
+/// while keeping unrelated packages and external dependencies) removes contaminated/stale artifacts. Every note of a cleaned
+/// package, bins included, is then written before the build.
 fn prepare_packages(cfg: &Config, dir: &Path, source: &str, targets: Vec<(String, Vec<String>)>, as_run: bool) -> Result<Prepared, String> {
     let packages: Vec<String> = targets.iter().map(|(p, _)| p.clone()).collect();
     let bins_of_pkg = |p: &str| -> &[String] { targets.iter().find(|(n, _)| n == p).map(|(_, b)| b.as_slice()).unwrap_or(&[]) };
@@ -364,17 +388,19 @@ fn prepare_packages(cfg: &Config, dir: &Path, source: &str, targets: Vec<(String
     let is_stale = |n: &Option<String>| -> bool {
         n.as_deref().map(note_folder) != Some(source) || (!as_run && (marked || n.as_deref().is_some_and(|x| x.starts_with(RUN_NOTE_PREFIX))))
     };
-    // the note that decides a package's staleness, and the one its `cleaned` line names: its own note when that is stale,
-    // else the first of its bin notes that is stale (another folder, a `run:` note where a plain build needs a clean, or
-    // missing), else its own note
-    let stale: Vec<(String, Option<String>)> = packages
+    // the note that decides a package's staleness, or artifact provenance contamination if notes still match `source`
+    let stale: Vec<(String, StaleReason)> = packages
         .iter()
         .filter_map(|p| {
             let own = read_note(cfg, p);
             if is_stale(&own) {
-                return Some((p.clone(), own));
+                return Some((p.clone(), StaleReason::Note(own)));
             }
-            bins_of_pkg(p).iter().map(|b| read_bin_note(cfg, b)).find(|n| is_stale(n)).map(|n| (p.clone(), n))
+            if let Some(n) = bins_of_pkg(p).iter().map(|b| read_bin_note(cfg, b)).find(|n| is_stale(n)) {
+                return Some((p.clone(), StaleReason::Note(n)));
+            }
+            provenance::inspect_package_artifacts(cfg, dir, p, bins_of_pkg(p))
+                .map(|c| (p.clone(), StaleReason::Contaminated(c)))
         })
         .collect();
     task::wait_for_gate(cfg, TEST_SYNC_GATE_ENV, "the build-source sync (holding the build lock)");
@@ -386,28 +412,31 @@ fn prepare_packages(cfg: &Config, dir: &Path, source: &str, targets: Vec<(String
     // be the one this clean removes or the build after it overwrites). Nothing is
     // ever copied back into cargo's folder after the clean: it then holds only what this job builds.
     let mains = if stale.is_empty() { Vec::new() } else { mains_with_packages(cfg)? };
-    for (p, was) in &stale {
+    for (p, why) in &stale {
         lines.extend(keep_mains_sharing_exe_paths(cfg, source, &mains, p, bins_of_pkg(p))?);
-        for profile in CLEAN_PROFILES {
-            let flag = if profile == Profile::Release { " --release" } else { "" };
-            let out = clean_command(cfg, dir, p, profile)?.output().map_err(|e| format!("cannot start `cargo clean -p {p}{flag}`: {e}"))?;
-            if !out.status.success() {
-                return Err(format!(
-                    "`cargo clean -p {p}{flag}` failed in {}: {}
-nothing was built. The old copy of `{p}` in the build folder could not be removed; on Windows a binary that is running cannot be deleted, so stop whatever runs it (run the installed copy under install_dir, not the one in the build folder) and repeat",
-                    dir.display(),
-                    String::from_utf8_lossy(&out.stderr).trim()
-                ));
-            }
+        run_selective_package_clean(cfg, dir, p)?;
+        if let Some(still) = provenance::inspect_package_artifacts(cfg, dir, p, bins_of_pkg(p)) {
+            return Err(format!(
+                "artifact provenance contamination persisted for `{p}` after selective `cargo clean -p {p}`: {} still references `{}` ({})",
+                still.artifact.display(),
+                still.foreign_path,
+                still.kind
+            ));
         }
         write_note(cfg, p, &wanted)?;
         for b in bins_of_pkg(p) {
             write_bin_note(cfg, b, &wanted)?;
         }
-        lines.push(match was {
-            Some(w) if w.starts_with(RUN_NOTE_PREFIX) && note_folder(w) == source => format!("cleaned `{p}` in the shared build folder (a `run` in this folder may have replaced its binary); its dependencies were kept"),
-            Some(w) => format!("cleaned `{p}` in the shared build folder (it was last built from {}); its other packages and all dependencies were kept", note_folder(w)),
-            None => format!("cleaned `{p}` in the shared build folder (no record of what built it); its dependencies were kept"),
+        lines.push(match why {
+            StaleReason::Note(Some(w)) if w.starts_with(RUN_NOTE_PREFIX) && note_folder(w) == source => format!("cleaned `{p}` in the shared build folder (a `run` in this folder may have replaced its binary); its dependencies were kept"),
+            StaleReason::Note(Some(w)) => format!("cleaned `{p}` in the shared build folder (it was last built from {}); its other packages and all dependencies were kept", note_folder(w)),
+            StaleReason::Note(None) => format!("cleaned `{p}` in the shared build folder (no record of what built it); its dependencies were kept"),
+            StaleReason::Contaminated(c) => format!(
+                "cleaned `{p}` in the shared build folder (artifact provenance mismatch in {}: {} `{}`); its other packages and all dependencies were kept",
+                c.artifact.display(),
+                c.kind,
+                c.foreign_path
+            ),
         });
     }
     if marked {
@@ -427,5 +456,272 @@ nothing was built. The old copy of `{p}` in the build folder could not be remove
         }
     }
     Ok(Prepared { lines })
+}
+
+/// Selectively clean and re-note contaminated workspace packages `pkgs` (called from `teststep.rs` under the build lock).
+/// Preserves all unrelated workspace packages and cached external dependencies.
+pub fn clean_contaminated_packages(
+    cfg: &Config,
+    dir: &Path,
+    source: &str,
+    pkgs: &[String],
+) -> Result<Vec<String>, String> {
+    if pkgs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let targets = bins_of(cfg, dir)?;
+    let mains = mains_with_packages(cfg)?;
+    let mut lines = Vec::new();
+    for p in pkgs {
+        let bins = targets
+            .iter()
+            .find(|(n, _)| n == p)
+            .map(|(_, b)| b.as_slice())
+            .unwrap_or(&[]);
+        lines.extend(keep_mains_sharing_exe_paths(cfg, source, &mains, p, bins)?);
+        run_selective_package_clean(cfg, dir, p)?;
+        if let Some(still) = provenance::inspect_package_artifacts(cfg, dir, p, bins) {
+            return Err(format!(
+                "artifact provenance contamination persisted for `{p}` after selective `cargo clean -p {p}`: {} still references `{}` ({})",
+                still.artifact.display(),
+                still.foreign_path,
+                still.kind
+            ));
+        }
+        write_note(cfg, p, source)?;
+        for b in bins {
+            write_bin_note(cfg, b, source)?;
+        }
+        lines.push(format!(
+            "cleaned `{p}` in the shared build folder due to contaminated test artifact provenance; its dependencies were kept"
+        ));
+    }
+    Ok(lines)
+}
+
+fn remove_note_file(path: &Path) {
+    let _ = std::fs::remove_file(path);
+}
+
+fn clean_pkgs_for_removed_worktree(
+    cfg: &Config,
+    project_dir: &Path,
+    rel_worktree: &str,
+    abs_worktree: Option<&Path>,
+    noted_pkgs: &[String],
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    if !cfg.build_dir.is_dir() || !project_dir.join("Cargo.toml").is_file() {
+        return lines;
+    }
+    let Ok(targets) = bins_of(cfg, project_dir) else {
+        return lines;
+    };
+    for (pkg, bins) in &targets {
+        let by_note = noted_pkgs.iter().any(|n| n == pkg);
+        let by_artifact = abs_worktree
+            .is_some_and(|abs| provenance::package_references_dir(cfg, pkg, bins, abs));
+        if !by_note && !by_artifact {
+            continue;
+        }
+        match run_selective_package_clean(cfg, project_dir, pkg) {
+            Ok(()) => {
+                remove_note_file(&notes_dir(cfg).join(pkg));
+                for b in bins {
+                    if read_bin_note(cfg, b).as_deref().map(note_folder) == Some(rel_worktree) || by_artifact {
+                        remove_note_file(&notes_dir(cfg).join(bin_note_file(b)));
+                    }
+                }
+                lines.push(format!(
+                    "invalidated build-source notes and cleaned `{pkg}` artifacts for removed worktree `{rel_worktree}`"
+                ));
+            }
+            Err(e) => {
+                lines.push(format!(
+                    "warning: invalidated build-source notes for `{rel_worktree}`, but `cargo clean -p {pkg}` failed: {e}"
+                ));
+            }
+        }
+    }
+    lines
+}
+
+/// Invalidate `state/build-sources/*` notes and selectively clean build artifacts attributed to a removed
+/// or pruned worktree (`rel_worktree`, `abs_worktree`). Acquires the build lock if notes or build_dir exist.
+pub fn invalidate_worktree(
+    cfg: &Config,
+    project_dir: &Path,
+    rel_worktree: &str,
+    abs_worktree: &Path,
+) -> Result<Vec<String>, String> {
+    let notes = notes_dir(cfg);
+    if !notes.exists() && !cfg.build_dir.exists() {
+        return Ok(Vec::new());
+    }
+    let _lock = lock(cfg, crate::lock::Priority::Agent).map_err(|(_, m)| m)?;
+    let mut noted_pkgs = Vec::new();
+    let mut removed_notes = 0usize;
+    if let Ok(rd) = std::fs::read_dir(&notes) {
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()).map(String::from) else {
+                continue;
+            };
+            if name.ends_with(".tmp") {
+                continue;
+            }
+            let Some(val) = read_file_note(cfg, &name) else {
+                continue;
+            };
+            if note_folder(&val) == rel_worktree {
+                if let Some(_bin) = name.strip_prefix("bin.") {
+                    remove_note_file(&path);
+                    removed_notes += 1;
+                } else if valid_package(&name) {
+                    noted_pkgs.push(name);
+                    remove_note_file(&path);
+                    removed_notes += 1;
+                }
+            }
+        }
+    }
+    let marker = marker_file(cfg, rel_worktree);
+    if marker.is_file() {
+        remove_note_file(&marker);
+        removed_notes += 1;
+    }
+    let mut lines = clean_pkgs_for_removed_worktree(
+        cfg,
+        project_dir,
+        rel_worktree,
+        Some(abs_worktree),
+        &noted_pkgs,
+    );
+    if lines.is_empty() && removed_notes > 0 {
+        lines.push(format!(
+            "invalidated {removed_notes} build-source note(s) for removed worktree `{rel_worktree}`"
+        ));
+    }
+    Ok(lines)
+}
+
+/// During `worktree prune`, invalidate any orphaned `state/build-sources/*` notes and build artifacts
+/// pointing to deleted worktree folders under `worktrees_dir` that no longer exist on disk.
+pub fn prune_stale_worktree_notes(cfg: &Config) -> Result<Vec<String>, String> {
+    let notes = notes_dir(cfg);
+    if !notes.exists() && !cfg.build_dir.exists() {
+        return Ok(Vec::new());
+    }
+    let Ok(wt_rel_prefix) = rel_source(cfg, &cfg.worktrees_dir) else {
+        return Ok(Vec::new());
+    };
+    let wt_prefix = format!("{wt_rel_prefix}/");
+    let _lock = lock(cfg, crate::lock::Priority::Agent).map_err(|(_, m)| m)?;
+    let mut stale_by_wt: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
+    let mut removed_notes = 0usize;
+    if let Ok(rd) = std::fs::read_dir(&notes) {
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()).map(String::from) else {
+                continue;
+            };
+            if name.ends_with(".tmp") {
+                continue;
+            }
+            let Some(val) = read_file_note(cfg, &name) else {
+                continue;
+            };
+            let folder = note_folder(&val).to_string();
+            if !folder.starts_with(&wt_prefix) {
+                continue;
+            }
+            if cfg.root.join(&folder).exists() {
+                continue;
+            }
+            if name.strip_prefix("bin.").is_some() {
+                remove_note_file(&path);
+                stale_by_wt.entry(folder).or_default();
+                removed_notes += 1;
+            } else if valid_package(&name) {
+                remove_note_file(&path);
+                stale_by_wt.entry(folder).or_default().push(name);
+                removed_notes += 1;
+            }
+        }
+    }
+    for (marker, folder) in unlisted_markers(cfg) {
+        if folder.starts_with(&wt_prefix) && !cfg.root.join(&folder).exists() {
+            remove_note_file(&marker);
+            stale_by_wt.entry(folder).or_default();
+            removed_notes += 1;
+        }
+    }
+    let mut lines = Vec::new();
+    for (rel_wt, noted_pkgs) in &stale_by_wt {
+        let Some(main) = main_folder(cfg, rel_wt) else { continue };
+        let proj_dir = if main == MAIN_SOURCE { cfg.root.clone() } else { cfg.root.join(&main) };
+        let abs_wt = cfg.root.join(rel_wt);
+        lines.extend(clean_pkgs_for_removed_worktree(
+            cfg,
+            &proj_dir,
+            rel_wt,
+            Some(&abs_wt),
+            noted_pkgs,
+        ));
+    }
+    // Also detect and clean any build artifacts still referencing deleted worktrees even when raw cargo bypassed notes.
+    if cfg.build_dir.is_dir() {
+        for proj_name in crate::job::list_projects(cfg) {
+            let Ok(proj_dir) = crate::job::resolve_project(&cfg.root, &cfg.projects_dir, &proj_name) else {
+                continue;
+            };
+            if !proj_dir.join("Cargo.toml").is_file() {
+                continue;
+            }
+            let Ok(targets) = bins_of(cfg, &proj_dir) else {
+                continue;
+            };
+            for (pkg, bins) in &targets {
+                let Some(hit) = provenance::inspect_package_artifacts(cfg, &proj_dir, pkg, bins) else {
+                    continue;
+                };
+                if hit.kind != "foreign worktree path" {
+                    continue;
+                }
+                let fp = provenance::normalize_str(&hit.foreign_path);
+                let wt_norm = provenance::normalize_str(&cfg.worktrees_dir.to_string_lossy());
+                if let Some(rest) = fp.strip_prefix(&format!("{wt_norm}/")) {
+                    let mut segs = rest.split('/').filter(|s| !s.is_empty());
+                    if let (Some(p_seg), Some(id_seg)) = (segs.next(), segs.next()) {
+                        if cfg.worktrees_dir.join(p_seg).join(id_seg).exists() {
+                            continue;
+                        }
+                    }
+                }
+                if run_selective_package_clean(cfg, &proj_dir, pkg).is_ok() {
+                    remove_note_file(&notes_dir(cfg).join(pkg));
+                    for b in bins {
+                        remove_note_file(&notes_dir(cfg).join(bin_note_file(b)));
+                    }
+                    lines.push(format!(
+                        "cleaned `{pkg}` artifacts referencing deleted worktree (`{}`)",
+                        hit.foreign_path
+                    ));
+                }
+            }
+        }
+    }
+    if lines.is_empty() && removed_notes > 0 {
+        lines.push(format!(
+            "pruned {removed_notes} orphaned build-source note(s) for deleted worktrees"
+        ));
+    }
+    Ok(lines)
 }
 

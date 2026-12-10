@@ -228,8 +228,17 @@ use mainbins::{keep_mains_sharing_exe_paths, mains_with_packages, PackageBins};
 #[cfg(test)]
 use mainbins::keep_main_bins;
 
+mod provenance;
+pub use provenance::{
+    collect_contaminated_packages, inspect_executable, Contamination,
+    Context as ProvenanceContext,
+};
+
 mod prepare_step;
-pub use prepare_step::{package_name_in, prepare, prepare_for_run, unlisted_markers};
+pub use prepare_step::{
+    clean_contaminated_packages, invalidate_worktree, package_name_in, prepare, prepare_for_run,
+    prune_stale_worktree_notes, unlisted_markers,
+};
 #[cfg(test)]
 pub use prepare_step::workspace_members_in;
 use prepare_step::unlisted_dir;
