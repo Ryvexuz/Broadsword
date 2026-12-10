@@ -54,7 +54,7 @@ fn init_project(p: &Path, name: &str) {
     fs::write(p.join(".gitignore"), "target\n").unwrap();
     fs::write(p.join("src/lib.rs"), LIB_BASE).unwrap();
     git(p, &["init", "-q", "-b", "main"]);
-    for (k, v) in [("user.name", "t"), ("user.email", "t@localhost"), ("core.autocrlf", "false"), ("commit.gpgsign", "false")] {
+    for (k, v) in [("user.name", "t"), ("user.email", "t@localhost"), ("core.autocrlf", "false"), ("core.longpaths", "true"), ("commit.gpgsign", "false")] {
         git(p, &["config", k, v]);
     }
     git(p, &["add", "."]);

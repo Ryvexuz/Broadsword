@@ -102,6 +102,7 @@ fn init_project(p: &Path) {
         ("user.name", "t"),
         ("user.email", "t@localhost"),
         ("core.autocrlf", "false"),
+        ("core.longpaths", "true"),
         ("commit.gpgsign", "false"),
     ] {
         git(p, &["config", k, v]);

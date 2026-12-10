@@ -242,6 +242,50 @@ pub(super) struct TestStep<'a> {
 }
 
 
+fn clone_cargo_command(cfg: &Config, src: &Command) -> Command {
+    let mut dst = crate::scrub::command(cfg, src.get_program());
+    dst.args(src.get_args());
+    if let Some(dir) = src.get_current_dir() {
+        dst.current_dir(dir);
+    }
+    for (k, v) in src.get_envs() {
+        match v {
+            Some(val) => {
+                dst.env(k, val);
+            }
+            None => {
+                dst.env_remove(k);
+            }
+        }
+    }
+    dst
+}
+
+fn inspect_compiled_artifacts(
+    cfg: &Config,
+    project_dir: &Path,
+    arts: &Artifacts,
+) -> Vec<(PathBuf, buildsrc::Contamination)> {
+    let ctx = buildsrc::ProvenanceContext::new(cfg, project_dir);
+    let mut findings = Vec::new();
+    for art in arts.tests.iter().chain(arts.bins.iter()) {
+        if let Some(hit) = buildsrc::inspect_executable(&ctx, &art.exe) {
+            findings.push((art.manifest.clone(), hit));
+        }
+    }
+    findings
+}
+
+fn manifest_to_pkg_map(envs: &PackageEnvs) -> Vec<(PathBuf, String)> {
+    envs.iter()
+        .filter_map(|(m, vars)| {
+            vars.iter()
+                .find(|(k, _)| k == "CARGO_PKG_NAME")
+                .map(|(_, v)| (m.clone(), v.clone()))
+        })
+        .collect()
+}
+
 impl TestStep<'_> {
     pub(super) fn note(&self, line: &str) {
         eprintln!("{line}");
@@ -265,14 +309,67 @@ impl TestStep<'_> {
         let done = |outcome: Outcome, stdout: String| StepRun { outcome, stdout, secs: start.elapsed().as_secs_f64() };
         // 1. compile (under the lock)
         cmd.args(["--no-run", "--message-format=json-render-diagnostics"]);
-        let on_live = &mut *self.on_live;
-        let compiled = run_child_opts(self.cfg, cmd, self.log, &mut *self.free, self.poll, &mut |pid| on_live(&[pid]), self.secrets, false, Some(self.job_groups))?;
+        let retry_cmd = clone_cargo_command(self.cfg, &cmd);
+        let compiled = {
+            let on_live = &mut *self.on_live;
+            run_child_opts(self.cfg, cmd, self.log, &mut *self.free, self.poll, &mut |pid| on_live(&[pid]), self.secrets, false, Some(self.job_groups))?
+        };
         match compiled.outcome {
             Outcome::Exited(Some(0)) => {}
             o => return Ok((done(o, String::new()), None)),
         }
-        let arts = parse_artifacts(&compiled.stdout)?;
-        let envs = package_envs(self.cfg, self.project_dir)?;
+        let mut arts = parse_artifacts(&compiled.stdout)?;
+        let mut envs = package_envs(self.cfg, self.project_dir)?;
+        // 1b. Enforce artifact provenance before copying or running any compiled executable.
+        let findings = inspect_compiled_artifacts(self.cfg, self.project_dir, &arts);
+        if !findings.is_empty() {
+            let map = manifest_to_pkg_map(&envs);
+            let pkgs = buildsrc::collect_contaminated_packages(&findings, &map);
+            if pkgs.is_empty() {
+                let first = &findings[0].1;
+                return Err(format!(
+                    "artifact provenance contamination detected in {} ({}: `{}`), and no matching workspace package could be resolved for selective clean",
+                    first.artifact.display(),
+                    first.kind,
+                    first.foreign_path
+                ));
+            }
+            for (pkg, c) in &pkgs {
+                self.note(&format!(
+                    "broadsword: artifact provenance mismatch for `{pkg}` in {} ({}: `{}`); running selective `cargo clean -p {pkg}` and rebuilding cleanly",
+                    c.artifact.display(),
+                    c.kind,
+                    c.foreign_path
+                ));
+            }
+            if hold.is_none() {
+                return Err("artifact provenance contamination detected without holding the build lock".into());
+            }
+            let pkg_names: Vec<String> = pkgs.into_iter().map(|(p, _)| p).collect();
+            for l in buildsrc::clean_contaminated_packages(self.cfg, self.project_dir, self.source, &pkg_names)? {
+                self.note(&l);
+            }
+            let rebuilt = {
+                let on_live = &mut *self.on_live;
+                run_child_opts(self.cfg, retry_cmd, self.log, &mut *self.free, self.poll, &mut |pid| on_live(&[pid]), self.secrets, false, Some(self.job_groups))?
+            };
+            match rebuilt.outcome {
+                Outcome::Exited(Some(0)) => {}
+                o => return Ok((done(o, String::new()), None)),
+            }
+            arts = parse_artifacts(&rebuilt.stdout)?;
+            envs = package_envs(self.cfg, self.project_dir)?;
+            let still = inspect_compiled_artifacts(self.cfg, self.project_dir, &arts);
+            if !still.is_empty() {
+                let (_, first) = &still[0];
+                return Err(format!(
+                    "artifact provenance contamination persisted after selective `cargo clean -p` and rebuild in {} ({}: `{}`)",
+                    first.artifact.display(),
+                    first.kind,
+                    first.foreign_path
+                ));
+            }
+        }
         // the compile succeeded: the main checkout's bins it built go to `build/main.bins` while the lock still holds
         if let (Some(_), Some(before)) = (hold.as_ref(), self.step_bins) {
             refresh_main_bins(self.cfg, self.project_dir, self.source, self.log, before, self.main_bins_failed);
