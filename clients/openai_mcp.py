@@ -19,6 +19,7 @@ Exit codes: 0 final answer reached; 1 error (key, network, API, server); 2 bad c
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import queue
@@ -601,19 +602,90 @@ class Run:
         return seen
 
 
-def run_agent(args, key: str, server: McpServer, offered: list[dict], run: Run, messages: list[dict]) -> None:
+_REVIEW_MOD = None
+
+
+def _review_mod():
+    """Load the sibling openai_review module lazily for shared GPT spend cap and ledger enforcement."""
+    global _REVIEW_MOD
+    if _REVIEW_MOD is not None:
+        return _REVIEW_MOD
+    if "openai_mcp" not in sys.modules or not hasattr(sys.modules["openai_mcp"], "load_api_key"):
+        sys.modules["openai_mcp"] = sys.modules[__name__]
+    path = Path(__file__).resolve().parent / "openai_review.py"
+    spec = importlib.util.spec_from_file_location("openai_review", path)
+    if spec is None or spec.loader is None:
+        raise Fail("openai_review.py is missing; refusing unmetered OpenAI API call")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    _REVIEW_MOD = mod
+    return mod
+
+
+def _prompt_tokens_from_messages(rv, messages: list[dict]) -> int:
+    parts = []
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        c = msg.get("content")
+        if isinstance(c, str) and c:
+            parts.append(c)
+        tcs = msg.get("tool_calls")
+        if isinstance(tcs, list):
+            parts.append(json.dumps(tcs, ensure_ascii=False))
+    return rv.estimate_prompt_tokens(*parts)
+
+
+def run_agent(args, key: str, server: McpServer, offered: list[dict], run: Run, messages: list[dict], root: Path | None = None) -> None:
     allowed = {t["name"] for t in offered}
     openai_tools = [to_openai_tool(t) for t in offered]
+    rv = _review_mod()
+    spend_root = root if root is not None else find_main_root(Path(getattr(args, "root", "") or Path.cwd()))
+    ledger_env = {
+        "OPENAI_REVIEW_CALLER": os.environ.get("OPENAI_REVIEW_CALLER") or "openai_mcp",
+        "OPENAI_REVIEW_CALL_TYPE": os.environ.get("OPENAI_REVIEW_CALL_TYPE") or "mcp",
+    }
     for _ in range(args.max_turns):
+        try:
+            rv.cap_gate(spend_root, "api")
+        except (rv.Refused, rv.oc.Fail) as e:
+            raise Fail(str(e))
         run.turns += 1
         payload: dict = {"model": args.model, "messages": messages}
         if openai_tools:
             payload["tools"] = openai_tools
-        response = chat_completion(args.base_url, key, payload, args.timeout, args.backoff)
-        used = run.add_usage(response.get("usage"))
-        message = response["choices"][0]["message"]
+        try:
+            response = chat_completion(args.base_url, key, payload, args.timeout, args.backoff)
+            choice = response["choices"][0]
+            message = choice["message"]
+            usage = response.get("usage")
+            used = run.add_usage(usage)
+            pt_raw = usage.get("prompt_tokens") if isinstance(usage, dict) else None
+            ct_raw = usage.get("completion_tokens") if isinstance(usage, dict) else None
+            tin = int(pt_raw) if isinstance(pt_raw, int) and not isinstance(pt_raw, bool) and pt_raw > 0 else _prompt_tokens_from_messages(rv, messages)
+            tout = int(ct_raw) if isinstance(ct_raw, int) and not isinstance(ct_raw, bool) and ct_raw >= 0 else 0
+            resp_model = response.get("model") if isinstance(response.get("model"), str) and response.get("model") else args.model
+        except Exception:
+            est_in = _prompt_tokens_from_messages(rv, messages)
+            rv.ledger_row(
+                spend_root,
+                ledger_env,
+                args.model,
+                {"is_error": True, "modelUsage": {args.model: {"inputTokens": est_in, "outputTokens": 0}}},
+                "api",
+            )
+            raise
+        note = rv.ledger_row(
+            spend_root,
+            ledger_env,
+            args.model,
+            {"is_error": False, "modelUsage": {resp_model: {"inputTokens": tin, "outputTokens": tout}}},
+            "api",
+        )
+        if note:
+            err(f"warning: {note}")
         messages.append(clean_assistant(message))
-        run.events.append({"type": "response", "turn": run.turns, "usage": used, "model": response.get("model"), "finish_reason": response["choices"][0].get("finish_reason")})
+        run.events.append({"type": "response", "turn": run.turns, "usage": used, "model": response.get("model"), "finish_reason": choice.get("finish_reason")})
         calls = message.get("tool_calls") or []
         if not calls:
             run.final = message.get("content") or ""
@@ -753,7 +825,7 @@ def main(argv: list[str] | None = None) -> int:
         offered_names = [t["name"] for t in offered]
         out(f"[setup] server {exe.name}, model {args.model}, tools offered: {', '.join(offered_names) or 'none'}")
         messages = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": args.prompt}]
-        run_agent(args, key, server, offered, run, messages)
+        run_agent(args, key, server, offered, run, messages, root=root)
     except Fail as e:
         error, code = str(e), e.code
         err(f"error: {error}")

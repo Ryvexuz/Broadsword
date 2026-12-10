@@ -958,6 +958,46 @@ class ReviewTests(unittest.TestCase):
         self.assertTrue(j["is_error"])
         self.assertNotIn(FAKE_KEY, p.stdout + p.stderr)
 
+    def test_failed_api_call_records_conservative_prompt_token_cost_estimate_and_feeds_cap(self):
+        root = self.make_root(cap="0.005")
+        Fake.status = 500
+        Fake.reply = {"error": {"message": "server exploded"}}
+        prompt = "review this change " * 30  # ~570 bytes -> ~190 estimated prompt tokens (>= 0.005 USD at 30/Mtok)
+        p = self.run_script(root=root, codex="fail", prompt=prompt)
+        self.assertEqual(p.returncode, 1)
+        rows = [ln.split("\t") for ln in self.ledger_lines(root)[1:]]
+        api_rows = [r for r in rows if r[6].startswith("api-credits")]
+        self.assertEqual(len(api_rows), 1, rows)
+        self.assertEqual(api_rows[0][6], "api-credits-failed")
+        self.assertGreaterEqual(int(api_rows[0][3]), 150)
+        self.assertEqual(api_rows[0][4], "0")
+        self.assertGreater(float(api_rows[0][5]), 0.005)
+        Fake.seen = []
+        p2 = self.run_script(root=root, codex="fail", prompt=prompt)
+        self.assertEqual(p2.returncode, 1)
+        self.assertIn("daily_cap_reached", json.loads(p2.stdout)["result"])
+        self.assertEqual(Fake.seen, [], "estimated failed API cost must count against daily_cap_reached")
+
+    def test_pre_call_api_guard_records_no_api_spend(self):
+        root = self.make_root()
+        p = self.run_script(root=root, codex="hang", env={"OPENAI_REVIEW_TIMEOUT": "6"})
+        self.assertEqual(p.returncode, 1)
+        self.assertEqual(Fake.seen, [])
+        labels = [ln.split("\t")[6] for ln in self.ledger_lines(root)[1:]]
+        self.assertEqual(labels, ["codex-plan-failed"], "pre-call MIN_API_SECONDS refusal must not write api-credits-failed")
+
+    def test_api_missing_usage_falls_back_to_conservative_prompt_tokens(self):
+        root = self.make_root()
+        Fake.reply = {"model": "gpt-5.6-sol", "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "VERDICT: PASS\nBLOCKING: none\nMINOR: none"}}]}
+        prompt = "audit me " * 30
+        p = self.run_script(root=root, codex="fail", prompt=prompt)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        api_rows = [ln.split("\t") for ln in self.ledger_lines(root)[1:] if ln.split("\t")[6].startswith("api-credits")]
+        self.assertEqual(len(api_rows), 1)
+        self.assertEqual(api_rows[0][6], "api-credits")
+        self.assertGreaterEqual(int(api_rows[0][3]), 80)
+        self.assertGreater(float(api_rows[0][5]), 0.0)
+
 
 class RealPriceTests(unittest.TestCase):
     """The REAL bench/models.json (not a fixture) is read by the code that writes est_usd. BSW_PRICES_ROOT points the tests at another

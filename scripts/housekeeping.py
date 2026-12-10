@@ -98,11 +98,25 @@ PROTECTED_BUILD_ROOT_FILES = frozenset({
 PROTECTED_SCRATCH_NAMES = frozenset({
     "usd-oracle-venv",
     "usd_oracle_eval.py",
+    "mitsuba-venv",
+    "tools",
+    "broadsword_workloads_for_ll",
+    "broadsword_workloads_for_ll.md",
     "references",
     "evidence",
     "3d image test",
     ".gitkeep",
 })
+_PROTECTED_SCRATCH_LOWER = frozenset(name.casefold() for name in PROTECTED_SCRATCH_NAMES)
+
+
+def is_protected_scratch_name(name: str) -> bool:
+    low = name.casefold()
+    return low in _PROTECTED_SCRATCH_LOWER or (low.startswith("stage4_") and low.endswith(".md"))
+
+
+def has_protected_scratch_part(rel: Path) -> bool:
+    return any(is_protected_scratch_name(part) for part in rel.parts)
 
 DISPOSABLE_SCRATCH_DIR_EXACT = frozenset({
     "logs",
@@ -286,7 +300,7 @@ def validate_clean_path(
             raise SafetyError(f"protected build metadata refused: {rel_root}")
 
     if top == "scratch" and len(rel_root.parts) >= 2:
-        if rel_root.parts[1] in PROTECTED_SCRATCH_NAMES or rel_root.name == ".gitkeep":
+        if has_protected_scratch_part(Path(*rel_root.parts[1:])) or rel_root.name == ".gitkeep":
             raise SafetyError(f"protected scratch entry refused: {rel_root}")
 
     # Must lie strictly inside one of allowed_bases.
@@ -408,7 +422,7 @@ def classify_scratch_entry(scratch_root: Path, rel_path: Path) -> str:
     if not parts:
         return "uncertain"
     top = parts[0]
-    if top in PROTECTED_SCRATCH_NAMES or rel_path.name == ".gitkeep":
+    if has_protected_scratch_part(rel_path) or rel_path.name == ".gitkeep":
         return "protected"
     if len(parts) == 1:
         # Top-level file directly inside scratch/
@@ -947,7 +961,7 @@ def collect_cleanup_candidates(
                     symlinks_skipped += 1
                     continue
                 rel_dir = sub.relative_to(scratch_dir)
-                if d in PROTECTED_SCRATCH_NAMES or _is_preserved(rel_dir, cfg.scratch_dir, preserve_set):
+                if is_protected_scratch_name(d) or _is_preserved(rel_dir, cfg.scratch_dir, preserve_set):
                     preserved_protected.merge(scan_tree(sub))
                     continue
                 kept_dns.append(d)
@@ -1067,7 +1081,7 @@ def _prune_empty_dirs(
         if dp_path == base or is_link_or_reparse(dp_path):
             continue
         rel = dp_path.relative_to(base)
-        if rel.parts[0] in protected_top:
+        if rel.parts[0] in protected_top or (only_disposable_scratch and has_protected_scratch_part(rel)):
             continue
         if len(rel.parts) == 1 and rel.parts[0] in keep_dirs:
             continue

@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 pub const CONFIG_FILE: &str = "broadsword.toml";
 pub const GB: u64 = 1024 * 1024 * 1024;
 pub const MB: u64 = 1024 * 1024;
+/// Default number of newest completed checkpoint ref families kept per repo when `checkpoint_keep_last` is omitted.
+pub const DEFAULT_CHECKPOINT_KEEP_LAST: usize = 20;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
@@ -78,6 +80,8 @@ pub struct Config {
     pub mcp_call_timeout_seconds: u64,
     pub mcp_output_max_kb: u64,
     pub checkpoint_ignored_max_mb: u64,
+    /// Number of newest completed `refs/broadsword/*` checkpoint families kept per repo during cleanup.
+    pub checkpoint_keep_last: usize,
     pub max_resumes: u64,
     pub job_disk_reserve_gb: u64,
     pub job_disk_poll_seconds: u64,
@@ -512,6 +516,11 @@ impl Config {
             mcp_call_timeout_seconds,
             mcp_output_max_kb,
             checkpoint_ignored_max_mb: get_int(&m, "checkpoint_ignored_max_mb")?,
+            checkpoint_keep_last: if m.contains_key("checkpoint_keep_last") {
+                usize::try_from(get_int(&m, "checkpoint_keep_last")?).map_err(|_| "checkpoint_keep_last: too large".to_string())?
+            } else {
+                DEFAULT_CHECKPOINT_KEEP_LAST
+            },
             max_resumes: get_int(&m, "max_resumes")?,
             job_disk_reserve_gb: get_int(&m, "job_disk_reserve_gb")?,
             job_disk_poll_seconds: positive("job_disk_poll_seconds")?,
@@ -1398,6 +1407,19 @@ worktrees_dir = \"worktrees\"\n";
     #[test]
     fn missing_key_is_error() {
         assert!(Config::from_text("root = \".\"", Path::new("p")).is_err());
+    }
+
+    #[test]
+    fn checkpoint_keep_last_defaults_and_overrides() {
+        let text = include_str!("../../../broadsword.toml");
+        let cfg = Config::from_text(text, Path::new("p")).unwrap();
+        assert_eq!(cfg.checkpoint_keep_last, DEFAULT_CHECKPOINT_KEEP_LAST);
+        let with_custom = format!("{text}\ncheckpoint_keep_last = 5\n");
+        assert_eq!(Config::from_text(&with_custom, Path::new("p")).unwrap().checkpoint_keep_last, 5);
+        let with_zero = format!("{text}\ncheckpoint_keep_last = 0\n");
+        assert_eq!(Config::from_text(&with_zero, Path::new("p")).unwrap().checkpoint_keep_last, 0);
+        let with_neg = format!("{text}\ncheckpoint_keep_last = -1\n");
+        assert!(Config::from_text(&with_neg, Path::new("p")).is_err());
     }
 
     #[test]

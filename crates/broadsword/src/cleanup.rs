@@ -1,7 +1,8 @@
 //! One cleanup pass: cargo-sweep (if installed), old scratch files, log caps, re-check.
 
 use crate::config::{Config, MB};
-use crate::pause;
+use crate::{git, pause, record};
+use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -15,6 +16,9 @@ pub struct Report {
     pub swept: bool,
     pub deleted: Vec<(PathBuf, u64)>,
     pub truncated: Vec<(PathBuf, u64)>,
+    pub pruned_checkpoint_families: usize,
+    pub pruned_checkpoint_refs: usize,
+    pub checkpoint_notes: Vec<String>,
     pub free_before: u64,
     pub free_after: u64,
     pub paused_now: bool,
@@ -44,24 +48,36 @@ const PROTECTED_SCRATCH_NAMES: &[&str] = &[
     ".gitkeep",
     "usd-oracle-venv",
     "usd_oracle_eval.py",
+    "mitsuba-venv",
+    "tools",
+    "broadsword_workloads_for_ll",
+    "broadsword_workloads_for_ll.md",
     "references",
     "evidence",
     "3d image test",
 ];
 
-/// Files in `scratch` older than `max_age`; `.gitkeep` and protected reference/evidence dirs are never selected.
+fn is_protected_scratch_component(name: &str) -> bool {
+    if PROTECTED_SCRATCH_NAMES.iter().any(|p| name.eq_ignore_ascii_case(p)) {
+        return true;
+    }
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with("stage4_") && lower.ends_with(".md")
+}
+
+/// True when `path` sits inside a protected scratch directory/file or matches `stage4_*.md`.
+pub fn is_protected_scratch_path(scratch: &Path, path: &Path) -> bool {
+    let Ok(rel) = path.strip_prefix(scratch) else { return false };
+    rel.components().any(|c| is_protected_scratch_component(&c.as_os_str().to_string_lossy()))
+}
+
+/// Files in `scratch` older than `max_age`; `.gitkeep` and protected reference/evidence/tooling/stage4 entries are never selected.
 pub fn select_expired(scratch: &Path, now: SystemTime, max_age: Duration) -> Vec<(PathBuf, u64)> {
     let mut files = Vec::new();
     walk_files(scratch, &mut files);
     files
         .into_iter()
-        .filter(|(p, _)| {
-            let Ok(rel) = p.strip_prefix(scratch) else { return false };
-            !rel.components().any(|c| {
-                let s = c.as_os_str().to_string_lossy();
-                PROTECTED_SCRATCH_NAMES.iter().any(|name| s.eq_ignore_ascii_case(name))
-            })
-        })
+        .filter(|(p, _)| !is_protected_scratch_path(scratch, p))
         .filter(|(_, md)| match md.modified() {
             Ok(m) => now.duration_since(m).is_ok_and(|age| age > max_age),
             Err(_) => false,
@@ -117,6 +133,59 @@ pub fn cleanup_pass(cfg: &Config, now: SystemTime, free: &mut dyn FnMut() -> u64
     cleanup_pass_in(cfg, now, free, run_sweep, "")
 }
 
+fn collect_active_checkpoint_ids(cfg: &Config) -> HashSet<String> {
+    let mut active = HashSet::new();
+    for rec in record::load_all(&record::jobs_dir(cfg)) {
+        if rec.get("status") != record::RUNNING {
+            continue;
+        }
+        let id = rec.get("id");
+        if !id.is_empty() {
+            active.insert(id.to_string());
+        }
+        if let Some(id) = rec.get("checkpoint").strip_prefix(&format!("{}/", git::CHECKPOINT_REFS)) {
+            if !id.is_empty() {
+                active.insert(id.to_string());
+            }
+        }
+        if let Some(id) = rec.get("checkpoint_ignored").strip_prefix(&format!("{}/", git::CHECKPOINT_IGNORED_REFS)) {
+            if !id.is_empty() {
+                active.insert(id.to_string());
+            }
+        }
+    }
+    if let Ok(rd) = fs::read_dir(cfg.state_dir.join("recover-locks")) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.extension().is_some_and(|e| e == "lock") {
+                if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                    if !stem.is_empty() {
+                        active.insert(stem.to_string());
+                    }
+                }
+            }
+        }
+    }
+    active
+}
+
+fn candidate_checkpoint_repos(cfg: &Config) -> Vec<PathBuf> {
+    let mut repos = Vec::new();
+    if git::is_repo(&cfg.root) {
+        repos.push(cfg.root.clone());
+    }
+    if let Ok(rd) = fs::read_dir(&cfg.projects_dir) {
+        let mut children: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir() && git::is_repo(p)).collect();
+        children.sort();
+        for p in children {
+            if !repos.contains(&p) {
+                repos.push(p);
+            }
+        }
+    }
+    repos
+}
+
 /// Like `cleanup_pass`; `context` (for example "during `build x`; job killed") is added to the pause reason if the pass still ends below the floor.
 pub fn cleanup_pass_in(cfg: &Config, now: SystemTime, free: &mut dyn FnMut() -> u64, run_sweep: bool, context: &str) -> Report {
     let mut r = Report { free_before: free(), ..Default::default() };
@@ -133,11 +202,29 @@ pub fn cleanup_pass_in(cfg: &Config, now: SystemTime, free: &mut dyn FnMut() -> 
     let mut files = Vec::new();
     walk_files(&cfg.scratch_dir, &mut files);
     for (path, _) in files {
+        if is_protected_scratch_path(&cfg.scratch_dir, &path) {
+            continue;
+        }
         if path.extension().is_some_and(|e| e == "log") {
             match cap_log(&path, cfg.log_max_mb * MB) {
                 Ok(0) => {}
                 Ok(n) => r.truncated.push((path, n)),
                 Err(e) => eprintln!("could not cap {}: {e}", path.display()),
+            }
+        }
+    }
+
+    let active_ids = collect_active_checkpoint_ids(cfg);
+    for repo in candidate_checkpoint_repos(cfg) {
+        match git::prune_checkpoints(&repo, &active_ids, cfg.checkpoint_keep_last) {
+            Ok(pr) => {
+                r.pruned_checkpoint_families += pr.pruned_families;
+                r.pruned_checkpoint_refs += pr.deleted_refs;
+            }
+            Err(e) => {
+                let msg = format!("could not prune checkpoints in {}: {e}", repo.display());
+                eprintln!("{msg}");
+                r.checkpoint_notes.push(msg);
             }
         }
     }
@@ -167,6 +254,12 @@ pub fn print_report(r: &Report) {
         println!("capped log {} (cut {} bytes)", p.display(), s);
     }
     println!("freed {} bytes in {} deleted + {} capped files", r.freed_files(), r.deleted.len(), r.truncated.len());
+    if r.pruned_checkpoint_refs > 0 {
+        println!("pruned {} stale checkpoint ref(s) across {} completed job family(ies)", r.pruned_checkpoint_refs, r.pruned_checkpoint_families);
+    }
+    for note in &r.checkpoint_notes {
+        println!("checkpoint prune warning: {note}");
+    }
     println!("free space: {} before, {} now", pause::gb(r.free_before), pause::gb(r.free_after));
     if r.paused_now {
         println!("PAUSED: still below the floor");
@@ -353,6 +446,108 @@ mod tests {
         assert!(body.contains("reason:") && body.contains("free:"));
         let log = fs::read_to_string(root.join("scratch/logs/monitor.log")).unwrap();
         assert!(log.contains("PAUSED"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn cleanup_protects_mitsuba_tools_workloads_and_stage4_reports() {
+        let root = tmp("prot-new");
+        let scratch = root.join("scratch");
+        for rel in [
+            "mitsuba-venv/Scripts/python.exe",
+            "mitsuba-venv/install.log",
+            "tools/blender/blender.exe",
+            "tools/build.log",
+            "broadsword_workloads_for_ll/notes.txt",
+            "broadsword_workloads_for_ll.md",
+            "stage4_ll_reconcile.md",
+            "Stage4_Audit_Ledger.md",
+            "disposable.tmp",
+        ] {
+            let p = scratch.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            let data = if rel.ends_with(".log") { vec![b'x'; (2 * MB) as usize] } else { b"keep".to_vec() };
+            fs::write(&p, data).unwrap();
+            age(&p, 1000);
+        }
+        let mut c = cfg(&root);
+        c.log_max_mb = 1;
+        let r = cleanup_pass(&c, SystemTime::now(), &mut || 100 * crate::config::GB, false);
+        assert_eq!(r.deleted.len(), 1, "{:?}", r.deleted);
+        assert!(r.deleted[0].0.ends_with("disposable.tmp"));
+        assert!(r.truncated.is_empty(), "protected .log files must not be truncated: {:?}", r.truncated);
+        for keep in [
+            "mitsuba-venv/Scripts/python.exe",
+            "mitsuba-venv/install.log",
+            "tools/blender/blender.exe",
+            "tools/build.log",
+            "broadsword_workloads_for_ll/notes.txt",
+            "broadsword_workloads_for_ll.md",
+            "stage4_ll_reconcile.md",
+            "Stage4_Audit_Ledger.md",
+        ] {
+            assert!(scratch.join(keep).is_file(), "expected {keep} to survive cleanup");
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn cleanup_prunes_stale_checkpoints_across_projects_while_keeping_active_interrupted_and_recent() {
+        let root = tmp("ckpt-prune");
+        let proj = root.join("projects/alpha");
+        fs::create_dir_all(&proj).unwrap();
+        fs::create_dir_all(root.join("scratch")).unwrap();
+        let git_ok = |args: &[&str]| {
+            let out = crate::scrub::command_in(&proj, "git").unwrap().current_dir(&proj).args(args).output().unwrap();
+            assert!(out.status.success(), "git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        git_ok(&["init", "-q"]);
+        git_ok(&["config", "user.email", "t@t"]);
+        git_ok(&["config", "user.name", "t"]);
+        fs::write(proj.join("a.txt"), "one").unwrap();
+        git_ok(&["add", "-A"]);
+        git_ok(&["commit", "-q", "-m", "init"]);
+
+        let mut c = cfg(&root);
+        c.checkpoint_keep_last = 1;
+        let opts = git::Opts::for_project(&c, &proj);
+        for (id, status, ts) in [
+            ("job-done-old", record::DONE, "@1700000100 +0000"),
+            ("job-active-old", record::RUNNING, "@1700000050 +0000"),
+            ("job-done-new", record::DONE, "@1700000300 +0000"),
+        ] {
+            fs::write(proj.join("a.txt"), id).unwrap();
+            let ck = git::checkpoint(&proj, &c.state_dir, id, &opts).unwrap();
+            let tree = git_ok(&["rev-parse", &format!("{}^{{tree}}", ck.ref_name)]);
+            let commit_out = crate::scrub::command_in(&proj, "git")
+                .unwrap()
+                .current_dir(&proj)
+                .args(["commit-tree", &tree, "-m", id])
+                .env("GIT_COMMITTER_DATE", ts)
+                .env("GIT_AUTHOR_DATE", ts)
+                .output()
+                .unwrap();
+            assert!(commit_out.status.success(), "commit-tree: {}", String::from_utf8_lossy(&commit_out.stderr));
+            let sha = String::from_utf8(commit_out.stdout).unwrap().trim().to_string();
+            git_ok(&["update-ref", &ck.ref_name, &sha]);
+
+            let mut rec = record::create(&record::jobs_dir(&c), id).unwrap();
+            rec.set("status", status);
+            rec.set("checkpoint", &ck.ref_name);
+            rec.save().unwrap();
+        }
+        // Interrupted ref for the stale done job must survive
+        let head = git_ok(&["rev-parse", "HEAD"]);
+        git_ok(&["update-ref", "refs/broadsword/interrupted/job-done-old/1", &head]);
+
+        let r = cleanup_pass(&c, SystemTime::now(), &mut || 100 * crate::config::GB, false);
+        assert_eq!(r.pruned_checkpoint_families, 1, "{r:?}");
+        assert!(r.pruned_checkpoint_refs >= 2, "{r:?}");
+        assert!(!git::ref_exists(&proj, "refs/broadsword/checkpoints/job-done-old"));
+        assert!(git::ref_exists(&proj, "refs/broadsword/checkpoints/job-active-old"));
+        assert!(git::ref_exists(&proj, "refs/broadsword/checkpoints/job-done-new"));
+        assert!(git::ref_exists(&proj, "refs/broadsword/interrupted/job-done-old/1"));
         fs::remove_dir_all(&root).unwrap();
     }
 }

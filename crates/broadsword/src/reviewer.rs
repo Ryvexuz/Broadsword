@@ -40,6 +40,7 @@ use crate::sys;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The env var that overrides `reviewer_cli` with a machine-specific program path. Its value is never written to any file
@@ -504,6 +505,7 @@ pub struct CliOut {
 /// Run `program args` in `cwd` with `remove` variables dropped from its environment, `stdin` fed to it, killed (with its
 /// whole process tree) after `timeout`.
 pub fn run_cli(program: &str, args: &[String], cwd: &Path, remove: &[String], set: &[(&str, &str)], stdin: &str, timeout: Duration) -> Result<CliOut, CallError> {
+    const PIPE_GRACE: Duration = Duration::from_millis(200);
     let mut cmd = Command::new(program);
     cmd.args(args).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     for k in remove {
@@ -512,38 +514,64 @@ pub fn run_cli(program: &str, args: &[String], cwd: &Path, remove: &[String], se
     for (k, v) in set {
         cmd.env(k, v);
     }
-    let mut child = cmd.spawn().map_err(|e| CallError::Start(format!("cannot start the reviewer CLI `{program}` ({:?}); install it, put it on PATH, or point {CLI_ENV} at it", e.kind())))?;
+    let (mut child, group) = sys::group::spawn_contained(
+        &mut cmd,
+        0,
+        &format!("cannot start the reviewer CLI `{program}` (install it, put it on PATH, or point {CLI_ENV} at it)"),
+    )
+    .map_err(CallError::Start)?;
     let mut to_stdin = child.stdin.take().expect("piped");
     let data = stdin.as_bytes().to_vec();
     std::thread::spawn(move || {
         let _ = to_stdin.write_all(&data); // a child that exits early closes the pipe; its exit code tells the story
     });
-    let (mut so, mut se) = (child.stdout.take().expect("piped"), child.stderr.take().expect("piped"));
-    let t_out = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = so.read_to_end(&mut b);
-        b
-    });
-    let t_err = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = se.read_to_end(&mut b);
-        b
-    });
-    let end = Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let (o, e) = (t_out.join().unwrap_or_default(), t_err.join().unwrap_or_default());
-                return Ok(CliOut { code: status.code().unwrap_or(-1), stdout: String::from_utf8_lossy(&o).into_owned(), stderr: String::from_utf8_lossy(&e).into_owned() });
+    let (so, se) = (child.stdout.take().expect("piped"), child.stderr.take().expect("piped"));
+    let (out_buf, err_buf) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
+    let pump = |mut r: Box<dyn Read + Send>, buf: Arc<Mutex<Vec<u8>>>| {
+        std::thread::spawn(move || {
+            let mut chunk = [0u8; 8192];
+            while let Ok(n) = r.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                if let Ok(mut b) = buf.lock() {
+                    b.extend_from_slice(&chunk[..n]);
+                }
             }
-            Ok(None) => {}
-            Err(e) => return Err(CallError::Failed(format!("waiting for the reviewer CLI failed: {e}"))),
+        })
+    };
+    let t_out = pump(Box::new(so), Arc::clone(&out_buf));
+    let t_err = pump(Box::new(se), Arc::clone(&err_buf));
+    let kill = |child: &mut std::process::Child| {
+        if let Some(g) = &group {
+            g.kill();
         }
-        if Instant::now() >= end {
-            sys::kill_tree(child.id());
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(CallError::Timeout(timeout.as_secs())); // the readers end on their own once the pipes close
+        sys::kill_tree(child.id());
+        let _ = child.kill();
+        let _ = child.wait();
+    };
+    let end = Instant::now() + timeout;
+    let mut exited: Option<(Option<i32>, Instant)> = None;
+    loop {
+        if exited.is_none() {
+            match child.try_wait() {
+                Ok(Some(status)) => exited = Some((status.code(), Instant::now())),
+                Ok(None) => {}
+                Err(e) => {
+                    kill(&mut child);
+                    return Err(CallError::Failed(format!("waiting for the reviewer CLI failed: {e}")));
+                }
+            }
+        }
+        if let Some((code, at)) = exited {
+            if (t_out.is_finished() && t_err.is_finished()) || at.elapsed() >= PIPE_GRACE {
+                let o = out_buf.lock().map(|b| b.clone()).unwrap_or_default();
+                let e = err_buf.lock().map(|b| b.clone()).unwrap_or_default();
+                return Ok(CliOut { code: code.unwrap_or(-1), stdout: String::from_utf8_lossy(&o).into_owned(), stderr: String::from_utf8_lossy(&e).into_owned() });
+            }
+        } else if Instant::now() >= end {
+            kill(&mut child);
+            return Err(CallError::Timeout(timeout.as_secs())); // bounded pipe readers + killed Job Object
         }
         std::thread::sleep(Duration::from_millis(25));
     }

@@ -63,10 +63,18 @@ import tomllib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-_spec = importlib.util.spec_from_file_location("openai_mcp", HERE / "openai_mcp.py")
-oc = importlib.util.module_from_spec(_spec)
-sys.modules["openai_mcp"] = oc
-_spec.loader.exec_module(oc)
+_existing_oc = sys.modules.get("openai_mcp")
+if _existing_oc is not None and hasattr(_existing_oc, "load_api_key"):
+    oc = _existing_oc
+else:
+    _spec = importlib.util.spec_from_file_location("openai_mcp", HERE / "openai_mcp.py")
+    oc = importlib.util.module_from_spec(_spec)
+    sys.modules["openai_mcp"] = oc
+    _spec.loader.exec_module(oc)
+
+
+class _PreCallFail(oc.Fail):
+    """Error raised before contacting a model endpoint (no tokens/credits spent)."""
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -574,8 +582,14 @@ def cap_gate(root: Path, backend: str) -> tuple:
     raise Refused(f"daily_cap_reached: {total:.4f} of {cap:g}")
 
 
+def estimate_prompt_tokens(*parts) -> int:
+    """Conservative prompt token estimate (~3 UTF-8 bytes/token, min 1) when API usage is absent or a call fails."""
+    total_bytes = sum(len(p.encode("utf-8", errors="replace")) for p in parts if isinstance(p, str) and p)
+    return max(1, (total_bytes + 2) // 3)
+
+
 def record_spend(root: Path, environ, model: str, result: dict, backend: str) -> None:
-    """Append one ledger row for a call that got past the gates. Tokens come from the result (0 when the call failed)."""
+    """Append one ledger row for a call that got past the gates. Uses reported tokens or conservative estimates."""
     tin = tout = 0
     est = 0.0
     mu = result.get("modelUsage") if isinstance(result.get("modelUsage"), dict) else {}
@@ -603,18 +617,26 @@ def record_spend(root: Path, environ, model: str, result: dict, backend: str) ->
 
 def metered(backend: str, fn):
     """Wrap a function that makes ONE paid GPT call (args, prompt, environ, ...) in the cap check and the ledger, so every caller is covered.
-    Refused (a gate stopped it before any model was reached) is passed on with no ledger row. A call that ran and failed gets a row with
-    0 tokens (the real usage is unknown); a call that returns gets its reported usage. If the row cannot be written the answer is kept,
-    a note says so, and LEDGER-FAILED-<date>.txt makes cap_gate refuse every later call that day (fail closed, no unrecorded spending)."""
+    Refused (a gate stopped it before any model was reached) and _PreCallFail (no request attempted) pass on with no ledger row.
+    A call that ran and failed records a conservative prompt-token cost estimate with -failed; a call that returns gets its reported usage.
+    If the row cannot be written the answer is kept, a note says so, and LEDGER-FAILED-<date>.txt makes cap_gate refuse every later call
+    that day (fail closed, no unrecorded spending)."""
     def inner(args, prompt, environ, *a, **k):
         root = oc.find_main_root(HERE)
         credits, plans = cap_gate(root, backend)
         try:
             result = fn(args, prompt, environ, *a, **k)
-        except Refused:
+        except (Refused, _PreCallFail):
             raise
         except Exception:
-            ledger_row(root, environ, args.model, {"is_error": True}, backend)
+            est_in = estimate_prompt_tokens(getattr(args, "system_prompt", None), prompt)
+            ledger_row(
+                root,
+                environ,
+                args.model,
+                {"is_error": True, "modelUsage": {args.model: {"inputTokens": est_in, "outputTokens": 0}}},
+                backend,
+            )
             raise
         note = ledger_row(root, environ, args.model, result, backend)
         try:  # plan use stays visible: one stderr line per call (not in the result, whose "notes" mean legacy defaults and ledger failures)
@@ -746,9 +768,12 @@ def answer_call(args, prompt: str, environ, timeout: float, share: float, notes:
 def review_api(args, prompt: str, environ, remaining: float, timeout_total: float) -> dict:
     """The API fallback, given what is left of the one overall deadline. No retries: a retry could run past the deadline."""
     if remaining < MIN_API_SECONDS:
-        raise oc.Fail(f"only {max(remaining, 0):.1f} s of the {timeout_total:.0f} s deadline remain, under the {MIN_API_SECONDS:.0f} s the API needs")
+        raise _PreCallFail(f"only {max(remaining, 0):.1f} s of the {timeout_total:.0f} s deadline remain, under the {MIN_API_SECONDS:.0f} s the API needs")
     root = oc.find_main_root(HERE)
-    key = oc.load_api_key(root, environ)
+    try:
+        key = oc.load_api_key(root, environ)
+    except oc.Fail as e:
+        raise _PreCallFail(str(e)) from e
     base = environ.get("OPENAI_BASE_URL") or oc.DEFAULT_BASE_URL
     timeout = remaining
     messages = []
@@ -761,7 +786,10 @@ def review_api(args, prompt: str, environ, remaining: float, timeout_total: floa
     text = text if isinstance(text, str) else ""
     reason = choice.get("finish_reason")
     usage = resp.get("usage") if isinstance(resp.get("usage"), dict) else {}
-    tin, tout = int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)
+    raw_pt = usage.get("prompt_tokens")
+    tin = int(raw_pt) if isinstance(raw_pt, int) and not isinstance(raw_pt, bool) and raw_pt > 0 else estimate_prompt_tokens(args.system_prompt, prompt)
+    raw_ct = usage.get("completion_tokens")
+    tout = int(raw_ct) if isinstance(raw_ct, int) and not isinstance(raw_ct, bool) and raw_ct >= 0 else 0
     pin, pout = price(environ, "OPENAI_PRICE_INPUT_PER_MTOK"), price(environ, "OPENAI_PRICE_OUTPUT_PER_MTOK")
     cost = round((tin * pin + tout * pout) / 1e6, 6) if pin is not None and pout is not None else None
     model = resp.get("model") if isinstance(resp.get("model"), str) and resp.get("model") else args.model

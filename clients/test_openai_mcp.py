@@ -666,5 +666,52 @@ class Units(unittest.TestCase):
                 self.assertEqual([t["name"] for t in s.start()], ["zzz"])  # also proves 100 KB of stderr per request does not block it
 
 
+class SpendMetering(RootCase):
+    def setUp(self):
+        spend_dir = self.root / "state" / "gpt-spend"
+        if spend_dir.exists():
+            shutil.rmtree(spend_dir)
+        self.toml_path = self.root / "broadsword.toml"
+        self.orig_toml = self.toml_path.read_text(encoding="utf-8")
+
+    def tearDown(self):
+        self.toml_path.write_text(self.orig_toml, encoding="utf-8")
+
+    def ledger_rows(self):
+        files = sorted((self.root / "state" / "gpt-spend").glob("*.tsv"))
+        self.assertEqual(len(files), 1, files)
+        return [ln.split("\t") for ln in files[0].read_text(encoding="utf-8").splitlines()[1:] if ln.strip()]
+
+    def test_cap_gate_refuses_when_spend_at_cap_and_makes_zero_http_requests(self):
+        self.toml_path.write_text(self.orig_toml + "\ngpt_daily_cap_usd = 0\n", encoding="utf-8")
+        with FakeOpenAI([final("never called")]) as fake:
+            r = self.cli(fake.url)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("daily_cap_reached", r.stderr)
+        self.assertEqual(fake.requests, [], "cap_gate must refuse before sending any HTTP request")
+
+    def test_mcp_records_ledger_rows_on_success_and_http_failure(self):
+        script = [tool_calls(("status", {}), usage=(40, 6)), final("done", usage=(60, 8))]
+        with FakeOpenAI(script) as fake:
+            r = self.cli(fake.url, prompt="check status")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rows = self.ledger_rows()
+        self.assertEqual(len(rows), 2, rows)
+        self.assertTrue(all(row[6] == "api-credits" and row[7] == "mcp" for row in rows), rows)
+        self.assertEqual((rows[0][3], rows[0][4]), ("40", "6"))
+        self.assertEqual((rows[1][3], rows[1][4]), ("60", "8"))
+
+        with FakeOpenAI([http_error(401, "bad key")]) as fake:
+            r2 = self.cli(fake.url, prompt="audit " * 40)
+        self.assertEqual(r2.returncode, 1)
+        rows2 = self.ledger_rows()
+        self.assertEqual(len(rows2), 3, rows2)
+        self.assertEqual(rows2[2][6], "api-credits-failed")
+        self.assertEqual(rows2[2][7], "mcp")
+        self.assertGreater(int(rows2[2][3]), 50)
+        self.assertEqual(rows2[2][4], "0")
+        self.assertGreater(float(rows2[2][5]), 0.0)
+
+
 if __name__ == "__main__":
     unittest.main()

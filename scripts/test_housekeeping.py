@@ -514,6 +514,35 @@ class HousekeepingTests(unittest.TestCase):
         for pdir in ("references", "evidence", "3d image test"):
             self.assertTrue((self.root / "scratch" / pdir / "asset.bin").is_file())
 
+    def test_protected_stage4_mitsuba_tools_and_workloads_survive_cleanup(self) -> None:
+        protected_files = [
+            "mitsuba-venv/Scripts/python.exe",
+            "tools/blender/blender.exe",
+            "broadsword_workloads_for_ll/workload.txt",
+            "broadsword_workloads_for_ll.md",
+            "stage4_ll_reconcile.md",
+            "Stage4_Audit_Ledger.md",
+        ]
+        for rel in protected_files:
+            p = self.root / "scratch" / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("keep", encoding="utf-8")
+            _make_old(p, 500)
+        empty_protected_dir = self.root / "scratch/mitsuba-venv/empty-sub"
+        empty_protected_dir.mkdir(parents=True, exist_ok=True)
+        stale_tmp = self.root / "scratch/stale.tmp"
+        stale_tmp.write_text("drop", encoding="utf-8")
+        _make_old(stale_tmp, 500)
+
+        res = hk.run_clean(self.root, apply=True, max_scratch_age_hours=24, include_reproducible_build=False)
+        self.assertEqual(res["deleted_files"], 1, res)
+        self.assertFalse(stale_tmp.exists())
+        self.assertTrue(empty_protected_dir.is_dir(), "empty dir inside protected scratch subdir must not be pruned")
+        for rel in protected_files:
+            self.assertTrue((self.root / "scratch" / rel).is_file(), f"protected scratch entry deleted: {rel}")
+            with self.assertRaises(hk.SafetyError):
+                hk.validate_clean_path(self.root, self.root / "scratch" / rel, hk.ConfigValues())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

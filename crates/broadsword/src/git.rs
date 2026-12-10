@@ -30,7 +30,8 @@
 //! Refs are only ever created (never overwritten or deleted), so no snapshot is ever lost.
 
 use crate::config::{Config, MB};
-use std::collections::{HashMap, HashSet};
+use std::cmp::Ordering as CmpOrdering;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
@@ -900,6 +901,144 @@ pub fn rollback(
     })
 }
 
+/// Summary of one `prune_checkpoints` pass on a repository.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct PruneReport {
+    pub kept_active: usize,
+    pub kept_completed: usize,
+    pub pruned_families: usize,
+    pub deleted_refs: usize,
+}
+
+const COMPLETED_CHECKPOINT_PREFIXES: [&str; 4] = [
+    CHECKPOINT_REFS,
+    CHECKPOINT_RAW_REFS,
+    CHECKPOINT_IGNORED_REFS,
+    INDEX_REFS,
+];
+
+fn completed_family_id(refname: &str) -> Option<&str> {
+    for prefix in COMPLETED_CHECKPOINT_PREFIXES {
+        if let Some(rest) = refname.strip_prefix(prefix).and_then(|s| s.strip_prefix('/')) {
+            if !rest.is_empty() {
+                return Some(rest);
+            }
+        }
+    }
+    None
+}
+
+/// Natural numeric-aware comparator so `job-10` sorts newer than `job-2` on same-second timestamps.
+fn cmp_natural(a: &str, b: &str) -> CmpOrdering {
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    let (mut i, mut j) = (0, 0);
+    while i < ab.len() && j < bb.len() {
+        if ab[i].is_ascii_digit() && bb[j].is_ascii_digit() {
+            let (si, sj) = (i, j);
+            while i < ab.len() && ab[i].is_ascii_digit() {
+                i += 1;
+            }
+            while j < bb.len() && bb[j].is_ascii_digit() {
+                j += 1;
+            }
+            let az = ab[si..i].iter().position(|&c| c != b'0').unwrap_or(i - si);
+            let bz = bb[sj..j].iter().position(|&c| c != b'0').unwrap_or(j - sj);
+            let ord = (i - si - az).cmp(&(j - sj - bz)).then_with(|| ab[si + az..i].cmp(&bb[sj + bz..j]));
+            if ord != CmpOrdering::Equal {
+                return ord;
+            }
+            // Equal numeric values: shorter leading-zero run sorts smaller, or tie-break after loop
+        } else {
+            let ord = ab[i].cmp(&bb[j]);
+            if ord != CmpOrdering::Equal {
+                return ord;
+            }
+            i += 1;
+            j += 1;
+        }
+    }
+    ab.len().cmp(&bb.len()).then_with(|| a.cmp(b))
+}
+
+/// Prune completed `refs/broadsword/{checkpoints,checkpoints-raw,checkpoints-ignored,index}/<id>` families beyond `keep_last`.
+/// NEVER touches `interrupted*`, `kept`, `queue`, or any family whose `<id>` is in `active_ids`.
+pub fn prune_checkpoints(dir: &Path, active_ids: &HashSet<String>, keep_last: usize) -> Result<PruneReport, String> {
+    if !is_repo(dir) {
+        return Ok(PruneReport::default());
+    }
+    let raw = git(
+        dir,
+        &[
+            "for-each-ref",
+            "--format=%(creatordate:unix)\t%(refname)",
+            CHECKPOINT_REFS,
+            CHECKPOINT_RAW_REFS,
+            CHECKPOINT_IGNORED_REFS,
+            INDEX_REFS,
+        ],
+        None,
+        None,
+    )?;
+    struct Family {
+        id: String,
+        max_ts: i64,
+        refs: Vec<String>,
+    }
+    let mut families: BTreeMap<String, Family> = BTreeMap::new();
+    for line in String::from_utf8_lossy(&raw).lines() {
+        let line = line.trim_end_matches('\r');
+        if line.is_empty() {
+            continue;
+        }
+        let Some((ts_s, refname)) = line.split_once('\t') else {
+            continue;
+        };
+        let Some(id) = completed_family_id(refname) else {
+            continue;
+        };
+        let ts = ts_s.trim().parse::<i64>().unwrap_or(0);
+        let entry = families.entry(id.to_string()).or_insert_with(|| Family {
+            id: id.to_string(),
+            max_ts: i64::MIN,
+            refs: Vec::new(),
+        });
+        if ts > entry.max_ts {
+            entry.max_ts = ts;
+        }
+        entry.refs.push(refname.to_string());
+    }
+
+    let mut kept_active = 0usize;
+    let mut completed: Vec<Family> = Vec::new();
+    for (_, fam) in families {
+        if active_ids.contains(&fam.id) {
+            kept_active += 1;
+        } else {
+            completed.push(fam);
+        }
+    }
+
+    completed.sort_by(|a, b| b.max_ts.cmp(&a.max_ts).then_with(|| cmp_natural(&b.id, &a.id)));
+    let kept_completed = completed.len().min(keep_last);
+    let stale = if completed.len() > keep_last { &completed[keep_last..] } else { &[][..] };
+    let pruned_families = stale.len();
+    let mut to_delete: Vec<&str> = stale.iter().flat_map(|f| f.refs.iter().map(String::as_str)).collect();
+    to_delete.sort_unstable();
+    let deleted_refs = to_delete.len();
+
+    if !to_delete.is_empty() {
+        let mut stdin = Vec::new();
+        for r in &to_delete {
+            stdin.extend_from_slice(b"delete ");
+            stdin.extend_from_slice(r.as_bytes());
+            stdin.extend_from_slice(b"\0\0");
+        }
+        git(dir, &["update-ref", "--stdin", "-z"], None, Some(&stdin))?;
+    }
+
+    Ok(PruneReport { kept_active, kept_completed, pruned_families, deleted_refs })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1634,6 +1773,87 @@ mod tests {
         assert!(!d.join(".env").exists());
         assert!(r.not_restored.is_empty());
         assert_eq!(r.secret_skipped, [".env"], "the skip is reported, never silent");
+        let _ = fs::remove_dir_all(&state);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn prune_checkpoints_preserves_active_interrupted_kept_queue_and_recent_while_pruning_stale() {
+        let d = temp_repo("prune-ckpts");
+        let state = state_for("prune-ckpts");
+        fs::create_dir_all(d.join("sub")).unwrap();
+        let make_ckpt = |id: &str, commit_time: &str| {
+            fs::write(d.join("tracked.txt"), format!("tracked-{id}")).unwrap();
+            fs::write(d.join("other.log"), format!("ignored-{id}")).unwrap();
+            let c = checkpoint(&d, &state, id, &opts()).unwrap();
+            // Rewrite checkpoint & raw commits with explicit GIT_COMMITTER_DATE so age ordering is deterministic
+            let main_tree = git_text(&d, &["rev-parse", &format!("{}^{{tree}}", c.ref_name)], None).unwrap();
+            let raw_ref = format!("{CHECKPOINT_RAW_REFS}/{id}");
+            let raw_tree = git_text(&d, &["rev-parse", &format!("{raw_ref}^{{tree}}")], None).unwrap();
+            let mut raw_cmd = crate::scrub::command_in(&d, "git").unwrap();
+            raw_cmd
+                .current_dir(&d)
+                .args(["commit-tree", &raw_tree, "-m", &format!("raw {id}")])
+                .env("GIT_COMMITTER_DATE", commit_time)
+                .env("GIT_AUTHOR_DATE", commit_time);
+            let raw_out = raw_cmd.output().unwrap();
+            assert!(raw_out.status.success(), "commit-tree raw: {}", String::from_utf8_lossy(&raw_out.stderr));
+            let new_raw = String::from_utf8(raw_out.stdout).unwrap().trim().to_string();
+            git_text(&d, &["update-ref", &raw_ref, &new_raw], None).unwrap();
+            let mut main_cmd = crate::scrub::command_in(&d, "git").unwrap();
+            main_cmd
+                .current_dir(&d)
+                .args(["commit-tree", &main_tree, "-m", &format!("ckpt {id}\n\n{RAW_MARK}{raw_ref}")])
+                .env("GIT_COMMITTER_DATE", commit_time)
+                .env("GIT_AUTHOR_DATE", commit_time);
+            let main_out = main_cmd.output().unwrap();
+            assert!(main_out.status.success(), "commit-tree main: {}", String::from_utf8_lossy(&main_out.stderr));
+            let new_main = String::from_utf8(main_out.stdout).unwrap().trim().to_string();
+            git_text(&d, &["update-ref", &c.ref_name, &new_main], None).unwrap();
+            c
+        };
+
+        let c_stale_1 = make_ckpt("job-1", "@1700000100 +0000");
+        let c_stale_2 = make_ckpt("job-2", "@1700000200 +0000");
+        let c_active_old = make_ckpt("job-active-old", "@1700000050 +0000");
+        let _c_recent_9 = make_ckpt("job-9", "@1700000300 +0000");
+        let _c_recent_10 = make_ckpt("job-10", "@1700000300 +0000"); // same timestamp, higher natural order than job-9
+
+        // Create interrupted*, kept, and queue refs — none may ever be pruned
+        let rb = rollback(&d, &state, "job-1", &c_stale_1.ref_name, c_stale_1.ignored_ref.as_deref(), &c_stale_1.skipped, c_stale_1.index_tree.as_deref(), &opts()).unwrap();
+        let head_sha = head(&d).unwrap();
+        create_ref(&d, "refs/broadsword/kept/t1/abc", &head_sha).unwrap();
+        create_ref(&d, "refs/broadsword/queue/e1/pre-rebase", &head_sha).unwrap();
+
+        let active: HashSet<String> = ["job-active-old".to_string()].into_iter().collect();
+        let rep = prune_checkpoints(&d, &active, 2).unwrap();
+        assert_eq!(rep.kept_active, 1, "{rep:?}");
+        assert_eq!(rep.kept_completed, 2, "{rep:?}");
+        assert_eq!(rep.pruned_families, 2, "{rep:?}");
+        assert_eq!(rep.deleted_refs, 8, "each stale family has 4 refs (checkpoints, -raw, -ignored, index): {rep:?}");
+
+        // Active (even though oldest) and newest 2 completed (job-10, job-9) survive across all 4 ref families
+        for keep_id in ["job-active-old", "job-9", "job-10"] {
+            for prefix in COMPLETED_CHECKPOINT_PREFIXES {
+                assert!(ref_exists(&d, &format!("{prefix}/{keep_id}")), "expected {prefix}/{keep_id} to remain");
+            }
+        }
+        // Stale completed families (job-1, job-2) are deleted across all 4 ref families
+        for stale_id in [&c_stale_1, &c_stale_2] {
+            assert!(!ref_exists(&d, &stale_id.ref_name), "{}", stale_id.ref_name);
+            let id = stale_id.ref_name.strip_prefix("refs/broadsword/checkpoints/").unwrap();
+            for prefix in COMPLETED_CHECKPOINT_PREFIXES {
+                assert!(!ref_exists(&d, &format!("{prefix}/{id}")), "{prefix}/{id} must be pruned");
+            }
+        }
+        // ALL interrupted*, kept, and queue refs remain intact
+        assert!(ref_exists(&d, &rb.interrupted_ref));
+        assert!(ref_exists(&d, "refs/broadsword/interrupted-raw/job-1/1"));
+        assert!(ref_exists(&d, rb.interrupted_ignored_ref.as_deref().unwrap()));
+        assert!(ref_exists(&d, rb.interrupted_index_ref.as_deref().unwrap()));
+        assert!(ref_exists(&d, "refs/broadsword/kept/t1/abc"));
+        assert!(ref_exists(&d, "refs/broadsword/queue/e1/pre-rebase"));
+        let _ = c_active_old;
         let _ = fs::remove_dir_all(&state);
         fs::remove_dir_all(&d).unwrap();
     }

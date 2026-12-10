@@ -41,6 +41,7 @@ const BASE: &[(&str, &str)] = &[
     ("mcp_output_max_kb", "1024"),
     ("codex_coder_timeout_seconds", "1800"),
     ("checkpoint_ignored_max_mb", "50"),
+    ("checkpoint_keep_last", "20"),
     ("max_resumes", "3"),
     ("job_disk_reserve_gb", "0"),
     ("job_disk_poll_seconds", "1"),

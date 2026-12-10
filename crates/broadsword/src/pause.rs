@@ -85,17 +85,22 @@ fn run_cmd_verbatim(_: &Config, _: &str, _: &str) -> std::io::Result<std::proces
     unreachable!("only used on Windows")
 }
 
+fn sanitize_alert_msg(message: &str) -> String {
+    message.chars().map(|c| if c.is_control() { ' ' } else { c }).filter(|c| !matches!(c, '"' | '%')).collect()
+}
+
 /// Alert: stderr, scratch/logs/monitor.log, and `alert_command` if set.
 pub fn alert(cfg: &Config, message: &str) {
-    eprintln!("ALERT: {message}");
+    let log_msg: String = message.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    eprintln!("ALERT: {log_msg}");
     let logs = cfg.scratch_dir.join("logs");
     if std::fs::create_dir_all(&logs).is_ok() {
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(logs.join("monitor.log")) {
-            let _ = writeln!(f, "[{}] {}", now_string(), message);
+            let _ = writeln!(f, "[{}] {}", now_string(), log_msg);
         }
     }
     if !cfg.alert_command.trim().is_empty() {
-        let msg: String = message.chars().filter(|c| !matches!(c, '"' | '%')).collect();
+        let msg = sanitize_alert_msg(message);
         let result = if cfg!(windows) {
             run_cmd_verbatim(cfg, &cfg.alert_command, &msg)
         } else {
@@ -341,5 +346,10 @@ mod tests {
         want.sort_unstable();
         assert_eq!(allowed, want);
         assert_eq!(allowed, ["cleanup", "jobs", "projects", "queue_list", "queue_show", "resume", "status", "task_check", "task_list", "task_show", "tools", "worktree_list"]);
+    }
+
+    #[test]
+    fn sanitize_alert_strips_quotes_percents_and_controls() {
+        assert_eq!(sanitize_alert_msg("PAUSED \"bad\"\r\n%PATH% & ok"), "PAUSED bad  PATH & ok");
     }
 }
