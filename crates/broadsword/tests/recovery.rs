@@ -222,6 +222,7 @@ fn run_job_checkpoints_and_keeps_its_changes() {
 
 #[test]
 fn run_in_a_folder_that_is_not_a_git_repo_is_refused_but_check_still_runs() {
+    let _permit = support::SandboxPermit::acquire();
     let r = Root::new("nogit");
     r.project("#[cfg(test)] mod t { #[test] fn a() {} }\n", false);
     let out = r.run(&["run", "p", "--", "echo hi"]);
@@ -300,6 +301,7 @@ fn kill_mid_run_job_then_recover_rolls_back_and_keeps_partial_work() {
 
 #[test]
 fn kill_mid_check_job_then_recover_resumes_and_completes() {
+    let _permit = support::SandboxPermit::acquire();
     let mut r = Root::new("killcheck");
     // the test sleeps only while sleep.flag exists, so the resumed run can finish quickly
     r.project("#[cfg(test)] mod t { #[test] fn slow() { if std::path::Path::new(\"sleep.flag\").exists() { std::thread::sleep(std::time::Duration::from_secs(60)); } } }\n", false);
@@ -509,6 +511,7 @@ fn rollback_keeps_a_deleted_secret_file_deleted() {
 /// Only `run` takes a checkpoint: check (build + test) creates no refs/broadsword/* ref and its record says so.
 #[test]
 fn check_takes_no_checkpoint_and_creates_no_refs() {
+    let _permit = support::SandboxPermit::acquire();
     let r = Root::new("nockpt");
     r.project("#[cfg(test)] mod t { #[test] fn a() {} }\n", true);
     let p = r.project_dir();
@@ -742,6 +745,7 @@ fn closed_stdout_never_leaves_a_job_running() {
 /// build script that sleeps keeps that child alive long enough to prove it is killed.
 #[test]
 fn a_check_job_that_panics_ends_failed_and_its_child_is_gone() {
+    let _permit = support::SandboxPermit::acquire();
     let r = Root::new("panickill");
     r.project("", false);
     let p = r.project_dir();

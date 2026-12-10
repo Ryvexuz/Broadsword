@@ -15,3 +15,9 @@ Nothing here is in force. History is kept: tracked files were moved with `git mv
 To restore any file: `git mv archive/process-2026-11/<path> <path>`.
 Still in place but now without their inputs (run only by hand): scripts/sync_playbook.py and scripts/ledger_check.py
 (read RETRO.md) and scripts/session_end_check.py (runs both).
+
+## Additional cleanup (2026-12-10, Phase 4B-2)
+Archived 20 unused November-2026 process/guard scripts and their broken/orphaned tests into `archive/process-2026-11/scripts/` via `git mv`:
+- `abandon-stuck.ps1`, `drive.ps1`, `ff-reviewed.ps1`, `read-b-files.ps1`, `run-test-a.ps1`, `stop-driver.ps1`, `tick.ps1`, `venv-install.ps1`
+- `archive_evidence.py`, `lane_dryrun.py`, `package_race.py`, `tomlwait.py`
+- `test_archive_evidence.py`, `test_drive_ps1.py`, `test_guard_scripts.py`, `test_guard_scripts_2.py`, `test_lane_dryrun.py`, `test_package_race.py`, `test_tomlwait.py`, `test_venv_install.py`

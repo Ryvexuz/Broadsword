@@ -80,6 +80,7 @@ fn record(path: &Path) -> Record {
 }
 
 struct Root {
+    _permit: support::SandboxPermit,
     dir: PathBuf,
     fake: PathBuf,
 }
@@ -90,6 +91,7 @@ impl Root {
     }
 
     fn with_flaky_rerun(asynchronous: bool, flaky: bool) -> Self {
+        let permit = support::SandboxPermit::acquire();
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../scratch")
@@ -121,7 +123,7 @@ impl Root {
         fs::create_dir_all(fake.parent().unwrap()).unwrap();
         fs::copy(exe, &fake).unwrap();
         init_project(&dir.join("scratch/projects/p"));
-        Self { dir, fake }
+        Self { _permit: permit, dir, fake }
     }
 
     fn p(&self) -> PathBuf {

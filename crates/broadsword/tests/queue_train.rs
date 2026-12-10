@@ -12,46 +12,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-const MAX_CONCURRENT_TRAIN_ROOTS: usize = 2;
-
-struct TrainGate {
-    active: Mutex<usize>,
-    cv: Condvar,
-}
-
-fn train_gate() -> &'static TrainGate {
-    static GATE: OnceLock<TrainGate> = OnceLock::new();
-    GATE.get_or_init(|| TrainGate { active: Mutex::new(0), cv: Condvar::new() })
-}
-
-struct TrainPermit;
-
-impl TrainPermit {
-    fn acquire() -> Self {
-        let gate = train_gate();
-        let mut active = gate.active.lock().unwrap_or_else(|e| e.into_inner());
-        while *active >= MAX_CONCURRENT_TRAIN_ROOTS {
-            active = gate.cv.wait(active).unwrap_or_else(|e| e.into_inner());
-        }
-        *active += 1;
-        Self
-    }
-}
-
-impl Drop for TrainPermit {
-    fn drop(&mut self) {
-        let gate = train_gate();
-        let mut active = gate.active.lock().unwrap_or_else(|e| e.into_inner());
-        *active = active.saturating_sub(1);
-        gate.cv.notify_one();
-    }
-}
-
 mod support;
-use support::{bin, fake_claude};
+use support::{bin, fake_claude, SandboxPermit};
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 const LIB_BASE: &str = "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn adds() {\n        assert_eq!(super::add(1, 2), 3);\n    }\n}\n";
@@ -98,7 +62,7 @@ fn init_project(p: &Path, name: &str) {
 }
 
 struct Root {
-    _permit: TrainPermit,
+    _permit: SandboxPermit,
     dir: PathBuf,
     fake_out: PathBuf,
     /// The fake reviewer, copied into this root's scratch folder.
@@ -118,7 +82,7 @@ impl Root {
     }
 
     fn build(name: &str, timeout_s: u64, projects: &'static str, shadow: &str, shadow_timeout_s: u64) -> Root {
-        let permit = TrainPermit::acquire();
+        let permit = SandboxPermit::acquire();
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scratch").join(format!("qu-{name}-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);

@@ -66,6 +66,7 @@ fn init_project(p: &Path, name: &str) {
 }
 
 struct Root {
+    _permit: support::SandboxPermit,
     dir: PathBuf,
     fake_out: PathBuf,
     /// The fake reviewer, copied into this root's scratch folder.
@@ -91,6 +92,7 @@ impl Root {
     }
 
     fn build(name: &str, timeout_s: u64, projects: &'static str, shadow: &str, shadow_timeout_s: u64) -> Root {
+        let permit = support::SandboxPermit::acquire();
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scratch").join(format!("qu-{name}-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -104,7 +106,7 @@ impl Root {
         let fake = dir.join("scratch/reviewer").join(Path::new(fake_claude()).file_name().unwrap());
         fs::create_dir_all(fake.parent().unwrap()).unwrap();
         fs::copy(fake_claude(), &fake).unwrap();
-        Root { dir, fake_out, fake, projects }
+        Root { _permit: permit, dir, fake_out, fake, projects }
     }
 
     fn p(&self) -> PathBuf {

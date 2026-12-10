@@ -606,12 +606,14 @@ fn an_opus_coded_high_entry_is_gated_by_gpt_and_the_shadow_is_skipped() {
 
 #[test]
 fn a_gpt_gate_that_names_the_model_is_recorded_and_a_gpt_fail_rejects_like_a_claude_fail() {
-    let r = Root::with_gpt_gate("gptnamed");
-    let entry = r.high_entry("opus");
-    let o = r.run_gate("pass_reported", &["queue", "run"]);
-    assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
-    assert_eq!(r.field(&entry, "gate"), "gpt");
-    assert_eq!(r.field(&entry, "gate model used"), "gpt-6.1-sol-2026-01-01");
+    {
+        let r = Root::with_gpt_gate("gptnamed");
+        let entry = r.high_entry("opus");
+        let o = r.run_gate("pass_reported", &["queue", "run"]);
+        assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
+        assert_eq!(r.field(&entry, "gate"), "gpt");
+        assert_eq!(r.field(&entry, "gate model used"), "gpt-6.1-sol-2026-01-01");
+    }
 
     let r = Root::with_gpt_gate("gptfail");
     let entry = r.high_entry("opus");

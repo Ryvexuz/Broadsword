@@ -1,6 +1,50 @@
 //! Shared by the integration tests (`mod support;`). Not a test target itself: cargo only runs `tests/*.rs`.
 
-use std::sync::OnceLock;
+use std::sync::{Condvar, Mutex, OnceLock};
+
+/// Maximum concurrent Cargo/Git sandbox roots per test binary so parallel test threads
+/// do not exhaust Windows virtual commit when spawning nested `cargo` / `rustc` builds.
+#[allow(dead_code)]
+pub const MAX_CONCURRENT_SANDBOX_ROOTS: usize = 2;
+
+struct SandboxGate {
+    active: Mutex<usize>,
+    cv: Condvar,
+}
+
+fn sandbox_gate() -> &'static SandboxGate {
+    static GATE: OnceLock<SandboxGate> = OnceLock::new();
+    GATE.get_or_init(|| SandboxGate {
+        active: Mutex::new(0),
+        cv: Condvar::new(),
+    })
+}
+
+/// Bounded concurrency permit held while an isolated sandbox root runs Cargo/queue workloads.
+#[allow(dead_code)]
+pub struct SandboxPermit;
+
+impl SandboxPermit {
+    #[allow(dead_code)]
+    pub fn acquire() -> Self {
+        let gate = sandbox_gate();
+        let mut active = gate.active.lock().unwrap_or_else(|e| e.into_inner());
+        while *active >= MAX_CONCURRENT_SANDBOX_ROOTS {
+            active = gate.cv.wait(active).unwrap_or_else(|e| e.into_inner());
+        }
+        *active += 1;
+        Self
+    }
+}
+
+impl Drop for SandboxPermit {
+    fn drop(&mut self) {
+        let gate = sandbox_gate();
+        let mut active = gate.active.lock().unwrap_or_else(|e| e.into_inner());
+        *active = active.saturating_sub(1);
+        gate.cv.notify_one();
+    }
+}
 
 /// The number of tools in `tools::TOOLS`; change it here when a tool is added or removed.
 pub const MCP_TOOL_COUNT: usize = 33;
