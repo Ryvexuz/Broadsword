@@ -12,7 +12,43 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+const MAX_CONCURRENT_TRAIN_ROOTS: usize = 2;
+
+struct TrainGate {
+    active: Mutex<usize>,
+    cv: Condvar,
+}
+
+fn train_gate() -> &'static TrainGate {
+    static GATE: OnceLock<TrainGate> = OnceLock::new();
+    GATE.get_or_init(|| TrainGate { active: Mutex::new(0), cv: Condvar::new() })
+}
+
+struct TrainPermit;
+
+impl TrainPermit {
+    fn acquire() -> Self {
+        let gate = train_gate();
+        let mut active = gate.active.lock().unwrap_or_else(|e| e.into_inner());
+        while *active >= MAX_CONCURRENT_TRAIN_ROOTS {
+            active = gate.cv.wait(active).unwrap_or_else(|e| e.into_inner());
+        }
+        *active += 1;
+        Self
+    }
+}
+
+impl Drop for TrainPermit {
+    fn drop(&mut self) {
+        let gate = train_gate();
+        let mut active = gate.active.lock().unwrap_or_else(|e| e.into_inner());
+        *active = active.saturating_sub(1);
+        gate.cv.notify_one();
+    }
+}
 
 mod support;
 use support::{bin, fake_claude};
@@ -62,6 +98,7 @@ fn init_project(p: &Path, name: &str) {
 }
 
 struct Root {
+    _permit: TrainPermit,
     dir: PathBuf,
     fake_out: PathBuf,
     /// The fake reviewer, copied into this root's scratch folder.
@@ -81,6 +118,7 @@ impl Root {
     }
 
     fn build(name: &str, timeout_s: u64, projects: &'static str, shadow: &str, shadow_timeout_s: u64) -> Root {
+        let permit = TrainPermit::acquire();
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scratch").join(format!("qu-{name}-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -94,7 +132,7 @@ impl Root {
         let fake = dir.join("scratch/reviewer").join(Path::new(fake_claude()).file_name().unwrap());
         fs::create_dir_all(fake.parent().unwrap()).unwrap();
         fs::copy(fake_claude(), &fake).unwrap();
-        Root { dir, fake_out, fake, projects }
+        Root { _permit: permit, dir, fake_out, fake, projects }
     }
 
     fn p(&self) -> PathBuf {
