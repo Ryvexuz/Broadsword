@@ -203,12 +203,67 @@ if os.name == "nt":
     _GetCompressedFileSizeW = _kernel32.GetCompressedFileSizeW
     _GetCompressedFileSizeW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.DWORD)]
     _GetCompressedFileSizeW.restype = wintypes.DWORD
+
+    _CreateFileW = _kernel32.CreateFileW
+    _CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    _CreateFileW.restype = wintypes.HANDLE
+
+    class _FILE_STANDARD_INFO(ctypes.Structure):
+        _fields_ = [
+            ("AllocationSize", ctypes.c_int64),
+            ("EndOfFile", ctypes.c_int64),
+            ("NumberOfLinks", wintypes.DWORD),
+            ("DeletePending", ctypes.c_ubyte),
+            ("Directory", ctypes.c_ubyte),
+        ]
+
+    _GetFileInformationByHandleEx = _kernel32.GetFileInformationByHandleEx
+    _GetFileInformationByHandleEx.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+    ]
+    _GetFileInformationByHandleEx.restype = wintypes.BOOL
+    _CloseHandle = _kernel32.CloseHandle
+    _CloseHandle.argtypes = [wintypes.HANDLE]
+    _CloseHandle.restype = wintypes.BOOL
+    _INVALID_HANDLE_VALUE = wintypes.HANDLE(-1).value
 else:
     _GetCompressedFileSizeW = None
+    _CreateFileW = None
 
 
 def allocated_file_size(path: Path, stat_result: os.stat_result) -> int:
-    """Return actual on-disk allocated bytes for a regular file."""
+    """Return actual on-disk allocated bytes (NTFS AllocationSize/compressed, or POSIX blocks)."""
+    if os.name == "nt" and _CreateFileW is not None:
+        # FILE_SHARE_READ|WRITE|DELETE = 7, OPEN_EXISTING = 3, FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+        handle = _CreateFileW(str(path), 0, 7, None, 3, 0x02000000, None)
+        if handle and handle != _INVALID_HANDLE_VALUE:
+            try:
+                info = _FILE_STANDARD_INFO()
+                if _GetFileInformationByHandleEx(handle, 1, ctypes.byref(info), ctypes.sizeof(info)):
+                    alloc = int(info.AllocationSize)
+                    # Check sparse/NTFS-compressed files whose physical storage is smaller than AllocationSize
+                    if _GetCompressedFileSizeW is not None and alloc > stat_result.st_size:
+                        high = wintypes.DWORD(0)
+                        ctypes.set_last_error(0)
+                        low = _GetCompressedFileSizeW(str(path), ctypes.byref(high))
+                        if not (low == 0xFFFFFFFF and ctypes.get_last_error() != 0):
+                            comp = (high.value << 32) | low
+                            if comp < stat_result.st_size:
+                                return comp
+                    return alloc
+            finally:
+                _CloseHandle(handle)
     if _GetCompressedFileSizeW is not None:
         high = wintypes.DWORD(0)
         ctypes.set_last_error(0)

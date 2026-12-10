@@ -383,7 +383,7 @@ class EndToEnd(RootCase):
         self.assertIn("[REDACTED]", fake.requests[0]["json"]["messages"][1]["content"])
 
     def test_key_with_quote_and_backslash_is_absent_from_the_json_log(self):
-        key = 'abc"def\ghi-12345'  # not sk- shaped, and json.dumps escapes both characters
+        key = 'abc"def\\ghi-12345'  # not sk- shaped, and json.dumps escapes both characters
         log = self.root / "scratch" / "m3-quote-log.json"
         with FakeOpenAI([final(f"echo {key}")]) as fake:
             r = self.cli(fake.url, "--json-log", str(log), key=key, prompt=f"say {key}")
@@ -582,11 +582,11 @@ class Units(unittest.TestCase):
             self.assertIn("error", r.stderr)
 
     def test_redact_obj_walks_strings_keys_and_nesting(self):
-        oc._SECRETS.add('q"u\o')
-        doc = {'k q"u\o': ["a q\"u\o b", {"n": 3, "s": "sk-abc123"}], "t": None}
+        oc._SECRETS.add('q"u\\o')
+        doc = {'k q"u\\o': ["a q\"u\\o b", {"n": 3, "s": "sk-abc123"}], "t": None}
         out = oc.redact_obj(doc)
         self.assertEqual(out, {"k [REDACTED]": ["a [REDACTED] b", {"n": 3, "s": "[REDACTED]"}], "t": None})
-        oc._SECRETS.discard('q"u\o')
+        oc._SECRETS.discard('q"u\\o')
 
     def test_redact(self):
         oc._SECRETS.add("plainsecretvalue")
