@@ -323,6 +323,34 @@ class VerifySwarmTests(unittest.TestCase):
         self.assertEqual(data["cargo_build_jobs"], 4)
         self.assertEqual(len(data["lanes"]), len(VS.REQUIRED_LANES))
 
+    def test_sanitize_foreign_build_artifacts_only_removes_stale_worktree_bins(self) -> None:
+        deps = self.root / "build" / "debug" / "deps"
+        deps.mkdir(parents=True)
+        (self.root / "build" / "bin").mkdir(parents=True)
+        clean_rlib = deps / "libkeep.rlib"
+        clean_rlib.write_bytes(b"clean rlib cache " + b"C:\\worktrees\\unrelated_text")
+        clean_exe = deps / "clean_bin-123.exe"
+        clean_exe.write_bytes(str(self.root / "crates" / "broadsword" / "src" / "lib.rs").encode("utf-8"))
+        broadsword_bin = self.root / "build" / "bin" / "broadsword.exe"
+        broadsword_bin.write_bytes(b"keep runner binary")
+
+        foreign_exe = deps / "checkpoint_secret-999.exe"
+        foreign_pdb = deps / "checkpoint_secret-999.pdb"
+        foreign_d = deps / "checkpoint_secret-999.d"
+        foreign_path = r"C:\Users\setup\.gemini\antigravity\worktrees\uuid-1\swarm-killed\crates\broadsword\tests\checkpoint_secret.rs"
+        foreign_exe.write_bytes(b"\x00stub.rdata\x00" + foreign_path.encode("utf-8") + b"\x00")
+        foreign_pdb.write_bytes(b"pdb")
+        foreign_d.write_text(f"{foreign_exe}: {foreign_path}\n", encoding="utf-8")
+
+        removed = VS.sanitize_foreign_build_artifacts(self.root, self.root / "build")
+        self.assertFalse(foreign_exe.exists())
+        self.assertFalse(foreign_pdb.exists())
+        self.assertFalse(foreign_d.exists())
+        self.assertTrue(clean_rlib.exists(), ".rlib cache must never be deleted")
+        self.assertTrue(clean_exe.exists(), "clean binary from active root must be kept")
+        self.assertTrue(broadsword_bin.exists(), "build/bin/ runner must never be touched")
+        self.assertIn(str(foreign_exe), removed)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

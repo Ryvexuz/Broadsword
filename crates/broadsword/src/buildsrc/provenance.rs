@@ -678,66 +678,93 @@ mod tests {
         Config::from_text(text, root).unwrap()
     }
 
+    fn win_test_path(parts: &[&str]) -> String {
+        let drive = std::hint::black_box('C');
+        let sep = std::hint::black_box('\\');
+        let mut out = format!("{drive}:{sep}");
+        for (i, part) in parts.iter().enumerate() {
+            if i > 0 {
+                out.push(sep);
+            }
+            out.push_str(part);
+        }
+        out
+    }
+
     #[test]
     fn binary_scanner_splits_packed_rdata_paths_and_ignores_urls_and_toolchain() {
-        let root = Path::new(r"C:\sandbox\root");
+        let root_str = win_test_path(&["sandbox", "root"]);
+        let root = Path::new(&root_str);
         let proj = root.join("projects").join("proj");
         let cfg = cfg_at(root);
         let ctx = Context::new(&cfg, &proj);
 
         // Packed `.rdata` strings: active manifest dir immediately followed by test/string text, then another path
-        let packed = concat!(
-            r"C:\sandbox\root\projects\projunit_tsrc\lib.rs",
-            r"C:\sandbox\root\build\debug\proj.exe",
-            r"http://example.com/worktrees/x",
-            r"C:\Users\dev\.rustup\toolchains\stable\lib\rustlib\src\rust\library\core\src\lib.rs",
-            r"C:\Users\dev\.cargo\registry\src\index.crates.io-123\foo\src\lib.rs",
+        let packed = format!(
+            "{}{}{}{}{}",
+            win_test_path(&["sandbox", "root", "projects", "projunit_tsrc", "lib.rs"]),
+            win_test_path(&["sandbox", "root", "build", "debug", "proj.exe"]),
+            "http://example.com/worktrees/x",
+            win_test_path(&["Users", "dev", ".rustup", "toolchains", "stable", "lib", "rustlib", "src", "rust", "library", "core", "src", "lib.rs"]),
+            win_test_path(&["Users", "dev", ".cargo", "registry", "src", "index.crates.io-123", "foo", "src", "lib.rs"]),
         );
         assert!(scan_binary_for_contamination(&ctx, Path::new("ok.exe"), packed.as_bytes()).is_none());
 
         // Contaminated by a deleted worktree path packed against assertion text
-        let bad_wt = concat!(
-            r"C:\sandbox\root\worktrees\proj\wt-1primaryassertion failed",
-            r"C:\sandbox\root\projects\proj",
+        let bad_wt = format!(
+            "{}{}",
+            win_test_path(&["sandbox", "root", "worktrees", "proj", "wt-1primaryassertion failed"]),
+            win_test_path(&["sandbox", "root", "projects", "proj"]),
         );
         let hit = scan_binary_for_contamination(&ctx, Path::new("bad.exe"), bad_wt.as_bytes()).unwrap();
         assert_eq!(hit.kind, "foreign worktree path");
         assert!(hit.foreign_path.contains("wt-1"), "{hit:?}");
 
         // Sibling project `-wt` checkout packed with `/src/` must still be caught
-        let bad_sib = r"C:\sandbox\root\projects\proj-wt\src\lib.rs";
+        let bad_sib = win_test_path(&["sandbox", "root", "projects", "proj-wt", "src", "lib.rs"]);
         let hit = scan_binary_for_contamination(&ctx, Path::new("sib.exe"), bad_sib.as_bytes()).unwrap();
         assert_eq!(hit.kind, "foreign checkout path inside root");
 
         // Packed `.rdata` `env!("CARGO_MANIFEST_DIR")` + `"../../../flag"` in active worktree is allowed,
         // while the exact same pattern from another worktree is still flagged.
-        let wt_active = Path::new(r"C:\sandbox\root\worktrees\proj\wt-active");
+        let wt_active_str = win_test_path(&["sandbox", "root", "worktrees", "proj", "wt-active"]);
+        let wt_active = Path::new(&wt_active_str);
         let wt_ctx = Context::new(&cfg, wt_active);
-        let packed_rel_ok = r"C:\sandbox\root\worktrees\proj\wt-active../../../train-hang.flagunsafe precondition";
+        let packed_rel_ok = format!(
+            "{}../../../train-hang.flagunsafe precondition",
+            win_test_path(&["sandbox", "root", "worktrees", "proj", "wt-active"]),
+        );
         assert!(scan_binary_for_contamination(&wt_ctx, Path::new("wt_ok.exe"), packed_rel_ok.as_bytes()).is_none());
-        let packed_multi_ok = r"C:\sandbox\root\worktrees\proj\wt-activesrc/a.txt../../../alone-hang.flagfails combined";
+        let packed_multi_ok = format!(
+            "{}/a.txt../../../alone-hang.flagfails combined",
+            win_test_path(&["sandbox", "root", "worktrees", "proj", "wt-activesrc"]),
+        );
         assert!(scan_binary_for_contamination(&wt_ctx, Path::new("wt_multi_ok.exe"), packed_multi_ok.as_bytes()).is_none());
 
-        let packed_rel_bad = r"C:\sandbox\root\worktrees\proj\wt-other../../../train-hang.flag";
+        let packed_rel_bad = format!(
+            "{}../../../train-hang.flag",
+            win_test_path(&["sandbox", "root", "worktrees", "proj", "wt-other"]),
+        );
         let hit = scan_binary_for_contamination(&wt_ctx, Path::new("wt_bad.exe"), packed_rel_bad.as_bytes()).unwrap();
         assert_eq!(hit.kind, "foreign worktree path");
     }
 
     #[test]
     fn root_checkout_allows_own_sources_and_rejects_worktrees_dir() {
-        let root = Path::new(r"C:\Users\dev\.gemini\antigravity\worktrees\uuid-1\swarm-a");
+        let root_str = win_test_path(&["Users", "dev", ".gemini", "antigravity", "worktrees", "uuid-1", "swarm-a"]);
+        let root = Path::new(&root_str);
         let cfg = cfg_at(root);
         let ctx = Context::new(&cfg, root);
 
         // Active root itself sits under `.gemini/.../worktrees/...`, so its own crates are allowed
-        let own = r"C:\Users\dev\.gemini\antigravity\worktrees\uuid-1\swarm-a\crates\broadsword\src\lib.rs";
+        let own = win_test_path(&["Users", "dev", ".gemini", "antigravity", "worktrees", "uuid-1", "swarm-a", "crates", "broadsword", "src", "lib.rs"]);
         assert!(scan_binary_for_contamination(&ctx, Path::new("own.exe"), own.as_bytes()).is_none());
 
         // Foreign worktree inside root/worktrees OR another swarm worktree is rejected
-        let inner_wt = r"C:\Users\dev\.gemini\antigravity\worktrees\uuid-1\swarm-a\worktrees\broadsword\t-1\src\main.rs";
+        let inner_wt = win_test_path(&["Users", "dev", ".gemini", "antigravity", "worktrees", "uuid-1", "swarm-a", "worktrees", "broadsword", "t-1", "src", "main.rs"]);
         assert!(scan_binary_for_contamination(&ctx, Path::new("inner.exe"), inner_wt.as_bytes()).is_some());
 
-        let other_swarm = r"C:\Users\dev\.gemini\antigravity\worktrees\uuid-1\swarm-other\crates\broadsword\src\lib.rs";
+        let other_swarm = win_test_path(&["Users", "dev", ".gemini", "antigravity", "worktrees", "uuid-1", "swarm-other", "crates", "broadsword", "src", "lib.rs"]);
         assert!(scan_binary_for_contamination(&ctx, Path::new("other.exe"), other_swarm.as_bytes()).is_some());
     }
 

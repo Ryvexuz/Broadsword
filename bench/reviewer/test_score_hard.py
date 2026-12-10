@@ -1,7 +1,7 @@
 """Tests for score_hard.py, with hand-written review texts. Run from bench/reviewer/:
   python -B -m unittest test_score_hard
 """
-import json, pathlib, re, shutil, subprocess, sys, tempfile, unittest
+import json, os, pathlib, re, shutil, subprocess, sys, tempfile, unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -212,10 +212,23 @@ class ScoreHard(unittest.TestCase):
         src = (HERE / "run.py").read_text(encoding="utf-8")
         self.assertEqual(set(re.findall(r"\bc\[['\"](\w+)['\"]\]", src)), {"id", "diff", "brief"})
 
+    @staticmethod
+    def _find_bash():
+        """Prefer Git Bash on Windows (found via `git` on PATH) so WSL `/bin/bash` does not strip `\\`."""
+        if os.name == "nt":
+            git_exe = shutil.which("git")
+            if git_exe:
+                git_root = pathlib.Path(git_exe).resolve().parent.parent
+                for rel in (("bin", "bash.exe"), ("usr", "bin", "bash.exe")):
+                    cand = git_root.joinpath(*rel)
+                    if cand.is_file():
+                        return str(cand)
+        return shutil.which("bash")
+
     def built_diff(self):
         """Builds the diff with hard/make_diff.sh into a temp file (cases/ is git-ignored, so a fresh checkout has no
         hard1.diff). If a cases/hard1.diff exists it must be byte-identical to the fresh one."""
-        bash = shutil.which("bash")
+        bash = self._find_bash()
         self.assertIsNotNone(bash, "bash is needed to run hard/make_diff.sh")
         with tempfile.TemporaryDirectory() as d:
             out = pathlib.Path(d) / "hard1.diff"

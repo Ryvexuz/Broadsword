@@ -86,6 +86,82 @@ class ExecutionResult:
     peak_rss_mib: float
 
 
+_PATH_RUN_RE = re.compile(rb"(?:[A-Za-z]:[/\\]|[/\\]{2}\?[/\\]|/(?:Users|home|tmp|var|mnt)/)[A-Za-z0-9_./:\\-]{6,}")
+
+
+def _norm_fs_path(raw: str) -> str:
+    s = raw.replace("\\", "/")
+    if s.startswith("//?/"):
+        s = s[4:]
+    return s.lower() if os.name == "nt" else s
+
+
+def _is_foreign_worktree_ref(raw_path: str, active_root_norm: str) -> bool:
+    p = _norm_fs_path(raw_path)
+    if "/worktrees/" not in p and not p.endswith("/worktrees"):
+        return False
+    if "/.cargo/" in p or "/.rustup/" in p or "/rustc/" in p:
+        return False
+    root_clean = active_root_norm.rstrip("/")
+    # If Broadsword itself sits inside `.gemini/.../worktrees/...`, allow its own crates/projects/scripts
+    # while rejecting nested `root/worktrees/...` or sibling `.gemini/.../worktrees/<other>/...`.
+    if p.startswith(root_clean + "/worktrees/"):
+        return True
+    if p.startswith(root_clean + "/"):
+        return False
+    return True
+
+
+def sanitize_foreign_build_artifacts(root: Path, target_dir: Path) -> list[str]:
+    """Remove only `.exe`/`.d` (and companion `.pdb`) binaries referencing foreign worktrees.
+
+    Never deletes dependencies (`.rlib`), `build/bin/`, or clean binaries compiled from `root`.
+    """
+    active_norm = _norm_fs_path(str(root.resolve()))
+    removed: list[str] = []
+    for profile in ("debug", "release"):
+        for folder in (target_dir / profile, target_dir / profile / "deps"):
+            if not folder.is_dir():
+                continue
+            try:
+                entries = list(folder.iterdir())
+            except OSError:
+                continue
+            for p in entries:
+                if not p.is_file():
+                    continue
+                suf = p.suffix.lower()
+                if suf not in (".d", ".exe"):
+                    continue
+                try:
+                    data = p.read_bytes()
+                except OSError:
+                    continue
+                if b"worktrees" not in data.lower():
+                    continue
+                contaminated = False
+                for m in _PATH_RUN_RE.finditer(data):
+                    candidate = m.group(0).decode("utf-8", errors="ignore")
+                    if _is_foreign_worktree_ref(candidate, active_norm):
+                        contaminated = True
+                        break
+                if not contaminated:
+                    continue
+                targets = [p]
+                stem = p.stem
+                for ext in (".exe", ".d", ".pdb"):
+                    cand = p.with_name(f"{stem}{ext}")
+                    if cand != p and cand.is_file():
+                        targets.append(cand)
+                for tgt in targets:
+                    try:
+                        tgt.unlink()
+                        removed.append(str(tgt))
+                    except OSError:
+                        pass
+    return sorted(set(removed))
+
+
 def repo_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
@@ -627,6 +703,11 @@ def run_swarm(
 
     topo_order = validate_lane_graph(lane_map, chosen)
     exec_fn = executor or subprocess_executor
+    sanitized_artifacts = (
+        sanitize_foreign_build_artifacts(root_path, target_dir)
+        if (not dry_run and executor is None)
+        else []
+    )
 
     base_env = os.environ.copy()
     base_env["CARGO_TARGET_DIR"] = str(target_dir)
@@ -912,6 +993,7 @@ def run_swarm(
         "tests_passed": tests_passed,
         "tests_skipped": tests_skipped,
         "zero_skip_violations": zero_skip_violations,
+        "sanitized_foreign_artifacts": sanitized_artifacts,
         "order": topo_order,
         "lanes": [lane_results[n] for n in topo_order],
     }
