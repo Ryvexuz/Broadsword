@@ -127,6 +127,7 @@ class NativeDepsTests(unittest.TestCase):
             "native_usd_fixtures_dir": "shared/native/openusd-fixtures",
             "native_openusd_dir": "shared/native/openusd-26.08",
             "native_oidn_dir": "shared/native/oidn-2.5.1",
+            "native_embree_dir": "shared/native/embree-4.5.0",
         }
         if overrides:
             cfg.update(overrides)
@@ -190,6 +191,7 @@ class NativeDepsTests(unittest.TestCase):
                 "openusd-fixtures",
                 "openusd-native",
                 "oidn",
+                "embree",
             ],
         )
         self.assertEqual(manifest.config_native_dirs["native_ocio_dir"], "shared/native/opencolorio-2.6.0")
@@ -198,9 +200,11 @@ class NativeDepsTests(unittest.TestCase):
         self.assertEqual(manifest.config_native_dirs["native_usd_fixtures_dir"], "shared/native/openusd-fixtures")
         self.assertEqual(manifest.config_native_dirs["native_openusd_dir"], "shared/native/openusd-26.08")
         self.assertEqual(manifest.config_native_dirs["native_oidn_dir"], "shared/native/oidn-2.5.1")
+        self.assertEqual(manifest.config_native_dirs["native_embree_dir"], "shared/native/embree-4.5.0")
         opt_map = {p.id: p.optional for p in manifest.packages}
         self.assertTrue(opt_map["openusd-native"])
         self.assertTrue(opt_map["oidn"])
+        self.assertTrue(opt_map["embree"])
         self.assertFalse(opt_map["openusd-fixtures"])
 
     def test_gpl_and_unknown_licenses_rejected(self):

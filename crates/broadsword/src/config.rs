@@ -392,6 +392,7 @@ impl Config {
             "native_usd_fixtures_dir",
             "native_openusd_dir",
             "native_oidn_dir",
+            "native_embree_dir",
         ] {
             Self::check_relative_path(k, &get_str(&m, k)?, true)?;
         }
@@ -771,6 +772,7 @@ native_proj_gdal_dir = \"shared/native/proj-gdal-3.13.3\"
 native_usd_fixtures_dir = \"shared/native/openusd-fixtures\"
 native_openusd_dir = \"shared/native/openusd-26.08\"
 native_oidn_dir = \"shared/native/oidn-2.5.1\"
+native_embree_dir = \"shared/native/embree-4.5.0\"
 install_dir=\"build/bin\"\n";
         assert!(Config::from_text(&format!("{base}worktrees_dir=\"worktrees\"\n"), Path::new("p")).is_ok());
         assert!(Config::from_text(&format!("{base}worktrees_dir=\"a/wt\"\n"), Path::new("p")).is_ok());
@@ -1189,6 +1191,7 @@ native_proj_gdal_dir = \"shared/native/proj-gdal-3.13.3\"
 native_usd_fixtures_dir = \"shared/native/openusd-fixtures\"
 native_openusd_dir = \"shared/native/openusd-26.08\"
 native_oidn_dir = \"shared/native/oidn-2.5.1\"
+native_embree_dir = \"shared/native/embree-4.5.0\"
 worktrees_dir = \"worktrees\"\n";
         assert!(Config::from_text(&format!("{base}install_dir=\"build/bin\"\n"), Path::new("p")).is_ok());
         for bad in ["../b", "/b", "C:/b", ".", "scratch/bin", "state/x", "a/../../b"] {
@@ -1274,6 +1277,7 @@ native_proj_gdal_dir = \"shared/native/proj-gdal-3.13.3\"
 native_usd_fixtures_dir = \"shared/native/openusd-fixtures\"
 native_openusd_dir = \"shared/native/openusd-26.08\"
 native_oidn_dir = \"shared/native/oidn-2.5.1\"
+native_embree_dir = \"shared/native/embree-4.5.0\"
 worktrees_dir = \"worktrees\"\n";
         for bad in ["../x", "C:/abs", "/abs", ".", "a/../../b"] {
             let t = format!("{base}scratch_dir = \"{bad}\"\n");
@@ -1382,6 +1386,7 @@ worktrees_dir = \"worktrees\"\n";
             "native_usd_fixtures_dir",
             "native_openusd_dir",
             "native_oidn_dir",
+            "native_embree_dir",
         ] {
             let e = Config::from_text(&without_key(text, key), Path::new("p")).unwrap_err();
             assert!(e.contains(key) && e.contains("missing"), "{key}: {e}");
