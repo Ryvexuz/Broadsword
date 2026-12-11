@@ -38,7 +38,7 @@
       ],
       "watch_git": true,
       "active_in_progress": false,
-      "notes": "Read-only local mirror for WARTHOG A10-II; inspect only sealed milestone manifests and git tags/HEAD via --no-optional-locks."
+      "notes": "Read-only local mirror for WARTHOG A10-II (Stage 7 R1 strictly quarantined @ 93aa30c, never write/mutate); inspect only sealed milestone manifests and git tags/HEAD via --no-optional-locks."
     },
     {
       "id": "WARTHOG",
@@ -100,7 +100,7 @@
       ],
       "watch_git": true,
       "active_in_progress": true,
-      "notes": "Active 666-round campaign; NEVER inspect unsealed scratch/bucket dirs, read sealed checkpoint manifests only."
+      "notes": "Active 666-round campaign under Stage 7 R1 strict read-only quarantine; NEVER inspect unsealed scratch/bucket dirs or replay R1-8 (Greg NeDO E3 explicitly quarantined/out-of-bounds under R1)."
     },
     {
       "id": "LARE",
@@ -115,7 +115,7 @@
       ],
       "watch_git": true,
       "active_in_progress": false,
-      "notes": "External LARE endpoint; reports OFFLINE cleanly when unmounted."
+      "notes": "External LARE endpoint under Stage 7 R1 strict read-only quarantine (Greg NeDO E3 LARE/TEMPER replay quarantined/out-of-bounds under R1); reports OFFLINE cleanly when unmounted."
     },
     {
       "id": "EVO-X3",

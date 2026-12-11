@@ -1,7 +1,27 @@
 {
   "schema_version": "broadsword-dinnerbell-queue-v1",
-  "policy": "Section 20 mandatory quarantine: UNVERIFIED_DISCOVERY only; never auto-adopt.",
-  "updated_utc": "2026-12-11T03:13:06Z",
+  "policy": "Section 20 mandatory quarantine: UNVERIFIED_DISCOVERY only; never auto-adopt. Stage 7 R1 strict read-only quarantine: LL (93aa30c), TEMPER, LARE, LGRM, WARTHOG, LAZARUS must never be written, mutated, or replayed (Greg E3 LARE/TEMPER experiment explicitly quarantined/out-of-bounds).",
+  "updated_utc": "2026-12-11T20:15:00Z",
+  "stage7_r1_quarantine_records": [
+    {
+      "proposal_id": "GREG-NEDO-E3",
+      "source_ref": "NEDO_ASSESSMENT.greg-review.md#9 (Experiment E3: Learned arm prior inside LARE, replayed on TEMPER R1-8)",
+      "status": "QUARANTINED_OUT_OF_BOUNDS_R1",
+      "target_sources": [
+        "TEMPER",
+        "LARE",
+        "LL"
+      ],
+      "decision_rationale": "Rejected/quarantined under Stage 7 R1: TEMPER, LARE, and LL (93aa30c) are under strict read-only quarantine; exporting or replaying TEMPER R1-8 data is out-of-bounds. Internal Broadsword LARE-compatible evidence schemas are prepared solely inside Broadsword (M6a) without touching TEMPER/LL."
+    },
+    {
+      "proposal_id": "GREG-NEDO-E2",
+      "source_ref": "NEDO_ASSESSMENT.greg-review.md#9 (Experiment E2: Learned branching / variable ordering on small SAT/CSP family)",
+      "status": "OUT_OF_SCOPE_R1_FEATURE_FREEZE",
+      "target_sources": [],
+      "decision_rationale": "Out-of-scope under Stage 7 R1 feature freeze (no new learned SAT/CSP solver development)."
+    }
+  ],
   "cursors": {
     "LL": {
       "cursor_sha256": "d6d4ccffef13dc1cb76d10a1473cdec3cb52fa242df03b03590eabe12cc7370f",

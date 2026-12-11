@@ -6013,7 +6013,7 @@
       "source": "https://github.com/zhojyu/nedo",
       "version": "commit 50b39c7 (checkpoints 2026-12-05.pt / 2026-12-08.pt)",
       "license": "Apache-2.0",
-      "capabilities": "Self-supervised learned iterative graph optimizer (113,574 params, width=96, depth=1, khis=1 in released code) predicting per-vertex directions and global adaptive log step scale from gradient and displacement history, interleaved with Divide-and-Truncate (DAT) for penetration-free cloth and volumetric Neo-Hookean tets.",
+      "capabilities": "Self-supervised learned iterative graph optimizer (113,574 params, width=96, depth=1, khis=1 in released code despite paper text stating khis=3) predicting per-vertex directions and global adaptive log step scale from gradient and displacement history, interleaved with Divide-and-Truncate (DAT) for penetration-free cloth and volumetric Neo-Hookean tets. Must be wrapped in explicit propose -> verify -> fallback boundary.",
       "domains": [
         "8.2 Physics & Simulation",
         "core/numerics",
@@ -6022,33 +6022,37 @@
       ],
       "alternatives": [
         "jethac/nedo-strix (TA-PHYS-17, pure Rust + wgpu)",
-        "VBD / AVBD / Chebyshev-accelerated XPBD",
+        "L-BFGS (m=10) / Polak-Ribiere NCG / Jacobi-PCG / IC(0)-PCG / faer Sparse Cholesky",
+        "VBD / AVBD / Chebyshev-accelerated Gauss-Seidel & Pure XPBD",
         "newton-physics/newton-neural PR #8 SolverNeDO (TA-PHYS-18)"
       ],
-      "qualification_status": "STAGE6_VERIFIED_REFERENCE_AND_WEIGHTS",
+      "qualification_status": "STAGE7_QUALIFIED_NARROW_DOMAIN_REFERENCE",
       "decision": "EXTRACT",
       "evidence_refs": [
         "https://github.com/zhojyu/nedo (commit 50b39c7, Apache-2.0)",
-        "https://zhoujingyu.com/nedo.pdf (22 pages, Sec. 3-5 & Appendix C)",
+        "https://zhoujingyu.com/nedo.pdf (22 pages, Sec. 3-5 & Appendix C; note Sec. 3.1.1/4.6 khis=3 contradicts released 9-channel 113,574-param checkpoints)",
         "checkpoints/2026-12-05.pt (462,235 B, SHA-256: 2be06733c735120e89ad008b1a79e216290a3026db9b83d5cb6389e06b3c498f)",
         "checkpoints/2026-12-08.pt (462,235 B, SHA-256: 5df65e05d5b5f9247aa3b35abc78bd22505d395375afcaa14f8263476f85762a)",
-        "PyTorch CPU 3-step parity verified vs nedo-strix reference (max_upd_err <= 7.294e-10)"
+        "PyTorch CPU 3-step parity verified vs nedo-strix reference (max_upd_err <= 7.294e-10)",
+        "Stage 7 Wave 7C audit (docs/stage7/NEDO_CORRECTED_ASSESSMENT.md): E0/E1 reproductions & strong-comparator benchmarks (docs/stage7/STAGE7_BENCHMARK_RESULTS.json)"
       ],
       "integration_requirements": {
-        "architecture": "Extract Apache-2.0 checkpoint tensors (113,574 f32 weights -> f16/f32 flat binary assets) and algorithm into core/numerics + platform/gpu; do NOT embed Python/PyTorch/Warp at runtime.",
-        "dependencies": "Zero runtime Python/PyTorch/CUDA dependencies after offline tensor extraction; offline extraction uses Python stdlib zip/pickle or PyTorch.",
-        "complexity": "Low-Medium (1-layer MeanGraphBlock + encoder + direction/scale heads; ~225 KiB FP16 weights).",
-        "storage": "~451 KiB per .pt checkpoint; ~237 KiB extracted binary (230,400 B f16 matrices + 6,272 B f32 vectors).",
+        "architecture": "Extract Apache-2.0 checkpoint tensors (113,574 f32 weights -> f16/f32 flat binary assets) behind core/numerics `nedo` Cargo feature (`default = []`) with explicit `minimize_energy_verified` (propose -> verify -> fallback) boundary; do NOT embed Python/PyTorch/Warp at runtime and do NOT promote as universal default.",
+        "dependencies": "Zero runtime Python/PyTorch/CUDA dependencies; gated behind `nedo` Cargo feature in core/numerics so non-NeDO crates avoid ~700 KB weight blobs.",
+        "complexity": "Low-Medium (1-layer MeanGraphBlock + encoder + direction/scale heads; ~225 KiB FP16 weights; ~102.5k MACs/vertex/iter).",
+        "storage": "~451 KiB per .pt checkpoint; ~237 KiB f16+vecs / ~700 KB f16+f32+vecs gated behind `nedo` Cargo feature.",
         "license_obligations": "Apache-2.0; retain LICENSE and attribution. Note provenance: self-supervised training used HOOD/ContourCraft garments, VTO motions, and SMPL posed colliders (no SMPL data/code shipped at runtime)."
       },
       "known_limitations": [
-        "Released code implements khis=1 (9 input channels, 113,574 params), whereas paper text (Sec. 3.1.1/4.6) describes khis=3 (21 channels).",
-        "Pure NeDO lacks explicit Hessian curvature at iteration 0-3 and relies on global gradient RMS + single global log_scale; in non-CUDA/smaller-GPU deployments network forward dominates wall-clock over collision detection.",
-        "No constitutive failure/erosion or 6-DOF rotational shell formulation; unsuitable for explicit crash dynamics (crash-sim)."
+        "Released code implements khis=1 (9 input channels, 113,574 params), whereas paper text (Sec. 3.1.1/4.6) states khis=3 (21 channels); README reports 48m47s training time vs 98m in paper.",
+        "Zero runtime residual/energy verification in upstream NeDO: fixed iteration counts accept every step unconditionally (paper Breakdancing 5-iter run diverges while staying penetration-free); requires propose -> verify -> fallback.",
+        "Arithmetic cost is ~102.5k MACs/vertex/iter (~3 orders of magnitude above ~20-40 MACs/vertex sparse matvec), losing badly in CPU wall-clock vs L-BFGS / PR-NCG / PCG / faer Cholesky.",
+        "Late stagnation around ~1e-7 relative energy gap, unit/initial_scale sensitivity (~100x at k=10), world-axis asymmetry (~5x x vs y), and off-domain divergence (~38% energy-increasing steps on heavy-tailed random graphs without verifier).",
+        "No constitutive failure/erosion or 6-DOF rotational shell formulation; permanently excluded from explicit crash dynamics (crash-sim)."
       ],
-      "maintenance_considerations": "Research codebase (Dec 2026); pin exact commit 50b39c7 and checkpoint SHA-256 hashes; do not take runtime dependency on NVIDIA Warp or PyTorch.",
-      "dev_avoidance_estimate": "Estimate: 6-10 engineering months (self-supervised training pipeline, curriculum, and pretrained universal mesh optimizer weights).",
-      "future_opportunities": "Retrain or fine-tune width-96/192 NeDO checkpoints on CAD constraint residuals, ARAP mesh fairing, and Broadsword soft-body/fem workloads."
+      "maintenance_considerations": "Research codebase (Dec 2026); pin exact commit 50b39c7 and checkpoint SHA-256 hashes; keep behind `nedo` Cargo feature as reference oracle + opt-in narrow-domain solver only.",
+      "dev_avoidance_estimate": "Estimate: 6-10 engineering months (self-supervised training pipeline, curriculum, and pretrained universal mesh optimizer weights; narrow-domain applicability only).",
+      "future_opportunities": "Opt-in narrow-domain warm-starter (`learned early, classical late`) with strict verify-then-fallback on GPU cloth/tet workloads."
     },
     {
       "id": "TA-PHYS-17",
@@ -6056,7 +6060,7 @@
       "source": "https://github.com/jethac/nedo-strix",
       "version": "commit 01c6dd7 (v0.1.0, wgpu 30.0.2)",
       "license": "Apache-2.0",
-      "capabilities": "Standalone Apache-2.0 Rust + Vulkan/wgpu NeDO cloth & tetrahedral solver with 3-tier compute dispatch (WMMA 16x16x16 SPIR-V -> f16+subgroup WGSL -> portable f32 WGSL), embedded 2026-12-05.pt binary weights, orthotropic C2D plane-stress, Choi-Ko post-buckling, Stable Neo-Hookean tets, spatial-hash VT+EE self-contact, hashed body colliders, DAT truncation, and hybrid 3x3 block-Newton gating.",
+      "capabilities": "Standalone Apache-2.0 Rust + Vulkan/wgpu NeDO cloth & tetrahedral solver with 3-tier compute dispatch (WMMA 16x16x16 SPIR-V -> f16+subgroup WGSL -> portable f32 WGSL), embedded 2026-12-05.pt binary weights, orthotropic C2D plane-stress, Choi-Ko post-buckling, Stable Neo-Hookean tets, spatial-hash VT+EE self-contact, hashed body colliders, DAT truncation, and hybrid 3x3 block-Newton gating (propose_vertex).",
       "domains": [
         "8.2 Physics & Simulation",
         "core/numerics",
@@ -6065,37 +6069,38 @@
         "domains/sim/fem"
       ],
       "alternatives": [
-        "In-house Broadsword WGSL cloth/XPBD compute shaders",
+        "Pure XPBD (SoftBodyConfig::pure_xpbd_profile, preserved default)",
+        "4-color Chebyshev-accelerated Gauss-Seidel (3.76x faster on RTX 4050 Vulkan vs 10-it WMMA NeDO)",
         "JoltPhysics (TA-PHYS-01, CPU SIMD XPBD)",
         "zhojyu/nedo (TA-PHYS-16, PyTorch+CUDA/Warp)"
       ],
-      "qualification_status": "STAGE6_INTEGRATED_VERIFIED",
+      "qualification_status": "STAGE7_QUALIFIED_NARROW_DOMAIN_OPT_IN",
       "decision": "ADAPT",
       "evidence_refs": [
         "https://github.com/jethac/nedo-strix (commit 01c6dd7, Apache-2.0, NOTICE present)",
         "SPDX audit: 150/152 Cargo.lock crates scanned in local cache, 0 GPL/AGPL/SSPL/NC hits",
         "cargo test --release: 16/16 physics_and_parity tests passed in 19.13s on RTX 4050 Vulkan",
         "Live RTX 4050 Vulkan parity vs 2026-12-05.pt: WMMA max_upd_err<=1.123e-6, F16Subgroup<=4.800e-6, PortableF32<=6.464e-7",
-        "Live RTX 4050 Vulkan 45.4K tris (SC+DAT, 5it): WMMA 9.026 ms/step (22.16 eff. FPS), F16Subgroup 11.153 ms, PortableF32 15.299 ms",
+        "Live RTX 4050 Vulkan 45.4K tris (SC+DAT, 5it): WMMA 9.026 ms/step, F16Subgroup 11.153 ms, PortableF32 15.299 ms — vs 4-Color Chebyshev-GS 4.75 ms (3.76x faster than 10-it WMMA 17.863 ms)",
         "Bit-exact weight check: nedo_2026_12_05_f16.bin (SHA-256 04219c0ea4559d1c098a0237053e4678325a8afb328c463952fb0e13d49d5503) max_diff=0 vs 2026-12-05.pt",
-        "Forge commits d93c2a1 & d525fd0: adapted into core/numerics (L0 NedoOptimizer, 2026-12-05 weights SHA-256 verified, non-physics fairing pilot), platform/gpu (L1 GpuNedoKernel F16Subgroup + PortableF32 wgpu 24.0.5 + WARP DXC safe_tanh fix), domains/physics/soft-body (L2 opt-in NedoSoftBodyBackend leaving Default/XPBD byte-identical), domains/sim/fem (nonlinear), and desktop-studio/agent-api.",
-        "74/74 Vulkan tests + DX12 WARP 31/31 gpu & 4/4 soft-body passed; F16Subgroup parity <=1.825e-5, PortableF32 <=1.123e-8 (Vulkan) & <=1.675e-8 (WARP); --release 45K 1:1 GPU-F16 120.63 ms (2.63x over F32, CPU XPBD remains faster in ms without WMMA); fairing pilot 4x-372x tighter residual than CG at 16x16/32x32; inapplicable/rejected for crash-sim."
+        "Forge commits d93c2a1 & d525fd0 + Stage 7 Wave 7C requalification: feature-gated behind `core/numerics` `nedo` feature, runtime hashing moved to tests, verify-then-fallback added, strong-comparator benchmarks recorded in docs/stage7/STAGE7_BENCHMARK_RESULTS.json; PureXPBD & DirectFactor remain defaults and crash-sim remains excluded."
       ],
       "integration_requirements": {
-        "architecture": "Split pure-Rust NedoProblem/graph/weight loader into core/numerics (L0) and wgpu 24 WGSL/SPIR-V compute kernels into platform/gpu (L1) + soft-body (L2) per ADR 0005.",
-        "dependencies": "nedo-core uses wgpu, bytemuck, pollster, glam, half, serde, thiserror (all already in Forge except porting wgpu 30 -> wgpu 24.0.5).",
-        "complexity": "Medium (port wgpu 30 APIs: immediate_size -> push_constant_ranges, PollType -> Maintain, create_shader_module_passthrough -> WGSL F16Subgroup/F32 or HAL cooperative_matrix; wgpu 24 lacks EXPERIMENTAL_COOPERATIVE_MATRIX).",
-        "storage": "~12,001 LOC Rust+WGSL+GLSL; 236,672 B binary weights + 46,464 B precompiled SPIR-V.",
+        "architecture": "Split pure-Rust graph/weight loader behind core/numerics `nedo` feature (L0) and wgpu 24 WGSL compute kernels into platform/gpu (L1) + opt-in soft-body (L2) / fem::nonlinear (L2) per ADR 0005. Preserve PureXPBD default and DirectFactor linear FEM default; never integrate into crash-sim.",
+        "dependencies": "nedo-core uses wgpu, bytemuck, pollster, glam, half, serde, thiserror (ported wgpu 30 -> wgpu 24.0.5).",
+        "complexity": "Medium (port wgpu 30 APIs: immediate_size -> push_constant_ranges, PollType -> Maintain; wgpu 24 lacks EXPERIMENTAL_COOPERATIVE_MATRIX; Vulkan SPIR-V & teardown stability tracked in M5c).",
+        "storage": "~12,001 LOC Rust+WGSL+GLSL; 236,672 B binary weights + 46,464 B precompiled SPIR-V (unused in wgpu 24).",
         "license_obligations": "Apache-2.0; retain LICENSE and NOTICE attributing Splatterface Games / Jetha and zhojyu/nedo."
       },
       "known_limitations": [
-        "Targets wgpu 30.0.1/30.0.2; Forge uses wgpu 24.0.5 which lacks EXPERIMENTAL_COOPERATIVE_MATRIX (F16Subgroup and PortableF32 WGSL tiers port cleanly, trading ~1.24x on 45.4K tris vs WMMA on RTX 4050).",
-        "Default physics step uses hybrid 3x3 block-Newton + neural direction gating (propose_vertex), not pure NeDO (propose_raw).",
-        "On RTX 4050 Vulkan, neural network update+encode+scale consumes 64.5%-78.7% (45.4K SC+DAT) and 91.6%-95.9% (150K no-SC) of step time, inverting the RTX 4090 CUDA breakdown (15.8% network)."
+        "Targets wgpu 30.0.1/30.0.2; Forge uses wgpu 24.0.5 which lacks EXPERIMENTAL_COOPERATIVE_MATRIX, so WMMA Tensor Core tier is unavailable.",
+        "Default physics step uses hybrid 3x3 block-Newton + neural direction gating (propose_vertex), NOT pure NeDO (propose_raw), and alters physics (C1 barrier vs cubic penalty, orthotropic C2D); upstream README lacks residual/accuracy comparisons vs classical solvers.",
+        "On RTX 4050 Vulkan, neural network update+encode+scale consumes 64.5%-78.7% (45.4K SC+DAT) and 91.6%-95.9% (150K no-SC) of step time, and 4-color Chebyshev-GS runs 3.76x faster (4.75 ms vs 17.863 ms 10-it WMMA).",
+        "Stage 7 entry baseline observed Vulkan SPIR-V validation issues (VUID-10871 / VUID-10684) and soft-body::nedo_soft_body teardown crash (0xC0000409) tracked in M5c (REV-BASE-NEDO-CRASH)."
       ],
-      "maintenance_considerations": "Single-author commit 01c6dd7 (Dec 2026); adapt clean modules into Forge rather than taking a raw wgpu-30 crate dependency until Forge upgrades wgpu.",
-      "dev_avoidance_estimate": "Estimate: 4-7 engineering months (WGSL F16/F32 fused GNN kernels, spatial-hash VT+EE self-contact, DAT truncation, orthotropic C2D cloth).",
-      "future_opportunities": "Tier-1 F16Subgroup + Tier-2 PortableF32 GPU solver in platform/gpu + domains/physics/soft-body; unlock WMMA Tier-0 when Forge upgrades to wgpu 28+/30."
+      "maintenance_considerations": "Single-author commit 01c6dd7 (Dec 2026); keep strictly opt-in behind `nedo` Cargo feature; do not promote over PureXPBD or faer DirectFactor.",
+      "dev_avoidance_estimate": "Estimate: 4-7 engineering months (WGSL F16/F32 fused GNN kernels, spatial-hash VT+EE self-contact, DAT truncation, orthotropic C2D cloth; narrow-domain opt-in).",
+      "future_opportunities": "Opt-in Tier-1 F16Subgroup + Tier-2 PortableF32 GPU solver behind verify-then-fallback; PureXPBD remains default and crash-sim excluded."
     },
     {
       "id": "TA-PHYS-18",
@@ -6134,9 +6139,9 @@
         "Uses plain penalty objective (rigid_compliant_alm=False, deprecated in SolverVBD) with no contact Lagrange multipliers.",
         "No advantage over Forge's verified Rapier3d (0.36.1) on standard rigid stacking/CCD/sleep, where Rapier solved 1,000 boxes x 240 steps in 174.71 ms CPU."
       ],
-      "maintenance_considerations": "Unmerged experimental PR coupled to Newton internal private attributes; revisit only if Forge builds a unified GPU primal rigid+cloth solver.",
+      "maintenance_considerations": "Unmerged experimental PR coupled to Newton internal private attributes; remain deferred under Stage 7 R1.",
       "dev_avoidance_estimate": "Estimate: 2-3 engineering months (architectural reference for SE(3) body-frame NeDO history transport and local tangent frames).",
-      "future_opportunities": "Adopt SE(3) body-frame history transport and local tangent-frame equivariance (fit_local_frames) if Broadsword trains custom rigid/character NeDO models."
+      "future_opportunities": "Deferred architectural reference only; keep Rapier3d for rigid-body and crash-sim excluded."
     },
     {
       "id": "TA-PHYS-19",
@@ -6249,7 +6254,7 @@
     ]
   },
   "research_campaigns_stage6_queue": {
-    "policy": "Strictly read-only observation of external computational research campaigns; never interrupt running experiments, modify external files, or auto-adopt unverified findings without Stage 6+ Broadsword/Forge workload verification.",
+    "policy": "Strictly read-only observation of external computational research campaigns; never interrupt running experiments, modify external files, or auto-adopt unverified findings without Stage 6+ Broadsword/Forge workload verification. Stage 7 R1 strict quarantine: LL@93aa30c, TEMPER, LARE, LGRM, WARTHOG, LAZARUS remain strictly read-only untouched (Greg NeDO E3 LARE/TEMPER replay explicitly quarantined/out-of-bounds).",
     "registered_utc": "2026-12-10T18:05:00Z",
     "campaigns": [
       {

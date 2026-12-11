@@ -1,0 +1,324 @@
+{
+  "schema_version": "broadsword-scientific-claim-registry-v1",
+  "generated_utc": "2026-12-11T20:20:00Z",
+  "revisions": {
+    "broadsword_root_baseline": "8371ca17641423426995de13634d47653d0f58f2",
+    "broadsword_root_code_baseline": "cbc2d19a8e4595bc48981fae830e40c1bd4daefd",
+    "forge_baseline": "3f4086e037040b86fa3f27f32cf3de54b125d799",
+    "broadsword_root_measured": "f6c928ed99bad69d764514a407949c3a76b8bbcb",
+    "forge_measured": "c3697827dc697031d3854fff28d85c508e56b160",
+    "ll_quarantined_baseline": "93aa30c3ca1bd18bc70b66520897517d745bcaa8"
+  },
+  "valid_classifications": [
+    "VerifiedWithStrongComparator",
+    "VerifiedNarrowDomain",
+    "UnverifiedClaim",
+    "RefutedOrRegressed",
+    "Retired"
+  ],
+  "claims": [
+    {
+      "claim_id": "CLAIM-NEDO-01",
+      "domain": "numerical-optimization",
+      "title": "Pure NeDO (2026-12-05) as a general-purpose iterative optimizer",
+      "original_stage_ref": "Stage 6 Wave 6D (d93c2a1, scratch/s6_nedo_assessment.md)",
+      "classification": "RefutedOrRegressed",
+      "comparator": "L-BFGS (m=10), PR-NCG, Jacobi-PCG, IC(0)-PCG, Chebyshev-GS, faer Sparse LLT",
+      "evidence_refs": [
+        "C:\\Users\\setup\\Desktop\\LL\\GREG_REVIEW\\nedo_assessment\\NEDO_ASSESSMENT.greg-review.md",
+        "docs/stage7/NEDO_CORRECTED_ASSESSMENT.md",
+        "docs/stage7/STAGE7_BENCHMARK_RESULTS.json"
+      ],
+      "artifact_hashes_sha256": {
+        "projects/forge/core/numerics/assets/nedo/nedo_2026_12_05_f16.bin": "04219c0ea4559d1c098a0237053e4678325a8afb328c463952fb0e13d49d5503",
+        "projects/forge/core/numerics/assets/nedo/nedo_2026_12_05_f32.bin": "23462c774866ccaff66584130f6e306aecc15d9bf6435c5c58730c0de48cd0ac",
+        "projects/forge/core/numerics/assets/nedo/nedo_2026_12_05_vecs.bin": "12fb41c172a0276d26bb028f14740e85f958229b64928d7c224cbac590ced458"
+      },
+      "summary": "Pure NeDO costs ~102,531 MACs/vertex/iter (~2,500x-5,000x a sparse matvec) and loses decisively on CPU wall-clock against L-BFGS, PR-NCG, Jacobi-PCG, IC(0)-PCG, Chebyshev-GS, and faer LLT. It plateaus around ~1e-7 relative energy gap (vs 1e-12..1e-13 for PCG/L-BFGS), exhibits ~100x initial-scale sensitivity and ~5x x/y axis asymmetry, diverges/stalls on non-mesh heavy-tailed graphs without a verifier, and lacks any runtime residual/energy verification in upstream code. Gated behind `nedo` Cargo feature and wrapped in `minimize_energy_verified`."
+    },
+    {
+      "claim_id": "CLAIM-NEDO-02",
+      "domain": "numerical-optimization",
+      "title": "NeDO paper architecture metadata (k_his=3, 21 input channels, 98 min training)",
+      "original_stage_ref": "nedo.pdf Sec. 3.1.1/4.6 & Stage 6 summary",
+      "classification": "RefutedOrRegressed",
+      "comparator": "Direct tensor inspection of 2026-12-05.pt / 2026-12-08.pt & zhojyu/nedo network.py/README",
+      "evidence_refs": [
+        "C:\\Users\\setup\\Desktop\\LL\\GREG_REVIEW\\nedo_assessment\\NEDO_ASSESSMENT.greg-review.md#1",
+        "scratch/s6_nedo_assessment.md#critical-reality-checks",
+        "docs/stage7/NEDO_CORRECTED_ASSESSMENT.md"
+      ],
+      "artifact_hashes_sha256": {
+        "projects/forge/core/numerics/assets/nedo/nedo_2026_12_05_f32.bin": "23462c774866ccaff66584130f6e306aecc15d9bf6435c5c58730c0de48cd0ac"
+      },
+      "summary": "Paper text states k_his = 3 (21 input channels), which would require 114,726 parameters. Released code and both checkpoints (`2026-12-05.pt`, `2026-12-08.pt`) actually use k_his = 1 (`input_encoder.0.weight` is 96x9 = 9 channels) and exactly 113,574 parameters. README reports 48m 47s RTX 4090 training vs 98m in paper."
+    },
+    {
+      "claim_id": "CLAIM-NEDO-03",
+      "domain": "physics-soft-body",
+      "title": "nedo-strix / GPU NeDO soft-body solver (wgpu 24 F16Subgroup & PortableF32)",
+      "original_stage_ref": "Stage 6 PROGRESS.md#799-807, TA-PHYS-17",
+      "classification": "VerifiedNarrowDomain",
+      "comparator": "SoftBodyConfig::pure_xpbd_profile (CPU XPBD), 4-color Chebyshev-GS, PyTorch 2026-12-05.pt parity",
+      "evidence_refs": [
+        "scratch/s6_nedo_assessment.md#2.1-2.2",
+        "docs/stage7/NEDO_CORRECTED_ASSESSMENT.md",
+        "docs/stage7/STAGE7_BENCHMARK_RESULTS.json"
+      ],
+      "artifact_hashes_sha256": {
+        "projects/forge/core/numerics/assets/nedo/nedo_2026_12_05_f16.bin": "04219c0ea4559d1c098a0237053e4678325a8afb328c463952fb0e13d49d5503"
+      },
+      "summary": "PyTorch 3-step parity (<= 4.80e-6 on GPU F16Subgroup, <= 1.12e-8 on PortableF32) is verified. However: (1) nedo-strix's physics step uses hybrid 3x3 block-Newton gating (`propose_vertex`), not pure NeDO; (2) on RTX 4050 Vulkan without WMMA (`wgpu 24`), 4-color Chebyshev-GS runs 3.76x faster (4.75 ms vs 17.863 ms 10-it WMMA) and CPU PureXPBD beats GPU NeDO on 1K-45K sheets; (3) baseline Stage 7 observed Vulkan SPIR-V validation issues (VUID-10871/10684) and teardown crash (0xC0000409) tracked in M5c. Opt-in narrow-domain only; PureXPBD remains default."
+    },
+    {
+      "claim_id": "CLAIM-NEDO-04",
+      "domain": "numerical-fairing-and-nonlinear-fem",
+      "title": "NeDO for irregular mesh fairing (nedo::pilot) & matrix-free hyperelastic FEM (fem::nonlinear)",
+      "original_stage_ref": "Stage 6 PROGRESS.md#799-800, TA-PHYS-16/17",
+      "classification": "VerifiedNarrowDomain",
+      "comparator": "L-BFGS (m=10), PR-NCG, Jacobi-PCG, Chebyshev-GS, faer Sparse Cholesky DirectFactor",
+      "evidence_refs": [
+        "docs/stage7/NEDO_CORRECTED_ASSESSMENT.md",
+        "docs/stage7/STAGE7_BENCHMARK_RESULTS.json"
+      ],
+      "artifact_hashes_sha256": {
+        "projects/forge/core/numerics/assets/nedo/nedo_2026_12_05_f32.bin": "23462c774866ccaff66584130f6e306aecc15d9bf6435c5c58730c0de48cd0ac"
+      },
+      "summary": "On linear FEM statics, faer DirectFactor is exact (5.27e-15 rel err) and far faster than nonlinear NeDO. On MeshFairingProblem (16x16, 32x32, 64x64; 1:1 & 100:1), L-BFGS (m=10), strong PR-NCG, and Newton+faer LLT reach tighter residuals faster on CPU wall-clock than pure NeDO (~102.5k MACs/vert/iter). Validated only as an opt-in warm-starter or matrix-free 5x-stretch/inverted-tet proposer behind propose -> verify -> fallback."
+    },
+    {
+      "claim_id": "CLAIM-NEDO-05",
+      "domain": "physics-crash-sim",
+      "title": "Exclusion of NeDO from explicit vehicle crash simulation (crash-sim)",
+      "original_stage_ref": "scratch/s6_nedo_assessment.md#3.8, SPEC.md#1.2.2",
+      "classification": "Retired",
+      "comparator": "6-DOF Belytschko-Tsay Mindlin-Reissner shells + J2 Cowper-Symonds + Velocity-Verlet",
+      "evidence_refs": [
+        "scratch/s6_nedo_assessment.md#3.8",
+        "docs/stage7/NEDO_CORRECTED_ASSESSMENT.md"
+      ],
+      "artifact_hashes_sha256": {},
+      "summary": "Permanently rejected/excluded: crash-sim uses 6-DOF rotational shells, non-variational rate-dependent J2 plasticity, ductile element erosion, and microsecond explicit timesteps, none of which are supported by 3-DOF primal implicit-Euler NeDO."
+    },
+    {
+      "claim_id": "CLAIM-NUM-01",
+      "domain": "numerical-linear-algebra",
+      "title": "faer 0.24.4 dense/sparse Cholesky & fem::DirectFactor (5.80x dense, 13.0x sparse, 5.27e-15 rel err)",
+      "original_stage_ref": "Stage 6 Wave 6C (ee04b27, a462c00, PROGRESS.md#793)",
+      "classification": "VerifiedWithStrongComparator",
+      "comparator": "In-house std f64 dense/sparse Cholesky & nonlinear NeDO",
+      "evidence_refs": [
+        "PROGRESS.md#793",
+        "docs/stage7/STAGE7_BENCHMARK_RESULTS.json",
+        "docs/stage7/HISTORICAL_CLAIM_REQUALIFICATION.md"
+      ],
+      "artifact_hashes_sha256": {},
+      "summary": "Verified with matched f64 precision and analytical cantilever/3D-tet solutions (`5.27e-15` relative error, `13.0x` sparse 2000-DOF LLT speedup, `5.80x` dense 512x512 Cholesky speedup). Remains the canonical linear FEM & SPD direct solver."
+    },
+    {
+      "claim_id": "CLAIM-NUM-02",
+      "domain": "infrastructure-transport",
+      "title": "LL A8 SlotEpoch zero-copy ring/epoch transport",
+      "original_stage_ref": "Stage 4 Phase 4B-2 (PROGRESS.md#54, transport_bench)",
+      "classification": "Retired",
+      "comparator": "Baseline bounded channel / direct copy transport",
+      "evidence_refs": [
+        "PROGRESS.md#54",
+        "docs/stage7/HISTORICAL_CLAIM_REQUALIFICATION.md"
+      ],
+      "artifact_hashes_sha256": {},
+      "summary": "Empirically falsified in Stage 4 (`SlotEpochV4` measured `12.1x-467.2x` worse p50 and `2.51x-9.52x` worse p99) and formally retired."
+    },
+    {
+      "claim_id": "CLAIM-NUM-03",
+      "domain": "asset-db-data-structures",
+      "title": "asset-db Packed CSR + rkyv + lz4_flex (11.4x size reduction, 17.09x sparse counterfactual speedup)",
+      "original_stage_ref": "Stage 4/6 (bf4d923, ee04b27, PROGRESS.md#46,#794)",
+      "classification": "VerifiedWithStrongComparator",
+      "comparator": "SlotSmallVec, CowArc, StaticCsr, BTreeEpoch, ArcBTreeDelta at 100K/1M scale",
+      "evidence_refs": [
+        "PROGRESS.md#46",
+        "PROGRESS.md#794",
+        "docs/stage7/HISTORICAL_CLAIM_REQUALIFICATION.md"
+      ],
+      "artifact_hashes_sha256": {},
+      "summary": "Verified against 5 distinct comparators with matched workload and losing cases reported candidly (`PackedOverlay` wins sparse counterfactuals & star-hubs, while `SlotGraph` wins 50% dynamic churn 4-6x and 8R+2W concurrency)."
+    },
+    {
+      "claim_id": "CLAIM-REND-01",
+      "domain": "rendering-character",
+      "title": "BSCHAR01 procedural trig-cage character progression (v3 13/70 -> v5 28/70 -> v6 22/70)",
+      "original_stage_ref": "Stage 3/4/5 (evidence/character_blind_review.md, PROGRESS.md#51)",
+      "classification": "Retired",
+      "comparator": "Blind 32K turnaround reference (3d image test/32k.png, 60/70) & open artist assets (AvatarSample_A.vrm, LeePerrySmith.glb)",
+      "evidence_refs": [
+        "evidence/character_blind_review.md",
+        "PROGRESS.md#51",
+        "docs/stage7/HISTORICAL_CLAIM_REQUALIFICATION.md"
+      ],
+      "artifact_hashes_sha256": {
+        "evidence/character_blind_review.md": "6b7006efb664c25f5b295f653a49845f5bb117c76449b51c4d9095f857498218",
+        "evidence/character_physics_report.json": "c6ebcf2e02777943562dd79c24d0cc2bb71af78eccf425431435ef8155dd0689"
+      },
+      "summary": "Procedural trig-cage iteration regressed from 28/70 (v5) to 22/70 (v6) with left-eye sclera clipping void and unsettled panels, and was formally retired in Stage 4/5 in favor of open-licensed `.vrm`/`.glb`/`.usd` assets."
+    },
+    {
+      "claim_id": "CLAIM-REND-02",
+      "domain": "rendering-path-tracing",
+      "title": "Kitchen_set & Dielectric Glass HW Ray-Query vs Blender 5.3.1 OPTIX & Mitsuba 3.9.1 CUDA (render_evidence_v6/)",
+      "original_stage_ref": "Stage 5/6 (PROGRESS.md#23-24,#798,#806, scratch/render_evidence_v6/)",
+      "classification": "VerifiedNarrowDomain",
+      "comparator": "Blender 5.3.1 Cycles OPTIX & Mitsuba 3.9.1 CUDA volpath at matched 1280x720, 256spp/1024spp, Khronos/ACES2",
+      "evidence_refs": [
+        "scratch/render_evidence_v6/kitchen_bsw_khronos_1024spp.json",
+        "scratch/render_evidence_v6/kitchen_bsw_khronos_16spp.json",
+        "scratch/render_evidence_v6/glass_bsw_khronos_256spp.json",
+        "scratch/render_evidence_v6/kitchen_blender_khronos_1024spp.json",
+        "scratch/render_evidence_v6/kitchen_mitsuba_volpath_1024spp.json",
+        "docs/stage7/HISTORICAL_CLAIM_REQUALIFICATION.md"
+      ],
+      "artifact_hashes_sha256": {
+        "scratch/render_evidence_v6/glass_bsw_khronos_256spp.png": "96c8c7a56e412ff1be9ef832266a94a5905862972339db86d5ee6e7693e11871",
+        "scratch/render_evidence_v6/glass_bsw_khronos_256spp.json": "83376498a3ab6487a215aac59ee249dfe60a379602e698369b0230a38e2bbb92",
+        "scratch/render_evidence_v6/glass_blender_khronos_256spp.png": "ed26a12d77bcf9a1d28e87e0d8b799913fec3c52f1d823f7d63eba7f986d37f7",
+        "scratch/render_evidence_v6/glass_mitsuba_volpath_256spp.png": "71fd72c296ecb8f84cb14d0207e2bad1f442edd5980c8672b889a076e2f5bf89",
+        "scratch/render_evidence_v6/kitchen_bsw_khronos_16spp.png": "26862a3dd4d8a471c4f754c909b3f12ad13059ac152bbace2b2620479b4c50d2",
+        "scratch/render_evidence_v6/kitchen_bsw_khronos_16spp.json": "3d26e4b3408f5c83e4bb0851624d096357bc8f1da695ed430c11e25a911c30dc",
+        "scratch/render_evidence_v6/kitchen_bsw_khronos_1024spp.png": "92547ee9ad66a419e0e247502b0da89e9e5eb6d206183ee8326c0a54d0be7970",
+        "scratch/render_evidence_v6/kitchen_bsw_khronos_1024spp.json": "3bb3c0eb566f0b0b1817b487731d256e0a50184ac9948b70273c8351117c2d4d",
+        "scratch/render_evidence_v6/kitchen_blender_khronos_1024spp.png": "3daeca560af137e53852c0e742d880a1c5fa03afe9558ac396f716c8feccadb1",
+        "scratch/render_evidence_v6/kitchen_mitsuba_volpath_1024spp.png": "9171e54adf5215dc3ba7b769b415a54e59f0146fb20c33946e99dd788ffb0b20"
+      },
+      "summary": "Raw RTX 4050 HW ray-query trace speed is verified (Kitchen 1024spp 8,284.6 ms / 227.2 Mrays/s vs Mitsuba volpath 25,248.1 ms vs Blender OPTIX 63,690.4 ms; glass 256spp 1,864.7 ms / 730.1 Mrays/s vs Blender 9,955.6 ms vs Mitsuba 6,435.5 ms). However, visual parity against Blender/Mitsuba remains VerifiedNarrowDomain due to documented gaps in render_evidence_v6/: washed-out refractive contact shadows under glass spheres vs Blender/Mitsuba dark shadow halos, higher 1024spp Monte Carlo variance floor, waxy 16spp OIDN micro-detail smoothing (`denoise_ms=724.3 ms`), and cold/warm TTFI exceeding the 450ms/80ms research target."
+    },
+    {
+      "claim_id": "CLAIM-REND-03",
+      "domain": "rendering-cpu-rt",
+      "title": "Intel Embree v4.5.0 CPU RT acceleration (7.75x BVH build, 3.39x trace vs StudioBvh, 51.11 dB parity)",
+      "original_stage_ref": "Stage 6 Wave 6C (fa52449, PROGRESS.md#798, render_evidence_v6/)",
+      "classification": "VerifiedWithStrongComparator",
+      "comparator": "In-house StudioBvh CPU SAH & Vulkan RTX 4050 HW ray-query",
+      "evidence_refs": [
+        "scratch/render_evidence_v6/bench_kitchen_embree.json",
+        "scratch/render_evidence_v6/bench_kitchen_bvh.json",
+        "scratch/render_evidence_v6/bench_kitchen_hw.json",
+        "docs/stage7/HISTORICAL_CLAIM_REQUALIFICATION.md"
+      ],
+      "artifact_hashes_sha256": {
+        "scratch/render_evidence_v6/bench_kitchen_embree.json": "14c614c7cb5e957c4973640c353c5818a386f5d3404a2b72b751da4f8952c0ae",
+        "scratch/render_evidence_v6/bench_kitchen_bvh.json": "fea0cc61232fc0d94f0abcddd5f5dc8a80443c4ff8d904e7006b9c20bfc68d27",
+        "scratch/render_evidence_v6/bench_kitchen_hw.json": "8e61643bb15e137ac2cd3aa5a9a5e747e0c6403e59d0595f8a3e504a2688a350"
+      },
+      "summary": "Verified on Kitchen_set (536,950 tris, 8spp): Embree4 54.363 ms BVH build / 4,634.881 ms trace (10.38 Mrays/s) vs StudioBvh 421.113 ms build / 15,750.562 ms trace (3.06 Mrays/s) -> 7.75x build & 3.40x trace speedup, plus 23.62 Mrays/s on glass_dielectric_bench.usda (vs 6.47 Mrays/s StudioBvh). Note HW ray-query remains ~48x faster (96.1 ms)."
+    },
+    {
+      "claim_id": "CLAIM-REND-04",
+      "domain": "scene-usd",
+      "title": "Pure-Rust openusd 0.9.0 vs PixarNative 26.08 geometry parity (5.116e-13 max matrix diff)",
+      "original_stage_ref": "Stage 2/4 (ead430f, c7fc8a1, PROGRESS.md#50,#133)",
+      "classification": "VerifiedWithStrongComparator",
+      "comparator": "Pixar pxr.Usd 26.08/26.11 C++ USD & 30 UsdValidation validators",
+      "evidence_refs": [
+        "PROGRESS.md#50",
+        "PROGRESS.md#133",
+        "docs/stage7/HISTORICAL_CLAIM_REQUALIFICATION.md"
+      ],
+      "artifact_hashes_sha256": {},
+      "summary": "Bit-identical geometry/matrix parity verified on Kitchen_set (536,950 tris, 48 protos, 396 insts), while candidly documenting ~2.6x-4.2x slower load+triangulate vs Pixar C++ on large instanced scenes and missing MaterialX/UsdSkel/Hydra in PureRust."
+    },
+    {
+      "claim_id": "CLAIM-PHYS-01",
+      "domain": "physics-crash-sim",
+      "title": "Stage 6 M4/M5 Node-Beam Vehicle Validation (Test A 0.6832 vs Held-out Test B 0.4244 FAIL dv_mps)",
+      "original_stage_ref": "evidence/stage-6-m4.md, evidence/stage-6-m5-gate.md",
+      "classification": "RefutedOrRegressed",
+      "comparator": "NHTSA Test A (7504) & held-out Test B (7751) crash pulse metrics",
+      "evidence_refs": [
+        "evidence/stage-6-m4.md",
+        "evidence/stage-6-m5-gate.md",
+        "docs/stage7/HISTORICAL_CLAIM_REQUALIFICATION.md"
+      ],
+      "artifact_hashes_sha256": {
+        "evidence/stage-6-m4.md": "6dae4bee71b3652d39c23267b73bef9f79f9bd71943c3572109289f5e3109cdc",
+        "evidence/stage-6-m5-gate.md": "91d5c45e098c1ffd904ff7e547f427a283062034b0eab3ae5a32ca159a496994"
+      },
+      "summary": "Historical Stage 6 M4 record preserved intact: 0/140 formal grid points passed Test A; calibrated point sat on area range floor (0.00007 m2); held-out Test B failed `dv_mps` (`norm=1.0650 > 1.0`, `pulse_score=0.4244`); check 4.6b failed `surface_changed_since_freeze=25` due to CRLF checkpoint encoding."
+    },
+    {
+      "claim_id": "CLAIM-PHYS-02",
+      "domain": "physics-crash-sim",
+      "title": "Stage 5 Co-Rotational Belytschko-Tsay Thin-Shell Crash Solver (ISO 0.7502 / 0.7636)",
+      "original_stage_ref": "Stage 5 (0e27b5f, PROGRESS.md#18-19)",
+      "classification": "VerifiedNarrowDomain",
+      "comparator": "Abramowicz-Jones DP590 box column (4.88%), NHTSA Test A Accent & held-out Test B Rio, Blind EV",
+      "evidence_refs": [
+        "PROGRESS.md#18",
+        "PROGRESS.md#19",
+        "docs/stage7/ARCHITECTURAL_BASELINE.md#4.1",
+        "docs/stage7/HISTORICAL_CLAIM_REQUALIFICATION.md"
+      ],
+      "artifact_hashes_sha256": {},
+      "summary": "Audited zero Test B tuning leakage and strong analytical shell/column checks (`0.121%` cantilever, `4.88%` DP590 vs Abramowicz-Jones, ISO 18571 `0.7502` Accent / `0.7636` Rio). Requalified as VerifiedNarrowDomain because `static_crush` over-predicts (`0.5434/0.5386 m` vs `0.3508/0.4368 m`), `dur20g` runs long (`0.1364/0.1396 s` vs `0.0826/0.0795 s`), coarse `n_wall_divs=2` retains tuning pairing, 4 Linux determinism hashes mismatch (`M5b-1`), and full CCSA Camry validation awaits `\\\\EVO-X3`."
+    },
+    {
+      "claim_id": "CLAIM-PHYS-03",
+      "domain": "physics-soft-body",
+      "title": "Pure XPBD Profile (SoftBodyConfig::pure_xpbd_profile: 0.0 penetration, 6.56e-9 m/s settled)",
+      "original_stage_ref": "Stage 4/5 (PROGRESS.md#19,#53)",
+      "classification": "VerifiedWithStrongComparator",
+      "comparator": "CorrectionAblationConfig::all_enabled clamped profile",
+      "evidence_refs": [
+        "PROGRESS.md#19",
+        "PROGRESS.md#53",
+        "docs/stage7/HISTORICAL_CLAIM_REQUALIFICATION.md"
+      ],
+      "artifact_hashes_sha256": {},
+      "summary": "Verified by ablation removing all 3 artificial velocity/strain clamps (`substeps=8, iters=6, joint=16`), achieving zero penetration and 6.56e-9 m/s equilibrium while candidly reporting 1.72x-2.77x debug runtime cost."
+    },
+    {
+      "claim_id": "CLAIM-PHYS-04",
+      "domain": "physics-rigid-body",
+      "title": "rapier3d 0.36.1 rigid-body solver (1,000-box 240-step 174.71 ms vs BuiltinPgs 404.85 ms = 2.32x)",
+      "original_stage_ref": "Stage 6 Wave 6C (a462c00, PROGRESS.md#797)",
+      "classification": "VerifiedWithStrongComparator",
+      "comparator": "In-house BuiltinPgs f64 sequential-impulse solver on matched 1,000-box 240-step scene",
+      "evidence_refs": [
+        "PROGRESS.md#797",
+        "docs/stage7/HISTORICAL_CLAIM_REQUALIFICATION.md"
+      ],
+      "artifact_hashes_sha256": {},
+      "summary": "Verified 2.32x wall-clock speedup on matched 1,000-box scene with CCD (`15.0 m -> 1.96 m`) and deterministic replay; `crash-sim` remains cleanly separated."
+    },
+    {
+      "claim_id": "CLAIM-INFRA-01",
+      "domain": "infrastructure-gpu-testing",
+      "title": "DX12 WARP (Microsoft Basic Render Driver) GPU test coverage",
+      "original_stage_ref": "Stage 2-6 (PROGRESS.md#22,#110,#802, render_evidence_v6/bench_kitchen_warp.json)",
+      "classification": "VerifiedNarrowDomain",
+      "comparator": "NVIDIA GeForce RTX 4050 Vulkan HW-RT & CPU multi-threaded compositor",
+      "evidence_refs": [
+        "scratch/render_evidence_v6/bench_kitchen_warp.json",
+        "docs/stage7/HISTORICAL_CLAIM_REQUALIFICATION.md"
+      ],
+      "artifact_hashes_sha256": {
+        "scratch/render_evidence_v6/bench_kitchen_warp.json": "cfcbfe9118ccc4d6b1f19297a5e36a4f400984e8b84c68107a4048ee35a1ddf4"
+      },
+      "summary": "DX12 WARP (`Microsoft Basic Render Driver`) provides valid shader/pipeline correctness CI coverage (`0.191 Mrays/s`, `63,065 ms` for 2spp Kitchen_set) but is CPU software emulation\u2014never hardware GPU acceleration\u2014and loses 315x-680x vs CPU compositor."
+    },
+    {
+      "claim_id": "CLAIM-INFRA-02",
+      "domain": "infrastructure-hardware-cross-platform",
+      "title": "Physical stylus (1.1/2.2), audio loopback (1.10), Camry EVO-X3, and Linux Rust execution",
+      "original_stage_ref": "ROADMAP_V2.md, PROGRESS.md#808, ARCHITECTURAL_BASELINE.md#5",
+      "classification": "UnverifiedClaim",
+      "comparator": "Physical hardware / network archive / Linux rustc toolchain",
+      "evidence_refs": [
+        "PROGRESS.md#808",
+        "docs/stage7/ARCHITECTURAL_BASELINE.md#5",
+        "docs/stage7/HISTORICAL_CLAIM_REQUALIFICATION.md"
+      ],
+      "artifact_hashes_sha256": {},
+      "summary": "Explicitly unverified / blocked on missing physical tablet/audio-loopback hardware, unmounted \\\\EVO-X3 Camry archive, and absence of rustc/cargo in local WSL Ubuntu 26.04.1 LTS."
+    }
+  ]
+}
