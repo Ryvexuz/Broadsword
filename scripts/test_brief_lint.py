@@ -9,6 +9,7 @@ sys.dont_write_bytecode = True
 import contextlib
 import importlib.util
 import io
+import json
 import os
 import pathlib
 import shutil
@@ -991,6 +992,185 @@ class OptInClaimRules(unittest.TestCase):
         code, out, _ = run_cli(Cli.FLAGS + self.FLAGS + ["--root", str(root), str(p)])
         self.assertEqual(code, 1, out)
         self.assertIn("FAIL claimgap-R10", out)
+
+
+def valid_evidence(claim_id="gate-unit-suite"):
+    return {
+        "schema_version": "broadsword-evidence-v1",
+        "claim_or_gate_id": claim_id,
+        "timestamp_utc": "2026-12-11T18:50:00Z",
+        "revisions": {
+            "broadsword_root": "8371ca17641423426995de13634d47653d0f58f2",
+            "forge": "3f4086e037040b86fa3f27f32cf3de54b125d799",
+            "dirty_files": [],
+        },
+        "environment": {
+            "os": "Windows 11 Home 10.0.26300",
+            "cpu": "AMD Ryzen 7 7445HS (6C/12T)",
+            "gpu": None,
+            "is_software_fallback": False,
+            "ram_gb": 15.27,
+            "rustc_version": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+            "python_version": "3.13.15",
+            "cargo_profile": "release",
+        },
+        "command": ["python", "-I", "-B", "-m", "unittest", "discover", "-s", "scripts"],
+        "repetitions": 1,
+        "counts": {"passed": 10, "failed": 0, "ignored": 0, "skipped": 0},
+        "metrics": {"wall_s": 1.25},
+        "artifact_hashes_sha256": {
+            "docs/stage7/VERIFICATION_METHODOLOGY.md": "a" * 64,
+        },
+        "comparator_results": [],
+        "verdict": "PASS",
+    }
+
+
+def valid_perf_evidence():
+    ev = valid_evidence("perf-solver-benchmark")
+    ev["repetitions"] = 5
+    ev["metrics"] = {"wall_s": 0.42, "cv_pct": 3.1, "max_cv_pct": 10.0, "min_repetitions": 5}
+    ev["comparator_results"] = [
+        {
+            "comparator": "L-BFGS",
+            "matched_work": "10k DOF fairing mesh, 1e-6 residual",
+            "matched_precision": "f64",
+            "baseline_metrics": {"wall_s": 0.38},
+            "candidate_metrics": {"wall_s": 0.42},
+            "losing_cases": ["high-aspect-ratio beam mesh: 0.42s vs 0.38s"],
+        }
+    ]
+    return ev
+
+
+class VerificationEvidenceAndPolicyTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = pathlib.Path(tempfile.mkdtemp(prefix="test_brief_verif_"))
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+
+    def write_json(self, name, payload):
+        p = self.dir / name
+        p.write_text(json.dumps(payload), encoding="utf-8")
+        return str(p)
+
+    def test_valid_evidence_and_perf_evidence_pass(self):
+        self.assertEqual(bl.verify_evidence(valid_evidence()), [])
+        self.assertEqual(bl.verify_evidence(valid_perf_evidence(), require_comparators=True), [])
+        p = self.write_json("ok.json", valid_perf_evidence())
+        code, out, _ = run_cli(["--verify-evidence", p, "--require-comparators"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS evidence", out)
+
+    def test_unfilled_evidence_template_fails_closed(self):
+        tpl = HERE.parent / "docs" / "templates" / "verification_evidence.json"
+        code, out, _ = run_cli(["--verify-evidence", str(tpl)])
+        self.assertEqual(code, 1, out)
+        self.assertIn("evidence-E1", out)
+        self.assertIn("evidence-E2", out)
+
+    def test_evidence_rejects_missing_revisions_metrics_comparators_and_tautologies(self):
+        bad_rev = valid_evidence()
+        bad_rev["revisions"]["forge"] = "short"
+        self.assertIn("E2", [r for r, _, _ in bl.verify_evidence(bad_rev)])
+
+        bad_metrics = valid_evidence()
+        del bad_metrics["metrics"]["wall_s"]
+        self.assertIn("E5", [r for r, _, _ in bl.verify_evidence(bad_metrics)])
+
+        bad_cv = valid_perf_evidence()
+        bad_cv["metrics"]["cv_pct"] = 18.0
+        self.assertIn("E5", [r for r, _, _ in bl.verify_evidence(bad_cv)])
+
+        bad_perf = valid_evidence("perf-nedo-speedup")
+        self.assertIn("E6", [r for r, _, _ in bl.verify_evidence(bad_perf)])
+
+        missing_losing = valid_perf_evidence()
+        del missing_losing["comparator_results"][0]["losing_cases"]
+        self.assertIn("E6", [r for r, _, _ in bl.verify_evidence(missing_losing)])
+
+        taut_cmd = valid_evidence()
+        taut_cmd["command"] = ["echo", "ok"]
+        self.assertIn("E7", [r for r, _, _ in bl.verify_evidence(taut_cmd)])
+
+        taut_note = valid_evidence()
+        taut_note["notes"] = "verified via mock_vs_mock assert!(true)"
+        self.assertIn("E7", [r for r, _, _ in bl.verify_evidence(taut_note)])
+
+        self_comp = valid_perf_evidence()
+        self_comp["comparator_results"][0]["comparator"] = self_comp["claim_or_gate_id"]
+        self.assertIn("E7", [r for r, _, _ in bl.verify_evidence(self_comp)])
+
+        sw_gpu = valid_evidence()
+        sw_gpu["environment"]["gpu"] = "Microsoft Basic Render Driver"
+        sw_gpu["environment"]["is_software_fallback"] = False
+        self.assertIn("E3", [r for r, _, _ in bl.verify_evidence(sw_gpu)])
+
+        bad_verdict = valid_evidence()
+        bad_verdict["counts"]["failed"] = 1
+        self.assertIn("E4", [r for r, _, _ in bl.verify_evidence(bad_verdict)])
+
+        bad_skip = valid_evidence()
+        bad_skip["counts"]["skipped"] = 2
+        self.assertIn("E4", [r for r, _, _ in bl.verify_evidence(bad_skip)])
+
+        bad_hash = valid_evidence()
+        bad_hash["artifact_hashes_sha256"] = {"../escape.txt": "deadbeef"}
+        self.assertEqual([r for r, _, _ in bl.verify_evidence(bad_hash)], ["E5", "E5"])
+
+    def test_evidence_cli_error_codes(self):
+        bad_json = self.dir / "bad.json"
+        bad_json.write_text("{not json", encoding="utf-8")
+        code, out, _ = run_cli(["--verify-evidence", str(bad_json)])
+        self.assertEqual(code, 1, out)
+        self.assertIn("evidence-E0", out)
+
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(bl.main(["--verify-evidence", str(self.dir / "missing.json")]), 2)
+            self.assertEqual(bl.main([]), 2)
+
+    def test_strict_verification_checks_and_template(self):
+        tpl = HERE.parent / "docs" / "templates" / "task_brief.md"
+        code, out, _ = run_cli(Cli.FLAGS + ["--min-hard-cases", "2", "--strict-verification", str(tpl)])
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS verification", out)
+
+        # Missing raw evidence (V1) and negative probes (V2)
+        plain = brief("`scripts/a.py`", "- implement feature")
+        rules = {r for r, _, _ in bl.verification_checks(plain)}
+        self.assertEqual(rules, {"V1", "V2"})
+
+        # Tautological test requested (V2), whereas negating tautology passes V2
+        taut = brief("`scripts/a.py`", "- emit broadsword-evidence-v1\n- use assert!(true) mock vs mock\n- reject invalid input")
+        self.assertIn("V2", {r for r, _, _ in bl.verification_checks(taut)})
+
+        # Performance claim missing comparator and losing cases (V3)
+        perf_bad = brief("`scripts/a.py`", "- optimize solver for 2x speedup\n- reject NaN input\n- emit broadsword-evidence-v1")
+        v3_msgs = [m for r, _, m in bl.verification_checks(perf_bad) if r == "V3"]
+        self.assertEqual(len(v3_msgs), 2)
+
+        # Perf claim with strong comparator + losing cases + raw evidence passes
+        perf_ok = brief(
+            "`scripts/a.py`",
+            "- optimize solver speedup vs L-BFGS baseline on matched work\n"
+            "- reject NaN input and report all losing cases and CV headroom\n"
+            "- emit broadsword-evidence-v1 with independent reproduction",
+        )
+        self.assertEqual(bl.verification_checks(perf_ok), [])
+
+        # High-risk brief without independent reproduction fails V4
+        high_no_indep = (
+            "# Brief: x\n\n**Board:**\nRisk: high\nClaims: `scripts/a.py`\n\n"
+            "**Requirements:**\n- reject invalid input (`test_neg`)\n- verify sha-256\n\n"
+            "**Done check:**\n1. `python -I scripts/test_a.py`\n"
+        )
+        # sha-256 satisfies V1, and INDEP_REPRO_RE matches sha-256 too; test without sha-256:
+        high_no_v4 = (
+            "# Brief: x\n\n**Board:**\nRisk: high\nClaims: `scripts/a.py`\n\n"
+            "**Requirements:**\n- reject invalid input (`test_neg`)\n\n"
+            "**Verification:**\n- zero-skip run\n\n"
+            "**Done check:**\n1. `python -I scripts/test_a.py`\n"
+        )
+        self.assertEqual({r for r, _, _ in bl.verification_checks(high_no_v4)}, {"V4"})
 
 
 if __name__ == "__main__":

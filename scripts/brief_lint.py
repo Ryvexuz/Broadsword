@@ -84,6 +84,8 @@ import argparse
 import importlib.util
 import csv
 import io
+import json
+import math
 import os
 import pathlib
 import re
@@ -852,6 +854,303 @@ def preflight(text, root, ref, queue_text):
     return res
 
 
+HEX40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+ISO8601_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$")
+PLACEHOLDER_RE = re.compile(r"<[^>]+>|REPLACE_WITH_|\b(?:TBD|TODO|XXX)\b", re.I)
+PERF_CLAIM_RE = re.compile(
+    r"\b(?:perf(?:ormance)?|bench(?:mark)?|speedup|optimi[sz](?:e|ation)|nedo|solver|render|accuracy|throughput|latency|headroom|compar(?:e|ator))\b",
+    re.I,
+)
+PERF_BRIEF_RE = re.compile(
+    r"\b(?:speedup|faster|benchmark|perf(?:ormance)?|optimi[sz](?:e|ation)|throughput|latency|accuracy\s+gain|converge(?:nce)?)\b",
+    re.I,
+)
+TAUTOLOGY_RE = re.compile(
+    r"\b(?:tautolog\w*|mock[_\s-]*vs[_\s-]*mock|self[_\s-]*comparison|unwrap_or_default|skip[_\s-]*assert\w*|fake[_\s-]*pass|mock\s+test\s+only|always\s+pass)\b|assert!\(\s*true\s*\)",
+    re.I,
+)
+V_NEG_TAUT_RE = re.compile(
+    r"\b(?:no|not|never|without|zero|ban(?:ned)?|forbid(?:den)?|reject(?:ing)?|prohibit(?:ed)?|avoid(?:ing)?|eliminate)\b|n't\b",
+    re.I,
+)
+SW_FALLBACK_GPU_RE = re.compile(
+    r"\b(?:microsoft basic render driver|llvmpipe|swiftshader|warp)\b", re.I
+)
+EVIDENCE_REF_RE = re.compile(
+    r"\b(?:broadsword-evidence-v1|raw\s+evidence|sha-?256|verify-evidence|ignored\s*==\s*0|zero[- ]skip)\b",
+    re.I,
+)
+NEG_PROBE_RE = re.compile(
+    r"\b(?:negative|adversarial|fail[- ]closed|reject|refuse|malformed|invalid|unauthorized|non-finite|nan|inf|mutation|fault[- ]injection)\b",
+    re.I,
+)
+COMPARATOR_RE = re.compile(
+    r"\b(?:comparator|baseline|l-?bfgs|ncg|pcg|amg|chebyshev|rapier3d|faer|mitsuba|blender|a/b)\b",
+    re.I,
+)
+LOSING_CASE_RE = re.compile(
+    r"\b(?:losing|failing\s+case|regression|worst[- ]case|headroom|cv\b|coefficient\s+of\s+variation)\b",
+    re.I,
+)
+INDEP_REPRO_RE = re.compile(
+    r"\b(?:independent|reproduc|distinct\s+reviewer|cross[- ]family|broadsword-evidence-v1|sha-?256)\b",
+    re.I,
+)
+
+
+def _is_finite_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _is_nonneg_int(v):
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
+def _is_pos_int(v):
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 1
+
+
+def _has_placeholder(s):
+    return not isinstance(s, str) or not s.strip() or bool(PLACEHOLDER_RE.search(s))
+
+
+def verify_evidence(data, require_comparators=False):
+    """Validate `broadsword-evidence-v1` JSON object; returns [(rule, 'FAIL', msg)]."""
+    res = []
+    if not isinstance(data, dict):
+        return [("E1", "FAIL", "evidence root must be a JSON object")]
+
+    if data.get("schema_version") != "broadsword-evidence-v1":
+        res.append(("E1", "FAIL", f"schema_version must be 'broadsword-evidence-v1', got {data.get('schema_version')!r}"))
+
+    claim_id = data.get("claim_or_gate_id")
+    if _has_placeholder(claim_id):
+        res.append(("E1", "FAIL", "claim_or_gate_id is missing or contains placeholder text"))
+        claim_id_str = ""
+    else:
+        claim_id_str = claim_id
+
+    ts = data.get("timestamp_utc")
+    if not isinstance(ts, str) or not ISO8601_RE.match(ts):
+        res.append(("E1", "FAIL", f"timestamp_utc must be an ISO-8601 timestamp, got {ts!r}"))
+
+    verdict = data.get("verdict")
+    if verdict not in {"PASS", "PASS_WITH_CAVEATS", "FAIL"}:
+        res.append(("E1", "FAIL", f"verdict must be PASS, PASS_WITH_CAVEATS, or FAIL; got {verdict!r}"))
+
+    rev = data.get("revisions")
+    if not isinstance(rev, dict):
+        res.append(("E2", "FAIL", "revisions must be an object with broadsword_root, forge, and dirty_files"))
+    else:
+        for key in ("broadsword_root", "forge"):
+            val = rev.get(key)
+            if not isinstance(val, str) or not HEX40_RE.match(val):
+                res.append(("E2", "FAIL", f"revisions.{key} must be a 40-hex commit SHA, got {val!r}"))
+        dirty = rev.get("dirty_files")
+        if not isinstance(dirty, list) or any(not isinstance(x, str) for x in dirty):
+            res.append(("E2", "FAIL", "revisions.dirty_files must be a list of strings"))
+
+    env = data.get("environment")
+    sw_fallback = False
+    gpu_val = None
+    if not isinstance(env, dict):
+        res.append(("E3", "FAIL", "environment must be an object"))
+    else:
+        for key in ("os", "cpu", "rustc_version", "python_version"):
+            if _has_placeholder(env.get(key)):
+                res.append(("E3", "FAIL", f"environment.{key} is missing or placeholder"))
+        gpu_val = env.get("gpu")
+        if gpu_val is not None and _has_placeholder(gpu_val):
+            res.append(("E3", "FAIL", "environment.gpu must be null or a non-empty adapter string"))
+        ram = env.get("ram_gb")
+        if not _is_finite_num(ram) or ram <= 0:
+            res.append(("E3", "FAIL", f"environment.ram_gb must be a positive finite number, got {ram!r}"))
+        prof = env.get("cargo_profile")
+        if prof not in {"dev", "release"}:
+            res.append(("E3", "FAIL", f"environment.cargo_profile must be 'dev' or 'release', got {prof!r}"))
+        if "is_software_fallback" in env:
+            if not isinstance(env["is_software_fallback"], bool):
+                res.append(("E3", "FAIL", "environment.is_software_fallback must be boolean"))
+            else:
+                sw_fallback = env["is_software_fallback"]
+        if isinstance(gpu_val, str) and SW_FALLBACK_GPU_RE.search(gpu_val):
+            if env.get("is_software_fallback") is False:
+                res.append(("E3", "FAIL", f"environment.gpu ({gpu_val!r}) is a software rasterizer; is_software_fallback cannot be false"))
+            sw_fallback = True
+
+    cmd = data.get("command")
+    if not isinstance(cmd, list) or not cmd or any(not isinstance(x, str) or not x.strip() for x in cmd):
+        res.append(("E4", "FAIL", "command must be a non-empty argv list of non-empty strings"))
+    else:
+        joined_cmd = " ".join(cmd).strip().lower()
+        if joined_cmd in {"true", "echo ok", "cmd /c echo ok", "powershell -c true"}:
+            res.append(("E7", "FAIL", f"command {cmd!r} is a trivial no-op, not real verification"))
+
+    reps = data.get("repetitions")
+    if not _is_pos_int(reps):
+        res.append(("E4", "FAIL", f"repetitions must be an integer >= 1, got {reps!r}"))
+
+    counts = data.get("counts")
+    if not isinstance(counts, dict):
+        res.append(("E4", "FAIL", "counts must be an object with passed, failed, ignored, skipped"))
+    else:
+        missing_c = [k for k in ("passed", "failed", "ignored", "skipped") if not _is_nonneg_int(counts.get(k))]
+        if missing_c:
+            res.append(("E4", "FAIL", f"counts missing or invalid non-negative integer(s): {', '.join(missing_c)}"))
+        else:
+            if counts["failed"] > 0 and verdict != "FAIL":
+                res.append(("E4", "FAIL", f"counts.failed={counts['failed']} > 0 requires verdict='FAIL', got {verdict!r}"))
+            if (counts["ignored"] > 0 or counts["skipped"] > 0) and verdict == "PASS":
+                res.append(("E4", "FAIL", "non-zero ignored/skipped counts cannot have verdict='PASS'"))
+
+    metrics = data.get("metrics")
+    if not isinstance(metrics, dict) or not metrics:
+        res.append(("E5", "FAIL", "metrics must be a non-empty object containing raw measurements (e.g. wall_s)"))
+        metrics_ok = {}
+    else:
+        metrics_ok = metrics
+        if "wall_s" not in metrics or not _is_finite_num(metrics["wall_s"]) or metrics["wall_s"] < 0:
+            res.append(("E5", "FAIL", f"metrics.wall_s must be a non-negative finite number, got {metrics.get('wall_s')!r}"))
+        bad_m = [k for k, v in metrics.items()
+                 if isinstance(v, (int, float)) and not isinstance(v, bool) and not math.isfinite(v)]
+        if bad_m:
+            res.append(("E5", "FAIL", f"metrics contain non-finite number(s): {', '.join(sorted(bad_m))}"))
+        if "min_repetitions" in metrics and _is_pos_int(reps) and _is_pos_int(metrics["min_repetitions"]):
+            if reps < metrics["min_repetitions"]:
+                res.append(("E5", "FAIL", f"repetitions={reps} below metrics.min_repetitions={metrics['min_repetitions']}"))
+        if _is_finite_num(metrics.get("cv_pct")) and _is_finite_num(metrics.get("max_cv_pct")):
+            if metrics["cv_pct"] > metrics["max_cv_pct"]:
+                res.append(("E5", "FAIL", f"metrics.cv_pct={metrics['cv_pct']} exceeds max_cv_pct={metrics['max_cv_pct']}"))
+        if _is_finite_num(metrics.get("regression_pct")) and _is_finite_num(metrics.get("max_regression_pct")):
+            if metrics["regression_pct"] > metrics["max_regression_pct"]:
+                res.append(("E5", "FAIL", f"metrics.regression_pct={metrics['regression_pct']} exceeds max_regression_pct={metrics['max_regression_pct']}"))
+
+    hashes = data.get("artifact_hashes_sha256")
+    if not isinstance(hashes, dict):
+        res.append(("E5", "FAIL", "artifact_hashes_sha256 must be an object mapping relative paths to 64-hex SHA-256"))
+    else:
+        for rel, digest in hashes.items():
+            if not isinstance(rel, str) or not rel.strip() or rel.startswith(("/", "\\")) or ".." in re.split(r"[/\\]", rel) or (len(rel) >= 2 and rel[1] == ":"):
+                res.append(("E5", "FAIL", f"artifact_hashes_sha256 key {rel!r} must be a safe relative path"))
+            if not isinstance(digest, str) or not HEX64_RE.match(digest):
+                res.append(("E5", "FAIL", f"artifact_hashes_sha256[{rel!r}] must be a 64-hex SHA-256 digest, got {digest!r}"))
+
+    comps = data.get("comparator_results")
+    is_perf_claim = require_comparators or bool(PERF_CLAIM_RE.search(claim_id_str)) or any(
+        k in metrics_ok for k in ("speedup", "throughput", "iterations", "flops", "cv_pct", "regression_pct")
+    )
+    if not isinstance(comps, list):
+        res.append(("E6", "FAIL", "comparator_results must be a list"))
+    else:
+        if is_perf_claim and not comps:
+            res.append(("E6", "FAIL", "performance/optimization/accuracy claim requires non-empty comparator_results"))
+        for i, entry in enumerate(comps):
+            if not isinstance(entry, dict):
+                res.append(("E6", "FAIL", f"comparator_results[{i}] must be an object"))
+                continue
+            cname = entry.get("comparator")
+            if _has_placeholder(cname):
+                res.append(("E6", "FAIL", f"comparator_results[{i}].comparator is missing or placeholder"))
+            elif claim_id_str and cname.strip().lower() == claim_id_str.strip().lower():
+                res.append(("E7", "FAIL", f"comparator_results[{i}].comparator ({cname!r}) equals claim_or_gate_id (self-comparison)"))
+            if not entry.get("equivalence_basis") and (
+                _has_placeholder(entry.get("matched_work")) or _has_placeholder(entry.get("matched_precision"))
+            ):
+                res.append(("E6", "FAIL", f"comparator_results[{i}] must declare non-empty matched_work and matched_precision (or equivalence_basis)"))
+            for mkey in ("baseline_metrics", "candidate_metrics"):
+                mval = entry.get(mkey)
+                if not isinstance(mval, dict) or not mval:
+                    res.append(("E6", "FAIL", f"comparator_results[{i}].{mkey} must be a non-empty metrics object"))
+                elif any(isinstance(v, (int, float)) and not isinstance(v, bool) and not math.isfinite(v) for v in mval.values()):
+                    res.append(("E6", "FAIL", f"comparator_results[{i}].{mkey} contains non-finite value"))
+            if "losing_cases" not in entry or not isinstance(entry["losing_cases"], list) or any(
+                not isinstance(x, str) for x in entry["losing_cases"]
+            ):
+                res.append(("E6", "FAIL", f"comparator_results[{i}].losing_cases must be a list of strings (use [] if none)"))
+
+    # Anti-tautology & hardware-mislabeling checks
+    if sw_fallback and any(k in metrics_ok for k in ("gpu_speedup", "hardware_gpu_ms")) and verdict == "PASS":
+        res.append(("E7", "FAIL", "software fallback environment cannot report hardware GPU metrics with verdict='PASS'"))
+    scan_blobs = [claim_id_str]
+    if isinstance(cmd, list):
+        scan_blobs.extend(str(x) for x in cmd)
+    for key in ("notes", "summary", "assertion", "assertions"):
+        if key in data:
+            scan_blobs.append(json.dumps(data[key]))
+    if isinstance(comps, list):
+        scan_blobs.append(json.dumps(comps))
+    for blob in scan_blobs:
+        m = TAUTOLOGY_RE.search(blob)
+        if m:
+            res.append(("E7", "FAIL", f"tautological test/assertion marker detected: {m.group(0)!r}"))
+            break
+
+    return res
+
+
+def verify_evidence_file(path, require_comparators=False):
+    """Read JSON file and run verify_evidence; returns (results, io_error_or_None)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = f.read()
+    except (OSError, UnicodeDecodeError) as e:
+        return [], str(e)
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as e:
+        return [("E0", "FAIL", f"invalid JSON: {e}")], None
+    return verify_evidence(data, require_comparators=require_comparators), None
+
+
+def verification_checks(text):
+    """Strict 4-part verification checks on a task brief (--strict-verification)."""
+    lines = text.splitlines()
+    secs = split_sections(lines)
+    res = []
+
+    req = section_text(lines, secs, {"requirements"})
+    dn = section_text(lines, secs, {"done check"})
+    hard = section_text(lines, secs, {"hard cases"})
+    ver = section_text(lines, secs, {"verification", "verification & evidence", "evidence"})
+    all_check_text = "\n".join(p for p in (req, ver, hard, dn) if p)
+
+    # V1: raw evidence / mechanical command verification; no manual-only verification
+    if re.search(r"NOT RUN\s*\(manual\)|manual check only", all_check_text, re.I) and not TICKS_RE.findall(dn):
+        res.append(("V1", "FAIL", "verification relies on manual check without mechanical command"))
+    elif not ver.strip() and not EVIDENCE_REF_RE.search(all_check_text):
+        res.append(("V1", "FAIL", "brief must specify raw evidence / verification criteria (broadsword-evidence-v1, SHA-256, zero-skip, or Verification section)"))
+
+    # V2: negative/adversarial controls required; unnegated tautological test requests forbidden
+    taut_hits = []
+    for sent in SENT_RE.split(all_check_text):
+        m = TAUTOLOGY_RE.search(sent)
+        if m and not V_NEG_TAUT_RE.search(sent):
+            taut_hits.append(m.group(0))
+    if taut_hits:
+        res.append(("V2", "FAIL", f"tautological/stubbed test pattern requested: {', '.join(taut_hits)}"))
+    hard_items = [ln for ln in hard.splitlines() if ITEM_RE.match(ln)]
+    if not hard_items and not NEG_PROBE_RE.search(req + "\n" + dn):
+        res.append(("V2", "FAIL", "brief must include negative/adversarial probes or Hard cases"))
+
+    # V3: perf/opt/accuracy claims require comparator baseline AND losing-case / headroom reporting
+    if PERF_BRIEF_RE.search(req):
+        if not COMPARATOR_RE.search(all_check_text):
+            res.append(("V3", "FAIL", "performance/optimization/accuracy brief must name a strong comparator or baseline"))
+        if not LOSING_CASE_RE.search(all_check_text):
+            res.append(("V3", "FAIL", "performance/optimization/accuracy brief must require reporting losing/failing cases or regression/CV headroom"))
+
+    # V4: high-risk or records claims require independent reproduction / exact quoting
+    board = board_fields(lines)
+    claims = claimed_paths(lines, secs)
+    is_high = any(re.match(r"high\b", v, re.I) for v in board.get("risk", []))
+    has_records = any(c.startswith(RECORDS_DIRS) or c.rsplit("/", 1)[-1] in RECORDS_FILES for c in claims)
+    if (is_high or has_records) and not INDEP_REPRO_RE.search(text) and RECORDS_LINE not in text:
+        res.append(("V4", "FAIL", "high-risk or records brief must state independent reproduction / raw-evidence provenance requirement"))
+
+    return res
+
+
 def positive(value):
     n = int(value)
     if n < 1:
@@ -861,10 +1160,10 @@ def positive(value):
 
 def main(argv):
     p = argparse.ArgumentParser(prog="brief_lint.py")
-    p.add_argument("--max-lines", type=positive, required=True)
-    p.add_argument("--max-bullets", type=positive, required=True)
-    p.add_argument("--max-files", type=positive, required=True)
-    p.add_argument("--max-done-lines", type=positive, required=True)
+    p.add_argument("--max-lines", type=positive, default=None)
+    p.add_argument("--max-bullets", type=positive, default=None)
+    p.add_argument("--max-files", type=positive, default=None)
+    p.add_argument("--max-done-lines", type=positive, default=None)
     p.add_argument("--min-hard-cases", type=positive, help="enable R9 with this minimum item count")
     p.add_argument("--big-file-lines", type=positive, help="enable R10 with --root and this newline limit")
     p.add_argument("--min-pasted-lines", type=positive, help="enable R11 with this minimum body line count")
@@ -872,16 +1171,29 @@ def main(argv):
     p.add_argument("--brief-max-kb", type=positive, help="B2 byte cap, requires --size-pct")
     p.add_argument("--size-pct", type=positive, help="B2 cap percentage")
     p.add_argument("--cap-margin-pct", type=positive, help="B4 cap margin, requires --root")
+    p.add_argument("--strict-verification", action="store_true",
+                   help="enable 4-part verification checks V1-V4 on briefs")
+    p.add_argument("--verify-evidence", action="append", default=[],
+                   help="validate a broadsword-evidence-v1 JSON file")
+    p.add_argument("--require-comparators", action="store_true",
+                   help="require non-empty comparator_results in --verify-evidence")
     p.add_argument("--root", default=None, help="repo to search for R5 (git grep); omit to skip R5")
     p.add_argument("--preflight-ref", default=None,
                    help="git ref (the main branch) of --root; turns on the plan preflight P0-P5")
     p.add_argument("--queue-list", default=None,
                    help="file holding `broadsword queue list` output; P5 reads merged prerequisites from it")
-    p.add_argument("briefs", nargs="+")
+    p.add_argument("briefs", nargs="*")
     try:
         a = p.parse_args(argv)
     except SystemExit as e:
         return 2 if e.code else 0
+    if not a.briefs and not a.verify_evidence:
+        print("brief_lint: provide at least one brief or --verify-evidence <json>", file=sys.stderr)
+        return 2
+    if a.briefs and any(x is None for x in (a.max_lines, a.max_bullets, a.max_files, a.max_done_lines)):
+        print("brief_lint: --max-lines, --max-bullets, --max-files, and --max-done-lines are required when linting briefs",
+              file=sys.stderr)
+        return 2
     if a.preflight_ref and not a.root:
         print("brief_lint: --preflight-ref needs --root", file=sys.stderr)
         return 2
@@ -914,8 +1226,8 @@ def main(argv):
                           big_file_lines=a.big_file_lines, min_pasted_lines=a.min_pasted_lines)
         pre = preflight(text, a.root, a.preflight_ref, queue_text) if a.preflight_ref else []
         bs = _brief.check(text, path, a, split_sections, claimed_paths, claim_blocks, claim_paths)
-        bad = [r for r in res if not r[1]] + [g for g in gaps if g[1] == "FAIL"] + pre
-        bad += bs
+        ver = verification_checks(text) if a.strict_verification else []
+        bad = [r for r in res if not r[1]] + [g for g in gaps if g[1] == "FAIL"] + pre + bs + ver
         print(f"{path}: {'ok' if not bad else str(len(bad)) + ' rule(s) failed'}")
         for rule, ok, msg in res:
             print(f"  {'PASS' if ok else 'FAIL'} {rule}: {msg}")
@@ -927,13 +1239,32 @@ def main(argv):
             print(f"  {level} brief-{rule}: {msg}")
         if not bs and (a.gpt_preflight or a.brief_max_kb or a.cap_margin_pct):
             print("  PASS brief")
+        if a.strict_verification:
+            for rule, level, msg in ver:
+                print(f"  {level} verification-{rule}: {msg}")
+            if not ver:
+                print("  PASS verification")
         if a.preflight_ref:
             for rule, level, msg in pre:
                 print(f"  {level} preflight-{rule}: {msg}")
             if not pre:
                 print("  PASS preflight")
         failed += bool(bad)
-    print("brief_lint: ok" if not failed else f"brief_lint: {failed} brief(s) failed")
+    for ev_path in a.verify_evidence:
+        ev_res, io_err = verify_evidence_file(ev_path, require_comparators=a.require_comparators)
+        if io_err is not None:
+            print(f"brief_lint: cannot read {ev_path}: {io_err}", file=sys.stderr)
+            return 2
+        print(f"{ev_path}: {'ok' if not ev_res else str(len(ev_res)) + ' rule(s) failed'}")
+        for rule, level, msg in ev_res:
+            print(f"  {level} evidence-{rule}: {msg}")
+        if not ev_res:
+            print("  PASS evidence")
+        failed += bool(ev_res)
+    if a.briefs:
+        print("brief_lint: ok" if not failed else f"brief_lint: {failed} brief(s) failed")
+    else:
+        print("brief_lint: ok" if not failed else f"brief_lint: {failed} evidence file(s) failed")
     return 1 if failed else 0
 
 
