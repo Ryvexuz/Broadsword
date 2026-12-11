@@ -39,3 +39,7 @@ Thumbs.db
 # Python bytecode
 __pycache__/
 *.pyc
+
+# Stage 7 untracked input / large test render outputs
+/3d image test/
+/review/
