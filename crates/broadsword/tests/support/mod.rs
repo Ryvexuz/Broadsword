@@ -158,6 +158,7 @@ const BASE: &[(&str, &str)] = &[
     ("native_usd_fixtures_dir", "\"shared/native/openusd-fixtures\""),
     ("native_openusd_dir", "\"shared/native/openusd-26.08\""),
     ("native_oidn_dir", "\"shared/native/oidn-2.5.1\""),
+    ("native_embree_dir", "\"shared/native/embree-4.5.0\""),
     ("shadow_reviewer", "\"off\""),
     ("shadow_reviewer_model", "\"gpt-5.6-sol\""),
     ("shadow_reviewer_timeout_seconds", "5"),

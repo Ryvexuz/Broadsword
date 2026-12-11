@@ -404,10 +404,16 @@ class DinnerbellTests(unittest.TestCase):
             str(self.queue_path),
             "--json",
         ]
+        res_dry = subprocess.run([*base, "scan", "--offline", "--dry-run", *common], capture_output=True, text=True, check=False)
+        self.assertEqual(res_dry.returncode, 0, res_dry.stderr)
+        self.assertEqual(json.loads(res_dry.stdout)["offline_skipped"], 2)
+        self.assertFalse(self.queue_path.exists(), "--dry-run must not write queue file")
+
         res_scan = subprocess.run([*base, "scan", "--offline", *common], capture_output=True, text=True, check=False)
         self.assertEqual(res_scan.returncode, 0, res_scan.stderr)
         scan_data = json.loads(res_scan.stdout)
         self.assertEqual(scan_data["offline_skipped"], 2)
+        self.assertTrue(self.queue_path.exists())
 
         res_status = subprocess.run([*base, "status", *common], capture_output=True, text=True, check=False)
         self.assertEqual(res_status.returncode, 0, res_status.stderr)

@@ -988,6 +988,7 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         source_ids=args.source or None,
         overrides=overrides,
         timeout_s=args.timeout,
+        write_queue=not getattr(args, "dry_run", False),
     )
     if args.json:
         print(json.dumps(summary, indent=2))
@@ -1098,6 +1099,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_scan = sub.add_parser("scan", help="Read-only scan of configured sources")
     add_common(p_scan)
     p_scan.add_argument("--offline", action="store_true", help="Skip network endpoints cleanly as OFFLINE")
+    p_scan.add_argument("--dry-run", "--no-write", dest="dry_run", action="store_true", help="Evaluate scan without writing queue state")
     p_scan.add_argument("--source", action="append", default=[], help="Scan specific source ID(s)")
     p_scan.add_argument("--timeout", type=float, default=10.0, help="HTTP timeout in seconds")
     p_scan.set_defaults(func=_cmd_scan)
