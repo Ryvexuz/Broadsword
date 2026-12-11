@@ -1,0 +1,211 @@
+{
+  "schema_version": "broadsword-dinnerbell-queue-v1",
+  "policy": "Section 20 mandatory quarantine: UNVERIFIED_DISCOVERY only; never auto-adopt.",
+  "updated_utc": "2026-12-11T02:52:24Z",
+  "cursors": {
+    "LL": {
+      "cursor_sha256": "d6d4ccffef13dc1cb76d10a1473cdec3cb52fa242df03b03590eabe12cc7370f",
+      "git_head": "93aa30c3ca1bd18bc70b66520897517d745bcaa8",
+      "git_head_short": "93aa30c",
+      "tags": [
+        "a10-record-preserved",
+        "a7-record-preserved",
+        "a8-record-preserved",
+        "a9-record-preserved",
+        "bucket-r10",
+        "bucket-r20",
+        "bucket-r30",
+        "bucket-r40",
+        "bucket-r50",
+        "v4.1-baseline",
+        "v4.2-verified",
+        "v4.3-verified",
+        "v4.4-soundness",
+        "v4.5-practical",
+        "v4.6-verified",
+        "v4.7-candidate",
+        "v4.8-candidate"
+      ],
+      "max_round": 50,
+      "manifests_count": 18,
+      "manifest_hashes": {
+        "EVOLUTION_LEDGER.jsonl": "fee9fa481832d7b1d4ed5d2c29341508c80a62f316d65ea4fbb61d68e21f8610",
+        "MECHANISM_INVENTORY.json": "564400d6dcd174f77105af54d8c354a9c243ae12f5c65e69184645946e3eabea",
+        "RESEARCH_INDEX.md": "89d10e7f67dbb3cd931c0c2454d9885b5922b55e26e1bc5e7f1f66ee7ada0164",
+        "RESEARCH_INHERITANCE.md": "a5c3a1c2092fde03dccd8241d986ddc8b8c95127532593595f239fec0baaff79",
+        "benchmarks/results/v3_0_gpt4l_q8_summary.json": "ac7116e183bda0044884f222baa353bd6a090cd8fa4d69fbfe9df09b8199a963",
+        "experiments/records/broadsword_inheritance_a10_ii.json": "42a8daee322d1bbe88a00ca82a1af6efd944402a86d571e90fd92e0b21cefc30",
+        "experiments/results/a0_summary.json": "ec5a408f37762b3a6335f99a63792561a709e861e9f66cb33675534574f3fb89",
+        "experiments/results/a10_ii_summary.json": "c88bf6266ad7c625be951fd54622ac359552aa38fe2890a414a14c53f06b04fd",
+        "experiments/results/a10_summary.json": "0656261cff060cd69b3041c3ad066d6c378aa91a52c4f17968c943a3fe7f664d",
+        "experiments/results/a1_summary.json": "cd0c600d7ad7c0abc0d164ba01ae269bf6a18115a7656ea49d154f734ff1d054",
+        "experiments/results/a2_summary.json": "c2d5e2acdfdc873da4b2136bdf83ecdca9390ed5fc1d9e8f15f9c049228b716d",
+        "experiments/results/a3_summary.json": "08e4f8f6efead52bf777822b2b3d6fbcbcc20663a46b92f0ee48adcf3fd7d955",
+        "experiments/results/a4_summary.json": "0a4810e6e647951ecafb3b076e60825e5a504a2ccdd2d87b29b7b95f74a1f155",
+        "experiments/results/a5_summary.json": "6ed2ffceb5fac81f85ac5a1ae327d06d04a0478a9e3d969fba2e56a4f15245d2",
+        "experiments/results/a6_summary.json": "afc445b2fda31f40cfa8226a7450b81a06b6ce1bcae21dcbc76994c31696adec",
+        "experiments/results/a7_summary.json": "3c8df6f29ad5fca9e26f65c6fad3390f673b7d006b1b5aabd54883504bba0a74",
+        "experiments/results/a8_summary.json": "8f996edaad96abc4d6e7b1b715273cec2cf5b8b5e42e8788038e6549fe62bcec",
+        "experiments/results/a9_summary.json": "2a4d1263c5b0a11b9cbf721b355a46a4dad4534c7d76cd0d78fa5713a851445e"
+      },
+      "last_checked_utc": "2026-12-11T02:52:23Z",
+      "last_status": "UNCHANGED"
+    }
+  },
+  "discoveries": [
+    {
+      "discovery_id": "DISC-LL-BS-INHERIT-A10II-01",
+      "source_id": "LL",
+      "source_category": "private_research",
+      "status": "UNVERIFIED_DISCOVERY",
+      "detected_utc": "2026-12-11T02:52:23Z",
+      "source_commit_or_tag": "93aa30c (tags: v4.6-verified, v4.7-candidate, v4.8-candidate)",
+      "content_sha256": "d6d4ccffef13dc1cb76d10a1473cdec3cb52fa242df03b03590eabe12cc7370f",
+      "name": "BS-INHERIT-A10II-01: Packed SoA CSR + Salsa Early-Cutoff + 32-Way Persistent HAMT Branching",
+      "capabilities": "Replaces BTreeMap nodegraph eval and per-frame Vec cloning with contiguous SoA CSR, revision-epoch early cutoff, Elias-Fano edge compression, and 32-way Arc CoW persistent HAMT for O(1) speculative timeline forks with zero isolation leaks.",
+      "license_status": "INTERNAL_RESEARCH_REVIEW_REQUIRED",
+      "estimated_dev_avoided": "Estimate: pending Stage 6 Forge workload ablation (origin rounds ['R1', 'R6', 'R11', 'R31', 'R36', 'R50'], reported risk VERY_LOW)",
+      "prerequisites": [
+        "Stage 6 Forge workload benchmark",
+        "Negative probe & regression check",
+        "ADR 0003 / 0005 license & 4-layer DAG check"
+      ],
+      "target_domains": [
+        "platform/nodegraph/src/eval.rs",
+        "core/scene/src/hierarchy.rs",
+        "core/adaptive-geom"
+      ],
+      "manifest_refs": [
+        "experiments/records/broadsword_inheritance_a10_ii.json"
+      ]
+    },
+    {
+      "discovery_id": "DISC-LL-BS-INHERIT-A10II-02",
+      "source_id": "LL",
+      "source_category": "private_research",
+      "status": "UNVERIFIED_DISCOVERY",
+      "detected_utc": "2026-12-11T02:52:23Z",
+      "source_commit_or_tag": "93aa30c (tags: v4.6-verified, v4.7-candidate, v4.8-candidate)",
+      "content_sha256": "d6d4ccffef13dc1cb76d10a1473cdec3cb52fa242df03b03590eabe12cc7370f",
+      "name": "BS-INHERIT-A10II-02: Strymonas Complete Stream Deforestation + Pluto Temporal Tiling + Zen 4/4c Morsel Scheduling",
+      "capabilities": "Eliminates intermediate heap buffers via L1 stack tiles, applies Pluto time-skewed wavefronts to multi-step PDEs, and uses L1-1024 AtomicUsize morsel work-stealing to eliminate asymmetric core straggler stalls (fixing R4's per-timestep thread-spawn regression).",
+      "license_status": "INTERNAL_RESEARCH_REVIEW_REQUIRED",
+      "estimated_dev_avoided": "Estimate: pending Stage 6 Forge workload ablation (origin rounds ['R3', 'R12', 'R21', 'R32', 'R39', 'R50'], reported risk LOW)",
+      "prerequisites": [
+        "Stage 6 Forge workload benchmark",
+        "Negative probe & regression check",
+        "ADR 0003 / 0005 license & 4-layer DAG check"
+      ],
+      "target_domains": [
+        "domains/image/compositor",
+        "domains/physics/fluids",
+        "domains/model/procedural-geometry"
+      ],
+      "manifest_refs": [
+        "experiments/records/broadsword_inheritance_a10_ii.json"
+      ]
+    },
+    {
+      "discovery_id": "DISC-LL-BS-INHERIT-A10II-03",
+      "source_id": "LL",
+      "source_category": "private_research",
+      "status": "UNVERIFIED_DISCOVERY",
+      "detected_utc": "2026-12-11T02:52:23Z",
+      "source_commit_or_tag": "93aa30c (tags: v4.6-verified, v4.7-candidate, v4.8-candidate)",
+      "content_sha256": "d6d4ccffef13dc1cb76d10a1473cdec3cb52fa242df03b03590eabe12cc7370f",
+      "name": "BS-INHERIT-A10II-03: Sub-Millisecond Win64 W^X Copy-and-Patch JIT + 69-LOC PCC Verifier + Pooled WASM-CF Sandbox",
+      "capabilities": "Combines Futamura partial evaluation + Win64 W^X Copy-and-Patch (<35 us cold compile vs 18,077 ms rustc) guarded by a 69-LOC zero-import Proof-Carrying Code TCB (0 false accepts) and pooled WASM linear-memory isolation for untrusted studio plugins.",
+      "license_status": "INTERNAL_RESEARCH_REVIEW_REQUIRED",
+      "estimated_dev_avoided": "Estimate: pending Stage 6 Forge workload ablation (origin rounds ['R2', 'R5', 'R13', 'R41', 'R45', 'R50'], reported risk LOW)",
+      "prerequisites": [
+        "Stage 6 Forge workload benchmark",
+        "Negative probe & regression check",
+        "ADR 0003 / 0005 license & 4-layer DAG check"
+      ],
+      "target_domains": [
+        "host/desktop-studio (plugin/script sandbox)",
+        "platform/nodegraph (expression JIT)"
+      ],
+      "manifest_refs": [
+        "experiments/records/broadsword_inheritance_a10_ii.json"
+      ]
+    },
+    {
+      "discovery_id": "DISC-LL-BS-INHERIT-A10II-04",
+      "source_id": "LL",
+      "source_category": "private_research",
+      "status": "UNVERIFIED_DISCOVERY",
+      "detected_utc": "2026-12-11T02:52:23Z",
+      "source_commit_or_tag": "93aa30c (tags: v4.6-verified, v4.7-candidate, v4.8-candidate)",
+      "content_sha256": "d6d4ccffef13dc1cb76d10a1473cdec3cb52fa242df03b03590eabe12cc7370f",
+      "name": "BS-INHERIT-A10II-04: Analytical Roofline CPU/CUDA/OpenCL Dispatch + Certified Mixed-Precision Refinement",
+      "capabilities": "Routes low-AI passes to CPU AVX2 and high-AI stencils/FFT/GEMMs to GPU with 100% PCIe+NVML billing, paired with Carson-Higham FP32/FP64 iterative refinement + outward-ULP interval guards (0 false accepts) and TACO sparse merge-lattice co-iteration.",
+      "license_status": "INTERNAL_RESEARCH_REVIEW_REQUIRED",
+      "estimated_dev_avoided": "Estimate: pending Stage 6 Forge workload ablation (origin rounds ['R7', 'R23', 'R26', 'R33', 'R35', 'R50'], reported risk LOW)",
+      "prerequisites": [
+        "Stage 6 Forge workload benchmark",
+        "Negative probe & regression check",
+        "ADR 0003 / 0005 license & 4-layer DAG check"
+      ],
+      "target_domains": [
+        "platform/gpu",
+        "domains/sim/fem",
+        "domains/physics/soft-body"
+      ],
+      "manifest_refs": [
+        "experiments/records/broadsword_inheritance_a10_ii.json"
+      ]
+    },
+    {
+      "discovery_id": "DISC-LL-BS-INHERIT-A10II-05",
+      "source_id": "LL",
+      "source_category": "private_research",
+      "status": "UNVERIFIED_DISCOVERY",
+      "detected_utc": "2026-12-11T02:52:23Z",
+      "source_commit_or_tag": "93aa30c (tags: v4.6-verified, v4.7-candidate, v4.8-candidate)",
+      "content_sha256": "d6d4ccffef13dc1cb76d10a1473cdec3cb52fa242df03b03590eabe12cc7370f",
+      "name": "BS-INHERIT-A10II-05: Apache Arrow C Data Zero-Copy IPC Fabric (ArrowLiteArray + SlotEpochFence)",
+      "capabilities": "Replaces JSON/binary copy-marshaling across studio domain crates and Python/WASM hooks with 32-byte 64B-aligned descriptors + lock-free SlotEpoch consumer reclamation (BS-REC-04).",
+      "license_status": "INTERNAL_RESEARCH_REVIEW_REQUIRED",
+      "estimated_dev_avoided": "Estimate: pending Stage 6 Forge workload ablation (origin rounds ['R15', 'R18', 'R19', 'R42', 'R50'], reported risk VERY_LOW)",
+      "prerequisites": [
+        "Stage 6 Forge workload benchmark",
+        "Negative probe & regression check",
+        "ADR 0003 / 0005 license & 4-layer DAG check"
+      ],
+      "target_domains": [
+        "core/asset-db",
+        "host/desktop-studio"
+      ],
+      "manifest_refs": [
+        "experiments/records/broadsword_inheritance_a10_ii.json"
+      ]
+    },
+    {
+      "discovery_id": "DISC-LL-BS-INHERIT-A10II-06",
+      "source_id": "LL",
+      "source_category": "private_research",
+      "status": "UNVERIFIED_DISCOVERY",
+      "detected_utc": "2026-12-11T02:52:23Z",
+      "source_commit_or_tag": "93aa30c (tags: v4.6-verified, v4.7-candidate, v4.8-candidate)",
+      "content_sha256": "d6d4ccffef13dc1cb76d10a1473cdec3cb52fa242df03b03590eabe12cc7370f",
+      "name": "BS-INHERIT-A10II-06: WIT-Typed Frontier-AI Tooling Contract + Z3 Outcome-Constraint Solver Bridge",
+      "capabilities": "Exposes WIT-typed schemas with conservation guards and micro-examples to existing frontier LLMs (zero new neural training), backed by bounded Z3 outcome-constraint solving with UNSAT core diagnostics and concrete replay verification.",
+      "license_status": "INTERNAL_RESEARCH_REVIEW_REQUIRED",
+      "estimated_dev_avoided": "Estimate: pending Stage 6 Forge workload ablation (origin rounds ['R22', 'R27', 'R49', 'R50'], reported risk LOW)",
+      "prerequisites": [
+        "Stage 6 Forge workload benchmark",
+        "Negative probe & regression check",
+        "ADR 0003 / 0005 license & 4-layer DAG check"
+      ],
+      "target_domains": [
+        "domains/cad/constraint-sketch",
+        "platform/timeline",
+        "host/desktop-studio (AI copilot bridge)"
+      ],
+      "manifest_refs": [
+        "experiments/records/broadsword_inheritance_a10_ii.json"
+      ]
+    }
+  ]
+}

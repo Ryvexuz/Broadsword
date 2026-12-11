@@ -1,0 +1,206 @@
+{
+  "schema_version": "broadsword-dinnerbell-sources-v1",
+  "policy": "Read-only discovery sources for DINNERBELL (Sections 19-20). Zero hardcoded machine paths; override endpoints via BROADSWORD_RESEARCH_SOURCES env var.",
+  "env_override_var": "BROADSWORD_RESEARCH_SOURCES",
+  "default_queue_path": "docs/dinnerbell_queue.json",
+  "sealed_manifest_patterns": [
+    "RESEARCH_INDEX.md",
+    "RESEARCH_INHERITANCE.md",
+    "MECHANISM_INVENTORY.json",
+    "broadsword_inheritance_*.json",
+    "*_summary.json",
+    "EVOLUTION_LEDGER.jsonl"
+  ],
+  "excluded_dirs": [
+    ".git",
+    ".venv",
+    "__pycache__",
+    "bucket",
+    "models_external",
+    "node_modules",
+    "scratch",
+    "target",
+    "temp",
+    "tmp",
+    "worktrees"
+  ],
+  "sources": [
+    {
+      "id": "LL",
+      "name": "Project LL (WARTHOG A10-II Mirror)",
+      "category": "private_research",
+      "kind": "git_research_repo",
+      "campaign_id": "RC-WARTHOG-A10II",
+      "access_mode": "read_only",
+      "default_paths": [
+        "../LL",
+        "~/Desktop/LL"
+      ],
+      "watch_git": true,
+      "active_in_progress": false,
+      "notes": "Read-only local mirror for WARTHOG A10-II; inspect only sealed milestone manifests and git tags/HEAD via --no-optional-locks."
+    },
+    {
+      "id": "WARTHOG",
+      "name": "WARTHOG Research Endpoint",
+      "category": "private_research",
+      "kind": "git_research_repo",
+      "campaign_id": "RC-WARTHOG-A10II",
+      "access_mode": "read_only",
+      "default_paths": [
+        "../WARTHOG",
+        "~/Desktop/WARTHOG"
+      ],
+      "watch_git": true,
+      "active_in_progress": false,
+      "notes": "Primary WARTHOG remote/local mount when separate from LL; reports OFFLINE when absent."
+    },
+    {
+      "id": "LAZARUS",
+      "name": "LAZARUS (RC-LAZARUS-I)",
+      "category": "private_research",
+      "kind": "git_research_repo",
+      "campaign_id": "RC-LAZARUS-I",
+      "access_mode": "read_only",
+      "default_paths": [
+        "../LAZARUS",
+        "~/Desktop/LAZARUS"
+      ],
+      "watch_git": true,
+      "active_in_progress": false,
+      "notes": "Historical salvage audit campaign; reports OFFLINE cleanly when unmounted."
+    },
+    {
+      "id": "LAZARUS-II",
+      "name": "LAZARUS II — The Crucible",
+      "category": "private_research",
+      "kind": "git_research_repo",
+      "campaign_id": "RC-LAZARUS-II",
+      "access_mode": "read_only",
+      "default_paths": [
+        "../LAZARUS_II",
+        "../LAZARUS-II",
+        "~/Desktop/LAZARUS_II",
+        "~/Desktop/LAZARUS-II"
+      ],
+      "watch_git": true,
+      "active_in_progress": false,
+      "notes": "Adversarial crucible campaign; reports OFFLINE cleanly when unmounted."
+    },
+    {
+      "id": "TEMPER",
+      "name": "TEMPER — The Inferno",
+      "category": "private_research",
+      "kind": "git_research_repo",
+      "campaign_id": "RC-TEMPER-INFERNO",
+      "access_mode": "read_only",
+      "default_paths": [
+        "../TEMPER",
+        "~/Desktop/TEMPER"
+      ],
+      "watch_git": true,
+      "active_in_progress": true,
+      "notes": "Active 666-round campaign; NEVER inspect unsealed scratch/bucket dirs, read sealed checkpoint manifests only."
+    },
+    {
+      "id": "LARE",
+      "name": "LARE Research Exchange",
+      "category": "private_research",
+      "kind": "git_research_repo",
+      "campaign_id": "RC-LARE",
+      "access_mode": "read_only",
+      "default_paths": [
+        "../LARE",
+        "~/Desktop/LARE"
+      ],
+      "watch_git": true,
+      "active_in_progress": false,
+      "notes": "External LARE endpoint; reports OFFLINE cleanly when unmounted."
+    },
+    {
+      "id": "EVO-X3",
+      "name": "EVO-X3 Read-Only Archive Share",
+      "category": "private_research",
+      "kind": "external_archive",
+      "campaign_id": "RC-EVO-X3-ARCHIVE",
+      "access_mode": "read_only",
+      "default_paths": [
+        "../EVO-X3",
+        "~/Desktop/EVO-X3"
+      ],
+      "watch_git": true,
+      "active_in_progress": false,
+      "notes": "Optional external read-only archive mount (configure share path via BROADSWORD_RESEARCH_SOURCES)."
+    },
+    {
+      "id": "crates_io:parry3d",
+      "name": "parry3d (crates.io)",
+      "category": "public_technology",
+      "kind": "crates_io",
+      "crate_name": "parry3d",
+      "endpoint": "https://crates.io/api/v1/crates/parry3d",
+      "expected_license": "Apache-2.0",
+      "target_domains": [
+        "domains/physics/rigid-body",
+        "domains/physics/crash-sim"
+      ],
+      "notes": "Dimforge collision/BVH/GJK/EPA crate sharing lineage with rapier3d."
+    },
+    {
+      "id": "crates_io:rkyv",
+      "name": "rkyv (crates.io)",
+      "category": "public_technology",
+      "kind": "crates_io",
+      "crate_name": "rkyv",
+      "endpoint": "https://crates.io/api/v1/crates/rkyv",
+      "expected_license": "MIT",
+      "target_domains": [
+        "core/asset-db",
+        "core/scene"
+      ],
+      "notes": "Zero-copy deserialization crate with bytecheck validation."
+    },
+    {
+      "id": "github_release:bytecodealliance/wasmtime",
+      "name": "Wasmtime (GitHub Releases)",
+      "category": "public_technology",
+      "kind": "github_release",
+      "repo": "bytecodealliance/wasmtime",
+      "endpoint": "https://api.github.com/repos/bytecodealliance/wasmtime/releases/latest",
+      "expected_license": "Apache-2.0 WITH LLVM-exception",
+      "target_domains": [
+        "host/desktop-studio",
+        "platform/editor-shell"
+      ],
+      "notes": "W3C WASM + Component Model runtime releases."
+    },
+    {
+      "id": "github_release:RenderKit/embree",
+      "name": "Intel Embree (GitHub Releases)",
+      "category": "public_technology",
+      "kind": "github_release",
+      "repo": "RenderKit/embree",
+      "endpoint": "https://api.github.com/repos/RenderKit/embree/releases/latest",
+      "expected_license": "Apache-2.0",
+      "target_domains": [
+        "domains/render/path-tracer",
+        "domains/render/studio-render"
+      ],
+      "notes": "SIMD CPU BVH and curve/hair ray tracing library."
+    },
+    {
+      "id": "public_repo:elalish/manifold",
+      "name": "Manifold (Public Repo)",
+      "category": "public_technology",
+      "kind": "public_repo",
+      "repo": "elalish/manifold",
+      "endpoint": "https://api.github.com/repos/elalish/manifold",
+      "expected_license": "Apache-2.0",
+      "target_domains": [
+        "core/mesh-kernel",
+        "domains/cad/brep-kernel"
+      ],
+      "notes": "Watertight 3D mesh Boolean geometry kernel with C99 ABI."
+    }
+  ]
+}

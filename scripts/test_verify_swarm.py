@@ -50,6 +50,11 @@ class VerifySwarmTests(unittest.TestCase):
         lanes = VS.default_lanes(self.root)
         for req in VS.REQUIRED_LANES:
             self.assertIn(req, lanes)
+        dag_argvs = [" ".join(cmd.argv) for cmd in lanes["dag-license"].commands]
+        self.assertTrue(any("scripts/tech_acq.py validate" in a for a in dag_argvs), dag_argvs)
+        int_argvs = [" ".join(cmd.argv) for cmd in lanes["integration"].commands]
+        self.assertTrue(any("scripts/test_dinnerbell.py" in a for a in int_argvs), int_argvs)
+        self.assertTrue(any("scripts/test_tech_acq.py" in a for a in int_argvs), int_argvs)
         order = VS.validate_lane_graph(lanes, lanes.keys())
         self.assertEqual(len(order), len(lanes))
         pos = {name: idx for idx, name in enumerate(order)}
