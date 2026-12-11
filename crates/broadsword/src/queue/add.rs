@@ -5,7 +5,6 @@ use crate::reviewer;
 use crate::task::{self, fail, now_secs};
 use crate::worktree::{self, JobDirError};
 use crate::wtgit;
-use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use super::entry::{EXT, is_open, load_entries, process_secrets, queue_dir};
 use super::locks::entries_lock;
@@ -17,45 +16,10 @@ use super::view::{short, some};
 
 // ---- add --------------------------------------------------------------------------------
 
-/// A folder of the config (`state_dir`, `build_dir`), resolved the way `canon_root` was: through the canonical root, and fully
-/// canonical when it exists (a junction inside it then resolves too).
-fn canon_inside(cfg: &Config, canon_root: &Path, dir: &Path) -> PathBuf {
-    let joined = canon_root.join(dir.strip_prefix(&cfg.root).unwrap_or(dir));
-    std::fs::canonicalize(&joined).unwrap_or(joined)
-}
-
-/// A brief file must be a small UTF-8 text file INSIDE the root (after canonicalising, so `..` and links count), not inside
-/// `state_dir` (queue records, job logs) or `build_dir`, and not a secret file (`git::is_secret_path`, checked on the name given and
-/// on the resolved name).
-/// A brief is stored, shown and sent to a model, so it may never be any file the caller can read.
-fn read_brief(cfg: &Config, path: &str) -> Result<String, String> {
-    if crate::git::is_secret_path(path) {
-        return Err(format!("`{path}` is a secret file (`.env`, `.envrc`, `.env.<name>`, `.env-*`, `.env_*` or a short name or stream of one); a brief is sent to a model and secrets must never be"));
-    }
-    let real = std::fs::canonicalize(path).map_err(|e| format!("cannot read the brief file `{path}`: {e}"))?;
-    let canon_root = std::fs::canonicalize(&cfg.root).map_err(|e| format!("cannot resolve the project root: {e}"))?;
-    if !real.starts_with(&canon_root) {
-        return Err(format!("the brief `{path}` is outside the project root; a brief must be a file inside the root (it is sent to a model)"));
-    }
-    for (name, dir) in [("state_dir", &cfg.state_dir), ("build_dir", &cfg.build_dir)] {
-        if real.starts_with(canon_inside(cfg, &canon_root, dir)) {
-            return Err(format!("the brief `{path}` is inside {name}; queue records, job logs and build output are never briefs (they are sent to a model)"));
-        }
-    }
-    if crate::git::is_secret_path(&real.to_string_lossy()) {
-        return Err(format!("`{path}` resolves to a secret file ({}); a brief is sent to a model and secrets must never be", real.display()));
-    }
-    let p = real.as_path();
-    let meta = std::fs::metadata(p).map_err(|e| format!("cannot read the brief file `{path}`: {e}"))?;
-    let max = cfg.reviewer_brief_max_kb * 1024;
-    if !meta.is_file() || meta.len() > max {
-        return Err(format!("the brief `{path}` must be a file of at most {} KB (reviewer_brief_max_kb); it is {} bytes", cfg.reviewer_brief_max_kb, meta.len()));
-    }
-    let text = std::fs::read_to_string(p).map_err(|e| format!("the brief file `{path}` must be UTF-8 text: {e}"))?;
-    if text.trim().is_empty() {
-        return Err(format!("the brief file `{path}` is empty"));
-    }
-    Ok(text)
+/// A brief file must live strictly inside an orchestrator-owned directory on `main`
+/// (`state/briefs/` or `docs/briefs/`), verified via `task::read_main_brief` (Finding S2).
+fn read_brief(cfg: &Config, path: &str) -> Result<task::MainBrief, String> {
+    task::read_main_brief(cfg, path)
 }
 
 pub fn cmd_add(cfg: &Config, task_id: &str, risk: &str, coder: &str, brief_file: Option<&str>) -> ExitCode {
@@ -71,14 +35,75 @@ pub fn cmd_add(cfg: &Config, task_id: &str, risk: &str, coder: &str, brief_file:
     if risk == "low" && gating_model(cfg, risk, coder).is_err() {
         return fail(EXIT_BAD_INPUT, format!("a {} coder has no allowed reviewer at --risk low; queue it with --risk high", reviewer::model_family(coder)));
     }
-    let brief_text = match brief_file.map(|f| read_brief(cfg, f)) {
+    let supplied_brief = match brief_file.map(|f| read_brief(cfg, f)) {
         None => None,
-        Some(Ok(t)) => Some(t),
+        Some(Ok(mb)) => Some(mb),
         Some(Err(e)) => return fail(EXIT_BAD_INPUT, e),
     };
     let t = match task::load_task(cfg, task_id) {
         Ok(t) => t,
         Err(e) => return fail(EXIT_BAD_INPUT, e),
+    };
+    let resolved_brief: Option<task::MainBrief> = match supplied_brief {
+        Some(mb) => {
+            let expected_sha = t.get("brief_sha256");
+            let expected_path = t.get("brief_path");
+            if !expected_sha.is_empty() && mb.sha256 != expected_sha {
+                return fail(
+                    EXIT_BAD_INPUT,
+                    format!(
+                        "brief provenance check failed for task {}: brief SHA-256 mismatch (task recorded `{expected_sha}`, got `{}`)",
+                        t.id(),
+                        mb.sha256
+                    ),
+                );
+            }
+            if !expected_path.is_empty() && mb.rel_path != expected_path {
+                return fail(
+                    EXIT_BAD_INPUT,
+                    format!(
+                        "brief provenance check failed for task {}: brief path mismatch (task recorded `{expected_path}`, got `{}`)",
+                        t.id(),
+                        mb.rel_path
+                    ),
+                );
+            }
+            Some(mb)
+        }
+        None => {
+            let recorded_path = t.get("brief_path");
+            let recorded_sha = t.get("brief_sha256");
+            if !recorded_path.is_empty() || !recorded_sha.is_empty() {
+                if recorded_path.is_empty() || recorded_sha.is_empty() {
+                    return fail(
+                        EXIT_BAD_INPUT,
+                        format!("task {} has incomplete brief provenance (brief_path/brief_sha256)", t.id()),
+                    );
+                }
+                let mb = match read_brief(cfg, recorded_path) {
+                    Ok(mb) => mb,
+                    Err(e) => {
+                        return fail(
+                            EXIT_BAD_INPUT,
+                            format!("task {} recorded brief `{recorded_path}` could not be verified: {e}", t.id()),
+                        )
+                    }
+                };
+                if mb.sha256 != recorded_sha {
+                    return fail(
+                        EXIT_BAD_INPUT,
+                        format!(
+                            "brief provenance check failed for task {}: `{recorded_path}` SHA-256 changed (recorded `{recorded_sha}`, current `{}`)",
+                            t.id(),
+                            mb.sha256
+                        ),
+                    );
+                }
+                Some(mb)
+            } else {
+                None
+            }
+        }
     };
     let refuse = |why: String| fail(EXIT_RETRY, format!("cannot queue task {task_id}: {why}; nothing was queued"));
     let wt = match worktree::job_dir(cfg, task_id, t.get("project")) {
@@ -111,15 +136,21 @@ pub fn cmd_add(cfg: &Config, task_id: &str, risk: &str, coder: &str, brief_file:
         Ok(_) => {}
         Err(e) => return refuse(e),
     }
-    let brief = process_secrets(cfg).redact(&brief_text.unwrap_or_else(|| {
-        format!(
-            "Task {}: {}\nProject: {}. The task claims these files and folders: {}.\nNo separate done check was given: judge whether the diff does what the task title says, and flag changes outside the claims.",
-            t.id(),
-            t.get("title"),
-            t.get("project"),
-            task::claims_of(&t).join(", ")
-        )
-    }));
+    let (brief, brief_source, brief_path, brief_sha256) = match resolved_brief {
+        Some(mb) => (process_secrets(cfg).redact(&mb.text), "file", mb.rel_path, mb.sha256),
+        None => (
+            process_secrets(cfg).redact(&format!(
+                "Task {}: {}\nProject: {}. The task claims these files and folders: {}.\nNo separate done check was given: judge whether the diff does what the task title says, and flag changes outside the claims.",
+                t.id(),
+                t.get("title"),
+                t.get("project"),
+                task::claims_of(&t).join(", ")
+            )),
+            "task title and claims",
+            String::new(),
+            String::new(),
+        ),
+    };
     let _lock = match entries_lock(cfg) {
         Ok(l) => l,
         Err(c) => return c,
@@ -153,7 +184,11 @@ pub fn cmd_add(cfg: &Config, task_id: &str, risk: &str, coder: &str, brief_file:
     e.set("risk", risk);
     e.set("coder", coder);
     e.set("brief", brief);
-    e.set("brief_source", if brief_file.is_some() { "file" } else { "task title and claims" });
+    e.set("brief_source", brief_source);
+    if !brief_path.is_empty() {
+        e.set("brief_path", brief_path);
+        e.set("brief_sha256", brief_sha256);
+    }
     e.set("status", QUEUED);
     e.set("attempt", "0");
     e.set("created", now_secs().to_string());

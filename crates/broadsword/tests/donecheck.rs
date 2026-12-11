@@ -105,7 +105,8 @@ impl Root {
         fs::write(wt.join(file), content).unwrap();
         git(&wt, &["add", file]);
         git(&wt, &["-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-q", "-m", &format!("task: {file}")]);
-        let brief = self.dir.join(format!("brief-{id}.md"));
+        let brief = self.dir.join("docs/briefs").join(format!("brief-{id}.md"));
+        fs::create_dir_all(brief.parent().unwrap()).unwrap();
         fs::write(&brief, format!("# Brief: make p better\n\n**Task:** add {file}.\n\n**Done check (each line is a command and what it must show):**\n{done_check}")).unwrap();
         let o = self.run(&["queue", "add", &id, "--risk", "low", "--coder", "sonnet", "--brief", brief.to_str().unwrap()]);
         assert_eq!(o.code, 0, "queue add: {}{}", o.stdout, o.stderr);

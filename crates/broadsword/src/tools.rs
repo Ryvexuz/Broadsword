@@ -943,6 +943,7 @@ mod tests {
             ("run", Inputs::default().with("project", s("p")).with("command", Val::List(vec!["echo".into(), "a b".into(), "--".into()]))),
             ("abandon", Inputs::default().with("id", s("20261117-120000-ab12"))),
             ("task_add", Inputs::default().with("project", s("p")).with("title", s("do a thing")).with("claims", Val::List(vec!["src".into(), "docs\\x".into()]))),
+            ("task_add", Inputs::default().with("project", s("p")).with("title", s("do a thing")).with("claims", Val::List(vec!["src".into()])).with("brief", s("docs/briefs/t.md"))),
             ("task_start", Inputs::default().with("id", s("t-1")).with("owner", s("coder-1"))),
             ("task_done", Inputs::default().with("id", s("t-1"))),
             ("task_done", Inputs::default().with("id", s("t-1")).with("note", s("all merged"))),

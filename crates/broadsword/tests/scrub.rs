@@ -284,3 +284,53 @@ fn run_child_sees_lock_marker_but_no_secret() {
         "the run's pid: {pid}"
     );
 }
+
+#[test]
+fn ssh_auth_sock_and_git_author_committer_are_preserved_in_child_env() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scratch")
+        .join(format!("scrub-allow-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let p = dir.join("projects/p");
+    fs::create_dir_all(p.join("src")).unwrap();
+    fs::create_dir_all(dir.join("scratch")).unwrap();
+    fs::write(dir.join("broadsword.toml"), support::config(&[])).unwrap();
+    fs::write(
+        p.join("Cargo.toml"),
+        "[package]\nname = \"p\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n",
+    )
+    .unwrap();
+    fs::write(p.join("src/lib.rs"), "").unwrap();
+    for a in [
+        &["init", "-q"][..],
+        &["config", "user.email", "t@t"],
+        &["config", "user.name", "t"],
+        &["config", "core.autocrlf", "false"],
+        &["add", "-A"],
+        &["commit", "-q", "-m", "init"],
+    ] {
+        let o = Command::new("git").args(a).current_dir(&p).output().unwrap();
+        assert!(o.status.success(), "git {a:?}: {}", String::from_utf8_lossy(&o.stderr));
+    }
+
+    let dump: &[&str] = if cfg!(windows) { &["set"] } else { &["env"] };
+    let o = Command::new(support::bin())
+        .args(["run", "p", "--"])
+        .args(dump)
+        .current_dir(&dir)
+        .env("SSH_AUTH_SOCK", "/tmp/ssh-agent.sock")
+        .env("GIT_AUTHOR_NAME", "Alice")
+        .env("GIT_COMMITTER_EMAIL", "alice@example.com")
+        .env("MY_AUTH_SECRET", "should-be-dropped-value")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(out.contains("SSH_AUTH_SOCK=/tmp/ssh-agent.sock"), "{out}");
+    assert!(out.contains("GIT_AUTHOR_NAME=Alice"), "{out}");
+    assert!(out.contains("GIT_COMMITTER_EMAIL=alice@example.com"), "{out}");
+    assert!(!out.contains("MY_AUTH_SECRET"), "other *_AUTH* vars still dropped: {out}");
+    assert!(!out.contains("should-be-dropped-value"), "{out}");
+}

@@ -21,11 +21,20 @@ use std::process::Command;
 
 // ---- the rule ---------------------------------------------------------------------------------
 
+fn allowed_env_name(name: &str) -> bool {
+    let n = name.to_ascii_uppercase();
+    n == "SSH_AUTH_SOCK" || n.starts_with("GIT_AUTHOR_") || n.starts_with("GIT_COMMITTER_")
+}
+
 /// Names that carry a secret (case-insensitive, as Windows treats them): `*_API_KEY`, `*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PAT`,
 /// `*_PASSWORD`, `*_PASS`, `*_CREDENTIAL*`, `*_AUTH*`, `*_ACCESS_KEY_ID`, `*_SECRET_ACCESS_KEY`, `*_CONNECTION_STRING`,
 /// `*_CONN_STR`, `*_PRIVATE_KEY`, `*_DSN`, `*_DATABASE_URL`, `*_DB_URL`, and bare names like `API_KEY`, `TOKEN`, `SECRET`,
 /// `PAT`, `PASSWORD`, `PASS`, `AUTHORIZATION`, `DATABASE_URL`, `CONNECTION_STRING`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`.
+/// `SSH_AUTH_SOCK`, `GIT_AUTHOR_*`, and `GIT_COMMITTER_*` are explicitly allow-listed against `_AUTH` over-matching.
 pub fn secret_name(name: &str) -> bool {
+    if allowed_env_name(name) {
+        return false;
+    }
     let n = name.to_uppercase();
     [
         "_KEY",
@@ -336,13 +345,49 @@ impl Secrets {
         self.short_env.len()
     }
 
-    /// `text` with every known secret value and embedded credential pattern replaced by `[REDACTED]`.
+    /// Maximum length in bytes of any known literal secret tracked for text redaction.
+    #[allow(dead_code)]
+    pub fn max_secret_len(&self) -> usize {
+        self.redact.iter().map(String::len).max().unwrap_or(0)
+    }
+
+    /// `text` with every known secret value (including values split across `\n` / `\r\n` line breaks)
+    /// and embedded credential pattern replaced by `[REDACTED]`.
     pub fn redact(&self, text: &str) -> String {
         let mut out = text.to_string();
         for s in &self.redact {
             out = out.replace(s.as_str(), "[REDACTED]");
+            if !s.is_empty() && (out.contains('\n') || out.contains('\r')) && !s.contains(['\n', '\r']) {
+                out = redact_split_across_newlines(&out, s);
+            }
         }
         redact_patterns(&out)
+    }
+
+    /// Create a streaming redactor that preserves a rolling tail of `max_secret_len - 1` bytes
+    /// across chunk/line boundaries so split secrets cannot slip past boundary reads.
+    #[allow(dead_code)]
+    pub fn rolling_redactor(&self) -> RollingRedactor<'_> {
+        RollingRedactor {
+            secrets: self,
+            buf: String::new(),
+            tail_bytes: self.max_secret_len().saturating_sub(1),
+        }
+    }
+
+    /// Redact a sequence of chunks/lines using a `max_secret_len - 1` rolling tail across boundaries.
+    #[allow(dead_code)]
+    pub fn redact_chunks<'a, I>(&self, chunks: I) -> String
+    where
+        I: IntoIterator<Item = &'a str>,
+    {
+        let mut r = self.rolling_redactor();
+        let mut out = String::new();
+        for chunk in chunks {
+            out.push_str(&r.push(chunk));
+        }
+        out.push_str(&r.finish());
+        out
     }
 
     /// `kept`, a piece of a longer RAW (not yet redacted) text that was cut at its start, its end or both, made safe to show:
@@ -638,6 +683,85 @@ pub mod planted {
     }
 }
 
+/// Streaming redactor maintaining a rolling tail of `max_secret_len - 1` bytes across chunk/line boundaries.
+#[allow(dead_code)]
+pub struct RollingRedactor<'a> {
+    secrets: &'a Secrets,
+    buf: String,
+    tail_bytes: usize,
+}
+
+#[allow(dead_code)]
+impl<'a> RollingRedactor<'a> {
+    pub fn push(&mut self, chunk: &str) -> String {
+        self.buf.push_str(chunk);
+        self.buf = self.secrets.redact(&self.buf);
+        if self.buf.len() <= self.tail_bytes {
+            return String::new();
+        }
+        let mut cut = self.buf.len() - self.tail_bytes;
+        while cut > 0 && !self.buf.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        if cut == 0 {
+            return String::new();
+        }
+        let emit = self.buf[..cut].to_string();
+        self.buf.drain(..cut);
+        emit
+    }
+
+    pub fn finish(self) -> String {
+        self.secrets.redact(&self.buf)
+    }
+}
+
+fn redact_split_across_newlines(text: &str, secret: &str) -> String {
+    let tb = text.as_bytes();
+    let sb = secret.as_bytes();
+    if sb.is_empty() || tb.len() <= sb.len() {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    let mut last_copied = 0usize;
+    while i < tb.len() {
+        if tb[i] == sb[0] && text.is_char_boundary(i) {
+            let mut ti = i;
+            let mut si = 0usize;
+            let mut saw_newline = false;
+            let mut matched = true;
+            while si < sb.len() {
+                while ti < tb.len() && (tb[ti] == b'\n' || tb[ti] == b'\r') {
+                    if tb[ti] == b'\n' {
+                        saw_newline = true;
+                    }
+                    ti += 1;
+                }
+                if ti >= tb.len() || tb[ti] != sb[si] {
+                    matched = false;
+                    break;
+                }
+                ti += 1;
+                si += 1;
+            }
+            if matched && saw_newline && text.is_char_boundary(ti) {
+                out.push_str(&text[last_copied..i]);
+                out.push_str("[REDACTED]\n");
+                last_copied = ti;
+                i = ti;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    if last_copied == 0 {
+        return text.to_string();
+    }
+    out.push_str(&text[last_copied..]);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -804,5 +928,56 @@ mod tests {
             std::env::remove_var("BS_CUSTOM_LEAK_PROBE");
             let _ = std::fs::remove_dir_all(&d);
         }
+    }
+
+    #[test]
+    fn allowlists_ssh_auth_sock_and_git_author_committer_while_dropping_other_auth() {
+        for ok in [
+            "SSH_AUTH_SOCK",
+            "ssh_auth_sock",
+            "GIT_AUTHOR_NAME",
+            "GIT_AUTHOR_EMAIL",
+            "GIT_AUTHOR_DATE",
+            "GIT_COMMITTER_NAME",
+            "GIT_COMMITTER_EMAIL",
+            "GIT_COMMITTER_DATE",
+        ] {
+            assert!(!secret_name(ok), "{ok} must be allow-listed against _AUTH over-matching");
+        }
+        for drop in ["GITHUB_AUTH_TOKEN", "MY_AUTH", "NPM_AUTH_HEADER", "BASIC_AUTH"] {
+            assert!(secret_name(drop), "{drop} must still be scrubbed");
+        }
+    }
+
+    #[test]
+    fn rolling_tail_and_multiline_redaction_catch_split_secrets() {
+        let d = planted::config_root("scrub-rolling");
+        std::fs::write(d.join(".env"), "API_KEY=sk-split-secret-9876543210\n").unwrap();
+        let s = Secrets::collect(&d, &[], 6);
+        assert_eq!(s.max_secret_len(), "sk-split-secret-9876543210".len());
+
+        // Split across a line break (\n and \r\n)
+        assert_eq!(s.redact("before sk-split-\nsecret-9876543210 after"), "before [REDACTED]\n after");
+        assert_eq!(s.redact("before sk-split\r\n-secret-\r\n9876543210 after"), "before [REDACTED]\n after");
+
+        // Split across arbitrary chunk boundaries with rolling tail (max_secret_len - 1)
+        let mut r = s.rolling_redactor();
+        let prefix = "a".repeat(64);
+        let chunk1 = format!("{prefix}sk-split-sec");
+        let first = r.push(&chunk1);
+        let expected_first_len = chunk1.len() - (s.max_secret_len() - 1);
+        assert_eq!(first, prefix[..expected_first_len]);
+        assert!(!first.contains("sk-split"));
+        let second = r.push("ret-9876543210");
+        assert!(!second.contains("sk-split") && !second.contains("9876543210"));
+        let tail = r.finish();
+        let combined = format!("{first}{second}{tail}");
+        assert_eq!(combined, format!("{prefix}[REDACTED]"));
+
+        // Across both chunk and newline boundary
+        let chunked = s.redact_chunks(["x sk-split-", "\nsecret-9876543210 y"]);
+        assert_eq!(chunked, "x [REDACTED]\n y");
+
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

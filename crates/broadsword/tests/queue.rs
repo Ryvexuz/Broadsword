@@ -172,6 +172,17 @@ impl Root {
         o.stdout.lines().next().unwrap().trim().to_string()
     }
 
+    /// `queue add` for `--risk high` with an orchestrator-owned brief containing a mechanical donecheck.
+    fn add_high_checked(&self, task: &str, coder: &str) -> String {
+        let dir = self.dir.join("docs/briefs");
+        fs::create_dir_all(&dir).unwrap();
+        let brief = dir.join(format!("{task}-high.md"));
+        fs::write(&brief, format!("# Brief {task}\n\n**Done check:**\n1. `broadsword build p --task {task}` -> built\n")).unwrap();
+        let o = self.run(&["queue", "add", task, "--risk", "high", "--coder", coder, "--brief", brief.to_str().unwrap()]);
+        assert_eq!(o.code, 0, "queue add high: {}{}", o.stdout, o.stderr);
+        o.stdout.lines().next().unwrap().trim().to_string()
+    }
+
     fn show(&self, entry: &str) -> String {
         let o = self.run(&["queue", "show", entry]);
         assert_eq!(o.code, 0, "{}", o.stderr);

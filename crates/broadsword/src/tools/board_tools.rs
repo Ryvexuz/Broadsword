@@ -23,12 +23,12 @@ pub(super) const TASK_ARCHIVE: Tool = Tool {
 pub(super) const TASK_ADD: Tool = Tool {
         name: "task_add",
         summary: "Add a task to the task board: a title, a project and the paths it will claim.",
-        description: "A settings-key claim is `broadsword.toml#<key>` or `crates/broadsword/src/config.rs#<key>`, where key matches `[a-z0-9_]+`; other files or invalid keys are refused with exit code 2. Adds a task to the task board as one durable record (state/tasks/<id>.task) with status `open`, naming the project it works in and the files or folders it will change (its claims). Register planned work with it; claims are what keep parallel agents from taking overlapping work. Adding is free: it does NOT check for conflicts, so any number of open tasks may overlap, and the check happens later in `task_start`. Claims are PATHS relative to the project's root, never patterns or globs: a file (`src/lib.rs`) or a folder (`src`, which covers everything below it, so it overlaps `src/a.rs` but not `srcx`). `/` and `\\` are the same, `.` segments and a trailing slash are ignored, repeats are dropped, and on Windows letter case is ignored. A claim of `*` alone claims the whole project. Absolute paths, drive letters, `..`, empty claims and `*` or `?` inside a path, `:`, and names ending in a dot or space are rejected (exit code 2). Claims are compared as text, lexically: 8.3 short names, junctions and symlinks are NOT resolved, so claim the real path (`src/engine`, not a link or short name that leads there). The project name is matched case-insensitively and stored under the folder's real name. It prints the new task's id, which every other task tool takes. It writes one new record and changes nothing else.",
-        params: &[TASK_PROJECT, TASK_TITLE, TASK_CLAIMS],
+        description: "A settings-key claim is `broadsword.toml#<key>` or `crates/broadsword/src/config.rs#<key>`, where key matches `[a-z0-9_]+`; other files or invalid keys are refused with exit code 2. Adds a task to the task board as one durable record (state/tasks/<id>.task) with status `open`, naming the project it works in and the files or folders it will change (its claims). Register planned work with it; claims are what keep parallel agents from taking overlapping work. Adding is free: it does NOT check for conflicts, so any number of open tasks may overlap, and the check happens later in `task_start`. Claims are PATHS relative to the project's root, never patterns or globs: a file (`src/lib.rs`) or a folder (`src`, which covers everything below it, so it overlaps `src/a.rs` but not `srcx`). `/` and `\\` are the same, `.` segments and a trailing slash are ignored, repeats are dropped, and on Windows letter case is ignored. A claim of `*` alone claims the whole project. Absolute paths, drive letters, `..`, empty claims and `*` or `?` inside a path, `:`, and names ending in a dot or space are rejected (exit code 2). Claims are compared as text, lexically: 8.3 short names, junctions and symlinks are NOT resolved, so claim the real path (`src/engine`, not a link or short name that leads there). The project name is matched case-insensitively and stored under the folder's real name. Optional `brief` records an orchestrator-owned brief file from `state/briefs/` or `docs/briefs/` on main together with its SHA-256 digest (`brief_path`, `brief_sha256`), which `queue_add` verifies before review. It prints the new task's id, which every other task tool takes. It writes one new record and changes nothing else.",
+        params: &[TASK_PROJECT, TASK_TITLE, TASK_CLAIMS, TASK_BRIEF],
         outputs: "The new task's id on one line, for example `t-20261117-120000`. Ids are unique even for tasks added in the same second.",
         exit_codes: &[
             E0,
-            ExitDoc { code: "2", meaning: "unknown project name (stderr lists the known ones), an empty title, or an invalid claim (stderr says which and why)" },
+            ExitDoc { code: "2", meaning: "unknown project name (stderr lists the known ones), an empty title, an invalid claim (stderr says which and why), or an invalid/non-orchestrator brief file" },
             ExitDoc { code: "1", meaning: "the task record could not be created or written" },
         ],
         read_only: false,
@@ -36,9 +36,9 @@ pub(super) const TASK_ADD: Tool = Tool {
         changes_files: false,
         destructive: false,
         idempotent: false,
-        cli: "broadsword task add <project> --title <text> --claim <path> [--claim <path> ...]",
-        cli_examples: &["task add p --title t --claim src --claim docs"],
-        parse: |a| parse_task(a, "add", Some("project"), &[("--title", "title", false), ("--claim", "claims", true)], &["project", "title", "claims"]),
+        cli: "broadsword task add <project> --title <text> --claim <path> [--claim <path> ...] [--brief <file>]",
+        cli_examples: &["task add p --title t --claim src --claim docs", "task add p --title t --claim src --brief docs/briefs/t.md"],
+        parse: |a| parse_task(a, "add", Some("project"), &[("--title", "title", false), ("--claim", "claims", true), ("--brief", "brief", false)], &["project", "title", "claims", "brief"]),
         mcp_callable: true,
         to_args: |i| {
             let mut v = vec!["task".to_string(), "add".into(), i.str("project").unwrap_or_default().into(), "--title".into(), i.str("title").unwrap_or_default().into()];
@@ -46,9 +46,13 @@ pub(super) const TASK_ADD: Tool = Tool {
                 v.push("--claim".into());
                 v.push(c.into());
             }
+            if let Some(b) = i.str("brief") {
+                v.push("--brief".into());
+                v.push(b.into());
+            }
             v
         },
-        handler: |cfg, i| Ok(task::cmd_add(cfg, i.require("project")?, i.require("title")?, &i.list("claims"))),
+        handler: |cfg, i| Ok(task::cmd_add_with_brief(cfg, i.require("project")?, i.require("title")?, &i.list("claims"), i.str("brief"))),
 };
 
 pub(super) const TASK_START: Tool = Tool {
@@ -363,6 +367,12 @@ const TASK_CLAIMS: Param = Param {
     ty: Ty::StringArray,
     required: true,
     description: "The paths the task will change, each a file or folder relative to the project root (not a pattern): `src`, `src/lib.rs`, or `*` for the whole project. A folder covers everything below it. `/` and `\\` are alike, `.` segments and a trailing slash are ignored, case is ignored on Windows. Absolute paths, `..`, empty strings, `*` or `?` inside a path, `:`, and names ending in a dot or space are rejected. Compared lexically as text: 8.3 short names, junctions and symlinks are not resolved, so claim the real path. At least one. On the command line each one is its own `--claim <path>`.",
+};
+const TASK_BRIEF: Param = Param {
+    name: "brief",
+    ty: Ty::String,
+    required: false,
+    description: concat!("Optional path to an orchestrator-owned brief file inside `state/briefs/` or `docs/briefs/` on main. When given, its canonical relative path and SHA-256 digest are recorded on the task and verified by `queue_add`.", NO_DASH!()),
 };
 const TASK_ID: Param = Param { name: "id", ty: Ty::String, required: true, description: concat!("The exact task id, as printed by `task_add` and shown in the first column of `task_list`.", NO_DASH!()) };
 const TASK_OWNER: Param = Param { name: "owner", ty: Ty::String, required: true, description: concat!("Free text naming who runs the task, for example `coder-1`. Shown in conflict messages so others know whom to wait for. Must not be empty.", NO_DASH!()) };

@@ -256,7 +256,25 @@ impl Root {
         fs::write(wt.join("tests/advisory_observer.rs"), OBSERVER).unwrap();
         git(&wt, &["add", "."]);
         git(&wt, &["commit", "-q", "-m", "observe detached advisory"]);
-        self.ok(&["queue", "add", &task, "--risk", "high", "--coder", "sonnet"]);
+        let briefs = self.dir.join("docs/briefs");
+        fs::create_dir_all(&briefs).unwrap();
+        let brief = briefs.join(format!("{task}.md"));
+        fs::write(
+            &brief,
+            format!("# Brief {task}\n\n**Done check:**\n1. `broadsword build p --task {task}` -> built\n"),
+        )
+        .unwrap();
+        self.ok(&[
+            "queue",
+            "add",
+            &task,
+            "--risk",
+            "high",
+            "--coder",
+            "sonnet",
+            "--brief",
+            brief.to_str().unwrap(),
+        ]);
     }
 
     fn advisory(&self, entry: &str) -> String {

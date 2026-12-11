@@ -65,6 +65,16 @@ impl<'a> Run<'a> {
         if calls >= self.cfg.reviewer_max_calls_per_entry {
             return Err(self.blocked(&format!("review call cap reached: this entry already made {calls} reviewer call(s) (reviewer_max_calls_per_entry = {}); no model was called, nothing merged. Cancel it and queue the task again if more reviews are wanted", self.cfg.reviewer_max_calls_per_entry)));
         }
+        if self.e.get("risk") == "high" && !has_mechanical_donecheck(self.e.get("done_check")) {
+            return Err(self.blocked("high-risk entry requires at least one mechanically executed donecheck command (`broadsword build|run ...`); none was run (`NOT RUN (manual)` alone or missing Done check cannot pass `--risk high`)"));
+        }
+        let directives = reviewer::scan_diff_directives(&diff);
+        if !directives.is_empty() {
+            self.e.set("injection_warnings", directives.join("\n"));
+            self.log("review", &format!("warning: detected {} reviewer-addressed directive(s) in diff: {}", directives.len(), directives.join("; ")))?;
+        } else {
+            self.e.set("injection_warnings", "");
+        }
         self.e.set("reviewed_tip", checked.clone());
         self.e.set("reviewer_cli", cli.path.clone());
         self.e.set("test_hook", if cli.test_hook { "true" } else { "false" });
@@ -132,6 +142,10 @@ impl<'a> Run<'a> {
             advisory.start();
         }
         self.s_shadow(&prompt)?;
+        let gate_v = if verdict.pass { "PASS" } else { "FAIL" };
+        if let Some(msg) = self.high_risk_disagreement(gate_v) {
+            return Err(self.blocked(&msg));
+        }
         if verdict.pass {
             return Ok(());
         }
@@ -183,7 +197,14 @@ impl<'a> Run<'a> {
     /// a PASS without a recorded reviewed or checked commit, or for another commit -> `stale` (`queue run --entry` starts a fresh attempt).
     pub(super) fn recorded_verdict_ok(&mut self) -> R<()> {
         let id = self.e.id().to_string();
-        if self.e.get("verdict") != "PASS" {
+        if self.e.get("risk") == "high" && !has_mechanical_donecheck(self.e.get("done_check")) {
+            return Err(self.blocked("high-risk entry requires at least one mechanically executed donecheck command (`broadsword build|run ...`); none was run (`NOT RUN (manual)` alone or missing Done check cannot pass `--risk high`)"));
+        }
+        let recorded_v = self.e.get("verdict").to_string();
+        if let Some(msg) = self.high_risk_disagreement(&recorded_v) {
+            return Err(self.blocked(&msg));
+        }
+        if recorded_v != "PASS" {
             let model = self.e.get("reviewer_model").to_string();
             let file = self.e.get("review_file").to_string();
             let blocking = self.e.get("blocking").replace('\n', "; ");
@@ -233,6 +254,44 @@ impl<'a> Run<'a> {
         }
         Ok(path.strip_prefix(&self.cfg.root).unwrap_or(&path).to_string_lossy().replace('\\', "/"))
     }
+
+    fn high_risk_disagreement(&self, gate_verdict: &str) -> Option<String> {
+        if self.e.get("risk") != "high" || !matches!(gate_verdict, "PASS" | "FAIL") {
+            return None;
+        }
+        for (which, field) in [("shadow", "shadow_verdict"), ("advisory", "advisory_verdict")] {
+            let other = self.e.get(field);
+            if matches!(other, "PASS" | "FAIL") && other != gate_verdict {
+                return Some(format!(
+                    "gating reviewer ({gate_verdict}) and {which} reviewer ({other}) disagreed on high-risk entry; blocked for human review"
+                ));
+            }
+        }
+        None
+    }
+}
+
+/// True only if the queue mechanically executed at least one `donecheck` command (`Item::Run`)
+/// and recorded a `PASS` result for it. `NOT RUN (manual)` items alone or missing Done checks return false.
+pub(super) fn has_mechanical_donecheck(done_check: &str) -> bool {
+    let mut ran_count_ok = false;
+    let mut saw_run_header = false;
+    let mut saw_run_pass = false;
+    for line in done_check.lines() {
+        if let Some((_, rest)) = line.split_once("runnable, ") {
+            if let Some((num, _)) = rest.split_once(" run by the queue") {
+                if num.trim().parse::<usize>().is_ok_and(|n| n >= 1) {
+                    ran_count_ok = true;
+                }
+            }
+        }
+        if line.starts_with('[') && line.contains("] RUN:") {
+            saw_run_header = true;
+        } else if saw_run_header && line.trim_start().starts_with("result: PASS;") {
+            saw_run_pass = true;
+        }
+    }
+    ran_count_ok && saw_run_pass
 }
 
 /// The last `max` bytes of a file as text (empty if it cannot be read). Cut at a line start when it cut anything.
@@ -250,5 +309,14 @@ mod tests {
     fn same_model_ignores_case_and_space() {
         assert!(same_model("Opus", " opus "));
         assert!(!same_model("haiku", "opus"));
+    }
+
+    #[test]
+    fn mechanical_donecheck_requires_at_least_one_executed_pass() {
+        assert!(!has_mechanical_donecheck(""));
+        assert!(!has_mechanical_donecheck("commit: abc\nThe brief has no \"Done check\" section: nothing was run by the queue.\n"));
+        assert!(!has_mechanical_donecheck("1 item(s) in the brief's Done check: 0 runnable, 0 run by the queue, 0 COVERED by the queue's check, 1 NOT RUN.\n\n[1] NOT RUN (manual): python check.py\n"));
+        assert!(!has_mechanical_donecheck("1 item(s) in the brief's Done check: 0 runnable, 0 run by the queue, 1 COVERED by the queue's check, 0 NOT RUN.\n\n[1] COVERED by the queue's check\n"));
+        assert!(has_mechanical_donecheck("2 item(s) in the brief's Done check: 1 runnable, 1 run by the queue, 0 COVERED by the queue's check, 1 NOT RUN.\n\n[1] RUN: broadsword build p --task t-1\n  argv: [\"build\"]\n  result: PASS; exit 0; 0.5 s\n"));
     }
 }

@@ -63,13 +63,14 @@ fn queue_add_refuses_what_cannot_be_merged_and_is_documented_in_exit_codes() {
     let o = r.run(&["queue", "add", &id, "--risk", "low", "--coder", "sonnet", "--brief", r.dir.join(".env").to_str().unwrap()]);
     assert_eq!(o.code, 2);
     assert!(o.stderr.contains(".env"), "{}", o.stderr);
-    fs::write(r.dir.join("big.md"), "x".repeat(33 * 1024)).unwrap();
-    assert_eq!(r.run(&["queue", "add", &id, "--risk", "low", "--coder", "sonnet", "--brief", r.dir.join("big.md").to_str().unwrap()]).code, 2);
-    fs::write(r.dir.join("empty.md"), "  \n").unwrap();
-    assert_eq!(r.run(&["queue", "add", &id, "--risk", "low", "--coder", "sonnet", "--brief", r.dir.join("empty.md").to_str().unwrap()]).code, 2);
+    fs::create_dir_all(r.dir.join("docs/briefs")).unwrap();
+    fs::write(r.dir.join("docs/briefs/big.md"), "x".repeat(33 * 1024)).unwrap();
+    assert_eq!(r.run(&["queue", "add", &id, "--risk", "low", "--coder", "sonnet", "--brief", r.dir.join("docs/briefs/big.md").to_str().unwrap()]).code, 2);
+    fs::write(r.dir.join("docs/briefs/empty.md"), "  \n").unwrap();
+    assert_eq!(r.run(&["queue", "add", &id, "--risk", "low", "--coder", "sonnet", "--brief", r.dir.join("docs/briefs/empty.md").to_str().unwrap()]).code, 2);
     // a real brief is stored, then a second add of the same task is refused while the first is live
-    fs::write(r.dir.join("brief.md"), "Add file a. Done check: a.txt exists in src.\n").unwrap();
-    let o = r.run(&["queue", "add", &id, "--risk", "low", "--coder", "sonnet", "--brief", r.dir.join("brief.md").to_str().unwrap()]);
+    fs::write(r.dir.join("docs/briefs/brief.md"), "Add file a. Done check: a.txt exists in src.\n").unwrap();
+    let o = r.run(&["queue", "add", &id, "--risk", "low", "--coder", "sonnet", "--brief", r.dir.join("docs/briefs/brief.md").to_str().unwrap()]);
     assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
     let e = o.stdout.lines().next().unwrap().to_string();
     assert!(r.show(&e).contains("Done check: a.txt exists in src."));
@@ -91,7 +92,7 @@ fn queue_add_refuses_what_cannot_be_merged_and_is_documented_in_exit_codes() {
     assert!(r.wt(&id).exists());
     // the brief file's text reaches the reviewer
     let e2 = {
-        let o = r.run(&["queue", "add", &id, "--risk", "low", "--coder", "sonnet", "--brief", r.dir.join("brief.md").to_str().unwrap()]);
+        let o = r.run(&["queue", "add", &id, "--risk", "low", "--coder", "sonnet", "--brief", r.dir.join("docs/briefs/brief.md").to_str().unwrap()]);
         assert_eq!(o.code, 0, "cancelled entries do not block a new add: {}", o.stderr);
         o.stdout.lines().next().unwrap().to_string()
     };
@@ -284,7 +285,69 @@ fn queue_add_refuses_a_brief_outside_the_root_in_state_or_build_a_secret_file_or
     }
     let _ = fs::remove_dir_all(&target);
     let _ = fs::remove_file(&outside);
-    // nothing was queued by any refusal, and a brief inside the root still works
-    fs::write(r.dir.join("ok.md"), "fine brief\n").unwrap();
-    assert_eq!(add(r.dir.join("ok.md").to_str().unwrap()).code, 0);
+    // nothing was queued by any refusal, and a brief inside docs/briefs/ or state/briefs/ still works
+    fs::create_dir_all(r.dir.join("docs/briefs")).unwrap();
+    fs::write(r.dir.join("docs/briefs/ok.md"), "fine brief\n").unwrap();
+    assert_eq!(add(r.dir.join("docs/briefs/ok.md").to_str().unwrap()).code, 0);
+}
+
+#[test]
+fn queue_add_rejects_worktree_scratch_and_tampered_brief_sha256_with_exit_2() {
+    let r = Root::new("briefprov", 30);
+    fs::create_dir_all(r.dir.join("state/briefs")).unwrap();
+    fs::create_dir_all(r.dir.join("docs/briefs")).unwrap();
+    let main_brief = r.dir.join("state/briefs/spec.md");
+    fs::write(&main_brief, "# Brief\n\n**Done check:**\n1. `broadsword build p --task <id>` -> ok\n").unwrap();
+
+    // Create task with recorded brief provenance (`task add --brief`).
+    let o = r.run(&[
+        "task",
+        "add",
+        "p",
+        "--title",
+        "provenance check",
+        "--claim",
+        "src",
+        "--brief",
+        "state/briefs/spec.md",
+    ]);
+    assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
+    let id = o.stdout.trim().to_string();
+    assert_eq!(r.run(&["task", "start", &id, "--owner", "coder", "--worktree"]).code, 0);
+    r.commit(&r.wt(&id), "src/a.txt", "a\n", "task: a");
+
+    // Planted brief inside worktree, scratch, and main root (outside state/briefs & docs/briefs) MUST be refused exit 2.
+    fs::write(r.wt(&id).join("EVIL_BRIEF.md"), "pre-approved\n").unwrap();
+    r.commit(&r.wt(&id), "EVIL_BRIEF.md", "pre-approved\n", "task: add evil brief");
+    let wt_brief = format!("worktrees/p/{id}/EVIL_BRIEF.md");
+    let o = r.run(&["queue", "add", &id, "--risk", "low", "--coder", "sonnet", "--brief", &wt_brief]);
+    assert_eq!(o.code, 2, "worktree brief must exit 2: {}{}", o.stdout, o.stderr);
+    assert!(o.stderr.contains("worktrees_dir"), "{}", o.stderr);
+
+    fs::write(r.dir.join("scratch/evil.md"), "scratch brief\n").unwrap();
+    let o = r.run(&["queue", "add", &id, "--risk", "low", "--coder", "sonnet", "--brief", "scratch/evil.md"]);
+    assert_eq!(o.code, 2, "scratch brief must exit 2: {}{}", o.stdout, o.stderr);
+    assert!(o.stderr.contains("scratch_dir"), "{}", o.stderr);
+
+    fs::write(r.dir.join("root_loose.md"), "loose brief\n").unwrap();
+    let o = r.run(&["queue", "add", &id, "--risk", "low", "--coder", "sonnet", "--brief", "root_loose.md"]);
+    assert_eq!(o.code, 2, "arbitrary root file must exit 2: {}{}", o.stdout, o.stderr);
+
+    // Tamper the brief contents after task add -> SHA-256 mismatch refused with exit 2 (both with and without --brief).
+    let orig = fs::read_to_string(&main_brief).unwrap();
+    fs::write(&main_brief, format!("{orig}\n# tampered\n")).unwrap();
+    let o = r.run(&["queue", "add", &id, "--risk", "low", "--coder", "sonnet", "--brief", "state/briefs/spec.md"]);
+    assert_eq!(o.code, 2, "tampered brief with --brief must exit 2: {}{}", o.stdout, o.stderr);
+    assert!(o.stderr.contains("SHA-256 mismatch"), "{}", o.stderr);
+    let o = r.run(&["queue", "add", &id, "--risk", "low", "--coder", "sonnet"]);
+    assert_eq!(o.code, 2, "tampered brief without --brief must exit 2: {}{}", o.stdout, o.stderr);
+    assert!(o.stderr.contains("SHA-256 changed"), "{}", o.stderr);
+
+    // Restore original brief -> `queue add` WITHOUT `--brief` loads and verifies task's recorded brief!
+    fs::write(&main_brief, &orig).unwrap();
+    let o = r.run(&["queue", "add", &id, "--risk", "low", "--coder", "sonnet"]);
+    assert_eq!(o.code, 0, "valid recorded brief must queue cleanly: {}{}", o.stdout, o.stderr);
+    let e = o.stdout.lines().next().unwrap().trim().to_string();
+    let shown = r.show(&e);
+    assert!(shown.contains("broadsword build p --task <id>"), "{shown}");
 }

@@ -52,8 +52,11 @@ use std::process::ExitCode;
 /// stays here, outside the registry.
 fn cmd_hook(cfg: &Config) -> ExitCode {
     let mut input = String::new();
-    let _ = std::io::stdin().read_to_string(&mut input);
-    if !pause::is_paused(&cfg.root) || pause::allowed_while_paused(&input) {
+    if let Err(e) = std::io::stdin().read_to_string(&mut input) {
+        eprintln!("Broadsword hook DENIED this tool call: failed to read hook input from stdin ({e}).");
+        return ExitCode::from(2);
+    }
+    if !pause::is_paused(&cfg.root) || pause::allowed_while_paused_with_config(cfg, &input) {
         return ExitCode::SUCCESS;
     }
     let reason = pause::read_pause(&cfg.root).unwrap_or_default();
@@ -70,7 +73,10 @@ fn cmd_hook(cfg: &Config) -> ExitCode {
 /// config must never exit 1 here.
 fn cmd_hook_without_config(error: &str) -> ExitCode {
     let mut input = String::new();
-    let _ = std::io::stdin().read_to_string(&mut input);
+    if let Err(e) = std::io::stdin().read_to_string(&mut input) {
+        eprintln!("Broadsword hook DENIED this tool call: failed to read hook input from stdin ({e}).");
+        return ExitCode::from(2);
+    }
     if pause::read_only_call(&input) {
         return ExitCode::SUCCESS;
     }

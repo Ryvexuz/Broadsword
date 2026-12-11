@@ -324,3 +324,28 @@ mod caps;
 mod claims;
 #[path = "tasks/lock.rs"]
 mod lock;
+
+#[test]
+fn task_add_records_brief_provenance_and_rejects_untrusted_brief_dirs() {
+    let r = Root::new("briefprov");
+    fs::create_dir_all(r.dir.join("docs/briefs")).unwrap();
+    fs::create_dir_all(r.dir.join("worktrees/p/t-fake")).unwrap();
+    fs::create_dir_all(r.dir.join("scratch")).unwrap();
+    fs::write(r.dir.join("docs/briefs/t1.md"), "# Task Brief\n\nDeliver change.\n").unwrap();
+    fs::write(r.dir.join("worktrees/p/t-fake/brief.md"), "untrusted worktree brief\n").unwrap();
+    fs::write(r.dir.join("scratch/brief.md"), "untrusted scratch brief\n").unwrap();
+    fs::write(r.dir.join("plain.md"), "not in orchestrator briefs dir\n").unwrap();
+
+    for bad in ["worktrees/p/t-fake/brief.md", "scratch/brief.md", "plain.md"] {
+        let o = r.run(&["task", "add", "p", "--title", "bad", "--claim", "src", "--brief", bad]);
+        assert_eq!(o.code, 2, "{bad}: {}", o.stderr);
+    }
+
+    let o = r.run(&["task", "add", "p", "--title", "good", "--claim", "src", "--brief", "docs/briefs/t1.md"]);
+    assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
+    let id = o.stdout.trim();
+    let rec = fs::read_to_string(r.dir.join("state/tasks").join(format!("{id}.task"))).unwrap();
+    assert!(rec.contains("brief_path = docs/briefs/t1.md"), "{rec}");
+    let sha_line = rec.lines().find(|l| l.starts_with("brief_sha256 = ")).expect("brief_sha256 recorded");
+    assert_eq!(sha_line.trim_start_matches("brief_sha256 = ").len(), 64, "{rec}");
+}

@@ -463,7 +463,13 @@ fn an_opus_coded_high_entry_in_a_merge_train_is_gated_by_sonnet() {
     let (_, e1) = train_one(&r, "src/a.txt", "x\n");
     let id2 = r.started("src/b.txt");
     r.commit(&r.wt(&id2), "src/b.txt", "x\n", "task: src/b.txt");
-    let e2 = r.add(&id2, "high", "opus");
+    let briefs = r.dir.join("docs/briefs");
+    fs::create_dir_all(&briefs).unwrap();
+    let brief = briefs.join(format!("{id2}.md"));
+    fs::write(&brief, format!("# Brief {id2}\n\n**Done check:**\n1. `broadsword build p --task {id2}` -> built\n")).unwrap();
+    let o = r.run(&["queue", "add", &id2, "--risk", "high", "--coder", "opus", "--brief", brief.to_str().unwrap()]);
+    assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
+    let e2 = o.stdout.lines().next().unwrap().trim().to_string();
     let o = r.run(&["queue", "run", "--all"]);
     assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
     for e in [&e1, &e2] {

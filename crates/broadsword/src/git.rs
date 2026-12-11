@@ -53,29 +53,115 @@ pub struct Opts {
     /// Folders (relative to the project) never captured among ignored files: build, scratch, state.
     pub excludes: Vec<PathBuf>,
     pub ignored_max_bytes: u64,
+    /// Whether ignored files are captured in `refs/broadsword/checkpoints-ignored/*`. Default-off (S1):
+    /// only enabled when a project explicitly opts in via an orchestrator allow-list.
+    pub capture_ignored: bool,
+    /// Optional relative-path / glob allow-list when `capture_ignored` is true.
+    /// Empty means capture any non-excluded, non-secret ignored file up to `ignored_max_bytes`.
+    pub ignored_allowlist: Vec<String>,
+}
+
+fn load_ignored_allowlist(cfg: &Config, dir: &Path) -> Vec<String> {
+    let allow_dir = cfg.state_dir.join("checkpoint-ignored");
+    let mut candidates = Vec::new();
+    let canon_dir = std::fs::canonicalize(dir).ok();
+    let canon_root = std::fs::canonicalize(&cfg.root).ok();
+    if canon_dir.is_some() && canon_dir == canon_root {
+        candidates.push("broadsword".to_string());
+    }
+    if let Some(name) = dir.file_name().and_then(|s| s.to_str()) {
+        candidates.push(name.to_string());
+    }
+    for name in candidates {
+        let path = allow_dir.join(format!("{name}.allow"));
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            let entries: Vec<String> = text
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                .map(str::to_string)
+                .collect();
+            if !entries.is_empty() {
+                return entries;
+            }
+        }
+    }
+    Vec::new()
 }
 
 impl Opts {
     pub fn for_project(cfg: &Config, dir: &Path) -> Opts {
+        let allowlist = load_ignored_allowlist(cfg, dir);
         Opts {
             excludes: [&cfg.build_dir, &cfg.scratch_dir, &cfg.state_dir].iter().filter_map(|p| p.strip_prefix(dir).ok().map(Path::to_path_buf)).collect(),
             ignored_max_bytes: cfg.checkpoint_ignored_max_mb * MB,
+            capture_ignored: !allowlist.is_empty(),
+            ignored_allowlist: allowlist,
         }
     }
 }
 
-/// The secret NAMES (Lazlo's set, 2026-11-19): exactly `.env` or `.envrc` (direnv), `.env.` followed by a name
-/// (`.env.local`), or anything starting with `.env-` or `.env_`, the bare `.env-` and `.env_` included (`.env-prod`,
-/// `.env_staging`). Letters compare case-insensitively (ASCII) on every
-/// platform (Windows file names are, and a `.ENV` is a secret wherever it is), after trailing dots and spaces are dropped
-/// (Windows drops them, so `.env ` and `.env.` are the file `.env`). A name is cut at every `:` and each piece is judged,
-/// so an NTFS stream (`.env:s`, `.env::$DATA`) and a drive-relative `C:.env` are secrets.
-/// Other names that merely start with `.env` (`.envoy.yaml`, `.environment`) are NOT secret.
+fn allowlist_matches(rel: &str, allowlist: &[String]) -> bool {
+    if allowlist.is_empty() {
+        return true;
+    }
+    let norm = rel.replace('\\', "/").to_ascii_lowercase();
+    allowlist.iter().any(|pat| {
+        let p = pat.trim().replace('\\', "/").to_ascii_lowercase();
+        if p.is_empty() {
+            return false;
+        }
+        if p == "*" {
+            return true;
+        }
+        if let Some(dir) = p.strip_suffix('/') {
+            norm == dir || norm.starts_with(&format!("{dir}/"))
+        } else if let Some(ext) = p.strip_prefix("*.") {
+            norm.ends_with(&format!(".{ext}"))
+        } else if let Some(prefix) = p.strip_suffix('*') {
+            norm.starts_with(prefix)
+        } else {
+            norm == p
+        }
+    })
+}
+
+/// Secret filenames (`is_secret_name`): `.env*` family PLUS SSH/TLS keys (`id_rsa*`, `id_ed25519*`,
+/// `id_ecdsa*`, `*.pem`, `*.key`, `*.pfx`, `*.p12`, `*.kdbx`, `*.jks`) and credential files
+/// (`credentials.json`, `*service-account*.json`, `*service_account*.json`, `.npmrc`, `.pypirc`,
+/// `.git-credentials`, `.netrc`, `secrets.toml`, `secrets.json`), in any letter case, ignoring
+/// trailing spaces and dots and splitting on `:` for NTFS alternate data streams.
 fn is_secret_name(name: &str) -> bool {
     name.split(':').any(|piece| {
         let n = piece.trim_end_matches([' ', '.']).to_ascii_lowercase();
-        // (a bare `.env.` is already `.env` here: the trailing dot was dropped)
-        n == ".env" || n == ".envrc" || (n.len() > ".env.".len() && n.starts_with(".env.")) || n.starts_with(".env-") || n.starts_with(".env_")
+        if n.is_empty() {
+            return false;
+        }
+        // `.env*` family (a bare `.env.` is already `.env` here: the trailing dot was dropped)
+        n == ".env"
+            || n == ".envrc"
+            || (n.len() > ".env.".len() && n.starts_with(".env."))
+            || n.starts_with(".env-")
+            || n.starts_with(".env_")
+            // SSH / TLS keys & keystores
+            || n.starts_with("id_rsa")
+            || n.starts_with("id_ed25519")
+            || n.starts_with("id_ecdsa")
+            || n.ends_with(".pem")
+            || n.ends_with(".key")
+            || n.ends_with(".pfx")
+            || n.ends_with(".p12")
+            || n.ends_with(".kdbx")
+            || n.ends_with(".jks")
+            // Credential & secret config files
+            || n == "credentials.json"
+            || ((n.contains("service-account") || n.contains("service_account")) && n.ends_with(".json"))
+            || n == ".npmrc"
+            || n == ".pypirc"
+            || n == ".git-credentials"
+            || n == ".netrc"
+            || n == "secrets.toml"
+            || n == "secrets.json"
     })
 }
 
@@ -184,7 +270,37 @@ enum Missing {
     Captured,
 }
 
+fn norm_piece_eq(seg: &str, expected: &str) -> bool {
+    seg.split(':').any(|piece| piece.trim_end_matches([' ', '.']).eq_ignore_ascii_case(expected))
+}
+
+fn is_aws_credentials(base: &Path, path: &str) -> bool {
+    let parts: Vec<&str> = path.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
+    if parts.windows(2).any(|w| norm_piece_eq(w[0], ".aws") && norm_piece_eq(w[1], "credentials")) {
+        return true;
+    }
+    if parts.len() >= 2 && !base.as_os_str().is_empty() {
+        let file = parts[parts.len() - 1].split(':').next().unwrap_or("");
+        if !file.is_empty() {
+            let parent_rel: PathBuf = parts[..parts.len() - 1].iter().collect();
+            let parent_disk = base.join(&parent_rel);
+            let file_disk = parent_disk.join(file);
+            let parent_is_aws = norm_piece_eq(parts[parts.len() - 2], ".aws")
+                || long_name(&parent_disk).is_some_and(|l| norm_piece_eq(&l, ".aws"));
+            let file_is_creds = norm_piece_eq(parts[parts.len() - 1], "credentials")
+                || long_name(&file_disk).is_some_and(|l| norm_piece_eq(&l, "credentials"));
+            if parent_is_aws && file_is_creds {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn secret_check(base: &Path, path: &str, missing: Missing) -> bool {
+    if is_aws_credentials(base, path) {
+        return true;
+    }
     let (parent, name) = match path.rfind(['/', '\\']) {
         Some(i) => (&path[..i], &path[i + 1..]),
         None => ("", path),
@@ -507,6 +623,9 @@ pub fn capture(dir: &Path, state: &Path, tag: &str, opts: &Opts) -> Result<Captu
             if !secret_skipped.contains(&p) {
                 secret_skipped.push(p);
             }
+            continue;
+        }
+        if !opts.capture_ignored || !allowlist_matches(&p, &opts.ignored_allowlist) {
             continue;
         }
         let len = std::fs::metadata(dir.join(&p)).map(|m| m.len()).unwrap_or(0);
@@ -1045,7 +1164,7 @@ mod tests {
     use std::fs;
 
     pub fn opts() -> Opts {
-        Opts { excludes: vec![PathBuf::from("state")], ignored_max_bytes: 50 * MB }
+        Opts { excludes: vec![PathBuf::from("state")], ignored_max_bytes: 50 * MB, capture_ignored: true, ignored_allowlist: Vec::new() }
     }
 
     /// A throwaway repo under the repo's scratch folder with one commit: tracked.txt = "one". It is `repo/` inside a
@@ -1124,7 +1243,7 @@ mod tests {
         fs::write(d.join("a.log"), vec![b'a'; 600]).unwrap();
         fs::write(d.join("b.log"), vec![b'b'; 600]).unwrap();
         let state = state_for("cap");
-        let o = Opts { excludes: vec![], ignored_max_bytes: 1000 };
+        let o = Opts { excludes: vec![], ignored_max_bytes: 1000, capture_ignored: true, ignored_allowlist: Vec::new() };
         let c = checkpoint(&d, &state, "j", &o).unwrap();
         assert_eq!(c.skipped, [("b.log".to_string(), 600)]);
         assert_eq!(show(&d, &c.ignored_ref.unwrap(), "a.log").len(), 600);
@@ -1365,7 +1484,7 @@ mod tests {
         let d = temp_repo("capover");
         fs::write(d.join("keep.log"), "original").unwrap();
         fs::write(d.join("big.log"), vec![b'x'; 500]).unwrap(); // 508 bytes in total: fits the checkpoint's cap
-        let o = Opts { excludes: vec![], ignored_max_bytes: 1000 };
+        let o = Opts { excludes: vec![], ignored_max_bytes: 1000, capture_ignored: true, ignored_allowlist: Vec::new() };
         let state = state_for("capover");
         let c = checkpoint(&d, &state, "j", &o).unwrap();
         assert!(c.skipped.is_empty());
@@ -1389,7 +1508,7 @@ mod tests {
         fs::write(d.join("a.log"), vec![b'a'; 600]).unwrap();
         fs::write(d.join("b.log"), vec![b'b'; 600]).unwrap();
         fs::write(d.join("c.log"), vec![b'c'; 10]).unwrap();
-        let o = Opts { excludes: vec![], ignored_max_bytes: 1000 };
+        let o = Opts { excludes: vec![], ignored_max_bytes: 1000, capture_ignored: true, ignored_allowlist: Vec::new() };
         let state = state_for("unprot");
         let c = checkpoint(&d, &state, "j", &o).unwrap();
         assert_eq!(c.skipped.len(), 1); // b.log
@@ -1426,7 +1545,7 @@ mod tests {
     fn untracked_file_made_ignored_by_the_job_is_not_overwritten() {
         let d = temp_repo("notes");
         fs::write(d.join("notes.txt"), "orig notes").unwrap(); // untracked, in the checkpoint's main tree
-        let o = Opts { excludes: vec![], ignored_max_bytes: MB };
+        let o = Opts { excludes: vec![], ignored_max_bytes: MB, capture_ignored: true, ignored_allowlist: Vec::new() };
         let state = state_for("notes");
         let c = checkpoint(&d, &state, "j", &o).unwrap();
         // the job ignores notes.txt and writes a ~1 MB ignored file that sorts before it
@@ -1856,5 +1975,71 @@ mod tests {
         let _ = c_active_old;
         let _ = fs::remove_dir_all(&state);
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn ignored_capture_is_default_off_unless_allowlisted_and_expanded_secret_names_blocked() {
+        let root = crate::scrub::planted::config_root("git-s1");
+        let cfg = Config::load_from(&root).unwrap();
+        let d = root.join("projects/demo");
+        fs::create_dir_all(d.join(".aws")).unwrap();
+        for a in [&["init", "-q"][..], &["config", "user.email", "t@t"], &["config", "user.name", "t"], &["config", "core.autocrlf", "false"]] {
+            git_text(&d, a, None).unwrap();
+        }
+        fs::write(d.join("tracked.txt"), "one").unwrap();
+        fs::write(d.join(".gitignore"), "*\n!.gitignore\n!tracked.txt\n").unwrap();
+        git_text(&d, &["add", "-A"], None).unwrap();
+        git_text(&d, &["commit", "-q", "-m", "init"], None).unwrap();
+
+        fs::write(d.join("keep.log"), "keep-me").unwrap();
+        for (rel, body) in [
+            ("id_rsa", "SSH_KEY"),
+            ("id_ed25519_work", "ED_KEY"),
+            ("id_ecdsa.pub", "EC_KEY"),
+            ("cert.pem", "PEM_CERT"),
+            ("server.key", "TLS_KEY"),
+            ("bundle.pfx", "PFX_BYTES"),
+            ("store.p12", "P12_BYTES"),
+            ("vault.kdbx", "KDBX_BYTES"),
+            ("trust.jks", "JKS_BYTES"),
+            ("credentials.json", "CRED_JSON"),
+            ("prod-service-account-1.json", "SA_HYPHEN"),
+            ("dev_service_account.json", "SA_UNDERSCORE"),
+            (".npmrc", "NPM_TOKEN"),
+            (".pypirc", "PYPI_TOKEN"),
+            (".git-credentials", "GIT_CREDS"),
+            (".netrc", "NETRC_PASS"),
+            ("secrets.toml", "SECRETS_TOML"),
+            ("secrets.json", "SECRETS_JSON"),
+            (".aws/credentials", "AWS_CREDS"),
+        ] {
+            assert!(is_secret_in(&d, rel), "expected secret path: {rel}");
+            assert!(is_secret_path(rel), "expected secret_path: {rel}");
+            assert!(is_secret_path(&rel.to_uppercase()), "case-insensitive: {rel}");
+            fs::write(d.join(rel), body).unwrap();
+        }
+        // NTFS ADS & trailing dot/space
+        assert!(is_secret_path("ID_RSA. :stream"));
+        assert!(is_secret_path("sub\\.AWS\\CREDENTIALS."));
+        assert!(is_secret_path("my.PEM:ads"));
+
+        let default_opts = Opts::for_project(&cfg, &d);
+        assert!(!default_opts.capture_ignored, "default-off ignored capture");
+        let ck_off = checkpoint(&d, &cfg.state_dir, "off", &default_opts).unwrap();
+        assert!(ck_off.ignored_ref.is_none(), "no ignored snapshot by default");
+
+        // Opt-in allow-list captures keep.log but NEVER secrets even with `*`
+        fs::create_dir_all(cfg.state_dir.join("checkpoint-ignored")).unwrap();
+        fs::write(cfg.state_dir.join("checkpoint-ignored/demo.allow"), "*.log\nid_rsa\n.npmrc\n").unwrap();
+        let on_opts = Opts::for_project(&cfg, &d);
+        assert!(on_opts.capture_ignored);
+        let ck_on = checkpoint(&d, &cfg.state_dir, "on", &on_opts).unwrap();
+        let iref = ck_on.ignored_ref.expect("allow-listed ignored file captured");
+        assert_eq!(show(&d, &iref, "keep.log"), "keep-me");
+        for rel in ["id_rsa", "credentials.json", ".npmrc", ".aws/credentials", "secrets.toml"] {
+            assert!(ck_on.secret_skipped.iter().any(|s| s == rel), "missing from secret_skipped: {rel}");
+            assert!(show(&d, &iref, rel).starts_with('<'), "{rel} must not be in ignored ref");
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 }

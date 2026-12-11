@@ -227,3 +227,127 @@ fn force_staged_secrets_never_reach_the_index_tree() {
         );
     }
 }
+
+/// Finding S1 adversarial test:
+/// Plants `id_rsa`, `service-account.json`, `.npmrc`, `.env.local` (plus `.aws/credentials`, `cert.pem`, `secrets.toml`)
+/// in a repository, runs checkpoint capture + rollback (both default-off and explicit allow-list opt-in), and proves
+/// zero git objects in `git rev-list --objects --all` contain any planted secret path or secret bytes.
+#[test]
+fn checkpoint_capture_and_rollback_never_store_ssh_keys_credentials_or_npmrc_objects() {
+    let planted: &[(&str, &str)] = &[
+        ("id_rsa", "SECRET_MARKER_SSH_PRIVATE_KEY_ID_RSA_001\n"),
+        ("service-account.json", "{\"private_key\":\"SECRET_MARKER_GCP_SA_002\"}\n"),
+        (".npmrc", "//registry.npmjs.org/:_authToken=SECRET_MARKER_NPMRC_003\n"),
+        (".env.local", "API_KEY=SECRET_MARKER_DOTENV_LOCAL_004\n"),
+        (".aws/credentials", "[default]\naws_secret_access_key=SECRET_MARKER_AWS_005\n"),
+        ("cert.pem", "SECRET_MARKER_PEM_006\n"),
+        ("secrets.toml", "token = \"SECRET_MARKER_TOML_007\"\n"),
+    ];
+
+    for opt_in in [false, true] {
+        let r = Root::new(if opt_in { "s1-optin" } else { "s1-default" });
+        let p = r.project();
+        fs::write(
+            p.join(".gitignore"),
+            "id_rsa\nservice-account.json\n.npmrc\n.env.local\n.aws/\ncert.pem\nsecrets.toml\nkeep.log\n",
+        )
+        .unwrap();
+        git(&p, &["add", ".gitignore"]);
+        git(&p, &["commit", "-q", "-m", "ignore secrets"]);
+
+        fs::create_dir_all(p.join(".aws")).unwrap();
+        fs::write(p.join("keep.log"), "ordinary ignored content\n").unwrap();
+        for (rel, body) in planted {
+            fs::write(p.join(rel), body).unwrap();
+        }
+        if opt_in {
+            fs::create_dir_all(r.dir.join("state/checkpoint-ignored")).unwrap();
+            fs::write(r.dir.join("state/checkpoint-ignored/p.allow"), "*\n").unwrap();
+        }
+
+        // Start a job that edits tracked.txt, then crash-kill it and run recover (checkpoint capture + rollback).
+        let line = if cfg!(windows) {
+            "echo mutated> tracked.txt & ping -n 30 127.0.0.1 >nul"
+        } else {
+            "echo mutated > tracked.txt; sleep 30"
+        };
+        let mut child = Command::new(bin())
+            .args(["run", "p", "--", line])
+            .current_dir(&r.dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let bs_pid = child.id();
+        let read_recs = || -> Vec<String> {
+            fs::read_dir(r.dir.join("state/jobs"))
+                .ok()
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|e| e.path().extension().is_some_and(|x| x == "rec"))
+                .filter_map(|e| fs::read_to_string(e.path()).ok())
+                .collect()
+        };
+        let rec_field = |rec: &str, key: &str| -> String {
+            rec.lines()
+                .find_map(|l| l.strip_prefix(&format!("{key} = ")))
+                .unwrap_or("")
+                .to_string()
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while std::time::Instant::now() < deadline {
+            let recs = read_recs();
+            if fs::read_to_string(p.join("tracked.txt")).is_ok_and(|s| s.contains("mutated"))
+                && recs.len() == 1
+                && !rec_field(&recs[0], "child_pid").is_empty()
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let recs = read_recs();
+        assert_eq!(recs.len(), 1, "{recs:?}");
+        let rec = &recs[0];
+        let id = rec_field(rec, "id");
+        let ign_ref = rec_field(rec, "checkpoint_ignored");
+        if opt_in {
+            assert!(ign_ref.starts_with("refs/broadsword/checkpoints-ignored/"), "opt-in must capture keep.log: {rec}");
+            assert_eq!(git(&p, &["show", &format!("{ign_ref}:keep.log")]).trim(), "ordinary ignored content");
+        } else {
+            assert!(ign_ref.is_empty(), "default-off ignored capture must not create checkpoints-ignored: {rec}");
+        }
+
+        let taskkill = Command::new("taskkill").args(["/PID", &bs_pid.to_string(), "/F"]).output().unwrap();
+        assert!(taskkill.status.success());
+        let _ = child.wait();
+        let rec_out = r.run(&["recover", &id]);
+        assert_eq!(rec_out.status.code(), Some(0), "{}{}", text(&rec_out.stdout), text(&rec_out.stderr));
+        assert_eq!(fs::read_to_string(p.join("tracked.txt")).unwrap(), "original\n");
+
+        // Inspect EVERY reachable object in the entire repository (`git rev-list --objects --all`).
+        let objs = git(&p, &["rev-list", "--objects", "--all"]);
+        for line in objs.lines() {
+            let mut parts = line.splitn(2, ' ');
+            let sha = parts.next().unwrap();
+            let obj_path = parts.next().unwrap_or("");
+            for (rel, _) in planted {
+                assert!(
+                    !obj_path.eq_ignore_ascii_case(rel),
+                    "secret path `{rel}` leaked into git object `{line}` (opt_in={opt_in})"
+                );
+            }
+            if git(&p, &["cat-file", "-t", sha]) == "blob" {
+                let raw = git_out(&p, &["cat-file", "-p", sha]).stdout;
+                let content = String::from_utf8_lossy(&raw);
+                for (rel, _) in planted {
+                    assert!(
+                        !content.contains("SECRET_MARKER_"),
+                        "secret bytes for `{rel}` leaked into git blob {sha} (opt_in={opt_in}): {content}"
+                    );
+                }
+            }
+        }
+    }
+}

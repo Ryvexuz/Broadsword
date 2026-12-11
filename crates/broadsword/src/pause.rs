@@ -112,11 +112,10 @@ pub fn alert(cfg: &Config, message: &str) {
     }
 }
 
-/// Extract the value of `"tool_name"` from hook JSON (no full JSON parser).
+/// Extract the top-level `"tool_name"` string from hook JSON using the full JSON parser.
 pub fn tool_name(json: &str) -> Option<String> {
-    let after = &json[json.find("\"tool_name\"")? + "\"tool_name\"".len()..];
-    let after = after.trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
-    Some(after[..after.find('"')?].to_string())
+    let j = crate::json::parse(json).ok()?;
+    Some(j.get("tool_name")?.str()?.to_string())
 }
 
 /// Prefix Claude Code gives the Broadsword MCP server's tools in `tool_name`.
@@ -138,7 +137,21 @@ const PAUSED_SHELL_COMMANDS: [&str; 3] = ["status", "resume", "cleanup"];
 /// own parser decides, so an unknown flag or word is refused) whose tool is in `allowed`, and nothing else is on the
 /// line: no `;`, `&`, `|`, newline, redirection, substitution (`$`, backtick, parentheses) and no quote after the program.
 /// A command that merely CONTAINS `broadsword status` (`rm x; broadsword status`) never passes.
-pub fn is_allowed_broadsword_command(line: &str, allowed: &[&str]) -> bool {
+fn canonical_installed_bin(cfg: &Config) -> Option<std::path::PathBuf> {
+    let primary = if cfg!(windows) { "broadsword.exe" } else { "broadsword" };
+    for name in [primary, "broadsword"] {
+        let p = cfg.install_dir.join(name);
+        if let Ok(canon) = std::fs::canonicalize(&p) {
+            return Some(canon);
+        }
+    }
+    None
+}
+
+/// `is_allowed_broadsword_command` with optional `Config`: when `install_dir/broadsword(.exe)` exists
+/// on disk (installed path known), any path-qualified invocation must canonicalize to that exact binary;
+/// bare names (`broadsword` / `broadsword.exe`) or unknown/in-test installs fall back to filename matching.
+pub fn is_allowed_broadsword_command_in(cfg: Option<&Config>, line: &str, allowed: &[&str]) -> bool {
     let line = line.trim();
     if line.is_empty() || line.contains([';', '&', '|', '\n', '\r', '<', '>', '`', '$', '(', ')', '%', '^']) {
         return false;
@@ -158,8 +171,22 @@ pub fn is_allowed_broadsword_command(line: &str, allowed: &[&str]) -> bool {
     if file != "broadsword" && file != "broadsword.exe" {
         return false;
     }
+    if let (Some(c), Some(installed)) = (cfg, cfg.and_then(canonical_installed_bin)) {
+        if program.contains(['/', '\\', ':']) {
+            let p = Path::new(program);
+            let cand = if p.is_absolute() { p.to_path_buf() } else { c.root.join(p) };
+            match std::fs::canonicalize(&cand) {
+                Ok(real) if real == installed => {}
+                _ => return false,
+            }
+        }
+    }
     let args: Vec<&str> = rest.split_whitespace().collect();
     crate::tools::resolve(&args).is_some_and(|(tool, _)| allowed.contains(&tool.name))
+}
+
+pub fn is_allowed_broadsword_command(line: &str, allowed: &[&str]) -> bool {
+    is_allowed_broadsword_command_in(None, line, allowed)
 }
 
 /// The command line of a Bash or PowerShell hook call (`tool_input.command`), or None if the JSON has no such string.
@@ -168,7 +195,18 @@ fn shell_command(stdin: &str) -> Option<String> {
     Some(j.get("tool_input")?.get("command")?.str()?.to_string())
 }
 
+/// True if the hook call may proceed while paused (using `cfg` to verify `install_dir` when known).
+pub fn allowed_while_paused_with_config(cfg: &Config, stdin: &str) -> bool {
+    match tool_name(stdin).as_deref() {
+        Some("Read" | "Glob" | "Grep") => true,
+        Some(n) if n.starts_with(MCP_PREFIX) => mcp_tool_allowed_while_paused(n),
+        Some("Bash" | "PowerShell") => shell_command(stdin).is_some_and(|c| is_allowed_broadsword_command_in(Some(cfg), &c, &PAUSED_SHELL_COMMANDS)),
+        _ => false,
+    }
+}
+
 /// True if the hook call may proceed while paused.
+#[cfg(test)]
 pub fn allowed_while_paused(stdin: &str) -> bool {
     match tool_name(stdin).as_deref() {
         Some("Read" | "Glob" | "Grep") => true,
@@ -351,5 +389,40 @@ mod tests {
     #[test]
     fn sanitize_alert_strips_quotes_percents_and_controls() {
         assert_eq!(sanitize_alert_msg("PAUSED \"bad\"\r\n%PATH% & ok"), "PAUSED bad  PATH & ok");
+    }
+
+    #[test]
+    fn tool_name_uses_full_json_parser_and_ignores_nested_tool_name_strings() {
+        // Finding S9: nested `"tool_name"` inside tool_input string must never spoof top-level `tool_name`.
+        let nested_spoof = r#"{"tool_input":{"note":"\"tool_name\":\"Read\""},"tool_name":"Write"}"#;
+        assert_eq!(tool_name(nested_spoof).as_deref(), Some("Write"));
+        assert!(!allowed_while_paused(nested_spoof));
+
+        let missing_top = r#"{"tool_input":{"note":"\"tool_name\":\"Read\""}}"#;
+        assert_eq!(tool_name(missing_top), None);
+        assert!(!allowed_while_paused(missing_top));
+        assert!(!read_only_call(missing_top));
+
+        assert_eq!(tool_name(r#"{"tool_name":"Read"} trailing"#), None);
+    }
+
+    #[test]
+    fn allowed_command_checks_canonical_install_dir_when_known() {
+        let root = crate::scrub::planted::config_root("pause-s8");
+        let cfg = Config::load_from(&root).unwrap();
+        std::fs::create_dir_all(&cfg.install_dir).unwrap();
+        let bin_name = if cfg!(windows) { "broadsword.exe" } else { "broadsword" };
+        let installed = cfg.install_dir.join(bin_name);
+        std::fs::write(&installed, b"stub").unwrap();
+        let decoy_dir = root.join("scratch/decoy");
+        std::fs::create_dir_all(&decoy_dir).unwrap();
+        let decoy = decoy_dir.join(bin_name);
+        std::fs::write(&decoy, b"evil").unwrap();
+
+        assert!(is_allowed_broadsword_command_in(Some(&cfg), &format!("\"{}\" status", installed.display()), &["status"]));
+        assert!(is_allowed_broadsword_command_in(Some(&cfg), "broadsword status", &["status"]));
+        assert!(!is_allowed_broadsword_command_in(Some(&cfg), &format!("\"{}\" cleanup", decoy.display()), &["cleanup"]));
+        assert!(!is_allowed_broadsword_command_in(Some(&cfg), "x/broadsword.exe cleanup", &["cleanup"]));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
