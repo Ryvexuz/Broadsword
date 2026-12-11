@@ -15,14 +15,20 @@ fn wait_for_test_gate(cfg: &Config) {
 pub fn wait_for_gate(cfg: &Config, env: &str, what: &str) {
     let Ok(gate) = std::env::var(env) else { return };
     let gate = PathBuf::from(gate);
-    let inside = match (gate.parent().and_then(|p| p.canonicalize().ok()), cfg.scratch_dir.canonicalize()) {
+    let inside = match (
+        gate.parent().and_then(|p| p.canonicalize().ok()),
+        cfg.scratch_dir.canonicalize(),
+    ) {
         (Some(p), Ok(s)) => p.starts_with(s),
         _ => false,
     };
     if !inside {
         return;
     }
-    eprintln!("broadsword: TEST HOOK ACTIVE: {what} waits for {} to exist", gate.display());
+    eprintln!(
+        "broadsword: TEST HOOK ACTIVE: {what} waits for {} to exist",
+        gate.display()
+    );
     let end = std::time::Instant::now() + Duration::from_secs(600);
     while !gate.exists() && std::time::Instant::now() < end {
         std::thread::sleep(Duration::from_millis(1));
@@ -49,11 +55,16 @@ fn ram_used_percent(cfg: &Config) -> Result<(f64, u64), String> {
         };
         if inside {
             eprintln!("broadsword: TEST HOOK ACTIVE: RAM use is read from {v} (never below the real reading)");
-            if let Some(h) = std::fs::read_to_string(&path).ok().and_then(|t| t.trim().parse::<f64>().ok()) {
+            if let Some(h) = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|t| t.trim().parse::<f64>().ok())
+            {
                 used = used.max(h);
             }
         } else {
-            eprintln!("broadsword: ignoring {TEST_RAM_HOOK_ENV}: file is not inside the scratch folder");
+            eprintln!(
+                "broadsword: ignoring {TEST_RAM_HOOK_ENV}: file is not inside the scratch folder"
+            );
         }
     }
     Ok((used, r.avail))
@@ -62,7 +73,10 @@ fn ram_used_percent(cfg: &Config) -> Result<(f64, u64), String> {
 pub fn cmd_start(cfg: &Config, id: &str, owner: &str, worktree: bool) -> ExitCode {
     let owner = owner.trim();
     if owner.is_empty() || owner.contains(['\n', '\r']) {
-        return fail(EXIT_BAD_INPUT, "the owner must be a non-empty single line, e.g. coder-1");
+        return fail(
+            EXIT_BAD_INPUT,
+            "the owner must be a non-empty single line, e.g. coder-1",
+        );
     }
     wait_for_test_gate(cfg);
     let plan = {
@@ -79,7 +93,12 @@ pub fn cmd_start(cfg: &Config, id: &str, owner: &str, worktree: bool) -> ExitCod
         }
         let all = match load_tasks(cfg) {
             Ok(a) => a,
-            Err(e) => return fail(EXIT_ERROR, format!("cannot read the board, so nothing was started: {e}")),
+            Err(e) => {
+                return fail(
+                    EXIT_ERROR,
+                    format!("cannot read the board, so nothing was started: {e}"),
+                )
+            }
         };
         // The memory line: no new agent while RAM use is at or above ram_warn_percent. Fails closed if RAM can't be read.
         match ram_used_percent(cfg) {
@@ -107,11 +126,19 @@ pub fn cmd_start(cfg: &Config, id: &str, owner: &str, worktree: bool) -> ExitCod
         // Known design limit: the cap is checked only here, at start. Waiting tasks free their slots, so when many entries
         // end at once (e.g. mass rejections) their coders all return to fix rounds and up to max_agents + max_queued coders
         // can briefly be at work; new starts are refused until the count is back under max_agents.
-        let waiting = |o: &Record| open_entries.iter().any(|e| e.task == o.id() && WAITING_QUEUE_STATUSES.contains(&e.status.as_str()));
+        let waiting = |o: &Record| {
+            open_entries
+                .iter()
+                .any(|e| e.task == o.id() && WAITING_QUEUE_STATUSES.contains(&e.status.as_str()))
+        };
         let running: Vec<&Record> = all.iter().filter(|o| o.status() == RUNNING).collect(); // this task is still `open` here
-        let (queued, working): (Vec<&Record>, Vec<&Record>) = running.iter().partition(|o| waiting(o));
+        let (queued, working): (Vec<&Record>, Vec<&Record>) =
+            running.iter().partition(|o| waiting(o));
         if working.len() as u64 >= cfg.max_agents {
-            let ids: Vec<String> = working.iter().map(|o| format!("{} ({})", o.id(), o.get("project"))).collect();
+            let ids: Vec<String> = working
+                .iter()
+                .map(|o| format!("{} ({})", o.id(), o.get("project")))
+                .collect();
             return fail(EXIT_CONFLICT, format!("cannot start {id}: {} tasks are running with a working coder, the max_agents cap in broadsword.toml is {} (running tasks whose merge-queue entry is queued, running or approved are not counted; {} are): {}
 start it after one of them is queued, done, failed or abandoned (`task abandon` frees the slot of a task whose agent died)", working.len(), cfg.max_agents, queued.len(), ids.join(", ")));
         }
@@ -119,7 +146,10 @@ start it after one of them is queued, done, failed or abandoned (`task abandon` 
         // longer `running`: open, abandoned, done, failed, or not on the board) still counts: it is real open queue work that
         // `queue run` would act on, so skipping it would fail open. The refusal names each orphan and the command that clears it.
         if open_entries.len() as u64 >= cfg.max_queued {
-            let ids: Vec<String> = open_entries.iter().map(|e| format!("{} (task {}, {})", e.id, e.task, e.status)).collect();
+            let ids: Vec<String> = open_entries
+                .iter()
+                .map(|e| format!("{} (task {}, {})", e.id, e.task, e.status))
+                .collect();
             let orphans: Vec<String> = open_entries
                 .iter()
                 .filter_map(|e| {
@@ -130,13 +160,20 @@ start it after one of them is queued, done, failed or abandoned (`task abandon` 
                     }
                 })
                 .collect();
-            let orphan_text = if orphans.is_empty() { String::new() } else { format!("\n{}", orphans.join("\n")) };
+            let orphan_text = if orphans.is_empty() {
+                String::new()
+            } else {
+                format!("\n{}", orphans.join("\n"))
+            };
             return fail(EXIT_CONFLICT, format!("cannot start {id}: {} merge-queue entries are open, the max_queued cap in broadsword.toml is {}: {}
 start it after the queue has merged or ended some of them{orphan_text}", open_entries.len(), cfg.max_queued, ids.join(", ")));
         }
         let conflicts = find_conflicts(t.get("project"), &claims_of(&t), &all, Some(id));
         if !conflicts.is_empty() {
-            let lines: Vec<String> = conflicts.iter().map(|c| format!("  {}", describe(c))).collect();
+            let lines: Vec<String> = conflicts
+                .iter()
+                .map(|c| format!("  {}", describe(c)))
+                .collect();
             return fail(EXIT_CONFLICT, format!("cannot start {id}: its claims overlap a running task:\n{}\nstart it after that task is done, failed or abandoned", lines.join("\n")));
         }
         // Every refusal a worktree can have is checked BEFORE the task is marked running (nothing to roll back then).

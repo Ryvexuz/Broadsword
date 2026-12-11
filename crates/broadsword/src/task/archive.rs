@@ -3,7 +3,8 @@ use super::*;
 use std::path::Path;
 
 fn plain_path(path: &Path, directory: bool) -> Result<(), String> {
-    let m = std::fs::symlink_metadata(path).map_err(|e| format!("cannot inspect {}: {e}", path.display()))?;
+    let m = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("cannot inspect {}: {e}", path.display()))?;
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -12,7 +13,11 @@ fn plain_path(path: &Path, directory: bool) -> Result<(), String> {
         }
     }
     if m.file_type().is_symlink() || (directory && !m.is_dir()) || (!directory && !m.is_file()) {
-        return Err(format!("not a plain {}: {}", if directory { "directory" } else { "record" }, path.display()));
+        return Err(format!(
+            "not a plain {}: {}",
+            if directory { "directory" } else { "record" },
+            path.display()
+        ));
     }
     Ok(())
 }
@@ -30,7 +35,11 @@ pub(super) fn find(cfg: &Config, id: &str) -> Result<Option<PathBuf>, String> {
         let entry = entry.map_err(|e| e.to_string())?;
         let path = entry.path();
         // Inspect the entry itself, without following links: stray files are not archive months.
-        if !entry.file_type().map_err(|e| format!("cannot inspect {}: {e}", path.display()))?.is_dir() {
+        if !entry
+            .file_type()
+            .map_err(|e| format!("cannot inspect {}: {e}", path.display()))?
+            .is_dir()
+        {
             continue;
         }
         plain_path(&path, true)?;
@@ -55,12 +64,20 @@ pub(super) fn create_task(cfg: &Config, base: &str) -> Result<Record, String> {
     let dir = tasks_dir(cfg);
     let base = record::sanitize(base);
     for n in 1u32.. {
-        let id = if n == 1 { base.clone() } else { format!("{base}-{n}") };
+        let id = if n == 1 {
+            base.clone()
+        } else {
+            format!("{base}-{n}")
+        };
         if find(cfg, &id)?.is_some() {
             continue;
         }
         let path = dir.join(format!("{id}.{EXT}"));
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
             Ok(_) => {
                 let mut r = Record::parse(&path, "");
                 r.set("id", id);
@@ -74,10 +91,14 @@ pub(super) fn create_task(cfg: &Config, base: &str) -> Result<Record, String> {
 }
 
 fn plan(cfg: &Config, now: u64) -> Result<(Vec<(Record, String)>, usize), String> {
-    let age = cfg.task_archive_days.checked_mul(86400).ok_or("task_archive_days overflows seconds")?;
+    let age = cfg
+        .task_archive_days
+        .checked_mul(86400)
+        .ok_or("task_archive_days overflows seconds")?;
     let dir = tasks_dir(cfg);
     plain_path(&dir, true)?;
-    let entries = std::fs::read_dir(&dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+    let entries =
+        std::fs::read_dir(&dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
     let queue = open_queue_entries(cfg)?;
     let mut moves = Vec::new();
     let mut kept = 0;
@@ -87,12 +108,19 @@ fn plan(cfg: &Config, now: u64) -> Result<(Vec<(Record, String)>, usize), String
             continue;
         }
         plain_path(&path, false)?;
-        let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let mut keys = std::collections::HashSet::new();
         for line in text.lines() {
-            let key = line.split_once(" = ").map(|(k, _)| k).or_else(|| line.strip_suffix(" ="));
+            let key = line
+                .split_once(" = ")
+                .map(|(k, _)| k)
+                .or_else(|| line.strip_suffix(" ="));
             if key.is_none_or(|k| k.trim().is_empty() || !keys.insert(k.trim())) {
-                return Err(format!("invalid or duplicate field in task record {}", path.display()));
+                return Err(format!(
+                    "invalid or duplicate field in task record {}",
+                    path.display()
+                ));
             }
         }
         let r = Record::parse(&path, &text);
@@ -109,7 +137,11 @@ fn plan(cfg: &Config, now: u64) -> Result<(Vec<(Record, String)>, usize), String
             if !r.get("ended").bytes().all(|b| b.is_ascii_digit()) {
                 return Err(format!("invalid ended time in {}", path.display()));
             }
-            Some(r.get("ended").parse::<u64>().map_err(|_| format!("invalid ended time in {}", path.display()))?)
+            Some(
+                r.get("ended")
+                    .parse::<u64>()
+                    .map_err(|_| format!("invalid ended time in {}", path.display()))?,
+            )
         };
         if ![DONE, FAILED, ABANDONED].contains(&r.status()) {
             continue;
@@ -121,7 +153,9 @@ fn plan(cfg: &Config, now: u64) -> Result<(Vec<(Record, String)>, usize), String
             kept += 1;
             continue;
         }
-        if queue.iter().any(|e| e.task == r.id()) || (!r.get("worktree").is_empty() && r.get("worktree_removed").is_empty()) {
+        if queue.iter().any(|e| e.task == r.id())
+            || (!r.get("worktree").is_empty() && r.get("worktree_removed").is_empty())
+        {
             continue;
         }
         let stamp = job::file_stamp(ended);
@@ -158,12 +192,24 @@ pub fn cmd_archive(cfg: &Config) -> ExitCode {
                 plain_path(folder, true)?;
             }
             match std::fs::symlink_metadata(&target) {
-                Ok(_) => return Err(format!("target already exists: {} -> {}", r.path.display(), target.display())),
+                Ok(_) => {
+                    return Err(format!(
+                        "target already exists: {} -> {}",
+                        r.path.display(),
+                        target.display()
+                    ))
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(format!("cannot inspect {}: {e}", target.display())),
             }
             plain_path(&r.path, false)?;
-            std::fs::rename(&r.path, &target).map_err(|e| format!("cannot move {} -> {}: {e}", r.path.display(), target.display()))
+            std::fs::rename(&r.path, &target).map_err(|e| {
+                format!(
+                    "cannot move {} -> {}: {e}",
+                    r.path.display(),
+                    target.display()
+                )
+            })
         })();
         match result {
             Ok(()) => {
@@ -176,7 +222,10 @@ pub fn cmd_archive(cfg: &Config) -> ExitCode {
             }
         }
     }
-    println!("archive: moved {moved}, kept {kept} ended task(s) younger than {} days", cfg.task_archive_days);
+    println!(
+        "archive: moved {moved}, kept {kept} ended task(s) younger than {} days",
+        cfg.task_archive_days
+    );
     ExitCode::from(if failed { EXIT_ERROR } else { 0 })
 }
 
@@ -214,18 +263,37 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../scratch")
             .join(format!("archive-plan-{}", std::process::id()));
-        let mut cfg = Config::from_text(include_str!("../../../../broadsword.toml"), &root).unwrap();
+        let mut cfg =
+            Config::from_text(include_str!("../../../../broadsword.toml"), &root).unwrap();
         cfg.state_dir = root.join("state");
         std::fs::create_dir_all(tasks_dir(&cfg)).unwrap();
         let path = tasks_dir(&cfg).join("t-old.task");
-        std::fs::write(&path, "id = t-old\nstatus = done\nended = 0\nworktree = old\nworktree_removed = 1\n").unwrap();
+        std::fs::write(
+            &path,
+            "id = t-old\nstatus = done\nended = 0\nworktree = old\nworktree_removed = 1\n",
+        )
+        .unwrap();
         cfg.task_archive_days = 1;
-        assert_eq!(plan(&cfg, 86400).unwrap().0.len(), 0, "exactly one day is not older");
-        assert_eq!(plan(&cfg, 86401).unwrap().0.len(), 1, "one second over the threshold");
+        assert_eq!(
+            plan(&cfg, 86400).unwrap().0.len(),
+            0,
+            "exactly one day is not older"
+        );
+        assert_eq!(
+            plan(&cfg, 86401).unwrap().0.len(),
+            1,
+            "one second over the threshold"
+        );
         cfg.task_archive_days = 2;
-        assert_eq!(plan(&cfg, 86401).unwrap().0.len(), 0, "the setting, not a fixed threshold");
+        assert_eq!(
+            plan(&cfg, 86401).unwrap().0.len(),
+            0,
+            "the setting, not a fixed threshold"
+        );
         cfg.task_archive_days = u64::MAX;
-        assert!(plan(&cfg, u64::MAX).unwrap_err().contains("task_archive_days"));
+        assert!(plan(&cfg, u64::MAX)
+            .unwrap_err()
+            .contains("task_archive_days"));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

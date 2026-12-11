@@ -7,14 +7,7 @@ use crate::job::{step_line_python, Outcome, PyTests, StepRun};
 use crate::pause;
 use std::{fs, io};
 
-// main.rs declares this module only for unit tests. Use the same source for the real binary,
-// without declaring it twice in a test build.
-#[cfg(test)]
-use crate::flake;
-#[cfg(not(test))]
-#[path = "../../flake.rs"]
-mod flake;
-use flake::{Decision, Entry};
+use crate::flake::{self, Decision, Entry};
 
 pub(in crate::job) enum Used {
     Refused(String),
@@ -189,7 +182,11 @@ impl TestStep<'_> {
             *self.flaky = Some(Used::Passed(passed));
             true
         } else {
-            failures.extend(passed.iter().map(|label| format!("{label} failed then passed")));
+            failures.extend(
+                passed
+                    .iter()
+                    .map(|label| format!("{label} failed then passed")),
+            );
             *self.flaky = Some(Used::Failed(failures.join(", ")));
             false
         }

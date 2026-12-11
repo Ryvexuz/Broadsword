@@ -1,3 +1,10 @@
+use super::entry::{is_open, load_entries, process_secrets, queue_dir, EXT};
+use super::locks::entries_lock;
+use super::merge::trunk_name;
+use super::rebase::{chained_base, left_train_text};
+use super::review::gating_model;
+use super::view::{short, some};
+use super::{EXIT_BAD_INPUT, EXIT_ERROR, EXIT_RETRY, QUEUED};
 use crate::config::Config;
 use crate::job;
 use crate::record;
@@ -6,13 +13,6 @@ use crate::task::{self, fail, now_secs};
 use crate::worktree::{self, JobDirError};
 use crate::wtgit;
 use std::process::ExitCode;
-use super::entry::{EXT, is_open, load_entries, process_secrets, queue_dir};
-use super::locks::entries_lock;
-use super::merge::trunk_name;
-use super::{EXIT_BAD_INPUT, EXIT_ERROR, EXIT_RETRY, QUEUED};
-use super::rebase::{chained_base, left_train_text};
-use super::review::gating_model;
-use super::view::{short, some};
 
 // ---- add --------------------------------------------------------------------------------
 
@@ -22,18 +22,36 @@ fn read_brief(cfg: &Config, path: &str) -> Result<task::MainBrief, String> {
     task::read_main_brief(cfg, path)
 }
 
-pub fn cmd_add(cfg: &Config, task_id: &str, risk: &str, coder: &str, brief_file: Option<&str>) -> ExitCode {
+pub fn cmd_add(
+    cfg: &Config,
+    task_id: &str,
+    risk: &str,
+    coder: &str,
+    brief_file: Option<&str>,
+) -> ExitCode {
     if risk != "low" && risk != "high" {
-        return fail(EXIT_BAD_INPUT, format!("--risk must be `low` or `high`, not `{risk}`"));
+        return fail(
+            EXIT_BAD_INPUT,
+            format!("--risk must be `low` or `high`, not `{risk}`"),
+        );
     }
     let coder = coder.trim();
     if coder.is_empty() || coder.chars().any(char::is_control) {
-        return fail(EXIT_BAD_INPUT, "--coder must be the coder's model name on one line, e.g. sonnet");
+        return fail(
+            EXIT_BAD_INPUT,
+            "--coder must be the coder's model name on one line, e.g. sonnet",
+        );
     }
     // A coder whose family is the low-risk reviewer's has no allowed reviewer at low risk. Derived from `gating_model`, the one place
     // that picks reviewers, and checked before any lock is taken or any entry is written.
     if risk == "low" && gating_model(cfg, risk, coder).is_err() {
-        return fail(EXIT_BAD_INPUT, format!("a {} coder has no allowed reviewer at --risk low; queue it with --risk high", reviewer::model_family(coder)));
+        return fail(
+            EXIT_BAD_INPUT,
+            format!(
+                "a {} coder has no allowed reviewer at --risk low; queue it with --risk high",
+                reviewer::model_family(coder)
+            ),
+        );
     }
     let supplied_brief = match brief_file.map(|f| read_brief(cfg, f)) {
         None => None,
@@ -77,17 +95,21 @@ pub fn cmd_add(cfg: &Config, task_id: &str, risk: &str, coder: &str, brief_file:
                 if recorded_path.is_empty() || recorded_sha.is_empty() {
                     return fail(
                         EXIT_BAD_INPUT,
-                        format!("task {} has incomplete brief provenance (brief_path/brief_sha256)", t.id()),
+                        format!(
+                            "task {} has incomplete brief provenance (brief_path/brief_sha256)",
+                            t.id()
+                        ),
                     );
                 }
                 let mb = match read_brief(cfg, recorded_path) {
                     Ok(mb) => mb,
-                    Err(e) => {
-                        return fail(
-                            EXIT_BAD_INPUT,
-                            format!("task {} recorded brief `{recorded_path}` could not be verified: {e}", t.id()),
-                        )
-                    }
+                    Err(e) => return fail(
+                        EXIT_BAD_INPUT,
+                        format!(
+                            "task {} recorded brief `{recorded_path}` could not be verified: {e}",
+                            t.id()
+                        ),
+                    ),
                 };
                 if mb.sha256 != recorded_sha {
                     return fail(
@@ -105,36 +127,53 @@ pub fn cmd_add(cfg: &Config, task_id: &str, risk: &str, coder: &str, brief_file:
             }
         }
     };
-    let refuse = |why: String| fail(EXIT_RETRY, format!("cannot queue task {task_id}: {why}; nothing was queued"));
+    let refuse = |why: String| {
+        fail(
+            EXIT_RETRY,
+            format!("cannot queue task {task_id}: {why}; nothing was queued"),
+        )
+    };
     let wt = match worktree::job_dir(cfg, task_id, t.get("project")) {
         Ok(p) => p,
         Err(JobDirError::Unknown(m) | JobDirError::Refused(m)) => return refuse(m),
     };
     let dir = match worktree::project_dir(cfg, &t) {
         Ok(d) => d,
-        Err(e) => return refuse(e),
+        Err(e) => return refuse(e.to_string()),
     };
     let branch = worktree::branch_of(&t);
     match wtgit::current_branch(&wt) {
         Ok(Some(b)) if b == branch => {}
-        Ok(other) => return refuse(format!("its worktree is on {} instead of `{branch}`", other.map(|b| format!("`{b}`")).unwrap_or_else(|| "a detached HEAD".into()))),
-        Err(e) => return refuse(e),
+        Ok(other) => {
+            return refuse(format!(
+                "its worktree is on {} instead of `{branch}`",
+                other
+                    .map(|b| format!("`{b}`"))
+                    .unwrap_or_else(|| "a detached HEAD".into())
+            ))
+        }
+        Err(e) => return refuse(e.to_string()),
     }
     // Tracked and untracked changes only: a rebase leaves ignored files (an ignored .env, target/) alone. The strict rule, ignored
     // files included, guards worktree REMOVAL at `task done`, which keeps the worktree instead of failing.
     match wtgit::status_porcelain_plain(&wt) {
         Ok(s) if s.is_empty() => {}
         Ok(s) => return refuse(format!("its worktree is not clean (uncommitted or untracked changes; ignored files do not count here): {}", some(&s))),
-        Err(e) => return refuse(e),
+        Err(e) => return refuse(e.to_string()),
     }
     let base = t.get("base").to_string();
     if base.is_empty() {
         return refuse("the task record has no base commit".into());
     }
     match wtgit::rev_count(&dir, &format!("{base}..{branch}")) {
-        Ok(0) => return refuse(format!("`{branch}` has no commit beyond its base {}; commit the work first", short(&base))),
+        Ok(0) => {
+            return refuse(format!(
+                "`{branch}` has no commit beyond its base {}; commit the work first",
+                short(&base)
+            ))
+        }
         Ok(_) => {}
-        Err(e) => return refuse(e),
+        Err(e) => return refuse(e.to_string()),
     }
     let (brief, brief_source, brief_path, brief_sha256) = match resolved_brief {
         Some(mb) => (process_secrets(cfg).redact(&mb.text), "file", mb.rel_path, mb.sha256),
@@ -157,9 +196,17 @@ pub fn cmd_add(cfg: &Config, task_id: &str, risk: &str, coder: &str, brief_file:
     };
     let all = match load_entries(cfg) {
         Ok(a) => a,
-        Err(e) => return fail(EXIT_ERROR, format!("cannot read the queue, so nothing was queued: {e}")),
+        Err(e) => {
+            return fail(
+                EXIT_ERROR,
+                format!("cannot read the queue, so nothing was queued: {e}"),
+            )
+        }
     };
-    if let Some(x) = all.iter().find(|x| x.get("task") == task_id && is_open(x.status())) {
+    if let Some(x) = all
+        .iter()
+        .find(|x| x.get("task") == task_id && is_open(x.status()))
+    {
         return fail(EXIT_RETRY, format!("task {task_id} is already in the queue as {} ({}); a task has one open entry at a time (queued, running, blocked, stale and approved entries are open). Run it with `queue run --entry {}`, or cancel it with `queue cancel {}`, then add again", x.id(), x.status(), x.id(), x.id()));
     }
     // LEFT-TRAIN RULE (see `Run::leave_train`): an earlier entry of this task left a merge train with its branch chained on other
@@ -169,12 +216,20 @@ pub fn cmd_add(cfg: &Config, task_id: &str, risk: &str, coder: &str, brief_file:
             Ok(None) => {}
             Ok(Some(chained_on)) => {
                 let main = trunk_name(&dir);
-                return refuse(format!("its earlier queue entry {} {}", x.id(), left_train_text(&main, &branch, &chained_on)));
+                return refuse(format!(
+                    "its earlier queue entry {} {}",
+                    x.id(),
+                    left_train_text(&main, &branch, &chained_on)
+                ));
             }
-            Err(e) => return refuse(e),
+            Err(e) => return refuse(e.to_string()),
         }
     }
-    let mut e = match record::create_ext(&queue_dir(cfg), &format!("q-{}", job::file_stamp(now_secs())), EXT) {
+    let mut e = match record::create_ext(
+        &queue_dir(cfg),
+        &format!("q-{}", job::file_stamp(now_secs())),
+        EXT,
+    ) {
         Ok(r) => r,
         Err(err) => return fail(EXIT_ERROR, format!("cannot create a queue entry: {err}")),
     };
@@ -193,7 +248,10 @@ pub fn cmd_add(cfg: &Config, task_id: &str, risk: &str, coder: &str, brief_file:
     e.set("attempt", "0");
     e.set("created", now_secs().to_string());
     if let Err(err) = e.save() {
-        return fail(EXIT_ERROR, format!("cannot write the queue entry {}: {err}", e.path.display()));
+        return fail(
+            EXIT_ERROR,
+            format!("cannot write the queue entry {}: {err}", e.path.display()),
+        );
     }
     println!("{}", e.id());
     println!("queued task {task_id} ({risk} risk, coder {coder}); `broadsword queue run` will review it with `{}` and merge it if it passes", gating_model(cfg, risk, coder).map_or_else(|_| "no allowed model (the entry will be blocked)".to_string(), |g| if g.why.is_empty() { g.model } else { format!("{} ({})", g.model, g.why) }));

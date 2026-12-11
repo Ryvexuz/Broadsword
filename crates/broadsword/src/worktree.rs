@@ -52,7 +52,13 @@ pub const TEST_ADD_GATE_ENV: &str = "BROADSWORD_INTERNAL_TEST_WORKTREE_ADD_GATE_
 
 /// The task's worktree path relative to root, with `/` separators (that is what the record stores).
 fn rel_path(cfg: &Config, project: &str, id: &str) -> String {
-    let base: Vec<String> = cfg.worktrees_dir.strip_prefix(&cfg.root).unwrap_or(&cfg.worktrees_dir).components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+    let base: Vec<String> = cfg
+        .worktrees_dir
+        .strip_prefix(&cfg.root)
+        .unwrap_or(&cfg.worktrees_dir)
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
     format!("{}/{project}/{id}", base.join("/"))
 }
 
@@ -60,7 +66,10 @@ fn rel_path(cfg: &Config, project: &str, id: &str) -> String {
 /// record must never point removal at some other folder).
 pub fn abs_path(cfg: &Config, rel: &str) -> Result<PathBuf, String> {
     let p = crate::config::normalize(&cfg.root.join(rel));
-    if p.starts_with(&cfg.worktrees_dir) && p != cfg.worktrees_dir && !rel.split(['/', '\\']).any(|s| s == "..") {
+    if p.starts_with(&cfg.worktrees_dir)
+        && p != cfg.worktrees_dir
+        && !rel.split(['/', '\\']).any(|s| s == "..")
+    {
         Ok(p)
     } else {
         Err(format!("the recorded worktree path `{rel}` is not inside the worktrees_dir setting ({}); it was not touched", cfg.worktrees_dir.display()))
@@ -83,7 +92,8 @@ fn is_reparse_point(_: &std::fs::Metadata) -> bool {
 
 /// A real directory: not a symlink, junction or other reparse point (those may lead somewhere that is not ours).
 fn is_real_dir(p: &Path) -> bool {
-    std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink() && !is_reparse_point(&m))
+    std::fs::symlink_metadata(p)
+        .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink() && !is_reparse_point(&m))
 }
 
 /// Remove `start` (if empty) and every empty parent up to, but never including, worktrees_dir. `remove_dir` only, and
@@ -91,7 +101,11 @@ fn is_real_dir(p: &Path) -> bool {
 fn remove_empty_parents(cfg: &Config, start: &Path) {
     let mut p = Some(start);
     while let Some(d) = p {
-        if d == cfg.worktrees_dir || !d.starts_with(&cfg.worktrees_dir) || !is_real_dir(d) || std::fs::remove_dir(d).is_err() {
+        if d == cfg.worktrees_dir
+            || !d.starts_with(&cfg.worktrees_dir)
+            || !is_real_dir(d)
+            || std::fs::remove_dir(d).is_err()
+        {
             break;
         }
         p = d.parent();
@@ -133,7 +147,10 @@ pub fn job_dir(cfg: &Config, task_id: &str, project: &str) -> Result<PathBuf, Jo
     let refuse = |why: String| JobDirError::Refused(format!("cannot use task {task_id}: {why}"));
     let canon = job::canonical_project(&cfg.projects_dir, project).map_err(JobDirError::Refused)?;
     if t.get("project") != canon {
-        return Err(refuse(format!("it belongs to project `{}`, not `{canon}`", t.get("project"))));
+        return Err(refuse(format!(
+            "it belongs to project `{}`, not `{canon}`",
+            t.get("project")
+        )));
     }
     if t.status() != task::RUNNING {
         return Err(refuse(format!("it is `{}`, and only a `running` task has a worktree to build in (start it with `broadsword task start {task_id} --owner <name> --worktree`)", t.status())));
@@ -180,13 +197,24 @@ pub fn plan(cfg: &Config, t: &Record) -> Result<Plan, String> {
         return Err(format!("the branch `{branch}` already exists in project `{project}`; it was not touched (merge or delete it yourself if it is leftover work)"));
     }
     if path.exists() {
-        return Err(format!("{} already exists; it was not touched", path.display()));
+        return Err(format!(
+            "{} already exists; it was not touched",
+            path.display()
+        ));
     }
     // The base is the tip of the project's trunk (`main` or `master`, whichever exists), whatever the main checkout has
     // checked out; a trunk that cannot be told is refused.
-    let (_trunk, base) = wtgit::trunk_commit(&dir).map_err(|e| format!("project `{project}`: {e}"))?;
+    let (_trunk, base) =
+        wtgit::trunk_commit(&dir).map_err(|e| format!("project `{project}`: {e}"))?;
     let token = format!("{}-{}", std::process::id(), task::now_secs());
-    Ok(Plan { token, dir, branch, rel, path, base })
+    Ok(Plan {
+        token,
+        dir,
+        branch,
+        rel,
+        path,
+        base,
+    })
 }
 
 /// Step 1b: the fields that say "a worktree is being made" (the caller saves the record under the lock).
@@ -204,7 +232,10 @@ pub struct AddFail {
 
 impl AddFail {
     fn plain(msg: String) -> AddFail {
-        AddFail { msg, left_behind: false }
+        AddFail {
+            msg,
+            left_behind: false,
+        }
     }
 }
 
@@ -212,14 +243,27 @@ impl AddFail {
 /// whatever is still there afterwards is named in the error ("LEFT BEHIND ... nothing was deleted").
 fn add(cfg: &Config, p: &Plan) -> Result<(), AddFail> {
     task::wait_for_gate(cfg, TEST_ADD_GATE_ENV, "worktree add");
-    let parent = p.path.parent().ok_or_else(|| AddFail::plain("bad worktree path".into()))?;
-    std::fs::create_dir_all(parent).map_err(|e| AddFail::plain(format!("cannot create {}: {e}", parent.display())))?;
-    let Err(e) = wtgit::worktree_add(&p.dir, &p.branch, &p.path, &p.base) else { return Ok(()) };
-    let left = take_back(cfg, p, !e.contains("already exists"));
+    let parent = p
+        .path
+        .parent()
+        .ok_or_else(|| AddFail::plain("bad worktree path".into()))?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| AddFail::plain(format!("cannot create {}: {e}", parent.display())))?;
+    let Err(e) = wtgit::worktree_add(&p.dir, &p.branch, &p.path, &p.base) else {
+        return Ok(());
+    };
+    let msg = e.to_string();
+    let left = take_back(cfg, p, !msg.contains("already exists"));
     if left.is_empty() {
-        Err(AddFail::plain(e))
+        Err(AddFail::plain(msg))
     } else {
-        Err(AddFail { msg: format!("{e}\nLEFT BEHIND after the failed add, nothing was deleted: {}", left.join("; ")), left_behind: true })
+        Err(AddFail {
+            msg: format!(
+                "{msg}\nLEFT BEHIND after the failed add, nothing was deleted: {}",
+                left.join("; ")
+            ),
+            left_behind: true,
+        })
     }
 }
 
@@ -250,11 +294,18 @@ fn take_back_worktree_and_branch(p: &Plan, ours: bool) -> Vec<String> {
             match wtgit::status_porcelain(&p.path) {
                 Ok(s) if s.trim().is_empty() => {
                     if let Err(r) = wtgit::worktree_remove(&p.dir, &p.path) {
-                        left.push(format!("the worktree {path} was kept (git refused to remove it: {r})"));
+                        left.push(format!(
+                            "the worktree {path} was kept (git refused to remove it: {r})"
+                        ));
                     }
                 }
-                Ok(s) => left.push(format!("the worktree {path} was kept (it holds files git does not have: {})", s.lines().take(5).collect::<Vec<_>>().join(", "))),
-                Err(r) => left.push(format!("the worktree {path} was kept (its status could not be read: {r})")),
+                Ok(s) => left.push(format!(
+                    "the worktree {path} was kept (it holds files git does not have: {})",
+                    s.lines().take(5).collect::<Vec<_>>().join(", ")
+                )),
+                Err(r) => left.push(format!(
+                    "the worktree {path} was kept (its status could not be read: {r})"
+                )),
             }
         } else if is_real_dir(&p.path) {
             let _ = std::fs::remove_dir(&p.path); // not a worktree of this project: only an empty folder goes
@@ -267,18 +318,33 @@ fn take_back_worktree_and_branch(p: &Plan, ours: bool) -> Vec<String> {
     }
     match wtgit::branch_exists(&p.dir, &p.branch) {
         Ok(false) => {}
-        Ok(true) if !ours => left.push(format!("the branch `{}` was kept (it was not made by this start)", p.branch)),
-        Ok(true) if p.path.exists() => left.push(format!("the branch `{}` was kept (its worktree is still there)", p.branch)),
+        Ok(true) if !ours => left.push(format!(
+            "the branch `{}` was kept (it was not made by this start)",
+            p.branch
+        )),
+        Ok(true) if p.path.exists() => left.push(format!(
+            "the branch `{}` was kept (its worktree is still there)",
+            p.branch
+        )),
         Ok(true) => match wtgit::branch_tip(&p.dir, &p.branch) {
             Ok(tip) if tip == p.base => {
                 if let Err(r) = wtgit::branch_delete_if_merged(&p.dir, &p.branch) {
                     left.push(format!("the empty branch `{}` was kept ({r})", p.branch));
                 }
             }
-            Ok(_) => left.push(format!("the branch `{}` was kept (it is no longer at its base {})", p.branch, p.base)),
-            Err(r) => left.push(format!("the branch `{}` was kept (its tip could not be read: {r})", p.branch)),
+            Ok(_) => left.push(format!(
+                "the branch `{}` was kept (it is no longer at its base {})",
+                p.branch, p.base
+            )),
+            Err(r) => left.push(format!(
+                "the branch `{}` was kept (its tip could not be read: {r})",
+                p.branch
+            )),
         },
-        Err(r) => left.push(format!("the branch `{}` may still exist (it could not be checked: {r})", p.branch)),
+        Err(r) => left.push(format!(
+            "the branch `{}` may still exist (it could not be checked: {r})",
+            p.branch
+        )),
     }
     left
 }
@@ -291,7 +357,12 @@ fn undo(cfg: &Config, p: &Plan) -> Option<String> {
 }
 
 pub fn describe(p: &Plan) -> String {
-    format!("worktree: {}\nbranch: {}\nbase: {}", p.path.display(), p.branch, p.base)
+    format!(
+        "worktree: {}\nbranch: {}\nbase: {}",
+        p.path.display(),
+        p.branch,
+        p.base
+    )
 }
 
 pub enum Mode<'a> {
@@ -305,7 +376,13 @@ pub enum Mode<'a> {
 /// is never left running without the worktree that was asked for.
 fn roll_back_start(t: &mut Record, why: &str, left_behind: bool) -> ExitCode {
     let id = t.id().to_string();
-    for k in ["worktree", "branch", "base", "worktree_removed", "worktree_creating"] {
+    for k in [
+        "worktree",
+        "branch",
+        "base",
+        "worktree_removed",
+        "worktree_creating",
+    ] {
         t.set(k, "");
     }
     t.set("status", task::OPEN);
@@ -373,7 +450,10 @@ pub fn finish(cfg: &Config, id: &str, p: Plan, mode: Mode) -> ExitCode {
                 }
             }
         }
-        Err(AddFail { msg: e, left_behind }) if mine => match mode {
+        Err(AddFail {
+            msg: e,
+            left_behind,
+        }) if mine => match mode {
             Mode::Start { .. } => roll_back_start(&mut t, &e, left_behind),
             Mode::Create => {
                 t.set("worktree_creating", "");
@@ -381,11 +461,33 @@ pub fn finish(cfg: &Config, id: &str, p: Plan, mode: Mode) -> ExitCode {
                     t.set(k, "");
                 }
                 let saved = task::save(&t);
-                task::fail(task::EXIT_ERROR, format!("no worktree was made for {id}: {e}{}", if saved.is_err() { " (and its record could not be reset: run `worktree create` again)" } else { "" }))
+                task::fail(
+                    task::EXIT_ERROR,
+                    format!(
+                        "no worktree was made for {id}: {e}{}",
+                        if saved.is_err() {
+                            " (and its record could not be reset: run `worktree create` again)"
+                        } else {
+                            ""
+                        }
+                    ),
+                )
             }
         },
-        Err(AddFail { msg: e, left_behind: true }) => task::fail(task::EXIT_ERROR, format!("the worktree step for {id} failed: {e}")),
-        Err(AddFail { msg: e, left_behind: false }) => task::fail(task::EXIT_ERROR, format!("no worktree was made for {id}: {e}")),
+        Err(AddFail {
+            msg: e,
+            left_behind: true,
+        }) => task::fail(
+            task::EXIT_ERROR,
+            format!("the worktree step for {id} failed: {e}"),
+        ),
+        Err(AddFail {
+            msg: e,
+            left_behind: false,
+        }) => task::fail(
+            task::EXIT_ERROR,
+            format!("no worktree was made for {id}: {e}"),
+        ),
     }
 }
 
@@ -408,13 +510,28 @@ pub enum BranchFate {
 }
 
 pub enum Removal {
-    Removed { branch: BranchFate, kept_refs: Vec<String> },
-    Kept { reasons: Vec<String>, advice: Vec<String> },
+    Removed {
+        branch: BranchFate,
+        kept_refs: Vec<String>,
+    },
+    Kept {
+        reasons: Vec<String>,
+        advice: Vec<String>,
+    },
 }
 
 fn list_some(lines: &[&str]) -> String {
-    let shown = lines.iter().take(5).map(|l| l.trim_end()).collect::<Vec<_>>().join("; ");
-    format!("{} path(s): {shown}{}", lines.len(), if lines.len() > 5 { "; ..." } else { "" })
+    let shown = lines
+        .iter()
+        .take(5)
+        .map(|l| l.trim_end())
+        .collect::<Vec<_>>()
+        .join("; ");
+    format!(
+        "{} path(s): {shown}{}",
+        lines.len(),
+        if lines.len() > 5 { "; ..." } else { "" }
+    )
 }
 
 /// The one safe removal. Does NOT touch the record: on `Removed` the caller records `worktree_removed` (briefly, under the
@@ -423,14 +540,22 @@ pub fn remove_for(cfg: &Config, t: &Record, keep_branch: bool) -> Result<Removal
     let id = t.id().to_string();
     let dir = project_dir(cfg, t)?;
     if !git::is_repo(&dir) {
-        return Err(format!("project `{}` is no longer a Git repo (no .git in {}); nothing was removed", t.get("project"), dir.display()));
+        return Err(format!(
+            "project `{}` is no longer a Git repo (no .git in {}); nothing was removed",
+            t.get("project"),
+            dir.display()
+        ));
     }
     let branch = branch_of(t);
     let path = abs_path(cfg, t.get("worktree"))?;
     let exists = path.exists();
     let branch_there = wtgit::branch_exists(&dir, &branch)?;
     // merged = reachable from the trunk (not from the checked-out branch); only asked when the branch is there
-    let (merged, into) = if branch_there { wtgit::is_merged_into_trunk(&dir, &branch)? } else { (false, String::new()) };
+    let (merged, into) = if branch_there {
+        wtgit::is_merged_into_trunk(&dir, &branch)?
+    } else {
+        (false, String::new())
+    };
 
     let (mut reasons, mut advice) = (Vec::new(), Vec::new());
     let mut kept_refs: Vec<String> = Vec::new();
@@ -451,10 +576,21 @@ pub fn remove_for(cfg: &Config, t: &Record, keep_branch: bool) -> Result<Removal
             Ok(s) if s.is_empty() => {}
             Ok(s) => {
                 let all: Vec<&str> = s.lines().collect();
-                let ignored: Vec<&str> = all.iter().copied().filter(|l| l.starts_with("!!")).collect();
-                let changed: Vec<&str> = all.iter().copied().filter(|l| !l.starts_with("!!")).collect();
+                let ignored: Vec<&str> = all
+                    .iter()
+                    .copied()
+                    .filter(|l| l.starts_with("!!"))
+                    .collect();
+                let changed: Vec<&str> = all
+                    .iter()
+                    .copied()
+                    .filter(|l| !l.starts_with("!!"))
+                    .collect();
                 if !changed.is_empty() {
-                    reasons.push(format!("it has uncommitted or untracked changes ({})", list_some(&changed)));
+                    reasons.push(format!(
+                        "it has uncommitted or untracked changes ({})",
+                        list_some(&changed)
+                    ));
                     advice.push(format!("commit or discard the changes in {} yourself, then run `broadsword worktree remove {id}`", path.display()));
                 }
                 if !ignored.is_empty() {
@@ -464,18 +600,21 @@ pub fn remove_for(cfg: &Config, t: &Record, keep_branch: bool) -> Result<Removal
             }
             Err(e) => reasons.push(format!("its state cannot be read: {e}")),
         }
-        let orphans = match wtgit::reflog_commits(&path).and_then(|all| wtgit::on_no_ref(&dir, &all)) {
-            Ok(o) => o,
-            Err(e) => {
-                reasons.push(format!("its HEAD log cannot be read: {e}"));
-                Vec::new()
-            }
-        };
+        let orphans =
+            match wtgit::reflog_commits(&path).and_then(|all| wtgit::on_no_ref(&dir, &all)) {
+                Ok(o) => o,
+                Err(e) => {
+                    reasons.push(format!("its HEAD log cannot be read: {e}"));
+                    Vec::new()
+                }
+            };
         if !keep_branch {
             if !branch_there {
                 reasons.push(format!("the branch `{branch}` no longer exists, so what the worktree holds cannot be checked as merged"));
             } else if !merged {
-                reasons.push(format!("branch `{branch}` has commits that are not merged into `{into}`"));
+                reasons.push(format!(
+                    "branch `{branch}` has commits that are not merged into `{into}`"
+                ));
                 advice.push(format!("merge `{branch}` into `{into}` in {}, then run `broadsword worktree remove {id}`", dir.display()));
                 advice.push(format!("or, to drop only the folder and keep every commit on the branch, run `broadsword worktree remove {id} --keep-branch` (needs a clean worktree)"));
             }
@@ -486,17 +625,35 @@ pub fn remove_for(cfg: &Config, t: &Record, keep_branch: bool) -> Result<Removal
         for c in &orphans {
             let name = format!("refs/broadsword/kept/{id}/{}", &c[..c.len().min(12)]);
             if let Err(e) = wtgit::keep_ref(&dir, &name, c) {
-                return Ok(Removal::Kept { reasons: vec![format!("commit {} is on no branch and could not be saved under {name}: {e}", &c[..c.len().min(10)])], advice: vec!["nothing was removed; fix the cause and retry".into()] });
+                return Ok(Removal::Kept {
+                    reasons: vec![format!(
+                        "commit {} is on no branch and could not be saved under {name}: {e}",
+                        &c[..c.len().min(10)]
+                    )],
+                    advice: vec!["nothing was removed; fix the cause and retry".into()],
+                });
             }
             kept_refs.push(name);
         }
         // Documented limitation: an ignored file written into the worktree between the status check above and this call
         // (a few milliseconds) is deleted with it; git itself only refuses for tracked or untracked changes.
         if let Err(e) = wtgit::worktree_remove(&dir, &path) {
-            let locked = e.to_lowercase().contains("locked");
-            let why = if locked { format!("the worktree is locked: {e}") } else { format!("git refused to remove it: {e}") };
-            let fix = if locked { format!("it was locked on purpose; if that is no longer intended, unlock it yourself (`git worktree unlock {}`) and retry. Nothing was deleted", path.display()) } else { "fix what git says, or remove it yourself; nothing was deleted".to_string() };
-            return Ok(Removal::Kept { reasons: vec![why], advice: vec![fix] });
+            let msg = e.to_string();
+            let locked = msg.to_lowercase().contains("locked");
+            let why = if locked {
+                format!("the worktree is locked: {e}")
+            } else {
+                format!("git refused to remove it: {e}")
+            };
+            let fix = if locked {
+                format!("it was locked on purpose; if that is no longer intended, unlock it yourself (`git worktree unlock {}`) and retry. Nothing was deleted", path.display())
+            } else {
+                "fix what git says, or remove it yourself; nothing was deleted".to_string()
+            };
+            return Ok(Removal::Kept {
+                reasons: vec![why],
+                advice: vec![fix],
+            });
         }
     } else {
         // The folder is already gone (deleted by hand): only Git's record is left, and there is nothing on disk to lose.
@@ -510,11 +667,15 @@ pub fn remove_for(cfg: &Config, t: &Record, keep_branch: bool) -> Result<Removal
     } else if !branch_there {
         BranchFate::AlreadyGone
     } else if !merged {
-        BranchFate::Kept(format!("not merged into `{into}`, so it is kept with its commits"))
+        BranchFate::Kept(format!(
+            "not merged into `{into}`, so it is kept with its commits"
+        ))
     } else {
         match wtgit::branch_delete_if_merged(&dir, &branch) {
             Ok(()) => BranchFate::Deleted,
-            Err(e) => BranchFate::Kept(format!("git refused to delete it (its commits stay on it): {e}")),
+            Err(e) => BranchFate::Kept(format!(
+                "git refused to delete it (its commits stay on it): {e}"
+            )),
         }
     };
     Ok(Removal::Removed { branch, kept_refs })
@@ -528,7 +689,12 @@ fn mark_removed(cfg: &Config, id: &str, rel: &str, kept_refs: &[String]) -> Resu
     if t.get("worktree") == rel && t.get("worktree_removed").is_empty() {
         t.set("worktree_removed", task::now_secs().to_string());
         t.set("kept_refs", kept_refs.join("\n"));
-        task::save(&t).map_err(|e| task::fail(task::EXIT_ERROR, format!("{e} (the worktree itself was removed)")))?;
+        task::save(&t).map_err(|e| {
+            task::fail(
+                task::EXIT_ERROR,
+                format!("{e} (the worktree itself was removed)"),
+            )
+        })?;
     }
     Ok(())
 }
@@ -586,7 +752,9 @@ fn invalidate_worktree_build_state(cfg: &Config, t: &Record) {
             }
         }
         Err(e) => {
-            eprintln!("broadsword: WARNING: could not invalidate build-source state for `{rel}`: {e}");
+            eprintln!(
+                "broadsword: WARNING: could not invalidate build-source state for `{rel}`: {e}"
+            );
         }
     }
 }
@@ -631,22 +799,32 @@ pub fn cmd_create(cfg: &Config, id: &str) -> ExitCode {
             return task::fail(task::EXIT_ERROR, format!("task {id} is `{}`; a worktree is made for a running task (`task start {id} --owner <name> --worktree` does both)", t.status()));
         }
         if has_worktree(&t) {
-            return task::fail(task::EXIT_ERROR, format!("task {id} already has a worktree: {}", t.get("worktree")));
+            return task::fail(
+                task::EXIT_ERROR,
+                format!("task {id} already has a worktree: {}", t.get("worktree")),
+            );
         }
         if is_creating(&t) {
             // A creation was started and never recorded (crashed, or still running in another process).
-            let Ok(dir) = project_dir(cfg, &t) else { return task::fail(task::EXIT_ERROR, "unknown project") };
+            let Ok(dir) = project_dir(cfg, &t) else {
+                return task::fail(task::EXIT_ERROR, "unknown project");
+            };
             let rel = rel_path(cfg, t.get("project"), id);
             let path = match abs_path(cfg, &rel) {
                 Ok(p) => p,
                 Err(e) => return task::fail(task::EXIT_ERROR, e),
             };
             let branch = branch_of(&t);
-            let (path_there, branch_there) = (path.exists(), wtgit::branch_exists(&dir, &branch).unwrap_or(true));
+            let (path_there, branch_there) = (
+                path.exists(),
+                wtgit::branch_exists(&dir, &branch).unwrap_or(true),
+            );
             if path_there && branch_there {
-                let complete = wtgit::branch_tip(&dir, &branch).is_ok_and(|tip| tip == t.get("base"))
+                let complete = wtgit::branch_tip(&dir, &branch)
+                    .is_ok_and(|tip| tip == t.get("base"))
                     && wtgit::is_worktree_of(&dir, &path)
-                    && wtgit::current_branch(&path).ok().flatten().as_deref() == Some(branch.as_str())
+                    && wtgit::current_branch(&path).ok().flatten().as_deref()
+                        == Some(branch.as_str())
                     && wtgit::status_porcelain(&path).is_ok_and(|s| s.is_empty());
                 if !complete {
                     return task::fail(task::EXIT_ERROR, format!("task {id} has an unfinished worktree creation and {} exists but is not a clean worktree at the recorded base; if no other broadsword is still creating it, inspect it, or `task abandon {id}`", path.display()));
@@ -666,7 +844,12 @@ pub fn cmd_create(cfg: &Config, id: &str) -> ExitCode {
         }
         let p = match plan(cfg, &t) {
             Ok(p) => p,
-            Err(e) => return task::fail(task::EXIT_ERROR, format!("no worktree was made for {id}: {e}")),
+            Err(e) => {
+                return task::fail(
+                    task::EXIT_ERROR,
+                    format!("no worktree was made for {id}: {e}"),
+                )
+            }
         };
         mark_creating(&mut t, &p);
         if let Err(e) = task::save(&t) {
@@ -691,7 +874,10 @@ pub fn cmd_remove(cfg: &Config, id: &str, keep_branch: bool) -> ExitCode {
             return task::fail(task::EXIT_ERROR, format!("task {id} is running; its worktree is in use. Finish the task first (`task done|fail|abandon {id}`)"));
         }
         if is_creating(&t) {
-            return task::fail(task::EXIT_ERROR, format!("task {id}'s worktree is still being created"));
+            return task::fail(
+                task::EXIT_ERROR,
+                format!("task {id}'s worktree is still being created"),
+            );
         }
         if t.get("worktree").is_empty() {
             return task::fail(task::EXIT_ERROR, format!("task {id} has no worktree"));
@@ -712,7 +898,9 @@ pub fn cmd_remove(cfg: &Config, id: &str, keep_branch: bool) -> ExitCode {
             ExitCode::SUCCESS
         }
         Ok(Removal::Kept { reasons, advice }) => {
-            eprintln!("broadsword: the worktree of task {id} was NOT removed (nothing was changed):");
+            eprintln!(
+                "broadsword: the worktree of task {id} was NOT removed (nothing was changed):"
+            );
             print_kept(&reasons, &advice, true);
             ExitCode::from(EXIT_KEPT)
         }
@@ -761,7 +949,9 @@ pub fn cmd_prune(cfg: &Config) -> ExitCode {
     }
     let mut pruned = 0;
     for name in job::list_projects(cfg) {
-        let Ok(dir) = job::resolve_project(&cfg.root, &cfg.projects_dir, &name) else { continue };
+        let Ok(dir) = job::resolve_project(&cfg.root, &cfg.projects_dir, &name) else {
+            continue;
+        };
         if !git::is_repo(&dir) {
             continue;
         }
@@ -792,17 +982,35 @@ pub fn cmd_list(cfg: &Config) -> ExitCode {
         Ok(a) => a,
         Err(e) => return task::fail(task::EXIT_ERROR, e),
     };
-    let rows: Vec<&Record> = all.iter().filter(|t| has_worktree(t) || is_creating(t)).collect();
+    let rows: Vec<&Record> = all
+        .iter()
+        .filter(|t| has_worktree(t) || is_creating(t))
+        .collect();
     if rows.is_empty() {
         println!("no worktrees");
     }
     for t in rows {
         if is_creating(t) {
-            println!("{}\t{}\t-\t{}\t{}\tcreating\t-", t.id(), t.status(), branch_of(t), t.get("base"));
+            println!(
+                "{}\t{}\t-\t{}\t{}\tcreating\t-",
+                t.id(),
+                t.status(),
+                branch_of(t),
+                t.get("base")
+            );
             continue;
         }
         let (clean, merged) = state_of(cfg, t);
-        println!("{}\t{}\t{}\t{}\t{}\t{}\t{}", t.id(), t.status(), t.get("worktree"), branch_of(t), t.get("base"), clean, merged);
+        println!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            t.id(),
+            t.status(),
+            t.get("worktree"),
+            branch_of(t),
+            t.get("base"),
+            clean,
+            merged
+        );
     }
     ExitCode::SUCCESS
 }
@@ -810,7 +1018,9 @@ pub fn cmd_list(cfg: &Config) -> ExitCode {
 /// ("clean" | "dirty" | "missing" | "unknown", "merged" | "unmerged" | "no-branch" | "unknown"), read-only. `dirty` includes
 /// ignored files, which also block removal.
 fn state_of(cfg: &Config, t: &Record) -> (&'static str, &'static str) {
-    let (Ok(dir), Ok(path)) = (project_dir(cfg, t), abs_path(cfg, t.get("worktree"))) else { return ("unknown", "unknown") };
+    let (Ok(dir), Ok(path)) = (project_dir(cfg, t), abs_path(cfg, t.get("worktree"))) else {
+        return ("unknown", "unknown");
+    };
     let clean = if !path.exists() {
         "missing"
     } else if !wtgit::is_worktree_of(&dir, &path) {
@@ -838,17 +1048,31 @@ fn state_of(cfg: &Config, t: &Record) -> (&'static str, &'static str) {
 pub fn cmd_repair(cfg: &Config) -> ExitCode {
     let mut failed = false;
     for name in job::list_projects(cfg) {
-        let Ok(dir) = job::resolve_project(&cfg.root, &cfg.projects_dir, &name) else { continue };
+        let Ok(dir) = job::resolve_project(&cfg.root, &cfg.projects_dir, &name) else {
+            continue;
+        };
         if !git::is_repo(&dir) {
             println!("{name}: not a Git repo, skipped");
             continue;
         }
         let mine = cfg.worktrees_dir.join(&name);
-        let folders: Vec<PathBuf> = std::fs::read_dir(&mine).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect()).unwrap_or_default();
+        let folders: Vec<PathBuf> = std::fs::read_dir(&mine)
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_dir())
+                    .collect()
+            })
+            .unwrap_or_default();
         let refs: Vec<&Path> = folders.iter().map(PathBuf::as_path).collect();
         match wtgit::worktree_repair(&dir, &refs) {
-            Ok(out) if out.is_empty() => println!("{name}: ok ({} worktree folder(s) checked)", refs.len()),
-            Ok(out) => println!("{name}: repaired ({} worktree folder(s) checked)\n{out}", refs.len()),
+            Ok(out) if out.is_empty() => {
+                println!("{name}: ok ({} worktree folder(s) checked)", refs.len())
+            }
+            Ok(out) => println!(
+                "{name}: repaired ({} worktree folder(s) checked)\n{out}",
+                refs.len()
+            ),
             Err(e) => {
                 eprintln!("broadsword: {name}: {e}");
                 failed = true;

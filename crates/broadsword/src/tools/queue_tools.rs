@@ -211,4 +211,3 @@ const QUEUE_RUN_ENTRY: Param = Param {
     required: false,
     description: concat!("Run this entry (it must be queued, interrupted, stale or blocked) instead of the oldest one. Omit it to take the oldest interrupted entry, else the oldest queued or stale one. An unknown id or a finished entry fails with exit code 2.", NO_DASH!()),
 };
-

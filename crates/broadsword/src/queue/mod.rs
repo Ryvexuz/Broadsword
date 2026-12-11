@@ -141,23 +141,23 @@ mod review;
 mod train;
 mod view;
 
-pub use add::cmd_add;
-pub use cancel::cmd_cancel;
-pub use entry::queue_dir;
-pub use view::{cmd_list, cmd_show};
 use crate::config::Config;
 use crate::job;
 use crate::record::Record;
 use crate::reviewer;
-use crate::task::{fail, now_secs};
 use crate::sys;
-use std::path::PathBuf;
-use std::process::ExitCode;
+use crate::task::{fail, now_secs};
+pub use add::cmd_add;
+pub use cancel::cmd_cancel;
+pub use entry::queue_dir;
 use entry::{half_merged, load_entries, load_entry, resume_first};
-use locks::{entries_lock, hold_gate, Lane, lane_for, run_lock};
+use locks::{entries_lock, hold_gate, lane_for, run_lock, Lane};
 use merge::green_revert;
 use review::SHADOW_KEYS;
+use std::path::PathBuf;
+use std::process::ExitCode;
 use train::{claim_approved, run_trains, settle_approved, train_stop_note};
+pub use view::{cmd_list, cmd_show};
 
 /// The queue's whole source text, every file of src/queue/ (this one first), for the tests in tools.rs and task.rs that check
 /// the tool descriptions and the task board's status lists against what the queue's code says. A file added to src/queue/
@@ -222,7 +222,15 @@ pub const EXIT_BUSY: u8 = 4;
 /// rejected, check_failed: the code needs changes.
 pub const EXIT_REJECTED: u8 = 5;
 pub const EXIT_MERGED_BAD: u8 = 6;
-const STEPS: [&str; 7] = ["preconditions", "rebase", "check", "review", "merge", "main_check", "done"];
+const STEPS: [&str; 7] = [
+    "preconditions",
+    "rebase",
+    "check",
+    "review",
+    "merge",
+    "main_check",
+    "done",
+];
 const STEP_MERGE: usize = 4;
 
 type R<T> = Result<T, ExitCode>;
@@ -246,7 +254,8 @@ pub fn cmd_run(cfg: &Config, entry: Option<&str>, project: Option<&str>) -> Exit
     }
     // Choose and claim the entry under the short lock. Holding the lane's run lock already means no other run of the lane exists,
     // so every `running` entry of the lane is an interrupted one.
-    let chosen = claim(cfg, |all| match entry {
+    let chosen = claim(cfg, |all| {
+        match entry {
         Some(id) => match all.iter().find(|x| x.id() == id) {
             Some(x) if !lane.holds(x) => Err(fail(EXIT_BAD_INPUT, format!("queue entry {id} is of project `{}`, outside this run's project; nothing was run", x.get("project")))),
             Some(x) if matches!(x.status(), QUEUED | RUNNING | STALE | BLOCKED | APPROVED) => Ok(Some(x.clone())),
@@ -257,11 +266,15 @@ pub fn cmd_run(cfg: &Config, entry: Option<&str>, project: Option<&str>) -> Exit
             let mine: Vec<&Record> = all.iter().filter(|x| lane.holds(x)).collect();
             Ok(mine.iter().find(|x| resume_first(x)).or_else(|| mine.iter().find(|x| matches!(x.status(), QUEUED | STALE))).or_else(|| mine.iter().find(|x| x.status() == APPROVED)).map(|x| (*x).clone()))
         }
+    }
     });
     let e = match chosen {
         Ok(Some(e)) => e,
         Ok(None) => {
-            println!("the queue is empty{}: nothing is queued, interrupted or stale", in_project(&lane));
+            println!(
+                "the queue is empty{}: nothing is queued, interrupted or stale",
+                in_project(&lane)
+            );
             return ExitCode::SUCCESS;
         }
         Err(c) => return c,
@@ -274,25 +287,42 @@ pub fn cmd_run(cfg: &Config, entry: Option<&str>, project: Option<&str>) -> Exit
 
 /// ` for project <p>` when the lane is one project, for the "queue is empty" line.
 fn in_project(lane: &Lane) -> String {
-    lane.key.as_ref().map(|k| format!(" for project `{k}`")).unwrap_or_default()
+    lane.key
+        .as_ref()
+        .map(|k| format!(" for project `{k}`"))
+        .unwrap_or_default()
 }
 
 /// `queue run` refuses a finished entry: exit 2 with the way on.
 fn not_runnable(x: &Record) -> ExitCode {
     let hint = match x.status() {
-        REJECTED | CHECK_FAILED | PERF_FAILED | CONFLICT => "fix the code, commit, and queue the task again with `queue add`",
+        REJECTED | CHECK_FAILED | PERF_FAILED | CONFLICT => {
+            "fix the code, commit, and queue the task again with `queue add`"
+        }
         _ => "it is finished",
     };
-    fail(EXIT_BAD_INPUT, format!("queue entry {} is `{}` and cannot be run; {hint}", x.id(), x.status()))
+    fail(
+        EXIT_BAD_INPUT,
+        format!(
+            "queue entry {} is `{}` and cannot be run; {hint}",
+            x.id(),
+            x.status()
+        ),
+    )
 }
 
 /// Under entries.lock: let `pick` choose an entry from all of them (oldest first) and CLAIM it: a fresh attempt (anything but an
 /// interrupted `running` entry or an `approved` one) forgets what the last attempt learned (its log and review files stay) and becomes
 /// `running`; the claimer's pid is recorded either way. The caller holds queue.lock.
-fn claim(cfg: &Config, pick: impl FnOnce(&[Record]) -> Result<Option<Record>, ExitCode>) -> Result<Option<Record>, ExitCode> {
+fn claim(
+    cfg: &Config,
+    pick: impl FnOnce(&[Record]) -> Result<Option<Record>, ExitCode>,
+) -> Result<Option<Record>, ExitCode> {
     let _l = entries_lock(cfg)?;
     let all = load_entries(cfg).map_err(|m| fail(EXIT_ERROR, m))?;
-    let Some(mut e) = pick(&all)? else { return Ok(None) };
+    let Some(mut e) = pick(&all)? else {
+        return Ok(None);
+    };
     // An `approved` entry (review PASSed, waiting for a merge train) that is run on its own is RESUMED at its step `review`, like an
     // interrupted one: its verdict stands, nothing is cleared (a deferred check is made before it can merge: see `merge_phase`).
     let resumed = matches!(e.status(), RUNNING | APPROVED);
@@ -302,23 +332,83 @@ fn claim(cfg: &Config, pick: impl FnOnce(&[Record]) -> Result<Option<Record>, Ex
     if !resumed {
         // a fresh attempt: forget what the last attempt learned (its log and review file stay)
         for k in [
-            "train", "train_pos", "train_job", "train_up", "train_onto", "train_checked", "train_bisect", "alone_tip", "reviewed_orig_tip", "check_deferred", "main_check", "step", "reason", "error", "pre_rebase", "pre_rebase_ref", "base_head", "rebased_tip", "checked_tip", "reviewed_tip", "reviewer_cli", "test_hook", "check_job", "check_exit", "check_summary", "check_tail", "perf", "done_check", "done_check_file",
-            "reviewer_model", "gate", "gate_model_used", "verdict", "blocking", "minor", "cost_usd", "tokens_in", "tokens_out", "review_file", "main_sha", "main_branch", "ended", "pre_merge_sha", "revert_sha", "revert_check",
-            "main_bisect", "revert_from", "flake_rerun", "revert_flake", "flake",
+            "train",
+            "train_pos",
+            "train_job",
+            "train_up",
+            "train_onto",
+            "train_checked",
+            "train_bisect",
+            "alone_tip",
+            "reviewed_orig_tip",
+            "check_deferred",
+            "main_check",
+            "step",
+            "reason",
+            "error",
+            "pre_rebase",
+            "pre_rebase_ref",
+            "base_head",
+            "rebased_tip",
+            "checked_tip",
+            "reviewed_tip",
+            "reviewer_cli",
+            "test_hook",
+            "check_job",
+            "check_exit",
+            "check_summary",
+            "check_tail",
+            "perf",
+            "done_check",
+            "done_check_file",
+            "reviewer_model",
+            "gate",
+            "gate_model_used",
+            "verdict",
+            "blocking",
+            "minor",
+            "cost_usd",
+            "tokens_in",
+            "tokens_out",
+            "review_file",
+            "main_sha",
+            "main_branch",
+            "ended",
+            "pre_merge_sha",
+            "revert_sha",
+            "revert_check",
+            "main_bisect",
+            "revert_from",
+            "flake_rerun",
+            "revert_flake",
+            "flake",
         ] {
             e.set(k, "");
         }
         for k in SHADOW_KEYS {
             e.set(k, "");
         }
-        e.set("attempt", (e.get_num("attempt").unwrap_or(0) + 1).to_string());
+        e.set(
+            "attempt",
+            (e.get_num("attempt").unwrap_or(0) + 1).to_string(),
+        );
         e.set("status", RUNNING);
     }
     let me = std::process::id();
     e.set("pid", me.to_string());
-    e.set("pid_start", sys::start_time(me).map(|t| t.to_string()).unwrap_or_default());
+    e.set(
+        "pid_start",
+        sys::start_time(me)
+            .map(|t| t.to_string())
+            .unwrap_or_default(),
+    );
     e.set("started", now_secs().to_string());
-    e.save().map_err(|err| fail(EXIT_ERROR, format!("cannot write the queue entry {}: {err}", e.path.display())))?;
+    e.save().map_err(|err| {
+        fail(
+            EXIT_ERROR,
+            format!("cannot write the queue entry {}: {err}", e.path.display()),
+        )
+    })?;
     Ok(Some(e))
 }
 
@@ -330,10 +420,26 @@ fn begin(cfg: &Config, mut e: Record) -> Result<Run<'_>, (String, ExitCode)> {
         Err(m) => {
             let id = e.id().to_string();
             let mut run = Run::new(cfg, e, PathBuf::new());
-            return Err((id, run.end(BLOCKED, &format!("the project is unknown: {m}"), EXIT_RETRY)));
+            return Err((
+                id,
+                run.end(BLOCKED, &format!("the project is unknown: {m}"), EXIT_RETRY),
+            ));
         }
     };
-    println!("queue entry {}: {} (task {}, project {}, risk {}, coder {}, attempt {})", e.id(), if resumed { "RESUMING after an interrupted run, from step ".to_string() + e.get("step") } else { "starting".into() }, e.get("task"), e.get("project"), e.get("risk"), e.get("coder"), e.get("attempt"));
+    println!(
+        "queue entry {}: {} (task {}, project {}, risk {}, coder {}, attempt {})",
+        e.id(),
+        if resumed {
+            "RESUMING after an interrupted run, from step ".to_string() + e.get("step")
+        } else {
+            "starting".into()
+        },
+        e.get("task"),
+        e.get("project"),
+        e.get("risk"),
+        e.get("coder"),
+        e.get("attempt")
+    );
     e.set("error", "");
     Ok(Run::new(cfg, e, dir))
 }
@@ -346,7 +452,9 @@ fn begin(cfg: &Config, mut e: Record) -> Result<Run<'_>, (String, ExitCode)> {
 
 /// The exit code a `queue run` returned, as a number (ExitCode hides it).
 fn code_num(c: ExitCode) -> u8 {
-    (0..=u8::MAX).find(|n| ExitCode::from(*n) == c).unwrap_or(EXIT_ERROR)
+    (0..=u8::MAX)
+        .find(|n| ExitCode::from(*n) == c)
+        .unwrap_or(EXIT_ERROR)
 }
 
 /// How bad an outcome is, for "the exit code of `--all` is the worst outcome": merged_check_failed (6) is worst, then an internal
@@ -373,8 +481,18 @@ fn next_for_all(all: &[Record], taken: &[String], train: bool, lane: &Lane) -> O
     all.iter()
         .filter(fresh)
         .find(|x| resume_first(x))
-        .or_else(|| all.iter().filter(fresh).find(|x| matches!(x.status(), QUEUED | STALE)))
-        .or_else(|| if train { None } else { all.iter().filter(fresh).find(|x| x.status() == APPROVED) })
+        .or_else(|| {
+            all.iter()
+                .filter(fresh)
+                .find(|x| matches!(x.status(), QUEUED | STALE))
+        })
+        .or_else(|| {
+            if train {
+                None
+            } else {
+                all.iter().filter(fresh).find(|x| x.status() == APPROVED)
+            }
+        })
         .cloned()
 }
 
@@ -382,7 +500,9 @@ fn next_for_all(all: &[Record], taken: &[String], train: bool, lane: &Lane) -> O
 /// when it ran to its end). A stop is counted even when no row carries it, so "the check could not give a verdict" (exit 1) is never
 /// reported as the exit 3 of the rows it left `approved`.
 fn worst_exit(rows: impl Iterator<Item = u8>, stop: u8) -> u8 {
-    rows.chain(std::iter::once(stop)).max_by_key(|c| badness(*c)).unwrap_or(0)
+    rows.chain(std::iter::once(stop))
+        .max_by_key(|c| badness(*c))
+        .unwrap_or(0)
 }
 
 /// One line of the `--all` summary table.
@@ -468,7 +588,15 @@ pub fn cmd_run_all(cfg: &Config, project: Option<&str>) -> ExitCode {
             }
             Err(c) => {
                 stopped = format!("the next entry could not be chosen (exit {})", code_num(c));
-                rows.push(Row { id: "-".into(), task: "-".into(), status: "-".into(), code: code_num(c), secs: 0.0, note: stopped.clone(), train: String::new() });
+                rows.push(Row {
+                    id: "-".into(),
+                    task: "-".into(),
+                    status: "-".into(),
+                    code: code_num(c),
+                    secs: 0.0,
+                    note: stopped.clone(),
+                    train: String::new(),
+                });
                 break;
             }
         };
@@ -480,7 +608,9 @@ pub fn cmd_run_all(cfg: &Config, project: Option<&str>) -> ExitCode {
         let mut claim_err = None;
         if train && cfg.review_parallel > 1 && parallel_ok(&batch[0]) {
             while (batch.len() as u64) < cfg.review_parallel {
-                match claim(cfg, |all| Ok(next_for_all(all, &taken, train, &lane).filter(parallel_ok))) {
+                match claim(cfg, |all| {
+                    Ok(next_for_all(all, &taken, train, &lane).filter(parallel_ok))
+                }) {
                     Ok(Some(x)) => {
                         taken.push(x.id().to_string());
                         batch.push(x);
@@ -500,7 +630,7 @@ pub fn cmd_run_all(cfg: &Config, project: Option<&str>) -> ExitCode {
                 Ok(mut r) => {
                     r.defer_check = train;
                     let start = r.start_step();
-                    slots.push(Slot::Run(r, t, start, 0));
+                    slots.push(Slot::Run(Box::new(r), t, start, 0));
                 }
                 Err((id, c)) => slots.push(Slot::Ended(id, code_num(c), t)),
             }
@@ -516,7 +646,7 @@ pub fn cmd_run_all(cfg: &Config, project: Option<&str>) -> ExitCode {
                     let id = run.e.id().to_string();
                     if run.e.status() == APPROVED {
                         // approved entries keep their Run until their train has finished with them
-                        approved.push((run, t));
+                        approved.push((*run, t));
                     } else {
                         rows.push(row_for(cfg, &id, code, t));
                     }
@@ -526,10 +656,26 @@ pub fn cmd_run_all(cfg: &Config, project: Option<&str>) -> ExitCode {
         }
         // a merged_check_failed whose automatic revert left main green (`green_revert`) does not stop the drain: the next entry is
         // rebased onto that green main, and the drain's exit code still counts the 6 (`worst_exit`)
-        let Some(stop_at) = codes.iter().position(|(id, c, _)| stops_drain(cfg, id, *c)).or(if codes.is_empty() { None } else { Some(codes.len() - 1) }) else {
+        let Some(stop_at) = codes
+            .iter()
+            .position(|(id, c, _)| stops_drain(cfg, id, *c))
+            .or(if codes.is_empty() {
+                None
+            } else {
+                Some(codes.len() - 1)
+            })
+        else {
             if let Some(c) = claim_err {
                 stopped = format!("the next entry could not be chosen (exit {})", code_num(c));
-                rows.push(Row { id: "-".into(), task: "-".into(), status: "-".into(), code: code_num(c), secs: 0.0, note: stopped.clone(), train: String::new() });
+                rows.push(Row {
+                    id: "-".into(),
+                    task: "-".into(),
+                    status: "-".into(),
+                    code: code_num(c),
+                    secs: 0.0,
+                    note: stopped.clone(),
+                    train: String::new(),
+                });
                 break;
             }
             continue; // every entry of the batch ended before it ran (unknown project): as before, no train for them
@@ -545,27 +691,84 @@ pub fn cmd_run_all(cfg: &Config, project: Option<&str>) -> ExitCode {
         let hard = if stop { code } else { train_code };
         if hard == EXIT_ERROR || hard == EXIT_MERGED_BAD {
             stop_code = hard;
-            stopped = if hard == train_code && train_code != 0 { train_stop_note(hard) } else { format!("stopped after entry {id} (exit {code}): {}", if code == EXIT_ERROR { "it stays `running` at its step; fix the cause, then `queue run` resumes it" } else { "main holds a commit whose check failed; a human decides before anything else merges" }) };
+            stopped = if hard == train_code && train_code != 0 {
+                train_stop_note(hard)
+            } else {
+                format!(
+                    "stopped after entry {id} (exit {code}): {}",
+                    if code == EXIT_ERROR {
+                        "it stays `running` at its step; fix the cause, then `queue run` resumes it"
+                    } else {
+                        "main holds a commit whose check failed; a human decides before anything else merges"
+                    }
+                )
+            };
             settle_approved(cfg, &mut approved, &mut rows);
             break;
         }
         if let Some(c) = claim_err {
             stopped = format!("the next entry could not be chosen (exit {})", code_num(c));
-            rows.push(Row { id: "-".into(), task: "-".into(), status: "-".into(), code: code_num(c), secs: 0.0, note: stopped.clone(), train: String::new() });
+            rows.push(Row {
+                id: "-".into(),
+                task: "-".into(),
+                status: "-".into(),
+                code: code_num(c),
+                secs: 0.0,
+                note: stopped.clone(),
+                train: String::new(),
+            });
             break;
         }
     }
     let settled = postcheck::settle(cfg, &mut rows, &mut stop_code);
-    let worst = worst_exit(rows.iter().map(|r| r.code), worst_exit([stop_code].into_iter(), settled));
+    let worst = worst_exit(
+        rows.iter().map(|r| r.code),
+        worst_exit([stop_code].into_iter(), settled),
+    );
     if rows.is_empty() {
-        println!("the queue is empty{}: nothing is queued, interrupted or stale", in_project(&lane));
+        println!(
+            "the queue is empty{}: nothing is queued, interrupted or stale",
+            in_project(&lane)
+        );
     } else {
-        println!("--- queue run --all{}: {} entr{} in {:.1} s ---", lane.key.as_ref().map(|k| format!(" --project {k}")).unwrap_or_default(), rows.len(), if rows.len() == 1 { "y" } else { "ies" }, t0.elapsed().as_secs_f64());
+        println!(
+            "--- queue run --all{}: {} entr{} in {:.1} s ---",
+            lane.key
+                .as_ref()
+                .map(|k| format!(" --project {k}"))
+                .unwrap_or_default(),
+            rows.len(),
+            if rows.len() == 1 { "y" } else { "ies" },
+            t0.elapsed().as_secs_f64()
+        );
         // the train column only exists when a merge train handled an entry, so a drain without trains prints the plain table
         let trains = rows.iter().any(|r| !r.train.is_empty());
-        println!("entry\ttask\tstatus\texit\tseconds\tnote{}", if trains { "\ttrain" } else { "" });
+        println!(
+            "entry\ttask\tstatus\texit\tseconds\tnote{}",
+            if trains { "\ttrain" } else { "" }
+        );
         for r in &rows {
-            println!("{}\t{}\t{}\t{}\t{:.1}\t{}{}", r.id, r.task, r.status, r.code, r.secs, r.note, if trains { format!("\t{}", if r.train.is_empty() { "-" } else { r.train.as_str() }) } else { String::new() });
+            println!(
+                "{}\t{}\t{}\t{}\t{:.1}\t{}{}",
+                r.id,
+                r.task,
+                r.status,
+                r.code,
+                r.secs,
+                r.note,
+                if trains {
+                    format!(
+                        "\t{}",
+                        if r.train.is_empty() {
+                            "-"
+                        } else {
+                            r.train.as_str()
+                        }
+                    )
+                } else {
+                    String::new()
+                }
+            );
         }
         if !stopped.is_empty() {
             eprintln!("broadsword: queue run --all {stopped}");
@@ -602,7 +805,7 @@ fn parallel_ok(e: &Record) -> bool {
 /// One claimed entry of a batch: `Run(run, started, start step, exit code once driven)`, or `Ended(id, exit code, started)` for one
 /// `begin` already ended (its project is unknown).
 enum Slot<'a> {
-    Run(Run<'a>, std::time::Instant, usize, u8),
+    Run(Box<Run<'a>>, std::time::Instant, usize, u8),
     Ended(String, u8, std::time::Instant),
 }
 
@@ -664,7 +867,10 @@ fn drive_all(slots: &mut [Slot<'_>], train: bool) {
         return;
     }
     println!("queue run --all: PARALLEL REVIEW of {runs} entries (review_parallel): their steps up to the review run one after another in queue order, their reviews side by side; trains and merges follow, one at a time");
-    let turn = Turn { next: std::sync::Mutex::new(0), cv: std::sync::Condvar::new() };
+    let turn = Turn {
+        next: std::sync::Mutex::new(0),
+        cv: std::sync::Condvar::new(),
+    };
     std::thread::scope(|sc| {
         let mut i = 0;
         for s in slots.iter_mut() {
@@ -691,7 +897,15 @@ fn row_for(cfg: &Config, id: &str, code: u8, t: std::time::Instant) -> Row {
         (t, p) if !t.is_empty() => format!("{t}#{p}"),
         _ => String::new(),
     };
-    Row { id: id.to_string(), task: get("task"), status: get("status"), code, secs: t.elapsed().as_secs_f64(), note, train }
+    Row {
+        id: id.to_string(),
+        task: get("task"),
+        status: get("status"),
+        code,
+        secs: t.elapsed().as_secs_f64(),
+        note,
+        train,
+    }
 }
 
 struct Run<'a> {
@@ -718,7 +932,10 @@ impl<'a> Run<'a> {
 
     /// The step to start from: the recorded one (a resumed run), else the first.
     fn start_step(&self) -> usize {
-        STEPS.iter().position(|s| *s == self.e.get("step")).unwrap_or(0)
+        STEPS
+            .iter()
+            .position(|s| *s == self.e.get("step"))
+            .unwrap_or(0)
     }
 
     fn pipeline(&mut self) -> R<ExitCode> {
@@ -753,15 +970,39 @@ impl<'a> Run<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::entry::is_open;
+    use super::*;
 
     #[test]
     fn steps_are_in_the_documented_order() {
-        assert_eq!(STEPS, ["preconditions", "rebase", "check", "review", "merge", "main_check", "done"]);
+        assert_eq!(
+            STEPS,
+            [
+                "preconditions",
+                "rebase",
+                "check",
+                "review",
+                "merge",
+                "main_check",
+                "done"
+            ]
+        );
         assert_eq!(STEPS[STEP_MERGE], "merge");
-        assert!(is_open(APPROVED), "an approved entry is open: its task cannot be queued again");
-        assert!(is_open(QUEUED) && is_open(RUNNING) && is_open(BLOCKED) && is_open(STALE) && !is_open(MERGED) && !is_open(CANCELLED) && !is_open(REJECTED) && !is_open(CHECK_FAILED) && !is_open(CONFLICT));
+        assert!(
+            is_open(APPROVED),
+            "an approved entry is open: its task cannot be queued again"
+        );
+        assert!(
+            is_open(QUEUED)
+                && is_open(RUNNING)
+                && is_open(BLOCKED)
+                && is_open(STALE)
+                && !is_open(MERGED)
+                && !is_open(CANCELLED)
+                && !is_open(REJECTED)
+                && !is_open(CHECK_FAILED)
+                && !is_open(CONFLICT)
+        );
     }
 
     #[test]
@@ -775,9 +1016,21 @@ mod tests {
     fn run_all_exit_counts_the_stop_code_even_when_no_row_carries_it() {
         // a train check without a verdict: its entries stay approved (rows exit 3), the drain stopped with 1
         assert_eq!(worst_exit([3u8, 3, 0].into_iter(), EXIT_ERROR), EXIT_ERROR);
-        assert_eq!(worst_exit([5u8, 3].into_iter(), EXIT_ERROR), EXIT_ERROR, "1 is worse than rejected / check_failed");
-        assert_eq!(worst_exit([6u8, 3].into_iter(), EXIT_ERROR), EXIT_MERGED_BAD, "merged_check_failed stays the worst");
-        assert_eq!(worst_exit([3u8, 0].into_iter(), 0), 3, "no stop: the worst row");
+        assert_eq!(
+            worst_exit([5u8, 3].into_iter(), EXIT_ERROR),
+            EXIT_ERROR,
+            "1 is worse than rejected / check_failed"
+        );
+        assert_eq!(
+            worst_exit([6u8, 3].into_iter(), EXIT_ERROR),
+            EXIT_MERGED_BAD,
+            "merged_check_failed stays the worst"
+        );
+        assert_eq!(
+            worst_exit([3u8, 0].into_iter(), 0),
+            3,
+            "no stop: the worst row"
+        );
         assert_eq!(worst_exit(std::iter::empty(), 0), 0);
     }
 
@@ -785,14 +1038,19 @@ mod tests {
     /// A missing file would let the source-text tests in tools.rs and task.rs pass without ever reading it.
     #[test]
     fn source_lists_every_file_of_the_queue_folder() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("queue");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src")
+            .join("queue");
         let mut files: Vec<String> = Vec::new();
         let mut read_rs = |e: std::fs::DirEntry| {
             let p = e.path();
             if p.extension().is_some_and(|x| x == "rs")
                 && e.file_type().expect("src/queue entry type").is_file()
             {
-                files.push(std::fs::read_to_string(&p).unwrap_or_else(|err| panic!("{}: {err}", p.display())));
+                files.push(
+                    std::fs::read_to_string(&p)
+                        .unwrap_or_else(|err| panic!("{}: {err}", p.display())),
+                );
             }
         };
         for e in std::fs::read_dir(&dir).expect("src/queue can be listed") {
@@ -805,11 +1063,21 @@ mod tests {
                 read_rs(e);
             }
         }
-        assert!(files.len() > 1, "src/queue holds the facade and its child modules");
+        assert!(
+            files.len() > 1,
+            "src/queue holds the facade and its child modules"
+        );
         for text in &files {
-            assert!(SOURCE.contains(text.as_str()), "a file of src/queue is not in queue::SOURCE (list it there)");
+            assert!(
+                SOURCE.contains(text.as_str()),
+                "a file of src/queue is not in queue::SOURCE (list it there)"
+            );
         }
         let total: usize = files.iter().map(|t| t.len()).sum::<usize>() + files.len() - 1;
-        assert_eq!(SOURCE.len(), total, "queue::SOURCE holds something other than the files of src/queue, each once");
+        assert_eq!(
+            SOURCE.len(),
+            total,
+            "queue::SOURCE holds something other than the files of src/queue, each once"
+        );
     }
 }

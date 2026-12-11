@@ -17,7 +17,14 @@ pub(super) type Log = Arc<Mutex<std::fs::File>>;
 
 /// Every line is redacted (every `.env` value becomes `[REDACTED]`) before it reaches the terminal, the job log or the kept
 /// output. Per line: a secret split across two lines is a known limit.
-fn tee(src: impl Read, to_stderr: bool, echo: bool, log: Log, keep: Option<Arc<Mutex<Vec<u8>>>>, secrets: Arc<Secrets>) {
+fn tee(
+    src: impl Read,
+    to_stderr: bool,
+    echo: bool,
+    log: Log,
+    keep: Option<Arc<Mutex<Vec<u8>>>>,
+    secrets: Arc<Secrets>,
+) {
     let mut r = std::io::BufReader::new(src);
     let mut buf = Vec::new();
     loop {
@@ -93,10 +100,14 @@ pub(super) fn run_child_opts(
 ) -> Result<StepRun, String> {
     let start = Instant::now();
     let prog = cmd.get_program().to_string_lossy().into_owned();
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let (mut child, group) = if crate::donecheck::in_verified_donecheck_group(cfg) {
         // An enclosing `donecheck` Job Object already contains the whole tree and monitors detached descendants.
-        let child = cmd.spawn().map_err(|e| format!("cannot start `{prog}`: {e}"))?;
+        let child = cmd
+            .spawn()
+            .map_err(|e| format!("cannot start `{prog}`: {e}"))?;
         (child, None)
     } else {
         sys::group::spawn_contained(&mut cmd, 0, &format!("cannot start `{prog}`"))?
@@ -179,8 +190,13 @@ pub(super) fn run_child_opts(
         }
     }
     drop(group);
-    let stdout = String::from_utf8_lossy(&kept.lock().map(|k| k.clone()).unwrap_or_default()).into_owned();
-    Ok(StepRun { outcome, stdout, secs: start.elapsed().as_secs_f64() })
+    let stdout =
+        String::from_utf8_lossy(&kept.lock().map(|k| k.clone()).unwrap_or_default()).into_owned();
+    Ok(StepRun {
+        outcome,
+        stdout,
+        secs: start.elapsed().as_secs_f64(),
+    })
 }
 
 /// `cargo <sub> --offline` in `project_dir` (the caller sets the shared build folder).
@@ -215,7 +231,8 @@ mod tests {
 
     fn run_shell(tag: &str, line: &str, wait_s: u64) -> (StepRun, String) {
         let root = crate::scrub::planted::config_root(tag);
-        let mut cfg = Config::from_text(include_str!("../../../../broadsword.toml"), &root).unwrap();
+        let mut cfg =
+            Config::from_text(include_str!("../../../../broadsword.toml"), &root).unwrap();
         cfg.test_output_wait_seconds = wait_s;
         let path = root.join("child.log");
         let log = Arc::new(Mutex::new(std::fs::File::create(&path).unwrap()));
@@ -226,7 +243,11 @@ mod tests {
             &mut || u64::MAX,
             Duration::from_secs(cfg.job_disk_poll_seconds),
             &mut |_| {},
-            &Arc::new(Secrets::collect(&root, &[], usize::try_from(cfg.redact_min_chars).unwrap())),
+            &Arc::new(Secrets::collect(
+                &root,
+                &[],
+                usize::try_from(cfg.redact_min_chars).unwrap(),
+            )),
         );
         let text = std::fs::read_to_string(&path).unwrap();
         drop(log);

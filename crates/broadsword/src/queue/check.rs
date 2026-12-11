@@ -1,13 +1,13 @@
-use crate::config::Config;
-use crate::job::{self, JobInfo, JobSpec};
-use crate::perfgate::{self, Gate as Perf};
-use crate::donecheck;
-use crate::{tools, wtgit};
-use std::path::Path;
 use super::entry::queue_dir;
 use super::merge::trunk_checkout;
-use super::{CHECK_FAILED, EXIT_REJECTED, EXIT_RETRY, PERF_FAILED, R, REJECTED, Run, STALE};
 use super::view::{short, some};
+use super::{Run, CHECK_FAILED, EXIT_REJECTED, EXIT_RETRY, PERF_FAILED, R, REJECTED, STALE};
+use crate::config::Config;
+use crate::donecheck;
+use crate::job::{self, JobInfo, JobSpec};
+use crate::perfgate::{self, Gate as Perf};
+use crate::{tools, wtgit};
+use std::path::Path;
 
 /// `check <project>` of the project's main checkout `dir`, only while it has its trunk checked out: the job id when it passed, else why
 /// not (refused, or the job's exit and summary).
@@ -23,12 +23,29 @@ pub(super) fn main_check_info(
 ) -> Result<String, String> {
     trunk_checkout(dir, "")?;
     if let Some(code) = tools::guard_refusal(cfg, project, None) {
-        return Err(format!("the check of main was refused before it started, exit {code}"));
+        return Err(format!(
+            "the check of main was refused before it started, exit {code}"
+        ));
     }
-    let code = job::run_job_info(cfg, JobSpec { kind: "check".into(), name: project.to_string(), command: None, first_step: 0, resumed_from: None, resume_count: 0, task: None }, info);
+    let code = job::run_job_info(
+        cfg,
+        JobSpec {
+            kind: "check".into(),
+            name: project.to_string(),
+            command: None,
+            first_step: 0,
+            resumed_from: None,
+            resume_count: 0,
+            task: None,
+        },
+        info,
+    );
     let job_id = info.id.clone().unwrap_or_else(|| "none".into());
     if code != 0 {
-        return Err(format!("exit {code}, job {job_id}: {}", info.summary.join("; ")));
+        return Err(format!(
+            "exit {code}, job {job_id}: {}",
+            info.summary.join("; ")
+        ));
     }
     Ok(job_id)
 }
@@ -63,29 +80,56 @@ struct Targets {
 /// `Targets` of a `cargo metadata` output. Anything missing or malformed is an error (the caller then runs the full check).
 fn targets_of(metadata: &str) -> Result<Targets, String> {
     use crate::json::J;
-    let j = crate::json::parse(metadata).map_err(|e| format!("cannot read cargo metadata output: {e}"))?;
-    let Some(J::Arr(pkgs)) = j.get("packages") else { return Err("cargo metadata output: `packages` is not a list".into()) };
-    let Some(J::Arr(defaults)) = j.get("workspace_default_members") else { return Err("cargo metadata output: no `workspace_default_members` list (cargo too old?)".into()) };
+    let j = crate::json::parse(metadata)
+        .map_err(|e| format!("cannot read cargo metadata output: {e}"))?;
+    let Some(J::Arr(pkgs)) = j.get("packages") else {
+        return Err("cargo metadata output: `packages` is not a list".into());
+    };
+    let Some(J::Arr(defaults)) = j.get("workspace_default_members") else {
+        return Err(
+            "cargo metadata output: no `workspace_default_members` list (cargo too old?)".into(),
+        );
+    };
     let selected: Vec<&str> = defaults.iter().filter_map(J::str).collect();
     if selected.is_empty() {
         return Err("cargo metadata output: `workspace_default_members` names no package".into());
     }
     let (mut lib, mut bin, mut tests) = (false, false, Vec::new());
-    for p in pkgs.iter().filter(|p| p.get("id").and_then(J::str).is_some_and(|id| selected.contains(&id))) {
-        let Some(J::Arr(targets)) = p.get("targets") else { return Err("cargo metadata output: a package has no `targets` list".into()) };
+    for p in pkgs.iter().filter(|p| {
+        p.get("id")
+            .and_then(J::str)
+            .is_some_and(|id| selected.contains(&id))
+    }) {
+        let Some(J::Arr(targets)) = p.get("targets") else {
+            return Err("cargo metadata output: a package has no `targets` list".into());
+        };
         for t in targets {
-            let Some(J::Arr(kinds)) = t.get("kind") else { return Err("cargo metadata output: a target has no `kind` list".into()) };
+            let Some(J::Arr(kinds)) = t.get("kind") else {
+                return Err("cargo metadata output: a target has no `kind` list".into());
+            };
             for k in kinds.iter().filter_map(J::str) {
-                lib |= matches!(k, "lib" | "rlib" | "dylib" | "cdylib" | "staticlib" | "proc-macro");
+                lib |= matches!(
+                    k,
+                    "lib" | "rlib" | "dylib" | "cdylib" | "staticlib" | "proc-macro"
+                );
                 bin |= k == "bin";
                 if k == "test" {
-                    let Some(name) = t.get("name").and_then(J::str) else { return Err("cargo metadata output: a test target has no `name`".into()) };
+                    let Some(name) = t.get("name").and_then(J::str) else {
+                        return Err("cargo metadata output: a test target has no `name`".into());
+                    };
                     tests.push(name.to_string());
                 }
             }
         }
     }
-    Ok(Targets { units: [(lib, "--lib"), (bin, "--bins")].into_iter().filter(|(on, _)| *on).map(|(_, f)| f).collect(), tests })
+    Ok(Targets {
+        units: [(lib, "--lib"), (bin, "--bins")]
+            .into_iter()
+            .filter(|(on, _)| *on)
+            .map(|(_, f)| f)
+            .collect(),
+        tests,
+    })
 }
 
 /// What the pre-merge check of a listed project runs (`fast_plan`).
@@ -124,24 +168,48 @@ fn fast_plan(project: &str, tests: &[String], metadata: Result<String, String>) 
 /// reviewer can read a subset as the full suite. The main check after a merge never comes through here: it is always the full
 /// `check` (`s_main_check`).
 fn pre_merge_check(cfg: &Config, project: &str, task_id: &str, info: &mut JobInfo) -> (u8, String) {
-    let full = |info: &mut JobInfo| job::run_job_info(cfg, JobSpec { kind: "check".into(), name: project.to_string(), command: None, first_step: 0, resumed_from: None, resume_count: 0, task: Some(task_id.to_string()) }, info);
+    let full = |info: &mut JobInfo| {
+        job::run_job_info(
+            cfg,
+            JobSpec {
+                kind: "check".into(),
+                name: project.to_string(),
+                command: None,
+                first_step: 0,
+                resumed_from: None,
+                resume_count: 0,
+                task: Some(task_id.to_string()),
+            },
+            info,
+        )
+    };
     let Some(tests) = cfg.merge_fast_subset(project) else {
         return (full(info), "check: full".to_string());
     };
     if let Some(result) = super::no_rust::pre_merge_check(cfg, project, task_id, info) {
         return result;
     }
-    let metadata = job::job_folder(cfg, project, Some(task_id)).map_err(|(_, m)| m).and_then(|d| crate::buildsrc::metadata_json(cfg, &d));
+    let metadata = job::job_folder(cfg, project, Some(task_id))
+        .map_err(|(_, m)| m)
+        .and_then(|d| crate::buildsrc::metadata_json(cfg, &d));
     match fast_plan(project, tests, metadata) {
         FastPlan::Unverifiable(why) => {
             println!("fast subset off for {project}: test names could not be verified ({why}); the FULL check runs instead");
-            (full(info), format!("check: full (fast subset off: test names could not be verified: {why})"))
+            (
+                full(info),
+                format!("check: full (fast subset off: test names could not be verified: {why})"),
+            )
         }
         FastPlan::Refused(why) => {
             println!("fast subset check of {project} --task {task_id} REFUSED: {why}");
             // the reason is the check's summary, so the entry ends check_failed saying why (an empty summary would read as no verdict)
             info.summary = vec![format!("check: REFUSED before any job ran: {why}")];
-            (1, format!("check: REFUSED ({why}); nothing ran. Fix merge_fast_tests in broadsword.toml"))
+            (
+                1,
+                format!(
+                    "check: REFUSED ({why}); nothing ran. Fix merge_fast_tests in broadsword.toml"
+                ),
+            )
         }
         FastPlan::Subset(command) => {
             let (command, python) = match super::no_rust::subset_python(cfg, project, task_id) {
@@ -162,8 +230,24 @@ fn pre_merge_check(cfg: &Config, project: &str, task_id: &str, info: &mut JobInf
                 }
             };
             println!("fast subset check of {project} --task {task_id} (merge_fast_tests): {command}; the full check runs on main after the merge");
-            let code = job::run_job_info(cfg, JobSpec { kind: "run".into(), name: project.to_string(), command: Some(command.clone()), first_step: 0, resumed_from: None, resume_count: 0, task: Some(task_id.to_string()) }, info);
-            let failed = code != 0 && info.summary.first().is_some_and(|l| l.starts_with("run: FAILED"));
+            let code = job::run_job_info(
+                cfg,
+                JobSpec {
+                    kind: "run".into(),
+                    name: project.to_string(),
+                    command: Some(command.clone()),
+                    first_step: 0,
+                    resumed_from: None,
+                    resume_count: 0,
+                    task: Some(task_id.to_string()),
+                },
+                info,
+            );
+            let failed = code != 0
+                && info
+                    .summary
+                    .first()
+                    .is_some_and(|l| l.starts_with("run: FAILED"));
             let label = format!("check: fast subset ({}){python} = `{command}`, NOT the full suite: the full check runs on main right after the merge, and a failure there is reverted", tests.join(" "));
             (if failed { 1 } else { code }, label)
         }
@@ -198,13 +282,22 @@ impl<'a> Run<'a> {
         self.e.set("check_deferred", "yes");
         self.e.set("train_checked", "");
         self.save()?;
-        self.log("check", &format!("deferred to the merge train: commit {} is reviewed without a check of its own", short(&tip)))
+        self.log(
+            "check",
+            &format!(
+                "deferred to the merge train: commit {} is reviewed without a check of its own",
+                short(&tip)
+            ),
+        )
     }
 
     /// PERF GATE of the commit the task's worktree holds now (`perfgate::run_gate`, the one gate every check path calls): the report
     /// is recorded in the entry (`perf`) and its log; a skip is printed. The caller decides what the outcome means for the entry.
     fn perf_gate(&mut self, what: &str) -> Perf {
-        let (project, task_id) = (self.e.get("project").to_string(), self.e.get("task").to_string());
+        let (project, task_id) = (
+            self.e.get("project").to_string(),
+            self.e.get("task").to_string(),
+        );
         let g = perfgate::run_gate(self.cfg, &project, &task_id, what);
         let text = match &g {
             Perf::Skipped(line) => {
@@ -225,13 +318,16 @@ impl<'a> Run<'a> {
     /// only for a commit that worktree has checked out right now. nb-18 (check from a clean checkout of the exact commit) replaces the
     /// body with "check `commit` in a clean checkout", and then `check_alone` no longer needs to move the worktree.
     pub(super) fn check_commit(&mut self, commit: &str, what: &str) -> TrainCheck {
-        let (project, task_id) = (self.e.get("project").to_string(), self.e.get("task").to_string());
+        let (project, task_id) = (
+            self.e.get("project").to_string(),
+            self.e.get("task").to_string(),
+        );
         if let Some(code) = tools::guard_refusal(self.cfg, &project, Some(&task_id)) {
             return TrainCheck::Blocked(format!("the check was refused before it started (exit {code}; the reason is printed above, e.g. Broadsword paused or an interrupted run to recover)"));
         }
         let head = match wtgit::head_commit(&self.wt) {
             Ok(h) => h,
-            Err(m) => return TrainCheck::Blocked(m),
+            Err(m) => return TrainCheck::Blocked(m.to_string()),
         };
         if head != commit {
             return TrainCheck::EntryBlocked(format!("the worktree of task {task_id} is at {} instead of {}: the interim check can only check a commit its worktree has checked out", short(&head), short(commit)));
@@ -239,13 +335,23 @@ impl<'a> Run<'a> {
         match wtgit::status_porcelain_plain(&self.wt) {
             Ok(s) if s.is_empty() => {}
             Ok(s) => return TrainCheck::EntryBlocked(format!("the worktree of task {task_id} has uncommitted or untracked changes ({}); the check would not be of commit {} alone, so it did not run", some(&s), short(commit))),
-            Err(m) => return TrainCheck::Blocked(m),
+            Err(m) => return TrainCheck::Blocked(m.to_string()),
         }
-        println!("queue entry {}: check {project} --task {task_id} ({what}; commit {})", self.e.id(), short(commit));
+        println!(
+            "queue entry {}: check {project} --task {task_id} ({what}; commit {})",
+            self.e.id(),
+            short(commit)
+        );
         let mut info = JobInfo::default();
         let (code, which) = pre_merge_check(self.cfg, &project, &task_id, &mut info);
         let mut summary = format!("{}\n{which}", info.summary.join("\n"));
-        let tail = format!("{which}\n{}", info.log.as_deref().map(|p| read_tail(p, self.cfg.reviewer_check_tail_kb * 1024)).unwrap_or_default());
+        let tail = format!(
+            "{which}\n{}",
+            info.log
+                .as_deref()
+                .map(|p| read_tail(p, self.cfg.reviewer_check_tail_kb * 1024))
+                .unwrap_or_default()
+        );
         let job_id = info.id.clone().unwrap_or_default();
         // PERF GATE, part of the check: only once the build and tests passed, on the same commit (verified below, after it too)
         let mut perf_fail = String::new();
@@ -253,7 +359,16 @@ impl<'a> Run<'a> {
             match self.perf_gate(what) {
                 Perf::Skipped(_) | Perf::Pass(_) => {}
                 Perf::Fail(reason, _) => perf_fail = reason,
-                Perf::NoVerdict(m) => return TrainCheck::Blocked(format!("the perf gate could not run to a verdict (check job {}): {m}", if job_id.is_empty() { "none" } else { job_id.as_str() })),
+                Perf::NoVerdict(m) => {
+                    return TrainCheck::Blocked(format!(
+                        "the perf gate could not run to a verdict (check job {}): {m}",
+                        if job_id.is_empty() {
+                            "none"
+                        } else {
+                            job_id.as_str()
+                        }
+                    ))
+                }
             }
             summary = format!("{summary}\n{}", self.e.get("perf"));
         }
@@ -261,7 +376,14 @@ impl<'a> Run<'a> {
         // single-entry path's "branch changed during the check" guard). Whatever the verdict, a changed worktree gives none.
         let head_after = match wtgit::head_commit(&self.wt) {
             Ok(h) => h,
-            Err(m) => return TrainCheck::Blocked(format!("the worktree of task {task_id} could not be read after the check (job {}): {m}", if job_id.is_empty() { "none" } else { job_id.as_str() })),
+            Err(m) => return TrainCheck::Blocked(format!(
+                "the worktree of task {task_id} could not be read after the check (job {}): {m}",
+                if job_id.is_empty() {
+                    "none"
+                } else {
+                    job_id.as_str()
+                }
+            )),
         };
         if head_after != commit {
             return TrainCheck::EntryBlocked(format!("the worktree of task {task_id} changed during the check (job {}): it was at {} when the check started and is at {} now; the check is not of that commit, nothing was merged", if job_id.is_empty() { "none" } else { job_id.as_str() }, short(commit), short(&head_after)));
@@ -272,10 +394,31 @@ impl<'a> Run<'a> {
             Err(m) => return TrainCheck::Blocked(format!("the worktree of task {task_id} could not be read after the check (job {}): {m}", if job_id.is_empty() { "none" } else { job_id.as_str() })),
         }
         match code {
-            0 if perf_fail.is_empty() => TrainCheck::Pass { job: job_id, summary, tail },
-            0 => TrainCheck::Fail { job: job_id, summary, tail, perf: perf_fail },
-            1 if !info.summary.is_empty() => TrainCheck::Fail { job: job_id, summary, tail, perf: String::new() },
-            c => TrainCheck::Blocked(format!("the check could not run to a verdict (exit {c}; job {})", if job_id.is_empty() { "none" } else { job_id.as_str() })),
+            0 if perf_fail.is_empty() => TrainCheck::Pass {
+                job: job_id,
+                summary,
+                tail,
+            },
+            0 => TrainCheck::Fail {
+                job: job_id,
+                summary,
+                tail,
+                perf: perf_fail,
+            },
+            1 if !info.summary.is_empty() => TrainCheck::Fail {
+                job: job_id,
+                summary,
+                tail,
+                perf: String::new(),
+            },
+            c => TrainCheck::Blocked(format!(
+                "the check could not run to a verdict (exit {c}; job {})",
+                if job_id.is_empty() {
+                    "none"
+                } else {
+                    job_id.as_str()
+                }
+            )),
         }
     }
 
@@ -292,18 +435,29 @@ impl<'a> Run<'a> {
         // puts the worktree back on its branch (`restore_alone_checkout`)
         self.e.set("alone_detached", alone.clone());
         if self.save().is_err() {
-            return TrainCheck::Blocked("could not record that the worktree is about to be detached; it was not moved".into());
+            return TrainCheck::Blocked(
+                "could not record that the worktree is about to be detached; it was not moved"
+                    .into(),
+            );
         }
         if let Err(m) = wtgit::checkout_detach(&wt, &alone) {
-            return TrainCheck::Blocked(format!("cannot put the worktree on the entry's own commit {}: {m}", short(&alone)));
+            return TrainCheck::Blocked(format!(
+                "cannot put the worktree on the entry's own commit {}: {m}",
+                short(&alone)
+            ));
         }
-        let res = self.check_commit(&alone, "alone: the entry's own commit without the entries before it");
+        let res = self.check_commit(
+            &alone,
+            "alone: the entry's own commit without the entries before it",
+        );
         if let Err(m) = wtgit::checkout_branch(&wt, &branch) {
             return TrainCheck::Blocked(format!("the worktree could NOT be put back on `{branch}` ({m}); do it by hand: git -C {} checkout {branch}", wt.display()));
         }
         self.e.set("alone_detached", "");
         if self.save().is_err() {
-            return TrainCheck::Blocked("the worktree is back on its branch, but the record could not be written".into());
+            return TrainCheck::Blocked(
+                "the worktree is back on its branch, but the record could not be written".into(),
+            );
         }
         res
     }
@@ -312,17 +466,29 @@ impl<'a> Run<'a> {
 
     pub(super) fn s_check(&mut self) -> R<()> {
         self.set_step("check")?;
-        let (project, task_id) = (self.e.get("project").to_string(), self.e.get("task").to_string());
+        let (project, task_id) = (
+            self.e.get("project").to_string(),
+            self.e.get("task").to_string(),
+        );
         if let Some(code) = tools::guard_refusal(self.cfg, &project, Some(&task_id)) {
             return Err(self.blocked(&format!("the check was refused before it started (exit {code}; the reason is printed above, e.g. Broadsword paused or an interrupted run to recover); nothing changed")));
         }
-        println!("queue entry {}: check {project} --task {task_id}", self.e.id());
+        println!(
+            "queue entry {}: check {project} --task {task_id}",
+            self.e.id()
+        );
         let (dir, branch) = (self.dir.clone(), self.branch());
         let tip_before = self.g(wtgit::branch_tip(&dir, &branch))?;
         let mut info = JobInfo::default();
         let (code, which) = pre_merge_check(self.cfg, &project, &task_id, &mut info);
         let summary = format!("{}\n{which}", info.summary.join("\n"));
-        let tail = format!("{which}\n{}", info.log.as_deref().map(|p| read_tail(p, self.cfg.reviewer_check_tail_kb * 1024)).unwrap_or_default());
+        let tail = format!(
+            "{which}\n{}",
+            info.log
+                .as_deref()
+                .map(|p| read_tail(p, self.cfg.reviewer_check_tail_kb * 1024))
+                .unwrap_or_default()
+        );
         self.e.set("check_job", info.id.clone().unwrap_or_default());
         self.e.set("check_exit", code.to_string());
         self.e.set("check_summary", summary.clone());
@@ -379,7 +545,12 @@ impl<'a> Run<'a> {
         let tip = self.g(wtgit::branch_tip(&dir, &branch))?;
         let stored = self.e.get("project").to_string();
         let project = job::canonical_project(&self.cfg.projects_dir, &stored).unwrap_or(stored);
-        let plan = donecheck::plan(self.e.get("brief"), &self.cfg.projects_dir, &project, self.e.get("task"));
+        let plan = donecheck::plan(
+            self.e.get("brief"),
+            &self.cfg.projects_dir,
+            &project,
+            self.e.get("task"),
+        );
         let exe = match std::env::current_exe() {
             Ok(p) => p,
             Err(e) => return Err(self.blocked(&format!("the done check cannot run: the path of this broadsword binary cannot be read ({e}); nothing was reviewed or merged"))),
@@ -387,21 +558,51 @@ impl<'a> Run<'a> {
         let limits = donecheck::Limits::from_config(self.cfg);
         self.log("check", &format!("done check: {} item(s) in the brief's Done check, {} runnable; running them on commit {} in the task's worktree", plan.items.len(), plan.runnable(), short(&tip)))?;
         let id = self.e.id().to_string();
-        let report = donecheck::run_plan(self.cfg, &exe, &wt, plan, &limits, &self.secrets, |m| println!("queue entry {id}: {m}"));
+        let report = donecheck::run_plan(self.cfg, &exe, &wt, plan, &limits, &self.secrets, |m| {
+            println!("queue entry {id}: {m}")
+        });
         // `broadsword test|check` lines are never run: the queue's own check covers them (a train member's check is its train's)
         let covered = if self.e.get("check_deferred") == "yes" {
             "COVERED (pending: the merge train's check of the combined branches decides; nothing merges unless it passes)".to_string()
         } else {
-            format!("COVERED by the queue's check (job {}: {})", if self.e.get("check_job").is_empty() { "none" } else { self.e.get("check_job") }, self.e.get("check_summary").lines().filter(|l| !l.trim().is_empty()).collect::<Vec<_>>().join("; "))
+            format!(
+                "COVERED by the queue's check (job {}: {})",
+                if self.e.get("check_job").is_empty() {
+                    "none"
+                } else {
+                    self.e.get("check_job")
+                },
+                self.e
+                    .get("check_summary")
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            )
         };
-        let text = self.secrets.redact(&format!("commit: {tip}\n{}", report.text(&exe, &limits, &covered)));
+        let text = self.secrets.redact(&format!(
+            "commit: {tip}\n{}",
+            report.text(&exe, &limits, &covered)
+        ));
         let attempt = self.e.get_num("attempt").unwrap_or(1);
-        let name = if attempt <= 1 { format!("{id}.donecheck") } else { format!("{id}.{attempt}.donecheck") };
+        let name = if attempt <= 1 {
+            format!("{id}.donecheck")
+        } else {
+            format!("{id}.{attempt}.donecheck")
+        };
         let path = queue_dir(self.cfg).join(&name);
-        let file = format!("entry: {id}\nattempt: {attempt}\ntask: {}\nproject: {project}\n{text}", self.e.get("task"));
+        let file = format!(
+            "entry: {id}\nattempt: {attempt}\ntask: {}\nproject: {project}\n{text}",
+            self.e.get("task")
+        );
         let tmp = path.with_extension("donecheck.tmp");
-        if let Err(e) = std::fs::write(&tmp, self.secrets.redact(&file).as_bytes()).and_then(|_| std::fs::rename(&tmp, &path)) {
-            return Err(self.internal(&format!("cannot write the done-check file {}: {e}", path.display())));
+        if let Err(e) = std::fs::write(&tmp, self.secrets.redact(&file).as_bytes())
+            .and_then(|_| std::fs::rename(&tmp, &path))
+        {
+            return Err(self.internal(&format!(
+                "cannot write the done-check file {}: {e}",
+                path.display()
+            )));
         }
         self.e.set("done_check", text);
         self.e.set("done_check_file", name.clone());
@@ -410,7 +611,11 @@ impl<'a> Run<'a> {
         if now != tip {
             return Err(self.end(STALE, &format!("branch changed during the done check: `{branch}` was at {} and is at {} now; nothing was reviewed or merged. Run `queue run --entry {id}` to check it again", short(&tip), short(&now)), EXIT_RETRY));
         }
-        let which = report.stopped_at.as_ref().map(|(i, _)| report.plan.items[*i].label().to_string()).unwrap_or_default();
+        let which = report
+            .stopped_at
+            .as_ref()
+            .map(|(i, _)| report.plan.items[*i].label().to_string())
+            .unwrap_or_default();
         match report.verdict() {
             donecheck::Verdict::Pass => self.log("check", &format!("done check passed on commit {} (see state/queue/{name})", short(&tip))),
             donecheck::Verdict::Fail(m) => Err(self.end(REJECTED, &format!("done-check command [{which}] of the brief FAILED ({m}) on commit {}; see state/queue/{name}. No model was asked. Fix it, commit, and queue the task again with `queue add`", short(&tip)), EXIT_REJECTED)),
@@ -423,9 +628,18 @@ impl<'a> Run<'a> {
 
 /// The result of one check of a commit (see `Run::check_commit`).
 pub(super) enum TrainCheck {
-    Pass { job: String, summary: String, tail: String },
+    Pass {
+        job: String,
+        summary: String,
+        tail: String,
+    },
     /// The build or tests failed (`perf` empty), or they passed and the PERF GATE failed (`perf` is its reason).
-    Fail { job: String, summary: String, tail: String, perf: String },
+    Fail {
+        job: String,
+        summary: String,
+        tail: String,
+        perf: String,
+    },
     /// The check could not run to a verdict for a reason that is not this entry's own (refused, paused, git could not be read, the
     /// job could not start or end): no conclusion about the code, and the drain stops (the next one tries again).
     Blocked(String),
@@ -447,7 +661,9 @@ pub(super) struct PassInfo {
 
 fn read_tail(path: &Path, max: u64) -> String {
     use std::io::{Read, Seek, SeekFrom};
-    let Ok(mut f) = std::fs::File::open(path) else { return String::new() };
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return String::new();
+    };
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
     let cut = len > max;
     if cut && f.seek(SeekFrom::Start(len - max)).is_err() {
@@ -458,7 +674,10 @@ fn read_tail(path: &Path, max: u64) -> String {
     let s = String::from_utf8_lossy(&buf).into_owned();
     if cut {
         let rest = s.split_once('\n').map(|(_, r)| r.to_string()).unwrap_or(s);
-        format!("[... earlier output cut: only the last {} KB are shown ...]\n{rest}", max / 1024)
+        format!(
+            "[... earlier output cut: only the last {} KB are shown ...]\n{rest}",
+            max / 1024
+        )
     } else {
         s
     }
@@ -470,43 +689,89 @@ mod tests {
 
     #[test]
     fn tail_keeps_the_end_and_says_it_cut() {
-        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scratch").join(format!("bs-queue-tail-{}", std::process::id()));
+        let d = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scratch")
+            .join(format!("bs-queue-tail-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         let f = d.join("x.log");
         std::fs::write(&f, "line one\nline two\nline three\n").unwrap();
         assert_eq!(read_tail(&f, 1024), "line one\nline two\nline three\n");
         let t = read_tail(&f, 20);
-        assert!(t.starts_with("[... earlier output cut") && t.ends_with("line three\n") && !t.contains("line one"), "{t}");
+        assert!(
+            t.starts_with("[... earlier output cut")
+                && t.ends_with("line three\n")
+                && !t.contains("line one"),
+            "{t}"
+        );
         assert_eq!(read_tail(&d.join("missing"), 10), "");
         std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
     fn the_fast_subset_builds_its_command() {
-        assert_eq!(fast_command(&["--bins"], &["queue".into(), "wtgit".into()]), "cargo build --offline && cargo test --offline --bins --test queue --test wtgit");
-        assert_eq!(fast_command(&["--lib", "--bins"], &["t".into()]), "cargo build --offline && cargo test --offline --lib --bins --test t");
+        assert_eq!(
+            fast_command(&["--bins"], &["queue".into(), "wtgit".into()]),
+            "cargo build --offline && cargo test --offline --bins --test queue --test wtgit"
+        );
+        assert_eq!(
+            fast_command(&["--lib", "--bins"], &["t".into()]),
+            "cargo build --offline && cargo test --offline --lib --bins --test t"
+        );
     }
 
     #[test]
     fn targets_count_only_the_default_members() {
-        let pkg = |id: &str, kind: &str, name: &str| format!("{{\"id\":\"{id}\",\"targets\":[{{\"kind\":[\"{kind}\"],\"name\":\"{name}\"}}]}}");
-        let meta = |defaults: &str| format!("{{\"packages\":[{},{},{}],\"workspace_default_members\":{defaults}}}", pkg("root", "bin", "root"), pkg("inner", "lib", "inner"), pkg("t", "test", "foo"));
+        let pkg = |id: &str, kind: &str, name: &str| {
+            format!(
+                "{{\"id\":\"{id}\",\"targets\":[{{\"kind\":[\"{kind}\"],\"name\":\"{name}\"}}]}}"
+            )
+        };
+        let meta = |defaults: &str| {
+            format!(
+                "{{\"packages\":[{},{},{}],\"workspace_default_members\":{defaults}}}",
+                pkg("root", "bin", "root"),
+                pkg("inner", "lib", "inner"),
+                pkg("t", "test", "foo")
+            )
+        };
         let units = |d: &str| targets_of(&meta(d)).unwrap().units;
         assert_eq!(units("[\"root\"]"), ["--bins"]);
         assert_eq!(units("[\"root\",\"inner\"]"), ["--lib", "--bins"]);
-        assert_eq!(targets_of(&meta("[\"root\"]")).unwrap().tests, Vec::<String>::new());
-        assert_eq!(targets_of(&meta("[\"root\",\"t\"]")).unwrap().tests, ["foo"]);
+        assert_eq!(
+            targets_of(&meta("[\"root\"]")).unwrap().tests,
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            targets_of(&meta("[\"root\",\"t\"]")).unwrap().tests,
+            ["foo"]
+        );
         assert!(targets_of(&meta("[]")).is_err());
-        assert!(targets_of(&format!("{{\"packages\":[{}]}}", pkg("root", "bin", "root"))).is_err());
+        assert!(targets_of(&format!(
+            "{{\"packages\":[{}]}}",
+            pkg("root", "bin", "root")
+        ))
+        .is_err());
         assert!(targets_of("{\"packages\":[{\"id\":\"a\",\"targets\":[{\"kind\":[\"test\"]}]}],\"workspace_default_members\":[\"a\"]}").is_err(), "a test target with no name");
     }
 
     #[test]
     fn fast_plan_checks_the_names_against_the_metadata_only() {
         let meta = "{\"packages\":[{\"id\":\"p\",\"targets\":[{\"kind\":[\"lib\"],\"name\":\"p\"},{\"kind\":[\"test\"],\"name\":\"foo\"}]}],\"workspace_default_members\":[\"p\"]}";
-        assert_eq!(fast_plan("p", &["foo".into()], Ok(meta.into())), FastPlan::Subset("cargo build --offline && cargo test --offline --lib --test foo".into()));
-        assert!(matches!(fast_plan("p", &["foo".into(), "bar".into()], Ok(meta.into())), FastPlan::Refused(m) if m.contains("`bar` (project p) is not a test target") && m.contains("[foo]")));
-        assert!(matches!(fast_plan("p", &["foo".into()], Err("cargo metadata failed".into())), FastPlan::Unverifiable(m) if m == "cargo metadata failed"));
-        assert!(matches!(fast_plan("p", &["foo".into()], Ok("not json".into())), FastPlan::Unverifiable(_)));
+        assert_eq!(
+            fast_plan("p", &["foo".into()], Ok(meta.into())),
+            FastPlan::Subset(
+                "cargo build --offline && cargo test --offline --lib --test foo".into()
+            )
+        );
+        assert!(
+            matches!(fast_plan("p", &["foo".into(), "bar".into()], Ok(meta.into())), FastPlan::Refused(m) if m.contains("`bar` (project p) is not a test target") && m.contains("[foo]"))
+        );
+        assert!(
+            matches!(fast_plan("p", &["foo".into()], Err("cargo metadata failed".into())), FastPlan::Unverifiable(m) if m == "cargo metadata failed")
+        );
+        assert!(matches!(
+            fast_plan("p", &["foo".into()], Ok("not json".into())),
+            FastPlan::Unverifiable(_)
+        ));
     }
 }

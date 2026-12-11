@@ -1,3 +1,10 @@
+use super::entry::{half_merged, load_entry};
+use super::locks::{entries_lock, lane_key, run_lock};
+use super::view::short;
+use super::{
+    APPROVED, BLOCKED, CANCELLED, EXIT_BAD_INPUT, EXIT_ERROR, EXIT_RETRY, QUEUED, RUNNING, STALE,
+    STEPS, STEP_MERGE,
+};
 use crate::config::Config;
 use crate::job;
 use crate::record::Record;
@@ -5,10 +12,6 @@ use crate::task::{self, fail, now_secs};
 use crate::worktree;
 use crate::wtgit;
 use std::process::ExitCode;
-use super::entry::{half_merged, load_entry};
-use super::locks::{entries_lock, lane_key, run_lock};
-use super::{APPROVED, BLOCKED, CANCELLED, EXIT_BAD_INPUT, EXIT_ERROR, EXIT_RETRY, QUEUED, RUNNING, STALE, STEP_MERGE, STEPS};
-use super::view::short;
 
 // ---- cancel -----------------------------------------------------------------------------
 
@@ -21,7 +24,10 @@ fn cancel_refusal(cfg: &Config, e: &Record) -> Option<String> {
     if half_merged(e) {
         return Some(format!("queue entry {id} is a half-finished merge (a merge train took it into its merge at step `{}`): its commits may be on main already. Not cancelled; finish it with `broadsword queue run --all` or `broadsword queue run --entry {id}`", e.get("step")));
     }
-    let mut commits: Vec<&str> = [e.get("reviewed_tip"), e.get("main_sha")].into_iter().filter(|c| !c.is_empty()).collect();
+    let mut commits: Vec<&str> = [e.get("reviewed_tip"), e.get("main_sha")]
+        .into_iter()
+        .filter(|c| !c.is_empty())
+        .collect();
     commits.dedup();
     if commits.is_empty() {
         return None;
@@ -97,7 +103,13 @@ pub fn cmd_cancel(cfg: &Config, id: &str) -> ExitCode {
         Err(m) => return fail(EXIT_BAD_INPUT, m),
     };
     if e.status() != RUNNING {
-        return fail(EXIT_RETRY, format!("queue entry {id} changed to `{}` while waiting; look at `queue show {id}`", e.status()));
+        return fail(
+            EXIT_RETRY,
+            format!(
+                "queue entry {id} changed to `{}` while waiting; look at `queue show {id}`",
+                e.status()
+            ),
+        );
     }
     let step = STEPS.iter().position(|s| *s == e.get("step")).unwrap_or(0);
     if step >= STEP_MERGE {
@@ -110,7 +122,10 @@ pub fn cmd_cancel(cfg: &Config, id: &str) -> ExitCode {
     if let Ok(t) = task::load_task(cfg, e.get("task")) {
         if let (Ok(dir), true) = (worktree::project_dir(cfg, &t), worktree::has_worktree(&t)) {
             if let Ok(wt) = worktree::abs_path(cfg, t.get("worktree")) {
-                if wt.exists() && wtgit::is_worktree_of(&dir, &wt) && wtgit::rebase_in_progress(&wt).unwrap_or(false) {
+                if wt.exists()
+                    && wtgit::is_worktree_of(&dir, &wt)
+                    && wtgit::rebase_in_progress(&wt).unwrap_or(false)
+                {
                     match wtgit::rebase_abort(&wt) {
                         Ok(()) => note = "; a rebase the dead run left half done was aborted".into(),
                         Err(m) => return fail(EXIT_ERROR, format!("queue entry {id}: the leftover rebase could not be aborted: {m}; the entry was not cancelled")),
@@ -124,7 +139,10 @@ pub fn cmd_cancel(cfg: &Config, id: &str) -> ExitCode {
         }
     }
     e.set("status", CANCELLED);
-    e.set("reason", format!("cancelled while interrupted at step `{}`", e.get("step")));
+    e.set(
+        "reason",
+        format!("cancelled while interrupted at step `{}`", e.get("step")),
+    );
     e.set("ended", now_secs().to_string());
     if let Err(err) = e.save() {
         return fail(EXIT_ERROR, format!("cannot write the queue entry: {err}"));

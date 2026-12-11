@@ -1,12 +1,15 @@
+use super::{
+    Run, APPROVED, BLOCKED, EXIT_ERROR, EXIT_RETRY, MERGED, MERGED_CHECK_FAILED, QUEUED, R,
+    RUNNING, STALE,
+};
 use crate::config::Config;
+use crate::pause;
 use crate::record::{self, Record};
 use crate::reviewer;
 use crate::task::{fail, now_secs};
-use crate::pause;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
-use super::{APPROVED, BLOCKED, EXIT_ERROR, EXIT_RETRY, MERGED, MERGED_CHECK_FAILED, QUEUED, R, Run, RUNNING, STALE};
 
 pub(super) const EXT: &str = "entry";
 
@@ -24,7 +27,9 @@ fn entry_path(cfg: &Config, id: &str) -> PathBuf {
 /// that exists for an instant while `add` creates an entry is skipped.
 pub(super) fn load_entries(cfg: &Config) -> Result<Vec<Record>, String> {
     let mut v = Vec::new();
-    let Ok(rd) = std::fs::read_dir(queue_dir(cfg)) else { return Ok(v) };
+    let Ok(rd) = std::fs::read_dir(queue_dir(cfg)) else {
+        return Ok(v);
+    };
     for e in rd.flatten() {
         let p = e.path();
         if p.extension().is_none_or(|x| x != EXT) {
@@ -50,7 +55,13 @@ pub(super) fn load_entries(cfg: &Config) -> Result<Vec<Record>, String> {
             None => return Err(last),
         }
     }
-    v.sort_by(|a, b| (a.get_num("created"), a.id().len(), a.id()).cmp(&(b.get_num("created"), b.id().len(), b.id())));
+    v.sort_by(|a, b| {
+        (a.get_num("created"), a.id().len(), a.id()).cmp(&(
+            b.get_num("created"),
+            b.id().len(),
+            b.id(),
+        ))
+    });
     Ok(v)
 }
 
@@ -74,7 +85,9 @@ pub(super) fn load_entry(cfg: &Config, id: &str) -> Result<Record, String> {
 /// resumed FIRST, at its recorded step, exactly as an interrupted `running` entry is (`resume_first`): `s_merge` takes "the reviewed
 /// commit is already on main" as merged, and `s_main_check` checks the merged main.
 pub(super) fn half_merged(e: &Record) -> bool {
-    e.status() == APPROVED && (matches!(e.get("step"), "merge" | "main_check" | "done") || !e.get("main_sha").is_empty())
+    e.status() == APPROVED
+        && (matches!(e.get("step"), "merge" | "main_check" | "done")
+            || !e.get("main_sha").is_empty())
 }
 
 /// An entry a run takes before any other: an interrupted `running` one, or a half-finished train merge (`half_merged`).
@@ -87,7 +100,20 @@ pub(super) fn is_open(status: &str) -> bool {
 }
 
 /// The entry fields that hold free text (output of the check, the reviewer, git): redacted before they are written.
-const TEXT_KEYS: [&str; 12] = ["brief", "check_summary", "check_tail", "done_check", "reason", "error", "log", "blocking", "minor", "shadow_blocking", "shadow_reason", "perf"];
+const TEXT_KEYS: [&str; 12] = [
+    "brief",
+    "check_summary",
+    "check_tail",
+    "done_check",
+    "reason",
+    "error",
+    "log",
+    "blocking",
+    "minor",
+    "shadow_blocking",
+    "shadow_reason",
+    "perf",
+];
 
 pub(super) fn process_secrets(cfg: &Config) -> reviewer::Secrets {
     let env: Vec<(String, String)> = std::env::vars().collect();
@@ -96,7 +122,15 @@ pub(super) fn process_secrets(cfg: &Config) -> reviewer::Secrets {
 
 impl<'a> Run<'a> {
     pub(super) fn new(cfg: &'a Config, e: Record, dir: PathBuf) -> Run<'a> {
-        Run { cfg, e, dir, wt: PathBuf::new(), secrets: process_secrets(cfg), defer_check: false, claims: Vec::new() }
+        Run {
+            cfg,
+            e,
+            dir,
+            wt: PathBuf::new(),
+            secrets: process_secrets(cfg),
+            defer_check: false,
+            claims: Vec::new(),
+        }
     }
 
     pub(super) fn branch(&self) -> String {
@@ -116,8 +150,16 @@ impl<'a> Run<'a> {
     }
 
     pub(super) fn log(&mut self, step: &str, text: &str) -> R<()> {
-        let line = format!("{} {step}: {}", pause::now_string(), text.replace('\n', " "));
-        let log = if self.e.get("log").is_empty() { line } else { format!("{}\n{line}", self.e.get("log")) };
+        let line = format!(
+            "{} {step}: {}",
+            pause::now_string(),
+            text.replace('\n', " ")
+        );
+        let log = if self.e.get("log").is_empty() {
+            line
+        } else {
+            format!("{}\n{line}", self.e.get("log"))
+        };
         self.e.set("log", log);
         self.save()
     }
@@ -144,9 +186,15 @@ impl<'a> Run<'a> {
         if status == MERGED {
             println!("queue entry {}: merged: {reason}", self.e.id());
         } else if status == MERGED_CHECK_FAILED {
-            eprintln!("broadsword: LOUD: queue entry {} is {status}: {reason}", self.e.id());
+            eprintln!(
+                "broadsword: LOUD: queue entry {} is {status}: {reason}",
+                self.e.id()
+            );
         } else {
-            eprintln!("broadsword: queue entry {} is {status}: {reason}", self.e.id());
+            eprintln!(
+                "broadsword: queue entry {} is {status}: {reason}",
+                self.e.id()
+            );
         }
         match saved {
             Ok(()) => ExitCode::from(code),
@@ -177,7 +225,7 @@ impl<'a> Run<'a> {
     }
 
     /// A git (or other) result: an `Err` is an internal error that ends the run.
-    pub(super) fn g<T>(&mut self, r: Result<T, String>) -> R<T> {
-        r.map_err(|m| self.internal(&m))
+    pub(super) fn g<T, E: std::fmt::Display>(&mut self, r: Result<T, E>) -> R<T> {
+        r.map_err(|m| self.internal(&m.to_string()))
     }
 }

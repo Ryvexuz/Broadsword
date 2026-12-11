@@ -49,7 +49,9 @@ pub fn normalize_str(raw: &str) -> String {
     }
     // Resolve `.` and `..` segments lexically so paths like `crates/broadsword/../../scratch`
     // normalize cleanly to `scratch` before prefix comparisons.
-    let prefix = if s.as_bytes().get(1) == Some(&b':') && s.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) {
+    let prefix = if s.as_bytes().get(1) == Some(&b':')
+        && s.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+    {
         let p = s[..2].to_string();
         s = s[2..].to_string();
         p
@@ -223,7 +225,9 @@ impl Context {
         if is_under_any(&pn, &self.worktrees_dirs) {
             return Some("foreign worktree path");
         }
-        if is_under_any(&raw_slash, &self.worktrees_dirs) && !raw_slash.starts_with(self.build_dirs.first().map(String::as_str).unwrap_or("\0")) {
+        if is_under_any(&raw_slash, &self.worktrees_dirs)
+            && !raw_slash.starts_with(self.build_dirs.first().map(String::as_str).unwrap_or("\0"))
+        {
             return Some("foreign worktree path");
         }
         if is_under_any(&pn, &self.state_dirs) || is_under_any(&pn, &self.scratch_dirs) {
@@ -235,7 +239,10 @@ impl Context {
         if pn.contains("/worktrees/") {
             return Some("foreign worktree path");
         }
-        if !self.active_dirs.iter().any(|a| is_under_any(a, &self.temp_dirs))
+        if !self
+            .active_dirs
+            .iter()
+            .any(|a| is_under_any(a, &self.temp_dirs))
             && is_under_any(&pn, &self.temp_dirs)
         {
             return Some("foreign temporary checkout path");
@@ -256,10 +263,7 @@ impl Context {
         if is_under_any(&pn, &self.roots) {
             return Some("dep-info references foreign checkout");
         }
-        if is_under_any(&pn, &self.temp_dirs)
-            || pn.ends_with(".rs")
-            || pn.ends_with("cargo.toml")
-        {
+        if is_under_any(&pn, &self.temp_dirs) || pn.ends_with(".rs") || pn.ends_with("cargo.toml") {
             return Some("dep-info references external source path");
         }
         None
@@ -309,8 +313,7 @@ fn find_in_binary_bytes<T>(bytes: &[u8], mut on_path: impl FnMut(&str) -> Option
             let mut end = i + 2;
             while end < n && is_path_char(bytes[end]) {
                 // Split packed `.rdata` paths at any subsequent `<drive>:\` or `\\?\`
-                if is_win_drive_at(bytes, end)
-                    || (end + 4 <= n && &bytes[end..end + 4] == br"\\?\")
+                if is_win_drive_at(bytes, end) || (end + 4 <= n && &bytes[end..end + 4] == br"\\?\")
                 {
                     break;
                 }
@@ -347,7 +350,11 @@ fn find_in_binary_bytes<T>(bytes: &[u8], mut on_path: impl FnMut(&str) -> Option
     None
 }
 
-fn scan_binary_for_contamination(ctx: &Context, path: &Path, bytes: &[u8]) -> Option<Contamination> {
+fn scan_binary_for_contamination(
+    ctx: &Context,
+    path: &Path,
+    bytes: &[u8],
+) -> Option<Contamination> {
     find_in_binary_bytes(bytes, |s| {
         ctx.classify_binary_path(s).map(|kind| Contamination {
             artifact: path.to_path_buf(),
@@ -358,7 +365,9 @@ fn scan_binary_for_contamination(ctx: &Context, path: &Path, bytes: &[u8]) -> Op
 }
 
 fn scan_binary_file(ctx: &Context, path: &Path) -> Option<Contamination> {
-    let Ok(mut f) = std::fs::File::open(path) else { return None };
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return None;
+    };
     let Ok(meta) = f.metadata() else { return None };
     let len = meta.len();
     if len == 0 {
@@ -376,8 +385,7 @@ fn scan_binary_file(ctx: &Context, path: &Path) -> Option<Contamination> {
     const OVERLAP: usize = 4096;
     let mut buf = vec![0u8; CHUNK + OVERLAP];
     let mut carry = 0usize;
-    loop {
-        let Ok(n) = f.read(&mut buf[carry..carry + CHUNK]) else { break };
+    while let Ok(n) = f.read(&mut buf[carry..carry + CHUNK]) {
         if n == 0 {
             break;
         }
@@ -403,7 +411,9 @@ fn is_abs_dep_token(tok: &str) -> bool {
 
 /// Inspect a Cargo/rustc `.d` dep-info file for dependency paths outside the active checkout.
 fn scan_dep_file(ctx: &Context, path: &Path) -> Option<Contamination> {
-    let Ok(text) = std::fs::read_to_string(path) else { return None };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return None;
+    };
     let joined = text.replace("\\\r\n", " ").replace("\\\n", " ");
     for line in joined.lines() {
         let line = line.trim();
@@ -464,10 +474,10 @@ fn is_compiled_exe_in_out(path: &Path) -> bool {
     }
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
     if !std::env::consts::EXE_SUFFIX.is_empty() {
-        return path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.to_ascii_lowercase().ends_with(&std::env::consts::EXE_SUFFIX.to_ascii_lowercase()));
+        return path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+            n.to_ascii_lowercase()
+                .ends_with(&std::env::consts::EXE_SUFFIX.to_ascii_lowercase())
+        });
     }
     ext.is_empty()
 }
@@ -506,11 +516,17 @@ pub fn inspect_package_artifacts(
         // 2. Cargo 1.100 4-level unit output layout: `<profile>/build/<pkg>/<hash>/out/*.{d,exe}`
         let pkg_build = pdir.join("build").join(pkg);
         if let Ok(rd) = std::fs::read_dir(&pkg_build) {
-            let mut unit_dirs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+            let mut unit_dirs: Vec<PathBuf> = rd
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .collect();
             unit_dirs.sort();
             for unit in unit_dirs {
                 let out_dir = unit.join("out");
-                let Ok(out_rd) = std::fs::read_dir(&out_dir) else { continue };
+                let Ok(out_rd) = std::fs::read_dir(&out_dir) else {
+                    continue;
+                };
                 let mut files: Vec<PathBuf> = out_rd.flatten().map(|e| e.path()).collect();
                 files.sort();
                 for f in &files {
@@ -578,26 +594,27 @@ pub fn inspect_executable(ctx: &Context, exe: &Path) -> Option<Contamination> {
 
 /// Verify whether any artifact of `pkg` (`bins` or unit `out/` files) explicitly references `needle_dir`
 /// (used when deleting or pruning a specific worktree path).
-pub fn package_references_dir(
-    cfg: &Config,
-    pkg: &str,
-    bins: &[String],
-    needle_dir: &Path,
-) -> bool {
+pub fn package_references_dir(cfg: &Config, pkg: &str, bins: &[String], needle_dir: &Path) -> bool {
     if !cfg.build_dir.is_dir() {
         return false;
     }
     let needles = path_variants(needle_dir);
     let matches_needle = |raw: &str| -> bool {
         let pn = normalize_str(raw);
-        needles.iter().any(|n| is_under(&pn, n) || pn.strip_prefix(n).is_some_and(|r| !r.contains('/')))
+        needles
+            .iter()
+            .any(|n| is_under(&pn, n) || pn.strip_prefix(n).is_some_and(|r| !r.contains('/')))
     };
     let scan_bin_for_needle = |file: &Path| -> bool {
-        let Ok(bytes) = std::fs::read(file) else { return false };
+        let Ok(bytes) = std::fs::read(file) else {
+            return false;
+        };
         find_in_binary_bytes(&bytes, |s| matches_needle(s).then_some(())).is_some()
     };
     let scan_dep_for_needle = |file: &Path| -> bool {
-        let Ok(text) = std::fs::read_to_string(file) else { return false };
+        let Ok(text) = std::fs::read_to_string(file) else {
+            return false;
+        };
         let norm = normalize_str(&text);
         needles.iter().any(|n| norm.contains(n.as_str()))
     };
@@ -626,9 +643,13 @@ pub fn package_references_dir(
         let pkg_build = pdir.join("build").join(pkg);
         if let Ok(rd) = std::fs::read_dir(&pkg_build) {
             for unit in rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
-                let Ok(out_rd) = std::fs::read_dir(unit.join("out")) else { continue };
+                let Ok(out_rd) = std::fs::read_dir(unit.join("out")) else {
+                    continue;
+                };
                 for f in out_rd.flatten().map(|e| e.path()) {
-                    if f.extension().and_then(|e| e.to_str()) == Some("d") && scan_dep_for_needle(&f) {
+                    if f.extension().and_then(|e| e.to_str()) == Some("d")
+                        && scan_dep_for_needle(&f)
+                    {
                         return true;
                     }
                     if is_compiled_exe_in_out(&f) && scan_bin_for_needle(&f) {
@@ -705,24 +726,58 @@ mod tests {
             win_test_path(&["sandbox", "root", "projects", "projunit_tsrc", "lib.rs"]),
             win_test_path(&["sandbox", "root", "build", "debug", "proj.exe"]),
             "http://example.com/worktrees/x",
-            win_test_path(&["Users", "dev", ".rustup", "toolchains", "stable", "lib", "rustlib", "src", "rust", "library", "core", "src", "lib.rs"]),
-            win_test_path(&["Users", "dev", ".cargo", "registry", "src", "index.crates.io-123", "foo", "src", "lib.rs"]),
+            win_test_path(&[
+                "Users",
+                "dev",
+                ".rustup",
+                "toolchains",
+                "stable",
+                "lib",
+                "rustlib",
+                "src",
+                "rust",
+                "library",
+                "core",
+                "src",
+                "lib.rs"
+            ]),
+            win_test_path(&[
+                "Users",
+                "dev",
+                ".cargo",
+                "registry",
+                "src",
+                "index.crates.io-123",
+                "foo",
+                "src",
+                "lib.rs"
+            ]),
         );
-        assert!(scan_binary_for_contamination(&ctx, Path::new("ok.exe"), packed.as_bytes()).is_none());
+        assert!(
+            scan_binary_for_contamination(&ctx, Path::new("ok.exe"), packed.as_bytes()).is_none()
+        );
 
         // Contaminated by a deleted worktree path packed against assertion text
         let bad_wt = format!(
             "{}{}",
-            win_test_path(&["sandbox", "root", "worktrees", "proj", "wt-1primaryassertion failed"]),
+            win_test_path(&[
+                "sandbox",
+                "root",
+                "worktrees",
+                "proj",
+                "wt-1primaryassertion failed"
+            ]),
             win_test_path(&["sandbox", "root", "projects", "proj"]),
         );
-        let hit = scan_binary_for_contamination(&ctx, Path::new("bad.exe"), bad_wt.as_bytes()).unwrap();
+        let hit =
+            scan_binary_for_contamination(&ctx, Path::new("bad.exe"), bad_wt.as_bytes()).unwrap();
         assert_eq!(hit.kind, "foreign worktree path");
         assert!(hit.foreign_path.contains("wt-1"), "{hit:?}");
 
         // Sibling project `-wt` checkout packed with `/src/` must still be caught
         let bad_sib = win_test_path(&["sandbox", "root", "projects", "proj-wt", "src", "lib.rs"]);
-        let hit = scan_binary_for_contamination(&ctx, Path::new("sib.exe"), bad_sib.as_bytes()).unwrap();
+        let hit =
+            scan_binary_for_contamination(&ctx, Path::new("sib.exe"), bad_sib.as_bytes()).unwrap();
         assert_eq!(hit.kind, "foreign checkout path inside root");
 
         // Packed `.rdata` `env!("CARGO_MANIFEST_DIR")` + `"../../../flag"` in active worktree is allowed,
@@ -734,38 +789,108 @@ mod tests {
             "{}../../../train-hang.flagunsafe precondition",
             win_test_path(&["sandbox", "root", "worktrees", "proj", "wt-active"]),
         );
-        assert!(scan_binary_for_contamination(&wt_ctx, Path::new("wt_ok.exe"), packed_rel_ok.as_bytes()).is_none());
+        assert!(scan_binary_for_contamination(
+            &wt_ctx,
+            Path::new("wt_ok.exe"),
+            packed_rel_ok.as_bytes()
+        )
+        .is_none());
         let packed_multi_ok = format!(
             "{}/a.txt../../../alone-hang.flagfails combined",
             win_test_path(&["sandbox", "root", "worktrees", "proj", "wt-activesrc"]),
         );
-        assert!(scan_binary_for_contamination(&wt_ctx, Path::new("wt_multi_ok.exe"), packed_multi_ok.as_bytes()).is_none());
+        assert!(scan_binary_for_contamination(
+            &wt_ctx,
+            Path::new("wt_multi_ok.exe"),
+            packed_multi_ok.as_bytes()
+        )
+        .is_none());
 
         let packed_rel_bad = format!(
             "{}../../../train-hang.flag",
             win_test_path(&["sandbox", "root", "worktrees", "proj", "wt-other"]),
         );
-        let hit = scan_binary_for_contamination(&wt_ctx, Path::new("wt_bad.exe"), packed_rel_bad.as_bytes()).unwrap();
+        let hit = scan_binary_for_contamination(
+            &wt_ctx,
+            Path::new("wt_bad.exe"),
+            packed_rel_bad.as_bytes(),
+        )
+        .unwrap();
         assert_eq!(hit.kind, "foreign worktree path");
     }
 
     #[test]
     fn root_checkout_allows_own_sources_and_rejects_worktrees_dir() {
-        let root_str = win_test_path(&["Users", "dev", ".gemini", "antigravity", "worktrees", "uuid-1", "swarm-a"]);
+        let root_str = win_test_path(&[
+            "Users",
+            "dev",
+            ".gemini",
+            "antigravity",
+            "worktrees",
+            "uuid-1",
+            "swarm-a",
+        ]);
         let root = Path::new(&root_str);
         let cfg = cfg_at(root);
         let ctx = Context::new(&cfg, root);
 
         // Active root itself sits under `.gemini/.../worktrees/...`, so its own crates are allowed
-        let own = win_test_path(&["Users", "dev", ".gemini", "antigravity", "worktrees", "uuid-1", "swarm-a", "crates", "broadsword", "src", "lib.rs"]);
-        assert!(scan_binary_for_contamination(&ctx, Path::new("own.exe"), own.as_bytes()).is_none());
+        let own = win_test_path(&[
+            "Users",
+            "dev",
+            ".gemini",
+            "antigravity",
+            "worktrees",
+            "uuid-1",
+            "swarm-a",
+            "crates",
+            "broadsword",
+            "src",
+            "lib.rs",
+        ]);
+        assert!(
+            scan_binary_for_contamination(&ctx, Path::new("own.exe"), own.as_bytes()).is_none()
+        );
 
         // Foreign worktree inside root/worktrees OR another swarm worktree is rejected
-        let inner_wt = win_test_path(&["Users", "dev", ".gemini", "antigravity", "worktrees", "uuid-1", "swarm-a", "worktrees", "broadsword", "t-1", "src", "main.rs"]);
-        assert!(scan_binary_for_contamination(&ctx, Path::new("inner.exe"), inner_wt.as_bytes()).is_some());
+        let inner_wt = win_test_path(&[
+            "Users",
+            "dev",
+            ".gemini",
+            "antigravity",
+            "worktrees",
+            "uuid-1",
+            "swarm-a",
+            "worktrees",
+            "broadsword",
+            "t-1",
+            "src",
+            "main.rs",
+        ]);
+        assert!(
+            scan_binary_for_contamination(&ctx, Path::new("inner.exe"), inner_wt.as_bytes())
+                .is_some()
+        );
 
-        let other_swarm = win_test_path(&["Users", "dev", ".gemini", "antigravity", "worktrees", "uuid-1", "swarm-other", "crates", "broadsword", "src", "lib.rs"]);
-        assert!(scan_binary_for_contamination(&ctx, Path::new("other.exe"), other_swarm.as_bytes()).is_some());
+        let other_swarm = win_test_path(&[
+            "Users",
+            "dev",
+            ".gemini",
+            "antigravity",
+            "worktrees",
+            "uuid-1",
+            "swarm-other",
+            "crates",
+            "broadsword",
+            "src",
+            "lib.rs",
+        ]);
+        assert!(scan_binary_for_contamination(
+            &ctx,
+            Path::new("other.exe"),
+            other_swarm.as_bytes()
+        )
+        .is_some());
     }
 
     #[test]

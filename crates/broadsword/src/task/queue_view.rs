@@ -6,7 +6,13 @@ use super::*;
 /// entry for its task. This mirrors queue.rs's private `is_open` (queue.rs has no exported list); the unit test
 /// `queue_status_lists_match_queue_rs` reads queue.rs and fails if its `is_open` or its status constants change.
 /// A `running` entry whose runner died ("interrupted" in `queue list`) is still `running` here.
-pub const OPEN_QUEUE_STATUSES: [&str; 5] = [queue::QUEUED, queue::RUNNING, queue::BLOCKED, queue::STALE, queue::APPROVED];
+pub const OPEN_QUEUE_STATUSES: [&str; 5] = [
+    queue::QUEUED,
+    queue::RUNNING,
+    queue::BLOCKED,
+    queue::STALE,
+    queue::APPROVED,
+];
 /// The open statuses in which a running task's coder is NOT at work, so `start` does not count it against max_agents: the
 /// entry waits for (`queued`) or is in (`running`) a queue run, or has passed review and waits for a merge train
 /// (`approved`). A `running` entry whose runner died stays here too: it
@@ -15,7 +21,15 @@ pub const OPEN_QUEUE_STATUSES: [&str; 5] = [queue::QUEUED, queue::RUNNING, queue
 /// Every one of these is still open, so it counts for max_queued.
 pub const WAITING_QUEUE_STATUSES: [&str; 3] = [queue::QUEUED, queue::RUNNING, queue::APPROVED];
 /// The queue statuses in which an entry has ended: its task, if still running, is back with its coder (a fix round).
-pub const ENDED_QUEUE_STATUSES: [&str; 7] = [queue::MERGED, queue::CONFLICT, queue::CHECK_FAILED, queue::PERF_FAILED, queue::REJECTED, queue::MERGED_CHECK_FAILED, queue::CANCELLED];
+pub const ENDED_QUEUE_STATUSES: [&str; 7] = [
+    queue::MERGED,
+    queue::CONFLICT,
+    queue::CHECK_FAILED,
+    queue::PERF_FAILED,
+    queue::REJECTED,
+    queue::MERGED_CHECK_FAILED,
+    queue::CANCELLED,
+];
 
 /// One open merge-queue entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,7 +71,9 @@ pub fn open_queue_entries(cfg: &Config) -> Result<Vec<OpenEntry>, String> {
     };
     let mut out = Vec::new();
     for e in rd {
-        let p = e.map_err(|e| format!("cannot list {}: {e}", dir.display()))?.path();
+        let p = e
+            .map_err(|e| format!("cannot list {}: {e}", dir.display()))?
+            .path();
         if p.extension().is_none_or(|x| x != "entry") {
             continue;
         }
@@ -68,7 +84,10 @@ pub fn open_queue_entries(cfg: &Config) -> Result<Vec<OpenEntry>, String> {
             if !last.is_empty() {
                 let now = std::time::Instant::now();
                 if now >= deadline {
-                    last.push_str(&format!(" (still so after waiting queue_entry_read_wait_ms = {} ms)", cfg.queue_entry_read_wait_ms));
+                    last.push_str(&format!(
+                        " (still so after waiting queue_entry_read_wait_ms = {} ms)",
+                        cfg.queue_entry_read_wait_ms
+                    ));
                     break;
                 }
                 std::thread::sleep(pause.min(deadline - now));
@@ -80,14 +99,20 @@ pub fn open_queue_entries(cfg: &Config) -> Result<Vec<OpenEntry>, String> {
                         good = Some(r);
                         break;
                     }
-                    Some(why) => last = format!("queue entry file {} is not usable: {why}", p.display()),
+                    Some(why) => {
+                        last = format!("queue entry file {} is not usable: {why}", p.display())
+                    }
                 },
                 Err(e) => last = format!("queue entry file {} cannot be read: {e}", p.display()),
             }
         }
         let r = good.ok_or(last)?;
         if OPEN_QUEUE_STATUSES.contains(&r.status()) {
-            out.push(OpenEntry { id: r.id().to_string(), task: r.get("task").to_string(), status: r.status().to_string() });
+            out.push(OpenEntry {
+                id: r.id().to_string(),
+                task: r.get("task").to_string(),
+                status: r.status().to_string(),
+            });
         }
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));

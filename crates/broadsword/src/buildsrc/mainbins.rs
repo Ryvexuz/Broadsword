@@ -14,9 +14,16 @@ impl StepBins {
     /// True if the exe `exe` of `bin` for `profile` was written during the step: it exists now and its fingerprint differs from
     /// the one recorded before (or there was none: it appeared). False when the record could not be made.
     fn produced(&self, profile: Profile, bin: &str, exe: &Path) -> bool {
-        let Ok(before) = &self.before else { return false };
-        let Ok(now) = fingerprint(exe) else { return false };
-        let was = before.iter().find(|(p, b, _)| *p == profile && b == bin).and_then(|(_, _, f)| f.as_deref());
+        let Ok(before) = &self.before else {
+            return false;
+        };
+        let Ok(now) = fingerprint(exe) else {
+            return false;
+        };
+        let was = before
+            .iter()
+            .find(|(p, b, _)| *p == profile && b == bin)
+            .and_then(|(_, _, f)| f.as_deref());
         was != Some(now.as_str())
     }
 }
@@ -26,14 +33,20 @@ impl StepBins {
 /// nothing (`refresh_main_bins` refreshes nothing for it anyway).
 pub fn snapshot_main_bins(cfg: &Config, dir: &Path, source: &str) -> StepBins {
     if main_folder(cfg, source).as_deref() != Some(source) {
-        return StepBins { before: Ok(Vec::new()) };
+        return StepBins {
+            before: Ok(Vec::new()),
+        };
     }
     let before = bins_of(cfg, dir).map(|targets| {
         let mut v = Vec::new();
         for (_, bins) in &targets {
             for b in bins {
                 for profile in CLEAN_PROFILES {
-                    v.push((profile, b.clone(), fingerprint(&built_exe(cfg, profile, b)).ok()));
+                    v.push((
+                        profile,
+                        b.clone(),
+                        fingerprint(&built_exe(cfg, profile, b)).ok(),
+                    ));
                 }
             }
         }
@@ -49,17 +62,31 @@ pub fn snapshot_main_bins(cfg: &Config, dir: &Path, source: &str) -> StepBins {
 /// deleted); `moment` says which, and with it what may be copied (see `Keep`). The caller holds the build lock. An unchanged
 /// copy is not rewritten (and gets no line). The note beside the copy is removed first and written last, so a crash in between
 /// leaves a copy with no note.
-pub(super) fn keep_main_bins(cfg: &Config, main: &str, pkg: &str, bins: &[String], when: &str, moment: Keep) -> Result<Vec<String>, String> {
+pub(super) fn keep_main_bins(
+    cfg: &Config,
+    main: &str,
+    pkg: &str,
+    bins: &[String],
+    when: &str,
+    moment: Keep,
+) -> Result<Vec<String>, String> {
     guard_build_dir(cfg, "refusing to keep main's binaries")?;
-    let Some(project) = kept_project(cfg, main) else { return Ok(Vec::new()) };
+    let Some(project) = kept_project(cfg, main) else {
+        return Ok(Vec::new());
+    };
     let mut lines = Vec::new();
     for b in bins {
-        let Some(note) = read_bin_note(cfg, b).or_else(|| read_note(cfg, pkg)) else { continue };
+        let Some(note) = read_bin_note(cfg, b).or_else(|| read_note(cfg, pkg)) else {
+            continue;
+        };
         if note_folder(&note) != main {
             continue;
         }
         for profile in CLEAN_PROFILES {
-            let (from, to) = (built_exe(cfg, profile, b), kept_exe(cfg, &project, profile, b));
+            let (from, to) = (
+                built_exe(cfg, profile, b),
+                kept_exe(cfg, &project, profile, b),
+            );
             if !from.is_file() {
                 continue;
             }
@@ -78,17 +105,22 @@ pub(super) fn keep_main_bins(cfg: &Config, main: &str, pkg: &str, bins: &[String
             let old = read_kept_note(cfg, &project, profile, b);
             // sameness is the BYTES only: a copy that is current byte for byte is never replaced because its note text differs
             // (a copy in use must not be refused or marked stale for that); only the note beside it is brought up to date
-            let same = std::fs::read(&from).ok().is_some_and(|x| std::fs::read(&to).ok().as_deref() == Some(x.as_slice()));
-            let fail = |e: &dyn std::fmt::Display| format!("cannot keep main's `{b}` ({}) at {} {when}: {e}\nIf a program is running the kept copy, stop it and repeat", profile.dir(), to.display());
+            let same = std::fs::read(&from)
+                .ok()
+                .is_some_and(|x| std::fs::read(&to).ok().as_deref() == Some(x.as_slice()));
+            let fail = |e: &dyn std::fmt::Display| {
+                format!("cannot keep main's `{b}` ({}) at {} {when}: {e}\nIf a program is running the kept copy, stop it and repeat", profile.dir(), to.display())
+            };
             let remove = |f: &Path| match std::fs::remove_file(f) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(fail(&e)),
                 _ => Ok(()),
             };
             if same {
                 remove(&stale)?; // up to date after all: no longer stale
-                // only a step that wrote this exe may rename its kept copy's builder; before another folder's clean the copy
-                // and its note stay exactly as the last main step left them
-                if matches!(moment, Keep::AfterMainStep(_)) && old.as_deref() != Some(note.as_str()) {
+                                 // only a step that wrote this exe may rename its kept copy's builder; before another folder's clean the copy
+                                 // and its note stay exactly as the last main step left them
+                if matches!(moment, Keep::AfterMainStep(_)) && old.as_deref() != Some(note.as_str())
+                {
                     // the binary is not touched (it may be running); the note is replaced atomically beside it
                     write_atomic(&side, &note).map_err(|e| fail(&e))?;
                     lines.push(format!("main.bins: `{b}` ({}) is current; its note now says {} (the binary was not touched)", profile.dir(), note));
@@ -107,15 +139,29 @@ pub(super) fn keep_main_bins(cfg: &Config, main: &str, pkg: &str, bins: &[String
                 Ok(()) => {
                     write_atomic(&side, &note).map_err(|e| fail(&e))?;
                     remove(&stale)?;
-                    lines.push(format!("kept main's `{b}` ({}, built from {}) at {}", profile.dir(), note_folder(&note), to.display()));
+                    lines.push(format!(
+                        "kept main's `{b}` ({}, built from {}) at {}",
+                        profile.dir(),
+                        note_folder(&note),
+                        to.display()
+                    ));
                 }
-                Err(CopyFail::Replace(e)) if matches!(moment, Keep::AfterMainStep(_)) && in_use(&to) => {
+                Err(CopyFail::Replace(e))
+                    if matches!(moment, Keep::AfterMainStep(_)) && in_use(&to) =>
+                {
                     // the old copy stays, still named by its own note; the marker says a newer build exists, and which exe it is
                     if let Some(o) = &old {
                         write_atomic(&side, o).map_err(|e| fail(&e))?;
                     }
                     let built = fingerprint(&from).map_err(|e| fail(&e))?;
-                    write_atomic(&stale, &format!("stale: {note}, in use at {}\n{STALE_BUILT}{built}", crate::pause::now_string())).map_err(|e| fail(&e))?;
+                    write_atomic(
+                        &stale,
+                        &format!(
+                            "stale: {note}, in use at {}\n{STALE_BUILT}{built}",
+                            crate::pause::now_string()
+                        ),
+                    )
+                    .map_err(|e| fail(&e))?;
                     lines.push(format!(
                         "main.bins: `{b}` ({}) NOT refreshed (in use: {e}); the copy is from {}. The new build is only in {} for now; the next main build refreshes the copy once nothing runs it ({} says so meanwhile)",
                         profile.dir(),
@@ -143,7 +189,12 @@ pub(super) fn keep_main_bins(cfg: &Config, main: &str, pkg: &str, bins: &[String
 /// failed) is not copied, and its kept copy and note stay as they are. Any other folder (a worktree, an unknown one) refreshes
 /// nothing. A `run` whose packages cannot be listed (now, or before the step) refreshes nothing and says so. Err = the copy
 /// failed (the caller fails the job: its output was built, but `main.bins` does not hold it).
-pub fn refresh_main_bins(cfg: &Config, dir: &Path, source: &str, before: &StepBins) -> Result<Vec<String>, String> {
+pub fn refresh_main_bins(
+    cfg: &Config,
+    dir: &Path,
+    source: &str,
+    before: &StepBins,
+) -> Result<Vec<String>, String> {
     if main_folder(cfg, source).as_deref() != Some(source) {
         return Ok(Vec::new());
     }
@@ -152,11 +203,22 @@ pub fn refresh_main_bins(cfg: &Config, dir: &Path, source: &str, before: &StepBi
     }
     let targets = match bins_of(cfg, dir) {
         Ok(t) => t,
-        Err(e) => return Ok(vec![format!("main's binaries: not kept (the packages cannot be listed: {e})")]),
+        Err(e) => {
+            return Ok(vec![format!(
+                "main's binaries: not kept (the packages cannot be listed: {e})"
+            )])
+        }
     };
     let mut lines = Vec::new();
     for (p, bins) in &targets {
-        lines.extend(keep_main_bins(cfg, source, p, bins, "after this build (the build itself succeeded, but main.bins does not hold it)", Keep::AfterMainStep(before))?);
+        lines.extend(keep_main_bins(
+            cfg,
+            source,
+            p,
+            bins,
+            "after this build (the build itself succeeded, but main.bins does not hold it)",
+            Keep::AfterMainStep(before),
+        )?);
     }
     Ok(lines)
 }
@@ -176,14 +238,18 @@ pub(super) type PackageBins = Vec<(String, Vec<String>)>;
 pub(super) fn mains_with_packages(cfg: &Config) -> Result<Vec<(String, PackageBins)>, String> {
     let mut out = Vec::new();
     for name in crate::job::list_projects(cfg) {
-        let refuse = |why: String| format!("refusing to clean: the packages of project `{name}` cannot be listed ({why}), so nothing tells whether this clean or build would remove or overwrite a binary its main checkout built at the same path; nothing was built or cleaned. Fix that project's Cargo.toml (or its folder) and repeat");
-        let dir = crate::job::resolve_project(&cfg.root, &cfg.projects_dir, &name).map_err(refuse)?;
+        let refuse = |why: String| {
+            format!("refusing to clean: the packages of project `{name}` cannot be listed ({why}), so nothing tells whether this clean or build would remove or overwrite a binary its main checkout built at the same path; nothing was built or cleaned. Fix that project's Cargo.toml (or its folder) and repeat")
+        };
+        let dir =
+            crate::job::resolve_project(&cfg.root, &cfg.projects_dir, &name).map_err(refuse)?;
         if !dir.join("Cargo.toml").is_file() {
             continue;
         }
         let main = rel_source(cfg, &dir).map_err(refuse)?;
         let metadata = metadata_json(cfg, &dir).map_err(refuse)?;
-        let parsed = json::parse(&metadata).map_err(|e| refuse(format!("cannot read cargo metadata output: {e}")))?;
+        let parsed = json::parse(&metadata)
+            .map_err(|e| refuse(format!("cannot read cargo metadata output: {e}")))?;
         if matches!(parsed.get("packages"), Some(json::J::Arr(packages)) if packages.is_empty()) {
             continue;
         }
@@ -195,7 +261,11 @@ pub(super) fn mains_with_packages(cfg: &Config) -> Result<Vec<(String, PackageBi
 /// True if two bin target names give the same exe path in cargo's folder (`<profile>/<bin><EXE_SUFFIX>`): equal names, and on
 /// Windows equal without regard to ASCII case (its file names are case-insensitive; a bin name is plain ASCII).
 fn same_exe_name(a: &str, b: &str) -> bool {
-    if cfg!(windows) { a.eq_ignore_ascii_case(b) } else { a == b }
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
 }
 
 /// THE check before a job of `source` cleans package `pkg` (whose bin targets in the job's folder are `bins`) and then builds:
@@ -205,7 +275,13 @@ fn same_exe_name(a: &str, b: &str) -> bool {
 /// (`mains_with_packages`) that has a bin, in any package, with one of those exe names, keep-or-refuse runs for that bin
 /// (`keep_main_bins` with `Keep::BeforeForeignClean`: the bin note says whether that main checkout built the exe there; a vouched
 /// exe is kept, one in use refuses the job, anything else is left). Err = the job is refused before anything is cleaned.
-pub(super) fn keep_mains_sharing_exe_paths(cfg: &Config, source: &str, mains: &[(String, PackageBins)], pkg: &str, bins: &[String]) -> Result<Vec<String>, String> {
+pub(super) fn keep_mains_sharing_exe_paths(
+    cfg: &Config,
+    source: &str,
+    mains: &[(String, PackageBins)],
+    pkg: &str,
+    bins: &[String],
+) -> Result<Vec<String>, String> {
     let mut names: Vec<&str> = bins.iter().map(String::as_str).collect();
     for (_, targets) in mains {
         for (_, bs) in targets.iter().filter(|(n, _)| n == pkg) {
@@ -216,9 +292,20 @@ pub(super) fn keep_mains_sharing_exe_paths(cfg: &Config, source: &str, mains: &[
     let mut lines = Vec::new();
     for (m, targets) in mains.iter().filter(|(m, _)| m != source) {
         for (owner, bs) in targets {
-            let shared: Vec<String> = bs.iter().filter(|b| names.iter().any(|n| same_exe_name(n, b))).cloned().collect();
+            let shared: Vec<String> = bs
+                .iter()
+                .filter(|b| names.iter().any(|n| same_exe_name(n, b)))
+                .cloned()
+                .collect();
             if !shared.is_empty() {
-                lines.extend(keep_main_bins(cfg, m, owner, &shared, &when, Keep::BeforeForeignClean)?);
+                lines.extend(keep_main_bins(
+                    cfg,
+                    m,
+                    owner,
+                    &shared,
+                    &when,
+                    Keep::BeforeForeignClean,
+                )?);
             }
         }
     }

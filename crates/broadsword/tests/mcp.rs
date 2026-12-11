@@ -47,11 +47,7 @@ fn session(lines: &[&str]) -> (Vec<String>, i32) {
     (text.lines().map(str::to_string).collect(), out.status.code().unwrap())
 }
 
-// Reuse the crate's own parser (std-only) by path; the binary crate has no lib target.
-#[allow(dead_code)]
-#[path = "../src/json.rs"]
-mod j;
-use j::{parse, J};
+use broadsword::json::{parse, J};
 
 fn num(v: &J) -> String {
     match v {

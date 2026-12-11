@@ -90,6 +90,10 @@ pub struct Case {
     pub threshold_pct: f64,
     /// Optional absolute ceiling for the entry's median, in ms (finite, above 0); see "BUDGETS" in the module doc.
     pub budget_ms: Option<f64>,
+    /// Optional per-case maximum coefficient of variation (%) across runs.
+    pub max_cv_pct: Option<f64>,
+    /// Optional required headroom (%) beneath budget_ms (or beneath the A/B threshold limit when no budget_ms).
+    pub required_headroom_pct: Option<f64>,
 }
 
 /// A project's perf baseline: what the gate compares against.
@@ -99,6 +103,10 @@ pub struct Baseline {
     pub loaded: bool,
     /// `--runs` of each bench run.
     pub runs_per_case: u64,
+    /// Optional minimum A/B rounds required (`cfg.perf_runs` and `a.len()`/`b.len()` must be >= this).
+    pub min_runs: Option<u64>,
+    /// Optional default maximum CV (%) across A/B runs when a case does not override it.
+    pub max_cv_pct: Option<f64>,
     pub cases: Vec<Case>,
 }
 
@@ -187,6 +195,28 @@ pub fn parse_baseline(text: &str) -> Result<Baseline, String> {
             "`runs_per_case` must be a whole number from 1 to {MAX_RUNS_PER_CASE}, not {rpc}"
         ));
     }
+    let min_runs = match v.get("min_runs") {
+        None => None,
+        Some(_) => {
+            let mr = num(v.get("min_runs"), "`min_runs`")?;
+            if mr.fract() != 0.0 || mr < 1.0 || mr > MAX_RUNS_PER_CASE as f64 {
+                return Err(format!(
+                    "`min_runs` must be a whole number from 1 to {MAX_RUNS_PER_CASE}, not {mr}"
+                ));
+            }
+            Some(mr as u64)
+        }
+    };
+    let baseline_max_cv_pct = match v.get("max_cv_pct") {
+        None => None,
+        Some(_) => {
+            let cv = num(v.get("max_cv_pct"), "`max_cv_pct`")?;
+            if cv <= 0.0 {
+                return Err(format!("`max_cv_pct` must be above 0, not {cv}"));
+            }
+            Some(cv)
+        }
+    };
     let members = match v.get("cases") {
         Some(J::Obj(m)) => m,
         Some(_) => return Err("`cases` is not an object".into()),
@@ -234,16 +264,47 @@ pub fn parse_baseline(text: &str) -> Result<Baseline, String> {
                 Some(b)
             }
         };
+        let max_cv_pct = match c.get("max_cv_pct") {
+            None => None,
+            Some(_) => {
+                let cv = num(c.get("max_cv_pct"), &format!("`cases.{name}.max_cv_pct`"))?;
+                if cv <= 0.0 {
+                    return Err(format!(
+                        "`cases.{name}.max_cv_pct` must be above 0, not {cv}"
+                    ));
+                }
+                Some(cv)
+            }
+        };
+        let required_headroom_pct = match c.get("required_headroom_pct") {
+            None => None,
+            Some(_) => {
+                let h = num(
+                    c.get("required_headroom_pct"),
+                    &format!("`cases.{name}.required_headroom_pct`"),
+                )?;
+                if !(0.0..100.0).contains(&h) {
+                    return Err(format!(
+                        "`cases.{name}.required_headroom_pct` must be in [0, 100), not {h}"
+                    ));
+                }
+                Some(h)
+            }
+        };
         cases.push(Case {
             name: name.clone(),
             median_ms,
             threshold_pct,
             budget_ms,
+            max_cv_pct,
+            required_headroom_pct,
         });
     }
     Ok(Baseline {
         loaded,
         runs_per_case: rpc as u64,
+        min_runs,
+        max_cv_pct: baseline_max_cv_pct,
         cases,
     })
 }
@@ -309,6 +370,20 @@ fn median(v: &mut [f64]) -> f64 {
     }
 }
 
+/// Sample coefficient of variation (%) across `vals`; `None` when fewer than 2 samples or mean <= 0.
+pub fn cv_pct(vals: &[f64]) -> Option<f64> {
+    if vals.len() < 2 {
+        return None;
+    }
+    let n = vals.len() as f64;
+    let mean = vals.iter().sum::<f64>() / n;
+    if !(mean > 0.0 && mean.is_finite()) {
+        return None;
+    }
+    let var = vals.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>() / (n - 1.0);
+    Some((var.sqrt() / mean) * 100.0)
+}
+
 /// What a budget reason says about the machine's CPU load: the gate does not measure it (the baseline file records the load of
 /// its own recording only), so a budget failure on a loaded machine is told apart by the reader, not by the gate.
 const LOAD_NOTE: &str = "load not recorded";
@@ -359,6 +434,15 @@ pub fn judge(
             a.len(),
             b.len()
         ));
+    } else if let Some(min_r) = base.min_runs {
+        if (a.len() as u64) < min_r || (b.len() as u64) < min_r {
+            ok = false;
+            lines.push(format!(
+                "insufficient bench runs (main {}, entry {}, required min_runs {min_r}): FAIL",
+                a.len(),
+                b.len()
+            ));
+        }
     }
     for c in &base.cases {
         let (va, vb) = (case_values(a, &c.name), case_values(b, &c.name));
@@ -416,6 +500,58 @@ pub fn judge(
                 };
             } else {
                 status.push_str(&format!(" (budget {bg} ms: entry under budget)"));
+            }
+        }
+        if let Some(max_cv) = c.max_cv_pct.or(base.max_cv_pct) {
+            let ca = cv_pct(&va);
+            let cb = cv_pct(&vb);
+            match (ca, cb) {
+                (Some(cva), Some(cvb)) if cva <= max_cv && cvb <= max_cv => {
+                    status.push_str(&format!(
+                        " (cv main {cva:.1}%, entry {cvb:.1}% <= max {max_cv:.1}%)"
+                    ));
+                }
+                (Some(cva), Some(cvb)) => {
+                    ok = false;
+                    let why =
+                        format!("cv exceeded: main {cva:.1}%, entry {cvb:.1}% > max {max_cv:.1}%");
+                    status = if status == "ok" {
+                        format!("FAIL, {why}")
+                    } else {
+                        format!("{status}; {why}")
+                    };
+                }
+                _ => {
+                    ok = false;
+                    let why =
+                        format!("cv check requires at least 2 positive runs (max {max_cv:.1}%)");
+                    status = if status == "ok" {
+                        format!("FAIL, {why}")
+                    } else {
+                        format!("{status}; {why}")
+                    };
+                }
+            }
+        }
+        if let Some(req_hr) = c.required_headroom_pct {
+            let ceiling = c.budget_ms.unwrap_or(limit);
+            let hr = if ceiling > 0.0 && ceiling.is_finite() {
+                ((ceiling - mb) / ceiling) * 100.0
+            } else {
+                -100.0
+            };
+            if hr + 1e-9 >= req_hr {
+                status.push_str(&format!(" (headroom {hr:.1}% >= {req_hr:.1}%)"));
+            } else {
+                ok = false;
+                let why = format!(
+                    "insufficient headroom: {hr:.1}% < required {req_hr:.1}% (ceiling {ceiling:.3} ms)"
+                );
+                status = if status == "ok" {
+                    format!("FAIL, {why}")
+                } else {
+                    format!("{status}; {why}")
+                };
             }
         }
         lines.push(format!(
@@ -487,21 +623,11 @@ fn changed_paths(dir: &Path, from: &str, to: &str) -> Result<Vec<String>, String
         from,
         to,
     ];
-    let o = scrub::command_in(dir, "git")?
-        .args(args)
-        .current_dir(dir)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| format!("cannot start git: {e}"))?;
-    if !o.status.success() {
-        return Err(format!(
-            "git {} failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&o.stderr).trim()
-        ));
+    let o = crate::git::GitCmd::in_dir(dir)
+        .run_status(&args)
+        .map_err(|e| e.to_string())?;
+    if o.code != 0 {
+        return Err(format!("git {} failed: {}", args.join(" "), o.stderr));
     }
     // Invalid UTF-8 must not turn an unreadable diff into a skip.
     let names =
@@ -587,7 +713,7 @@ enum Stop {
 impl Side {
     /// The commit check: the checkout still holds `commit`, and (main only, where the queue merges) nothing uncommitted.
     fn still_there(&self) -> Result<(), Stop> {
-        let head = wtgit::head_commit(&self.dir).map_err(Stop::NoVerdict)?;
+        let head = wtgit::head_commit(&self.dir).map_err(|e| Stop::NoVerdict(e.to_string()))?;
         if head != self.commit {
             return Err(Stop::NoVerdict(format!(
                 "the {} checkout {} moved from {} to {} during the gate",
@@ -600,7 +726,7 @@ impl Side {
         match wtgit::status_porcelain_plain(&self.dir) {
             Ok(s) if s.is_empty() => Ok(()),
             Ok(s) => Err(Stop::NoVerdict(format!("the {} checkout {} has uncommitted or untracked changes ({}), so its bench would not be of commit {} alone", self.label, self.dir.display(), s.lines().take(5).collect::<Vec<_>>().join(", "), short(&self.commit)))),
-            Err(m) => Err(Stop::NoVerdict(m)),
+            Err(m) => Err(Stop::NoVerdict(m.to_string())),
         }
     }
 
@@ -696,6 +822,7 @@ impl Side {
 /// Run one bench copy in its checkout folder: the case lines it printed.
 fn bench_once(
     cfg: &Config,
+    project: &str,
     side: &Side,
     exe: &Path,
     runs_per_case: u64,
@@ -715,6 +842,9 @@ fn bench_once(
         );
     }
     let mut cmd = scrub::command(cfg, exe);
+    if scrub::is_forge_project(project, &side.dir) {
+        scrub::apply_forge_env(&mut cmd, cfg);
+    }
     cmd.arg("--runs")
         .arg(runs_per_case.to_string())
         .current_dir(&side.dir);
@@ -769,6 +899,18 @@ pub fn run_gate(cfg: &Config, project: &str, task: &str, what: &str) -> Gate {
         }
         Found::Some(b) => b,
     };
+    if let Some(min_r) = base.min_runs {
+        if cfg.perf_runs < min_r {
+            let reason = format!(
+                "baseline requires min_runs = {min_r}, but perf_runs is {}",
+                cfg.perf_runs
+            );
+            return Gate::Fail(
+                reason.clone(),
+                vec![format!("perf gate {project}: FAILED: {reason}")],
+            );
+        }
+    }
     let no_verdict = |m: String| Gate::NoVerdict(m);
     // the two sides
     let main_dir = match job::job_folder(cfg, project, None) {
@@ -781,11 +923,11 @@ pub fn run_gate(cfg: &Config, project: &str, task: &str, what: &str) -> Gate {
     };
     let (trunk, tip) = match wtgit::trunk_commit(&main_dir) {
         Ok(t) => t,
-        Err(m) => return no_verdict(m),
+        Err(m) => return no_verdict(m.to_string()),
     };
     let entry = match wtgit::head_commit(&wt) {
         Ok(h) => h,
-        Err(m) => return no_verdict(m),
+        Err(m) => return no_verdict(m.to_string()),
     };
     let changed = changed_paths(&wt, &tip, &entry);
     if let Some(skip) = no_source_change(project, &changed) {
@@ -877,7 +1019,7 @@ pub fn run_gate(cfg: &Config, project: &str, task: &str, what: &str) -> Gate {
                 exe.display(),
                 base.runs_per_case
             );
-            match bench_once(cfg, side, exe, base.runs_per_case, &log, &run) {
+            match bench_once(cfg, project, side, exe, base.runs_per_case, &log, &run) {
                 Ok(r) => out.push(r),
                 Err(s) => {
                     lines.push(format!("bench log: {}", shown(cfg, &log_path)));
@@ -1073,6 +1215,8 @@ mod tests {
         Baseline {
             loaded: true,
             runs_per_case: 3,
+            min_runs: None,
+            max_cv_pct: None,
             cases: cases
                 .iter()
                 .map(|(n, m, t)| Case {
@@ -1080,6 +1224,8 @@ mod tests {
                     median_ms: *m,
                     threshold_pct: *t,
                     budget_ms: None,
+                    max_cv_pct: None,
+                    required_headroom_pct: None,
                 })
                 .collect(),
         }
@@ -1325,5 +1471,79 @@ mod tests {
             Found::Some(_)
         ));
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn min_runs_max_cv_and_headroom_gates_fail_closed_and_report() {
+        let json = r#"{
+            "loaded": false,
+            "runs_per_case": 5,
+            "min_runs": 3,
+            "max_cv_pct": 25.0,
+            "cases": {
+                "box": {
+                    "median_ms": 1.0,
+                    "threshold_pct": 50.0,
+                    "budget_ms": 2.0,
+                    "required_headroom_pct": 20.0
+                }
+            }
+        }"#;
+        let b = parse_baseline(json).unwrap();
+        assert_eq!(b.min_runs, Some(3));
+        assert_eq!(b.max_cv_pct, Some(25.0));
+        assert_eq!(b.cases[0].required_headroom_pct, Some(20.0));
+
+        // Enough runs, tight CV, >= 20% headroom below 2.0 ms budget (entry median 1.4 => 30% headroom).
+        let main_ok = [
+            run(&[("box", 1.0)]),
+            run(&[("box", 1.05)]),
+            run(&[("box", 0.95)]),
+        ];
+        let entry_ok = [
+            run(&[("box", 1.38)]),
+            run(&[("box", 1.40)]),
+            run(&[("box", 1.42)]),
+        ];
+        let (ok, lines) = judge(&b, &main_ok, &entry_ok);
+        assert!(ok, "{lines:?}");
+        assert!(
+            lines[0].contains("cv main") && lines[0].contains("headroom"),
+            "{lines:?}"
+        );
+
+        // Fewer runs than min_runs fails closed.
+        let (ok, lines) = judge(&b, &main_ok[..2], &entry_ok);
+        assert!(!ok && lines[0].contains("min_runs 3"), "{lines:?}");
+
+        // High CV fails closed.
+        let entry_noisy = [
+            run(&[("box", 0.5)]),
+            run(&[("box", 1.4)]),
+            run(&[("box", 2.0)]),
+        ];
+        let (ok, lines) = judge(&b, &main_ok, &entry_noisy);
+        assert!(!ok && lines[0].contains("cv exceeded"), "{lines:?}");
+
+        // Under budget (1.8 < 2.0) but insufficient headroom (10% < 20%) fails closed.
+        let entry_tight = [
+            run(&[("box", 1.80)]),
+            run(&[("box", 1.80)]),
+            run(&[("box", 1.80)]),
+        ];
+        let (ok, lines) = judge(&b, &main_ok, &entry_tight);
+        assert!(
+            !ok && lines[0].contains("insufficient headroom"),
+            "{lines:?}"
+        );
+
+        // Malformed headroom / max_cv / min_runs rejected at parse time.
+        for bad in [
+            r#"{"loaded":false,"runs_per_case":5,"min_runs":0,"cases":{"box":{"median_ms":1,"threshold_pct":1}}}"#,
+            r#"{"loaded":false,"runs_per_case":5,"max_cv_pct":0,"cases":{"box":{"median_ms":1,"threshold_pct":1}}}"#,
+            r#"{"loaded":false,"runs_per_case":5,"cases":{"box":{"median_ms":1,"threshold_pct":1,"required_headroom_pct":100}}}"#,
+        ] {
+            assert!(parse_baseline(bad).is_err(), "{bad}");
+        }
     }
 }

@@ -46,9 +46,9 @@
 use crate::buildsrc;
 use crate::config::Config;
 use crate::pause;
+use crate::record::{self, Record};
 use crate::reviewer::Secrets;
 use crate::scrub;
-use crate::record::{self, Record};
 use crate::sys;
 use crate::worktree::{self, JobDirError};
 use std::io::{BufRead, Read, Write};
@@ -73,35 +73,47 @@ pub const TEST_PANIC_HOOK_ENV: &str = "BROADSWORD_INTERNAL_TEST_PANIC_IN_JOB";
 /// root's scratch folder, the job panics after its child has started (to test the panic guard). Without the file, or
 /// with a file outside scratch, it does nothing. Use is announced on stderr. It can only make a job fail, never pass.
 fn panic_hook_active(cfg: &Config) -> bool {
-    let Ok(v) = std::env::var(TEST_PANIC_HOOK_ENV) else { return false };
+    let Ok(v) = std::env::var(TEST_PANIC_HOOK_ENV) else {
+        return false;
+    };
     let gate = PathBuf::from(&v);
-    let inside = match (gate.parent().and_then(|p| p.canonicalize().ok()), cfg.scratch_dir.canonicalize()) {
+    let inside = match (
+        gate.parent().and_then(|p| p.canonicalize().ok()),
+        cfg.scratch_dir.canonicalize(),
+    ) {
         (Some(p), Ok(s)) => p.starts_with(s),
         _ => false,
     };
     if !inside || !gate.is_file() {
         return false;
     }
-    eprintln!("broadsword: TEST HOOK ACTIVE: the job panics after its child started (gate file {v})");
+    eprintln!(
+        "broadsword: TEST HOOK ACTIVE: the job panics after its child started (gate file {v})"
+    );
     true
 }
 
 mod projects;
-pub use projects::{canonical_project, cmd_projects, guard_decision, hooked_free_source, list_projects, resolve_project};
+pub use projects::{
+    canonical_project, cmd_projects, guard_decision, hooked_free_source, list_projects,
+    resolve_project,
+};
 
 mod child;
-pub use child::{run_child, Outcome, StepRun};
 use child::{cargo_command, kill_tree, run_child_opts, Log};
+pub use child::{run_child, Outcome, StepRun};
 
 mod steps;
-pub use steps::{create_log, file_stamp, step_line_build, step_line_run, step_line_test, steps_for};
 use steps::exit_text;
+pub use steps::{
+    create_log, file_stamp, step_line_build, step_line_run, step_line_test, steps_for,
+};
 #[cfg(test)]
 pub use steps::{parse_test_results, TestCounts};
 
 mod python;
-pub use python::{python_scripts, step_line_python, PyTests, PYTHON};
 use python::python_command;
+pub use python::{python_scripts, step_line_python, PyTests, PYTHON};
 
 mod teststep;
 #[cfg(test)]
@@ -129,11 +141,15 @@ pub struct JobSpec {
 }
 
 fn now_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 fn save_record(rec: &Record) -> Result<(), String> {
-    rec.save().map_err(|e| format!("cannot write job record {}: {e}", rec.path.display()))
+    rec.save()
+        .map_err(|e| format!("cannot write job record {}: {e}", rec.path.display()))
 }
 
 /// Record the final status and return `code`. A record that cannot be written is an error: the job
@@ -154,17 +170,44 @@ fn end(rec: &mut Record, status: &str, code: u8) -> u8 {
 }
 
 pub fn cmd_job(cfg: &Config, kind: &str, name: &str, task: Option<&str>) -> ExitCode {
-    run_job(cfg, JobSpec { kind: kind.into(), name: name.into(), command: None, first_step: 0, resumed_from: None, resume_count: 0, task: task.map(String::from) })
+    run_job(
+        cfg,
+        JobSpec {
+            kind: kind.into(),
+            name: name.into(),
+            command: None,
+            first_step: 0,
+            resumed_from: None,
+            resume_count: 0,
+            task: task.map(String::from),
+        },
+    )
 }
 
 pub fn cmd_run(cfg: &Config, name: &str, task: Option<&str>, command: &[&str]) -> ExitCode {
-    run_job(cfg, JobSpec { kind: "run".into(), name: name.into(), command: Some(command.join(" ")), first_step: 0, resumed_from: None, resume_count: 0, task: task.map(String::from) })
+    run_job(
+        cfg,
+        JobSpec {
+            kind: "run".into(),
+            name: name.into(),
+            command: Some(command.join(" ")),
+            first_step: 0,
+            resumed_from: None,
+            resume_count: 0,
+            task: task.map(String::from),
+        },
+    )
 }
 
 /// The folder a job runs in: the project's main checkout, or (`--task`) the task's worktree. `Err` is the exit code and the
 /// message to print: 2 for an unknown project or task, 3 for a task whose worktree may not be used.
 pub fn job_folder(cfg: &Config, name: &str, task: Option<&str>) -> Result<PathBuf, (u8, String)> {
-    let main = resolve_project(&cfg.root, &cfg.projects_dir, name).map_err(|e| (EXIT_UNKNOWN_PROJECT, format!("{e}\nknown projects: {}", list_projects(cfg).join(", "))))?;
+    let main = resolve_project(&cfg.root, &cfg.projects_dir, name).map_err(|e| {
+        (
+            EXIT_UNKNOWN_PROJECT,
+            format!("{e}\nknown projects: {}", list_projects(cfg).join(", ")),
+        )
+    })?;
     match task {
         None => Ok(main),
         Some(id) => worktree::job_dir(cfg, id, name).map_err(|e| match e {
@@ -243,7 +286,9 @@ mod tests {
     use crate::config::GB;
 
     fn tmp(tag: &str) -> PathBuf {
-        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scratch").join(format!("bs-job-{tag}-{}", std::process::id()));
+        let d = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scratch")
+            .join(format!("bs-job-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
@@ -256,19 +301,37 @@ mod tests {
         std::fs::create_dir_all(projects.join("sim")).unwrap();
         std::fs::write(projects.join("sim/Cargo.toml"), "").unwrap();
         std::fs::create_dir_all(projects.join("nocargo")).unwrap();
-        assert_eq!(resolve_project(&root, &projects, "broadsword").unwrap(), root);
-        assert_eq!(resolve_project(&root, &projects, "sim").unwrap(), projects.join("sim"));
-        for bad in ["nocargo", "nope", "..", "../x", "sim/..", "a/b", "a\\b", "/abs", "C:/abs", ".", ""] {
+        assert_eq!(
+            resolve_project(&root, &projects, "broadsword").unwrap(),
+            root
+        );
+        assert_eq!(
+            resolve_project(&root, &projects, "sim").unwrap(),
+            projects.join("sim")
+        );
+        for bad in [
+            "nocargo", "nope", "..", "../x", "sim/..", "a/b", "a\\b", "/abs", "C:/abs", ".", "",
+        ] {
             assert!(resolve_project(&root, &projects, bad).is_err(), "{bad}");
         }
-        assert!(resolve_project(&root, &projects, "..").unwrap_err().contains("invalid"));
+        assert!(resolve_project(&root, &projects, "..")
+            .unwrap_err()
+            .contains("invalid"));
         // one canonical name: case and a trailing dot or space never make another project
         for same in ["sim", "SIM", "Sim"] {
             assert_eq!(canonical_project(&projects, same).unwrap(), "sim");
         }
-        assert_eq!(canonical_project(&projects, "BroadSword").unwrap(), "broadsword");
+        assert_eq!(
+            canonical_project(&projects, "BroadSword").unwrap(),
+            "broadsword"
+        );
         for bad in ["sim.", "sim ", "SIM."] {
-            assert!(canonical_project(&projects, bad).unwrap_err().contains("invalid"), "{bad}");
+            assert!(
+                canonical_project(&projects, bad)
+                    .unwrap_err()
+                    .contains("invalid"),
+                "{bad}"
+            );
         }
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -276,7 +339,9 @@ mod tests {
     #[test]
     fn guard_boundaries() {
         let (floor, reserve) = (20 * GB, 2 * GB);
-        assert!(guard_decision(true, 100 * GB, reserve, floor).unwrap_err().contains("paused"));
+        assert!(guard_decision(true, 100 * GB, reserve, floor)
+            .unwrap_err()
+            .contains("paused"));
         assert!(guard_decision(false, 22 * GB - 1, reserve, floor).is_err());
         assert!(guard_decision(false, 22 * GB, reserve, floor).is_ok()); // lands exactly on the floor
         assert!(guard_decision(false, 23 * GB, reserve, floor).is_ok());
@@ -289,19 +354,33 @@ mod tests {
         let out = "running 3 tests\ntest result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\
                    noise\ntest result: FAILED. 8 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s\n   test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n";
         let c = parse_test_results(out).unwrap();
-        assert_eq!(c, TestCounts { passed: 11, failed: 2, ignored: 1, binaries: 3 });
+        assert_eq!(
+            c,
+            TestCounts {
+                passed: 11,
+                failed: 2,
+                ignored: 1,
+                binaries: 3
+            }
+        );
         assert_eq!(parse_test_results("Compiling x\nerror: boom\n"), None);
         assert_eq!(parse_test_results(""), None);
     }
 
     fn run(code: i32, out: &str) -> StepRun {
-        StepRun { outcome: Outcome::Exited(Some(code)), stdout: out.into(), secs: 1.0 }
+        StepRun {
+            outcome: Outcome::Exited(Some(code)),
+            stdout: out.into(),
+            secs: 1.0,
+        }
     }
 
     #[test]
     fn parse_artifacts_finds_test_and_bin_executables_in_cargos_run_order() {
         let line = |kind: &str, name: &str, test: bool, exe: Option<&str>, doctest: bool| {
-            let exe = exe.map(|e| format!("\"{e}\"")).unwrap_or_else(|| "null".into());
+            let exe = exe
+                .map(|e| format!("\"{e}\""))
+                .unwrap_or_else(|| "null".into());
             format!("{{\"reason\":\"compiler-artifact\",\"manifest_path\":\"/p/Cargo.toml\",\"target\":{{\"kind\":[\"{kind}\"],\"name\":\"{name}\",\"src_path\":\"/p/src/{name}.rs\",\"doctest\":{doctest},\"test\":true}},\"profile\":{{\"test\":{test}}},\"executable\":{exe},\"fresh\":true}}")
         };
         let out = [
@@ -316,8 +395,20 @@ mod tests {
         ]
         .join("\n");
         let a = parse_artifacts(&out).unwrap();
-        let order: Vec<(&str, &str)> = a.tests.iter().map(|t| (t.kind.as_str(), t.name.as_str())).collect();
-        assert_eq!(order, [("lib", "p"), ("bin", "tool"), ("test", "alpha"), ("test", "zeta")]);
+        let order: Vec<(&str, &str)> = a
+            .tests
+            .iter()
+            .map(|t| (t.kind.as_str(), t.name.as_str()))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                ("lib", "p"),
+                ("bin", "tool"),
+                ("test", "alpha"),
+                ("test", "zeta")
+            ]
+        );
         assert_eq!(a.bins.len(), 1);
         assert_eq!(a.bins[0].exe, PathBuf::from("/b/tool"));
         assert!(a.doctests, "a lib with doctest = true");
@@ -325,18 +416,28 @@ mod tests {
         assert_eq!(rerun_arg(&a.tests[2]), "--test alpha");
         let none = parse_artifacts(&line("lib", "p", true, Some("/b/deps/p-3"), false)).unwrap();
         assert!(!none.doctests && none.bins.is_empty());
-        assert!(parse_artifacts("{\"reason\":\"compiler-artifact\"").is_err(), "broken JSON is an error, not an empty list");
+        assert!(
+            parse_artifacts("{\"reason\":\"compiler-artifact\"").is_err(),
+            "broken JSON is an error, not an empty list"
+        );
     }
 
     #[test]
     fn summary_lines() {
         let ok = "test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n";
-        assert_eq!(step_line_test(&run(0, ok)), ("test: ok — 11 passed, 0 failed".to_string(), true));
-        let bad = "test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n";
+        assert_eq!(
+            step_line_test(&run(0, ok)),
+            ("test: ok — 11 passed, 0 failed".to_string(), true)
+        );
+        let bad =
+            "test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n";
         let (l, ok) = step_line_test(&run(101, bad));
         assert!(!ok && l.starts_with("test: FAILED (exit 101)"), "{l}");
         let (l, ok) = step_line_test(&run(0, ""));
-        assert!(ok && l.contains("no `test result:`") && !l.contains("0 passed"), "{l}");
+        assert!(
+            ok && l.contains("no `test result:`") && !l.contains("0 passed"),
+            "{l}"
+        );
         assert_eq!(step_line_build(&run(0, "")).0, "build: ok (1.0 s)");
         assert_eq!(step_line_build(&run(101, "")).0, "build: FAILED (exit 101)");
     }
@@ -344,21 +445,61 @@ mod tests {
     #[test]
     fn python_line_joins_the_test_line() {
         let ok = "test: ok — 11 passed, 0 failed".to_string();
-        assert_eq!(step_line_python(ok.clone(), true, &PyTests::NoneDeclared), (ok.clone(), true));
-        assert_eq!(step_line_python(ok.clone(), true, &PyTests::Ok { count: 2, secs: 1.25 }), ("test: ok — 11 passed, 0 failed; python: 2 script(s) ok (1.2 s)".to_string(), true));
-        let failed = PyTests::Failed { script: "scripts/test_x.py".into(), why: "exit 1".into() };
-        assert_eq!(step_line_python(ok.clone(), true, &failed), ("test: FAILED (python scripts/test_x.py: exit 1) — 11 passed, 0 failed".to_string(), false));
+        assert_eq!(
+            step_line_python(ok.clone(), true, &PyTests::NoneDeclared),
+            (ok.clone(), true)
+        );
+        assert_eq!(
+            step_line_python(
+                ok.clone(),
+                true,
+                &PyTests::Ok {
+                    count: 2,
+                    secs: 1.25
+                }
+            ),
+            (
+                "test: ok — 11 passed, 0 failed; python: 2 script(s) ok (1.2 s)".to_string(),
+                true
+            )
+        );
+        let failed = PyTests::Failed {
+            script: "scripts/test_x.py".into(),
+            why: "exit 1".into(),
+        };
+        assert_eq!(
+            step_line_python(ok.clone(), true, &failed),
+            (
+                "test: FAILED (python scripts/test_x.py: exit 1) — 11 passed, 0 failed".to_string(),
+                false
+            )
+        );
         // a cargo failure stays a failure, whatever the Python result
         let bad = "test: FAILED (exit 101) — 1 passed, 1 failed".to_string();
-        assert_eq!(step_line_python(bad.clone(), false, &PyTests::Ok { count: 1, secs: 0.0 }), (bad, false));
+        assert_eq!(
+            step_line_python(
+                bad.clone(),
+                false,
+                &PyTests::Ok {
+                    count: 1,
+                    secs: 0.0
+                }
+            ),
+            (bad, false)
+        );
         assert!(!step_line_python(ok, true, &PyTests::Killed(0)).1);
     }
 
     #[test]
     fn python_scripts_match_the_project_case_insensitively() {
-        let mut cfg = Config::from_text(include_str!("../../../broadsword.toml"), Path::new("p")).unwrap();
-        cfg.python_tests = crate::config::parse_python_tests("Crash-Sim: t/test_a.py t/test_b.py").unwrap();
-        assert_eq!(python_scripts(&cfg, "crash-sim"), ["t/test_a.py", "t/test_b.py"]);
+        let mut cfg =
+            Config::from_text(include_str!("../../../broadsword.toml"), Path::new("p")).unwrap();
+        cfg.python_tests =
+            crate::config::parse_python_tests("Crash-Sim: t/test_a.py t/test_b.py").unwrap();
+        assert_eq!(
+            python_scripts(&cfg, "crash-sim"),
+            ["t/test_a.py", "t/test_b.py"]
+        );
         assert!(python_scripts(&cfg, "other").is_empty());
     }
 
@@ -413,7 +554,10 @@ mod tests {
             (vec!["broadsword", "queue", "run", "--all"], true),
             (vec!["broadsword", "queue", "run", "q-1"], true),
             (vec!["broadsword", "queue", "list"], false),
-            (vec!["broadsword", "run", "proj", "--", "queue", "run"], false),
+            (
+                vec!["broadsword", "run", "proj", "--", "queue", "run"],
+                false,
+            ),
             (vec!["broadsword", "recover", "queue"], false),
             (vec!["broadsword"], false),
             (vec![], false),

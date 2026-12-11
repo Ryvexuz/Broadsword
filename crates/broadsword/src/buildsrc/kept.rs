@@ -13,7 +13,11 @@ pub const KEEP_DIR: &str = "main.bins";
 /// THE one place the path of a kept copy is made: `bin` for `profile` of the project `project` (its name as job.rs knows it:
 /// `broadsword` for the root, the folder name under `projects_dir` otherwise; see `kept_project`).
 pub fn kept_exe(cfg: &Config, project: &str, profile: Profile, bin: &str) -> PathBuf {
-    cfg.build_dir.join(KEEP_DIR).join(project).join(profile.dir()).join(format!("{bin}{}", std::env::consts::EXE_SUFFIX))
+    cfg.build_dir
+        .join(KEEP_DIR)
+        .join(project)
+        .join(profile.dir())
+        .join(format!("{bin}{}", std::env::consts::EXE_SUFFIX))
 }
 
 /// The project name whose kept copies belong to the main checkout `main` (an output of `main_folder`): `broadsword` for `.`,
@@ -24,9 +28,15 @@ pub fn kept_project(cfg: &Config, main: &str) -> Option<String> {
     if main == MAIN_SOURCE {
         return Some(crate::job::SELF_PROJECT.to_string());
     }
-    let projects = rel_source(cfg, &cfg.projects_dir).ok().filter(|p| p != MAIN_SOURCE)?;
+    let projects = rel_source(cfg, &cfg.projects_dir)
+        .ok()
+        .filter(|p| p != MAIN_SOURCE)?;
     let p = main.strip_prefix(&format!("{projects}/"))?;
-    let plain = !p.is_empty() && p != "." && p != ".." && !p.contains(['/', '\\', ':']) && !p.eq_ignore_ascii_case(crate::job::SELF_PROJECT);
+    let plain = !p.is_empty()
+        && p != "."
+        && p != ".."
+        && !p.contains(['/', '\\', ':'])
+        && !p.eq_ignore_ascii_case(crate::job::SELF_PROJECT);
     plain.then(|| p.to_string())
 }
 
@@ -51,7 +61,9 @@ pub fn read_kept_note(cfg: &Config, project: &str, profile: Profile, bin: &str) 
 
 /// The cargo output path of `bin` for `profile` (cargo's cache: what the last build of any checkout left there).
 pub(super) fn built_exe(cfg: &Config, profile: Profile, bin: &str) -> PathBuf {
-    cfg.build_dir.join(profile.dir()).join(format!("{bin}{}", std::env::consts::EXE_SUFFIX))
+    cfg.build_dir
+        .join(profile.dir())
+        .join(format!("{bin}{}", std::env::consts::EXE_SUFFIX))
 }
 
 /// The main checkout of the project that `source` belongs to: `.` for `.` and for a worktree of Broadsword itself
@@ -61,17 +73,27 @@ pub fn main_folder(cfg: &Config, source: &str) -> Option<String> {
     if source == MAIN_SOURCE {
         return Some(MAIN_SOURCE.to_string());
     }
-    let projects = rel_source(cfg, &cfg.projects_dir).ok().filter(|p| p != MAIN_SOURCE)?;
-    let worktrees = rel_source(cfg, &cfg.worktrees_dir).ok().filter(|p| p != MAIN_SOURCE)?;
+    let projects = rel_source(cfg, &cfg.projects_dir)
+        .ok()
+        .filter(|p| p != MAIN_SOURCE)?;
+    let worktrees = rel_source(cfg, &cfg.worktrees_dir)
+        .ok()
+        .filter(|p| p != MAIN_SOURCE)?;
     let one = |s: &str| !s.is_empty() && !s.contains('/') && s != "." && s != "..";
     if let Some(p) = source.strip_prefix(&format!("{projects}/")) {
         return one(p).then(|| source.to_string());
     }
-    let (p, id) = source.strip_prefix(&format!("{worktrees}/"))?.split_once('/')?;
+    let (p, id) = source
+        .strip_prefix(&format!("{worktrees}/"))?
+        .split_once('/')?;
     if !one(p) || !one(id) {
         return None;
     }
-    Some(if p == crate::job::SELF_PROJECT { MAIN_SOURCE.to_string() } else { format!("{projects}/{p}") })
+    Some(if p == crate::job::SELF_PROJECT {
+        MAIN_SOURCE.to_string()
+    } else {
+        format!("{projects}/{p}")
+    })
 }
 
 /// Why `copy_atomic` failed: making the full copy beside `to` (disk full, a length mismatch, ...), or putting it in place of `to`
@@ -109,7 +131,14 @@ pub(super) fn atomic_tmp(path: &Path) -> PathBuf {
 /// `copy_atomic` and `write_atomic` build their temp names with the same helpers.
 fn kept_files(exe: &Path) -> [PathBuf; 6] {
     let (side, stale) = (kept_note(exe), stale_marker(exe));
-    [exe.to_path_buf(), copy_tmp(exe), atomic_tmp(&side), atomic_tmp(&stale), side, stale]
+    [
+        exe.to_path_buf(),
+        copy_tmp(exe),
+        atomic_tmp(&side),
+        atomic_tmp(&stale),
+        side,
+        stale,
+    ]
 }
 
 /// Create the temp file `tmp` as a NEW file: whatever entry already has that name (a leftover of a crash, a symlink, a hard link
@@ -120,7 +149,10 @@ pub(super) fn create_fresh(tmp: &Path) -> std::io::Result<std::fs::File> {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
         _ => {}
     }
-    std::fs::OpenOptions::new().write(true).create_new(true).open(tmp)
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(tmp)
 }
 
 /// THE check before any file of a kept copy is read, written or removed: the
@@ -129,19 +161,35 @@ pub(super) fn create_fresh(tmp: &Path) -> std::io::Result<std::fs::File> {
 /// point, and a file or folder that exists must resolve inside `build_dir`. Err = refuse: nothing of it is touched.
 pub(super) fn guard_kept_files(cfg: &Config, what: &str, exe: &Path) -> Result<(), String> {
     guard_build_dir(cfg, what)?;
-    let build = cfg.build_dir.canonicalize().map_err(|e| format!("{what}: cannot resolve the build folder {}: {e}", cfg.build_dir.display()))?;
+    let build = cfg.build_dir.canonicalize().map_err(|e| {
+        format!(
+            "{what}: cannot resolve the build folder {}: {e}",
+            cfg.build_dir.display()
+        )
+    })?;
     for p in kept_files(exe) {
         if !p.starts_with(&cfg.build_dir) {
-            return Err(format!("{what}: {} is not inside the build folder {}", p.display(), cfg.build_dir.display()));
+            return Err(format!(
+                "{what}: {} is not inside the build folder {}",
+                p.display(),
+                cfg.build_dir.display()
+            ));
         }
         if let Some(l) = link_in_path(&p) {
             return Err(format!("{what}: {} is a symlink, junction or reparse point (on the way to {}), so writing there could reach outside the build folder {}; nothing was written", l.display(), p.display(), cfg.build_dir.display()));
         }
         // the deepest part that exists must resolve inside the build folder
         if let Some(a) = p.ancestors().find(|a| std::fs::symlink_metadata(a).is_ok()) {
-            let r = a.canonicalize().map_err(|e| format!("{what}: cannot resolve {}: {e}", a.display()))?;
+            let r = a
+                .canonicalize()
+                .map_err(|e| format!("{what}: cannot resolve {}: {e}", a.display()))?;
             if !r.starts_with(&build) {
-                return Err(format!("{what}: {} resolves to {}, outside the build folder {}; nothing was written", a.display(), r.display(), build.display()));
+                return Err(format!(
+                    "{what}: {} resolves to {}, outside the build folder {}; nothing was written",
+                    a.display(),
+                    r.display(),
+                    build.display()
+                ));
             }
         }
     }
@@ -162,7 +210,9 @@ pub(super) fn copy_atomic(from: &Path, to: &Path) -> Result<(), CopyFail> {
         let meta = std::fs::metadata(from)?;
         let want = meta.len();
         if n != want || out.metadata()?.len() != want {
-            return Err(std::io::Error::other(format!("the copy has {n} bytes, the original {want}")));
+            return Err(std::io::Error::other(format!(
+                "the copy has {n} bytes, the original {want}"
+            )));
         }
         // the copy keeps the build's time (readers such as render's tests pick the newest exe)
         out.set_modified(meta.modified()?)?;
@@ -179,13 +229,23 @@ pub(super) fn copy_atomic(from: &Path, to: &Path) -> Result<(), CopyFail> {
         // exactly as it was.
         #[cfg(windows)]
         {
-            let was_readonly = std::fs::metadata(to).ok().map(|m| m.permissions()).filter(|p| p.readonly());
+            let was_readonly = std::fs::metadata(to)
+                .ok()
+                .map(|m| m.permissions())
+                .filter(|p| p.readonly());
             if was_readonly.is_some() {
                 std::fs::set_permissions(to, writable).map_err(CopyFail::Replace)?;
             }
-            std::fs::rename(&tmp, to).map_err(|e| match was_readonly.map(|p| std::fs::set_permissions(to, p)) {
-                Some(Err(back)) => CopyFail::Replace(std::io::Error::new(e.kind(), format!("{e}; and setting the old file's read-only flag back failed: {back}"))),
-                _ => CopyFail::Replace(e),
+            std::fs::rename(&tmp, to).map_err(|e| {
+                match was_readonly.map(|p| std::fs::set_permissions(to, p)) {
+                    Some(Err(back)) => CopyFail::Replace(std::io::Error::new(
+                        e.kind(),
+                        format!(
+                            "{e}; and setting the old file's read-only flag back failed: {back}"
+                        ),
+                    )),
+                    _ => CopyFail::Replace(e),
+                }
             })
         }
         #[cfg(not(windows))]
@@ -243,8 +303,16 @@ pub(super) enum Keep<'a> {
 /// A later build of any checkout writes a new file there (another length or time), so a match means it is still that exe.
 pub(super) fn fingerprint(exe: &Path) -> std::io::Result<String> {
     let m = std::fs::metadata(exe)?;
-    let t = m.modified()?.duration_since(std::time::UNIX_EPOCH).map_err(std::io::Error::other)?;
-    Ok(format!("{} bytes, modified {}.{:09}", m.len(), t.as_secs(), t.subsec_nanos()))
+    let t = m
+        .modified()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(std::io::Error::other)?;
+    Ok(format!(
+        "{} bytes, modified {}.{:09}",
+        m.len(),
+        t.as_secs(),
+        t.subsec_nanos()
+    ))
 }
 
 /// The second line of a `.stale` marker: `built: <fingerprint>`.
@@ -253,8 +321,12 @@ pub(super) const STALE_BUILT: &str = "built: ";
 /// True if the `.stale` marker beside `kept` names exactly the exe `built` (its fingerprint on the marker's `built:` line): that
 /// exe is a successful main build the refresh could not copy. False for no marker, an unreadable one, or any other exe.
 pub(super) fn vouched_by_marker(kept: &Path, built: &Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(stale_marker(kept)) else { return false };
-    let Ok(now) = fingerprint(built) else { return false };
-    text.lines().any(|l| l.strip_prefix(STALE_BUILT) == Some(now.as_str()))
+    let Ok(text) = std::fs::read_to_string(stale_marker(kept)) else {
+        return false;
+    };
+    let Ok(now) = fingerprint(built) else {
+        return false;
+    };
+    text.lines()
+        .any(|l| l.strip_prefix(STALE_BUILT) == Some(now.as_str()))
 }
-

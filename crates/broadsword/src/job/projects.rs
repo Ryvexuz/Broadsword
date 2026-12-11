@@ -25,7 +25,11 @@ pub fn list_projects(cfg: &Config) -> Vec<String> {
 /// `Crash.` can never be different projects.
 pub fn canonical_project(projects_dir: &Path, name: &str) -> Result<String, String> {
     let mut comps = Path::new(name).components();
-    let plain = matches!((comps.next(), comps.next()), (Some(Component::Normal(_)), None)) && !name.contains(['/', '\\', ':']) && !name.ends_with(['.', ' ']);
+    let plain = matches!(
+        (comps.next(), comps.next()),
+        (Some(Component::Normal(_)), None)
+    ) && !name.contains(['/', '\\', ':'])
+        && !name.ends_with(['.', ' ']);
     if !plain {
         return Err(format!("invalid project name `{name}`: use a plain folder name, no path, `..`, absolute path, or trailing dot or space"));
     }
@@ -42,13 +46,20 @@ pub fn canonical_project(projects_dir: &Path, name: &str) -> Result<String, Stri
         .filter(|n| n.to_lowercase() == want)
         .collect();
     found.sort();
-    found.into_iter().next().ok_or_else(|| format!("unknown project `{name}`"))
+    found
+        .into_iter()
+        .next()
+        .ok_or_else(|| format!("unknown project `{name}`"))
 }
 
 /// Name -> project folder (see `canonical_project` for what a name may be).
 pub fn resolve_project(root: &Path, projects_dir: &Path, name: &str) -> Result<PathBuf, String> {
     let canon = canonical_project(projects_dir, name)?;
-    Ok(if canon == SELF_PROJECT { root.to_path_buf() } else { projects_dir.join(canon) })
+    Ok(if canon == SELF_PROJECT {
+        root.to_path_buf()
+    } else {
+        projects_dir.join(canon)
+    })
 }
 
 pub fn cmd_projects(cfg: &Config) -> ExitCode {
@@ -96,13 +107,21 @@ pub fn hooked_free_source(cfg: &Config) -> Box<dyn FnMut() -> u64> {
             let mut n = 0usize;
             return Box::new(move || {
                 let text = std::fs::read_to_string(&path).unwrap_or_default();
-                let vals: Vec<u64> = text.split_whitespace().filter_map(|t| t.parse().ok()).collect();
-                let hooked = vals.get(n.min(vals.len().saturating_sub(1))).copied().unwrap_or(0);
+                let vals: Vec<u64> = text
+                    .split_whitespace()
+                    .filter_map(|t| t.parse().ok())
+                    .collect();
+                let hooked = vals
+                    .get(n.min(vals.len().saturating_sub(1)))
+                    .copied()
+                    .unwrap_or(0);
                 n += 1;
                 hooked.min(real_free(&root))
             });
         }
-        eprintln!("broadsword: ignoring {TEST_FREE_HOOK_ENV}: file is not inside the scratch folder");
+        eprintln!(
+            "broadsword: ignoring {TEST_FREE_HOOK_ENV}: file is not inside the scratch folder"
+        );
     }
     Box::new(move || real_free(&root))
 }
@@ -110,7 +129,11 @@ pub fn hooked_free_source(cfg: &Config) -> Box<dyn FnMut() -> u64> {
 /// The cleanup a low-disk kill or refusal runs, once: the same pass as `broadsword cleanup` (scratch by age, log caps, the
 /// build-folder sweep if cargo-sweep is installed), measured with the job's own free-space source. It re-measures and pauses
 /// only if free space is still below the floor (`context` goes into the pause reason). Prints what was freed.
-pub(super) fn low_disk_cleanup(cfg: &Config, free_src: &mut dyn FnMut() -> u64, context: &str) -> crate::cleanup::Report {
+pub(super) fn low_disk_cleanup(
+    cfg: &Config,
+    free_src: &mut dyn FnMut() -> u64,
+    context: &str,
+) -> crate::cleanup::Report {
     let r = crate::cleanup::cleanup_pass_in(cfg, SystemTime::now(), free_src, true, context);
     crate::cleanup::print_report(&r);
     r

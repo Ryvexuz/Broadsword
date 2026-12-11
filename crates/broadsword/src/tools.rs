@@ -70,8 +70,9 @@ pub struct Tool {
     pub cli: &'static str,
     /// Command lines (without the program name, space separated) that must resolve to this tool,
     /// aliases included. Tests check each one.
-    #[allow(dead_code)] // read by the tests that prove every entry is reachable from the command line
-    pub cli_examples:&'static [&'static str],
+    #[allow(dead_code)]
+    // read by the tests that prove every entry is reachable from the command line
+    pub cli_examples: &'static [&'static str],
     /// Match the full argument list (command word included) and extract typed inputs.
     pub parse: fn(&[&str]) -> Option<Inputs>,
     /// The inverse of `parse`: command-line arguments (without the program name) that parse back to these inputs.
@@ -125,7 +126,8 @@ impl Inputs {
         }
     }
     fn require(&self, name: &str) -> Result<&str, String> {
-        self.str(name).ok_or_else(|| format!("missing required input `{name}`"))
+        self.str(name)
+            .ok_or_else(|| format!("missing required input `{name}`"))
     }
 }
 
@@ -135,7 +137,11 @@ impl Inputs {
 /// to one space by the task board, so a multi-line value is stored safely. NOT listed on purpose: `owner` (`task_start`'s parser
 /// removes every `--worktree` word before it reads the flags, so `--owner --worktree` would not round-trip) and every other
 /// string (a name, an id, a path): a bare argument, or one the parser cannot take verbatim.
-const FREE_TEXT: &[(&str, &str, bool)] = &[("task_add", "title", true), ("task_done", "note", true), ("task_fail", "note", true)];
+const FREE_TEXT: &[(&str, &str, bool)] = &[
+    ("task_add", "title", true),
+    ("task_done", "note", true),
+    ("task_fail", "note", true),
+];
 
 /// The one place that keeps a caller's string value from becoming a command-line option of the child: every
 /// string parameter of every tool becomes an argument in `to_args`. A plain value (an id, a name, a path) is a BARE argument,
@@ -145,8 +151,12 @@ const FREE_TEXT: &[(&str, &str, bool)] = &[("task_add", "title", true), ("task_d
 /// arguments and are exempt. The MCP server calls this before `to_args`. Each parameter's description says which rule applies.
 pub fn check_string_inputs(tool: &Tool, inputs: &Inputs) -> Result<(), String> {
     for p in tool.params.iter().filter(|p| p.ty == Ty::String) {
-        let Some(v) = inputs.str(p.name) else { continue };
-        let free = FREE_TEXT.iter().find(|(t, n, _)| *t == tool.name && *n == p.name);
+        let Some(v) = inputs.str(p.name) else {
+            continue;
+        };
+        let free = FREE_TEXT
+            .iter()
+            .find(|(t, n, _)| *t == tool.name && *n == p.name);
         if v.starts_with('-') && free.is_none() {
             return Err(format!("argument `{}` must not start with `-`: it would be read as a command-line option, not as a value; got {v:?}", p.name));
         }
@@ -154,7 +164,10 @@ pub fn check_string_inputs(tool: &Tool, inputs: &Inputs) -> Result<(), String> {
             return Err(format!("argument `{}` must not contain a NUL", p.name));
         }
         if v.contains(['\n', '\r']) && !free.is_some_and(|(_, _, multi)| *multi) {
-            return Err(format!("argument `{}` must not contain a line break", p.name));
+            return Err(format!(
+                "argument `{}` must not contain a line break",
+                p.name
+            ));
         }
     }
     Ok(())
@@ -198,12 +211,17 @@ macro_rules! TASK_AND_CLEAN {
     };
 }
 
-const E0: ExitDoc = ExitDoc { code: "0", meaning: "success" };
+const E0: ExitDoc = ExitDoc {
+    code: "0",
+    meaning: "success",
+};
 
 mod board_tools;
 mod handlers;
 pub use handlers::guard_refusal;
-use handlers::{cmd_resume, cmd_status, cmd_tools, cmd_watch, guarded, job_args, job_tool, run_cleanup};
+use handlers::{
+    cmd_resume, cmd_status, cmd_tools, cmd_watch, guarded, job_args, job_tool, run_cleanup,
+};
 mod job_tools;
 mod queue_tools;
 
@@ -243,9 +261,12 @@ pub static TOOLS: &[Tool] = &[
     queue_tools::QUEUE_CANCEL,
 ];
 
-
 fn finish_args(verb: &str, i: &Inputs) -> Vec<String> {
-    let mut v = vec!["task".to_string(), verb.into(), i.str("id").unwrap_or_default().into()];
+    let mut v = vec![
+        "task".to_string(),
+        verb.into(),
+        i.str("id").unwrap_or_default().into(),
+    ];
     if let Some(n) = i.str("note") {
         v.push("--note".into());
         v.push(n.into());
@@ -256,12 +277,25 @@ fn finish_args(verb: &str, i: &Inputs) -> Vec<String> {
 /// Parse `task <sub> [<positional>] [--flag value]...` into inputs in the tool's parameter order (`order`).
 /// `flags` are (flag, input name, repeatable); a repeatable flag collects a list. Anything unknown, repeated or
 /// missing (every name in `order` before the first optional one is required) makes it `None`.
-fn parse_task(a: &[&str], sub: &str, positional: Option<&'static str>, flags: &[(&str, &'static str, bool)], order: &[&'static str]) -> Option<Inputs> {
+fn parse_task(
+    a: &[&str],
+    sub: &str,
+    positional: Option<&'static str>,
+    flags: &[(&str, &'static str, bool)],
+    order: &[&'static str],
+) -> Option<Inputs> {
     parse_sub(a, "task", sub, positional, flags, order)
 }
 
 /// `parse_task` for any command word: `<word> <sub> [<positional>] [--flag value]...` (`queue add ...`, `task add ...`).
-fn parse_sub(a: &[&str], word: &str, sub: &str, positional: Option<&'static str>, flags: &[(&str, &'static str, bool)], order: &[&'static str]) -> Option<Inputs> {
+fn parse_sub(
+    a: &[&str],
+    word: &str,
+    sub: &str,
+    positional: Option<&'static str>,
+    flags: &[(&str, &'static str, bool)],
+    order: &[&'static str],
+) -> Option<Inputs> {
     let rest = match a {
         [w, s, rest @ ..] if *w == word && *s == sub => rest,
         _ => return None,
@@ -306,7 +340,12 @@ fn parse_sub(a: &[&str], word: &str, sub: &str, positional: Option<&'static str>
 
 /// Parse `worktree <sub> [<id>] [flag]`: the id is the one positional (when `positional`), `flag` an optional boolean flag
 /// given as (command-line flag, input name). Anything else makes it `None`.
-fn parse_worktree(a: &[&str], sub: &str, positional: bool, flag: Option<(&str, &'static str)>) -> Option<Inputs> {
+fn parse_worktree(
+    a: &[&str],
+    sub: &str,
+    positional: bool,
+    flag: Option<(&str, &'static str)>,
+) -> Option<Inputs> {
     let rest = match a {
         ["worktree", s, rest @ ..] if *s == sub => rest,
         _ => return None,
@@ -333,7 +372,13 @@ fn parse_worktree(a: &[&str], sub: &str, positional: bool, flag: Option<(&str, &
 
 /// Which inputs of each `task` subcommand must be present.
 fn required_by_shape(word: &str, sub: &str, name: &str) -> bool {
-    matches!((word, sub, name), ("task", "add", "title" | "claims") | ("task", "start", "owner") | ("task", "check", "claims") | ("queue", "add", "risk" | "coder"))
+    matches!(
+        (word, sub, name),
+        ("task", "add", "title" | "claims")
+            | ("task", "start", "owner")
+            | ("task", "check", "claims")
+            | ("queue", "add", "risk" | "coder")
+    )
 }
 
 /// The exit codes shared by build, test and check.
@@ -370,9 +415,14 @@ pub fn resolve(args: &[&str]) -> Option<(&'static Tool, Inputs)> {
 }
 
 pub fn usage_text() -> String {
-    let mut s = String::from("usage: broadsword <command>\ncommands (see `broadsword tools` for what each one does):\n");
+    let mut s = String::from(
+        "usage: broadsword <command>\ncommands (see `broadsword tools` for what each one does):\n",
+    );
     for t in TOOLS {
-        s.push_str(&format!("  {}\n", t.cli.strip_prefix("broadsword ").unwrap_or(t.cli)));
+        s.push_str(&format!(
+            "  {}\n",
+            t.cli.strip_prefix("broadsword ").unwrap_or(t.cli)
+        ));
     }
     s.push_str("  hook pre-tool   (internal: Claude Code's PreToolUse hook, not a tool)\n");
     s.push_str("  mcp             (internal: MCP server over stdio, not a tool)\n");
@@ -382,11 +432,16 @@ pub fn usage_text() -> String {
 // ---- text output ------------------------------------------------------------------------
 
 fn flags_text(t: &Tool) -> String {
-    let f: Vec<&str> = [(t.read_only, "read-only"), (t.long_running, "long-running"), (t.changes_files, "changes-files"), (!t.mcp_callable, "not-callable-over-mcp")]
-        .iter()
-        .filter(|(on, _)| *on)
-        .map(|(_, n)| *n)
-        .collect();
+    let f: Vec<&str> = [
+        (t.read_only, "read-only"),
+        (t.long_running, "long-running"),
+        (t.changes_files, "changes-files"),
+        (!t.mcp_callable, "not-callable-over-mcp"),
+    ]
+    .iter()
+    .filter(|(on, _)| *on)
+    .map(|(_, n)| *n)
+    .collect();
     if f.is_empty() {
         "none".into()
     } else {
@@ -398,7 +453,18 @@ fn inputs_text(t: &Tool) -> String {
     if t.params.is_empty() {
         return "none".into();
     }
-    t.params.iter().map(|p| format!("{}: {}{}", p.name, p.ty.name(), if p.required { "" } else { " (optional)" })).collect::<Vec<_>>().join(", ")
+    t.params
+        .iter()
+        .map(|p| {
+            format!(
+                "{}: {}{}",
+                p.name,
+                p.ty.name(),
+                if p.required { "" } else { " (optional)" }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 pub fn tool_list() -> String {
@@ -406,25 +472,45 @@ pub fn tool_list() -> String {
     let mut s = String::new();
     for t in TOOLS {
         s.push_str(&format!("{:<w$}  {}\n", t.name, t.summary));
-        s.push_str(&format!("{:<w$}  inputs: {}; flags: {}\n", "", inputs_text(t), flags_text(t)));
+        s.push_str(&format!(
+            "{:<w$}  inputs: {}; flags: {}\n",
+            "",
+            inputs_text(t),
+            flags_text(t)
+        ));
     }
     s.push_str("\n`broadsword tools <name>` shows one tool in full; `broadsword tools --json` prints the registry as JSON.\n");
     s
 }
 
 pub fn tool_full(t: &Tool) -> String {
-    let mut s = format!("{}\n  {}\n\n{}\n\ncommand line: {}\nflags: {}\n\ninputs:\n", t.name, t.summary, t.description, t.cli, flags_text(t));
+    let mut s = format!(
+        "{}\n  {}\n\n{}\n\ncommand line: {}\nflags: {}\n\ninputs:\n",
+        t.name,
+        t.summary,
+        t.description,
+        t.cli,
+        flags_text(t)
+    );
     if t.params.is_empty() {
         s.push_str("  none\n");
     }
     for p in t.params {
-        s.push_str(&format!("  {} ({}, {}): {}\n", p.name, p.ty.name(), if p.required { "required" } else { "optional" }, p.description));
+        s.push_str(&format!(
+            "  {} ({}, {}): {}\n",
+            p.name,
+            p.ty.name(),
+            if p.required { "required" } else { "optional" },
+            p.description
+        ));
     }
     s.push_str(&format!("\noutputs:\n  {}\n\nexit codes:\n", t.outputs));
     for (code, meaning) in all_exits(t) {
         s.push_str(&format!("  {code}  {meaning}\n"));
     }
-    s.push_str(&format!("\nflag meanings:\n  {READ_ONLY_MEANS}\n  {LONG_RUNNING_MEANS}\n  {CHANGES_FILES_MEANS}\n"));
+    s.push_str(&format!(
+        "\nflag meanings:\n  {READ_ONLY_MEANS}\n  {LONG_RUNNING_MEANS}\n  {CHANGES_FILES_MEANS}\n"
+    ));
     s
 }
 
@@ -437,7 +523,11 @@ pub const COMMON_EXITS: &[ExitDoc] = &[ExitDoc {
 /// A tool's own exit codes followed by the common ones.
 /// Each code appears once; when a tool and the common list share a code, the meanings are joined.
 pub fn all_exits(t: &Tool) -> Vec<(&'static str, String)> {
-    let mut v: Vec<(&'static str, String)> = t.exit_codes.iter().map(|e| (e.code, e.meaning.to_string())).collect();
+    let mut v: Vec<(&'static str, String)> = t
+        .exit_codes
+        .iter()
+        .map(|e| (e.code, e.meaning.to_string()))
+        .collect();
     for c in COMMON_EXITS {
         match v.iter_mut().find(|(k, _)| *k == c.code) {
             Some((_, m)) => {
@@ -475,12 +565,35 @@ pub fn tool_json(t: &Tool, ind: &str) -> String {
                 (Ty::StringArray, false) => ", \"items\": {\"type\": \"string\"}",
                 _ => "",
             };
-            format!("{i3}{}: {{\"type\": {}{items}, \"description\": {}}}", json::string(p.name), json::string(json_type(p.ty)), json::string(p.description))
+            format!(
+                "{i3}{}: {{\"type\": {}{items}, \"description\": {}}}",
+                json::string(p.name),
+                json::string(json_type(p.ty)),
+                json::string(p.description)
+            )
         })
         .collect();
-    let props = if props.is_empty() { "{}".to_string() } else { format!("{{\n{}\n{i2}}}", props.join(",\n")) };
-    let required: Vec<String> = t.params.iter().filter(|p| p.required).map(|p| json::string(p.name)).collect();
-    let codes: Vec<String> = all_exits(t).iter().map(|(c, m)| format!("{{\"code\": {}, \"meaning\": {}}}", json::string(c), json::string(m))).collect();
+    let props = if props.is_empty() {
+        "{}".to_string()
+    } else {
+        format!("{{\n{}\n{i2}}}", props.join(",\n"))
+    };
+    let required: Vec<String> = t
+        .params
+        .iter()
+        .filter(|p| p.required)
+        .map(|p| json::string(p.name))
+        .collect();
+    let codes: Vec<String> = all_exits(t)
+        .iter()
+        .map(|(c, m)| {
+            format!(
+                "{{\"code\": {}, \"meaning\": {}}}",
+                json::string(c),
+                json::string(m)
+            )
+        })
+        .collect();
     format!(
         "{{\n\
          {i1}\"name\": {},\n\
@@ -531,12 +644,18 @@ pub const OUTPUT_SCHEMA: &str = "{\"type\": \"object\", \"properties\": {\
 \"truncated\": {\"type\": \"boolean\", \"description\": \"True if stdout or stderr was cut to its last mcp_output_max_kb KB.\"}}, \
 \"required\": [\"exit_code\", \"stdout\", \"stderr\", \"truncated\"]}";
 
-pub const READ_ONLY_MEANS: &str = "read_only: makes no change anywhere (writes no files, deletes nothing).";
+pub const READ_ONLY_MEANS: &str =
+    "read_only: makes no change anywhere (writes no files, deletes nothing).";
 pub const LONG_RUNNING_MEANS: &str = "long_running: can run for minutes or indefinitely. Over MCP a call blocks until it ends (one call at a time) and is killed at the mcp_call_timeout_seconds limit; elsewhere give it a long timeout or run it in the background.";
 pub const CHANGES_FILES_MEANS: &str = "changes_files: modifies the project's working tree (its source files). Build output, logs, job records and Git refs do not count.";
 
 fn flag_meanings_json() -> String {
-    format!("{{\"read_only\": {}, \"long_running\": {}, \"changes_files\": {}}}", json::string(READ_ONLY_MEANS), json::string(LONG_RUNNING_MEANS), json::string(CHANGES_FILES_MEANS))
+    format!(
+        "{{\"read_only\": {}, \"long_running\": {}, \"changes_files\": {}}}",
+        json::string(READ_ONLY_MEANS),
+        json::string(LONG_RUNNING_MEANS),
+        json::string(CHANGES_FILES_MEANS)
+    )
 }
 
 pub fn registry_json() -> String {
@@ -544,7 +663,10 @@ pub fn registry_json() -> String {
 }
 
 fn registry_json_of(tools: &[Tool]) -> String {
-    let items: Vec<String> = tools.iter().map(|t| format!("  {}", tool_json(t, "  "))).collect();
+    let items: Vec<String> = tools
+        .iter()
+        .map(|t| format!("  {}", tool_json(t, "  ")))
+        .collect();
     format!("[\n{}\n]", items.join(",\n"))
 }
 
@@ -556,22 +678,47 @@ mod tests {
     use crate::json::{parse, J};
 
     fn snake(n: &str) -> bool {
-        !n.is_empty() && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') && !n.starts_with(|c: char| c.is_ascii_digit() || c == '_')
+        !n.is_empty()
+            && n.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+            && !n.starts_with(|c: char| c.is_ascii_digit() || c == '_')
     }
 
     /// A model reads these descriptions literally: they must state Lazlo's secret-file set, never the old `.env*` prefix rule.
     #[test]
     fn descriptions_state_the_secret_file_set() {
         let all = registry_json();
-        for must in [".envrc", "`.env.<name>`", "`.env-`", "`.env_`", "`.envoy.yaml`", "`.environment`"] {
-            assert!(all.contains(must), "the tool descriptions must mention {must}");
+        for must in [
+            ".envrc",
+            "`.env.<name>`",
+            "`.env-`",
+            "`.env_`",
+            "`.envoy.yaml`",
+            "`.environment`",
+        ] {
+            assert!(
+                all.contains(must),
+                "the tool descriptions must mention {must}"
+            );
         }
         let lower = all.to_lowercase();
-        for old in ["starts with `.env`", "starting with `.env`", "starts with .env", "starting with .env", "`.env*`"] {
-            assert!(!lower.contains(old), "the old prefix rule is still described: {old}");
+        for old in [
+            "starts with `.env`",
+            "starting with `.env`",
+            "starts with .env",
+            "starting with .env",
+            "`.env*`",
+        ] {
+            assert!(
+                !lower.contains(old),
+                "the old prefix rule is still described: {old}"
+            );
         }
         for name in ["run", "recover", "queue_add"] {
-            assert!(tool_full(find(name).unwrap()).contains(".envrc"), "{name} names the secret-file set");
+            assert!(
+                tool_full(find(name).unwrap()).contains(".envrc"),
+                "{name} names the secret-file set"
+            );
         }
     }
 
@@ -589,9 +736,15 @@ mod tests {
             "start it after the queue has merged or ended some of them",
         ] {
             assert!(task_rs.contains(must), "task.rs no longer prints: {must}");
-            assert!(full.contains(must), "the task_start description must show the refusal text: {must}");
+            assert!(
+                full.contains(must),
+                "the task_start description must show the refusal text: {must}"
+            );
         }
-        assert!(full.contains("NOT counted"), "task_start must say tasks waiting in the merge queue are not counted");
+        assert!(
+            full.contains("NOT counted"),
+            "task_start must say tasks waiting in the merge queue are not counted"
+        );
     }
 
     /// `queue_run` and `queue_list` must describe the merge train as queue.rs does. Every (queue.rs text, description text) pair
@@ -623,21 +776,47 @@ mod tests {
             ("every entry of the merge is `merged_check_failed` (exit 6), main is NOT reset, the", "If the main check fails after a train merge the exit is 6, every entry of that merge is `merged_check_failed`, main is NOT reset"),
             ("stops at `approved` when its review PASSes", "stops as `approved` when its review PASSes"),
         ];
-        let flat = queue_rs.lines().map(|l| l.trim_start().trim_start_matches("//!").trim_start_matches("///").trim()).collect::<Vec<_>>().join(" ");
+        let flat = queue_rs
+            .lines()
+            .map(|l| {
+                l.trim_start()
+                    .trim_start_matches("//!")
+                    .trim_start_matches("///")
+                    .trim()
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
         for (q, d) in pairs {
             // queue.rs comments wrap lines: compare against its text with every line's indent and `//!` / `///` marker folded away
             assert!(flat.contains(q), "queue.rs no longer says: {q}");
             assert!(full.contains(d), "the queue_run description must say: {d}");
         }
         // a sentence that states the opposite of queue.rs must stay out
-        for never in ["are all `conflict`", "(each passes alone)", "the ones after it form a new train", "or its worktree cannot be checked exactly, it ends"] {
-            assert!(!full.contains(never), "the queue_run description must not say: {never}");
+        for never in [
+            "are all `conflict`",
+            "(each passes alone)",
+            "the ones after it form a new train",
+            "or its worktree cannot be checked exactly, it ends",
+        ] {
+            assert!(
+                !full.contains(never),
+                "the queue_run description must not say: {never}"
+            );
         }
-        for (field, hint) in [("pub const APPROVED: &str = \"approved\";", "approved"), ("pub const BLOCKED: &str = \"blocked\";", "blocked")] {
-            assert!(queue_rs.contains(field), "queue.rs no longer defines the status {hint}");
+        for (field, hint) in [
+            ("pub const APPROVED: &str = \"approved\";", "approved"),
+            ("pub const BLOCKED: &str = \"blocked\";", "blocked"),
+        ] {
+            assert!(
+                queue_rs.contains(field),
+                "queue.rs no longer defines the status {hint}"
+            );
         }
         let list = tool_full(find("queue_list").unwrap());
-        assert!(list.contains("approved ("), "queue_list must list the `approved` status");
+        assert!(
+            list.contains("approved ("),
+            "queue_list must list the `approved` status"
+        );
         assert!(!list.contains("nothing is merged yet"), "queue_list: an approved entry may be a half-finished merge, so it must not say nothing is merged");
     }
 
@@ -646,8 +825,24 @@ mod tests {
     /// away), the description text in the tool's description. A description sentence about these rules has no quote behind it unless it is here.
     #[test]
     fn tools_state_the_trunk_rule_and_the_recovery_scope_as_the_code_does() {
-        let flat = |src: &str| src.lines().map(|l| l.trim_start().trim_start_matches("//!").trim_start_matches("///").trim_start_matches("//").trim()).collect::<Vec<_>>().join(" ");
-        let (wtgit, worktree, queue, recover) = (flat(include_str!("wtgit.rs")), flat(include_str!("worktree.rs")), flat(crate::queue::SOURCE), flat(include_str!("recover.rs")));
+        let flat = |src: &str| {
+            src.lines()
+                .map(|l| {
+                    l.trim_start()
+                        .trim_start_matches("//!")
+                        .trim_start_matches("///")
+                        .trim_start_matches("//")
+                        .trim()
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let (wtgit, worktree, queue, recover) = (
+            flat(include_str!("wtgit.rs")),
+            flat(include_str!("worktree.rs")),
+            flat(crate::queue::SOURCE),
+            flat(include_str!("recover.rs")),
+        );
         let rows: &[(&str, &str, &str, &str)] = &[
             (&wtgit, "the ONE that exists (`git show-ref --verify --quiet refs/heads/<name>` for each)", "worktree_create", "the one of the local branches `main` and `master` that exists"),
             (&worktree, "whatever the main checkout has checked out; a trunk that cannot be told is refused", "worktree_create", "whatever the main checkout has checked out"),
@@ -667,10 +862,21 @@ mod tests {
         ];
         for (code, q, tool, d) in rows {
             assert!(code.contains(q), "the code no longer says: {q}");
-            assert!(tool_full(find(tool).unwrap()).contains(d), "the {tool} description must say: {d}");
+            assert!(
+                tool_full(find(tool).unwrap()).contains(d),
+                "the {tool} description must say: {d}"
+            );
         }
         let all = registry_json();
-        for stale in ["main checkout's HEAD", "recovers any interrupted", "must be on a branch, not detached", "the main checkout is on a detached HEAD", "tip of the project's current branch", "git rev-parse HEAD", "diff main-HEAD"] {
+        for stale in [
+            "main checkout's HEAD",
+            "recovers any interrupted",
+            "must be on a branch, not detached",
+            "the main checkout is on a detached HEAD",
+            "tip of the project's current branch",
+            "git rev-parse HEAD",
+            "diff main-HEAD",
+        ] {
             assert!(!all.contains(stale), "a description still says: {stale}");
         }
     }
@@ -680,7 +886,16 @@ mod tests {
     fn queue_tools_state_the_per_project_lock_as_queue_rs_does() {
         let run = tool_full(find("queue_run").unwrap());
         let cancel = tool_full(find("queue_cancel").unwrap());
-        let queue_rs = crate::queue::SOURCE.lines().map(|l| l.trim_start().trim_start_matches("//!").trim_start_matches("///").trim()).collect::<Vec<_>>().join(" ");
+        let queue_rs = crate::queue::SOURCE
+            .lines()
+            .map(|l| {
+                l.trim_start()
+                    .trim_start_matches("//!")
+                    .trim_start_matches("///")
+                    .trim()
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
         let pairs: &[(&str, &str, &str)] = &[
             (&run, "format!(\"{}.queue.lock\"", "state/queue/<project>.queue.lock"),
             (&run, "another `queue run` of project `{k}`", "another `queue run` of project `<p>`"),
@@ -695,17 +910,36 @@ mod tests {
             assert!(queue_rs.contains(q), "queue.rs no longer says: {q}");
             assert!(desc.contains(d), "the description must say: {d}");
         }
-        assert!(run.contains("[--project <p>]") && run.contains("project (string, optional)"), "queue_run must show the --project flag and input");
+        assert!(
+            run.contains("[--project <p>]") && run.contains("project (string, optional)"),
+            "queue_run must show the --project flag and input"
+        );
         // the setting the descriptions name exists (its shipped value is a trial choice, "on" or "off")
-        assert!(include_str!("../../../broadsword.toml").lines().any(|l| l.starts_with("queue_per_project = \"on\"") || l.starts_with("queue_per_project = \"off\"")));
+        assert!(include_str!("../../../broadsword.toml")
+            .lines()
+            .any(|l| l.starts_with("queue_per_project = \"on\"")
+                || l.starts_with("queue_per_project = \"off\"")));
     }
 
     /// The perf gate as the queue tools describe it, each sentence paired with the queue.rs / perfgate.rs text it restates.
     #[test]
     fn queue_tools_state_the_perf_gate_as_the_code_does() {
         let run = tool_full(find("queue_run").unwrap());
-        let flat = |src: &str| src.lines().map(|l| l.trim_start().trim_start_matches("//!").trim_start_matches("///").trim()).collect::<Vec<_>>().join(" ");
-        let (queue_rs, perf_rs) = (flat(crate::queue::SOURCE), flat(include_str!("perfgate.rs")));
+        let flat = |src: &str| {
+            src.lines()
+                .map(|l| {
+                    l.trim_start()
+                        .trim_start_matches("//!")
+                        .trim_start_matches("///")
+                        .trim()
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let (queue_rs, perf_rs) = (
+            flat(crate::queue::SOURCE),
+            flat(include_str!("perfgate.rs")),
+        );
         let pairs: &[(&str, &str, &str)] = &[
             (&queue_rs, "a project without one is skipped (printed and logged", "a project without one is skipped and the skip is logged"),
             (&queue_rs, "no other project is ever benched", "no other project is ever benched"),
@@ -723,17 +957,31 @@ mod tests {
         }
         assert!(crate::queue::SOURCE.contains("pub const PERF_FAILED: &str = \"perf_failed\";"));
         for t in ["queue_list", "queue_add", "queue_cancel"] {
-            assert!(tool_full(find(t).unwrap()).contains("perf_failed"), "{t} must name the perf_failed status");
+            assert!(
+                tool_full(find(t).unwrap()).contains("perf_failed"),
+                "{t} must name the perf_failed status"
+            );
         }
-        assert!(run.contains("`perf_failed` (the perf gate failed)"), "queue_run exit 5 must name perf_failed");
+        assert!(
+            run.contains("`perf_failed` (the perf gate failed)"),
+            "queue_run exit 5 must name perf_failed"
+        );
     }
 
     #[test]
     fn every_tool_and_param_is_described() {
         for t in TOOLS {
             assert!(!t.summary.trim().is_empty(), "{} summary", t.name);
-            assert!(t.description.trim().len() > 80, "{} description too short", t.name);
-            assert!(!t.description.contains('\n'), "{} description must be one paragraph", t.name);
+            assert!(
+                t.description.trim().len() > 80,
+                "{} description too short",
+                t.name
+            );
+            assert!(
+                !t.description.contains('\n'),
+                "{} description must be one paragraph",
+                t.name
+            );
             assert!(!t.outputs.trim().is_empty(), "{} outputs", t.name);
             let exits = all_exits(t);
             assert!(!exits.is_empty(), "{} exit codes", t.name);
@@ -743,7 +991,12 @@ mod tests {
                 assert!(seen.insert(*code), "{} lists exit {code} twice", t.name);
             }
             for p in t.params {
-                assert!(!p.description.trim().is_empty(), "{}.{} description", t.name, p.name);
+                assert!(
+                    !p.description.trim().is_empty(),
+                    "{}.{} description",
+                    t.name,
+                    p.name
+                );
                 assert!(snake(p.name), "{}.{} not snake_case", t.name, p.name);
             }
         }
@@ -756,16 +1009,27 @@ mod tests {
             assert!(snake(t.name), "{} is not snake_case", t.name);
             assert!(seen.insert(t.name), "duplicate tool {}", t.name);
         }
-        assert!(find("hook").is_none() && find("pre_tool").is_none(), "hook is plumbing, not a tool");
+        assert!(
+            find("hook").is_none() && find("pre_tool").is_none(),
+            "hook is plumbing, not a tool"
+        );
     }
 
     #[test]
     fn read_only_tools_do_not_change_files() {
         for t in TOOLS {
-            assert!(!(t.read_only && (t.changes_files || t.destructive)), "{} cannot be read-only and change anything", t.name);
+            assert!(
+                !(t.read_only && (t.changes_files || t.destructive)),
+                "{} cannot be read-only and change anything",
+                t.name
+            );
         }
         // changes_files = modifies the project's working tree: only a free-form command and a rollback do.
-        let changing: Vec<&str> = TOOLS.iter().filter(|t| t.changes_files).map(|t| t.name).collect();
+        let changing: Vec<&str> = TOOLS
+            .iter()
+            .filter(|t| t.changes_files)
+            .map(|t| t.name)
+            .collect();
         assert_eq!(changing, ["run", "recover", "queue_run"]);
         assert!(find("tools").unwrap().read_only);
     }
@@ -773,31 +1037,64 @@ mod tests {
     #[test]
     fn json_is_valid_and_has_the_mcp_shape() {
         let v = parse(&registry_json()).expect("registry JSON must parse");
-        let J::Arr(items) = v else { panic!("top level must be an array") };
+        let J::Arr(items) = v else {
+            panic!("top level must be an array")
+        };
         assert_eq!(items.len(), TOOLS.len());
         for (t, j) in TOOLS.iter().zip(&items) {
             assert_eq!(j.get("name").and_then(J::str), Some(t.name));
             assert_eq!(j.get("description").and_then(J::str), Some(t.description));
             let schema = j.get("inputSchema").expect("inputSchema");
             assert_eq!(schema.get("type").and_then(J::str), Some("object"));
-            let Some(J::Obj(props)) = schema.get("properties") else { panic!("properties object") };
+            let Some(J::Obj(props)) = schema.get("properties") else {
+                panic!("properties object")
+            };
             assert_eq!(props.len(), t.params.len());
-            let Some(J::Arr(req)) = schema.get("required") else { panic!("required array") };
-            let want: Vec<&str> = t.params.iter().filter(|p| p.required).map(|p| p.name).collect();
+            let Some(J::Arr(req)) = schema.get("required") else {
+                panic!("required array")
+            };
+            let want: Vec<&str> = t
+                .params
+                .iter()
+                .filter(|p| p.required)
+                .map(|p| p.name)
+                .collect();
             let got: Vec<&str> = req.iter().filter_map(J::str).collect();
             assert_eq!(got, want);
             for p in t.params {
-                let pj = schema.get("properties").unwrap().get(p.name).expect("property");
+                let pj = schema
+                    .get("properties")
+                    .unwrap()
+                    .get(p.name)
+                    .expect("property");
                 assert_eq!(pj.get("type").and_then(J::str), Some(json_type(p.ty)));
                 assert_eq!(pj.get("description").and_then(J::str), Some(p.description));
                 if p.ty == Ty::StringArray {
-                    assert_eq!(pj.get("items").and_then(|i| i.get("type")).and_then(J::str), Some("string"));
+                    assert_eq!(
+                        pj.get("items").and_then(|i| i.get("type")).and_then(J::str),
+                        Some("string")
+                    );
                 }
             }
             assert!(j.get("x-broadsword").is_none(), "extras live under _meta");
-            let x = j.get("_meta").and_then(|m| m.get("broadsword")).expect("_meta.broadsword");
-            for k in ["cli", "outputs", "exit_codes", "read_only", "long_running", "changes_files", "flag_meanings"] {
-                assert!(x.get(k).is_some(), "{} missing _meta.broadsword.{k}", t.name);
+            let x = j
+                .get("_meta")
+                .and_then(|m| m.get("broadsword"))
+                .expect("_meta.broadsword");
+            for k in [
+                "cli",
+                "outputs",
+                "exit_codes",
+                "read_only",
+                "long_running",
+                "changes_files",
+                "flag_meanings",
+            ] {
+                assert!(
+                    x.get(k).is_some(),
+                    "{} missing _meta.broadsword.{k}",
+                    t.name
+                );
             }
             assert_eq!(x.get("read_only"), Some(&J::Bool(t.read_only)));
             assert_eq!(x.get("changes_files"), Some(&J::Bool(t.changes_files)));
@@ -805,7 +1102,9 @@ mod tests {
             assert_eq!(a.get("readOnlyHint"), Some(&J::Bool(t.read_only)));
             assert_eq!(a.get("destructiveHint"), Some(&J::Bool(t.destructive)));
             assert_eq!(a.get("idempotentHint"), Some(&J::Bool(t.idempotent)));
-            let J::Arr(codes) = x.get("exit_codes").unwrap() else { panic!("exit_codes array") };
+            let J::Arr(codes) = x.get("exit_codes").unwrap() else {
+                panic!("exit_codes array")
+            };
             assert_eq!(codes.len(), all_exits(t).len());
         }
     }
@@ -813,26 +1112,56 @@ mod tests {
     #[test]
     fn every_tool_has_the_output_schema_and_closed_input_schema() {
         let out = parse(OUTPUT_SCHEMA).expect("OUTPUT_SCHEMA must be valid JSON");
-        let J::Arr(items) = parse(&registry_json()).unwrap() else { panic!() };
+        let J::Arr(items) = parse(&registry_json()).unwrap() else {
+            panic!()
+        };
         for j in &items {
             assert_eq!(j.get("outputSchema"), Some(&out));
-            assert_eq!(j.get("inputSchema").and_then(|s| s.get("additionalProperties")), Some(&J::Bool(false)));
-            let m = j.get("_meta").and_then(|m| m.get("broadsword")).and_then(|b| b.get("mcp_callable"));
-            assert_eq!(m, Some(&J::Bool(j.get("name").and_then(J::str) != Some("watch"))));
+            assert_eq!(
+                j.get("inputSchema")
+                    .and_then(|s| s.get("additionalProperties")),
+                Some(&J::Bool(false))
+            );
+            let m = j
+                .get("_meta")
+                .and_then(|m| m.get("broadsword"))
+                .and_then(|b| b.get("mcp_callable"));
+            assert_eq!(
+                m,
+                Some(&J::Bool(j.get("name").and_then(J::str) != Some("watch")))
+            );
         }
-        let Some(J::Arr(req)) = out.get("required") else { panic!() };
+        let Some(J::Arr(req)) = out.get("required") else {
+            panic!()
+        };
         assert_eq!(req.len(), 4);
-        let run = items.iter().find(|j| j.get("name").and_then(J::str) == Some("run")).unwrap();
-        let cmd = run.get("inputSchema").unwrap().get("properties").unwrap().get("command").unwrap();
+        let run = items
+            .iter()
+            .find(|j| j.get("name").and_then(J::str) == Some("run"))
+            .unwrap();
+        let cmd = run
+            .get("inputSchema")
+            .unwrap()
+            .get("properties")
+            .unwrap()
+            .get("command")
+            .unwrap();
         assert_eq!(cmd.get("minItems"), Some(&J::Num("1".into())));
     }
 
     #[test]
     fn only_watch_is_not_callable_over_mcp_and_says_so() {
-        let no: Vec<&str> = TOOLS.iter().filter(|t| !t.mcp_callable).map(|t| t.name).collect();
+        let no: Vec<&str> = TOOLS
+            .iter()
+            .filter(|t| !t.mcp_callable)
+            .map(|t| t.name)
+            .collect();
         assert_eq!(no, ["watch"]);
         let w = find("watch").unwrap();
-        assert!(w.description.contains("NOT AVAILABLE OVER MCP") && w.description.contains("mcp_callable"));
+        assert!(
+            w.description.contains("NOT AVAILABLE OVER MCP")
+                && w.description.contains("mcp_callable")
+        );
         assert!(flags_text(w).contains("not-callable-over-mcp"));
     }
 
@@ -848,18 +1177,37 @@ mod tests {
         };
         refused(r#"{"name":"recover","arguments":{"id":"--all"}}"#, "id");
         refused(r#"{"name":"recover","arguments":{"id":"-x"}}"#, "id");
-        refused(r#"{"name":"task_start","arguments":{"id":"--worktree","owner":"o"}}"#, "id");
-        refused(r#"{"name":"task_start","arguments":{"id":"t-1","owner":"--worktree"}}"#, "owner");
-        refused(r#"{"name":"build","arguments":{"project":"--x"}}"#, "project");
-        refused(r#"{"name":"build","arguments":{"project":"p","task":"--x"}}"#, "task");
+        refused(
+            r#"{"name":"task_start","arguments":{"id":"--worktree","owner":"o"}}"#,
+            "id",
+        );
+        refused(
+            r#"{"name":"task_start","arguments":{"id":"t-1","owner":"--worktree"}}"#,
+            "owner",
+        );
+        refused(
+            r#"{"name":"build","arguments":{"project":"--x"}}"#,
+            "project",
+        );
+        refused(
+            r#"{"name":"build","arguments":{"project":"p","task":"--x"}}"#,
+            "task",
+        );
         refused(r#"{"name":"abandon","arguments":{"id":"--all"}}"#, "id");
         refused(r#"{"name":"recover","arguments":{"id":"a\nb"}}"#, "id");
         refused(r#"{"name":"recover","arguments":{"id":"a\u0000b"}}"#, "id");
         // the `run` command array is meant to be arguments: leading dashes stay allowed there
-        let ok = prepare_call(Some(&parse(r#"{"name":"run","arguments":{"project":"p","command":["cargo","--version"]}}"#).unwrap())).unwrap();
+        let ok = prepare_call(Some(
+            &parse(r#"{"name":"run","arguments":{"project":"p","command":["cargo","--version"]}}"#)
+                .unwrap(),
+        ))
+        .unwrap();
         assert_eq!(ok.args, ["run", "p", "--", "cargo", "--version"]);
         // a plain id still passes
-        assert!(prepare_call(Some(&parse(r#"{"name":"recover","arguments":{"id":"20261117-120000-ab12"}}"#).unwrap())).is_ok());
+        assert!(prepare_call(Some(
+            &parse(r#"{"name":"recover","arguments":{"id":"20261117-120000-ab12"}}"#).unwrap()
+        ))
+        .is_ok());
     }
 
     #[test]
@@ -869,31 +1217,71 @@ mod tests {
         let call = r#"{"name":"task_add","arguments":{"project":"p","title":"- fix x\n- and y","claims":["src"]}}"#;
         let ok = prepare_call(Some(&parse(call).unwrap())).unwrap_or_else(|e| panic!("{e:?}"));
         let args: Vec<&str> = ok.args.iter().map(String::as_str).collect();
-        assert_eq!(args[..5], ["task", "add", "p", "--title", "- fix x\n- and y"]);
+        assert_eq!(
+            args[..5],
+            ["task", "add", "p", "--title", "- fix x\n- and y"]
+        );
         let (tool, inputs) = resolve(&args).expect("the command line the child gets parses back");
-        assert_eq!((tool.name, inputs.str("title")), ("task_add", Some("- fix x\n- and y")));
+        assert_eq!(
+            (tool.name, inputs.str("title")),
+            ("task_add", Some("- fix x\n- and y"))
+        );
         for call in [
             r#"{"name":"task_done","arguments":{"id":"t-1","note":"--merged\nline two"}}"#,
             r#"{"name":"task_fail","arguments":{"id":"t-1","note":"-x"}}"#,
         ] {
-            let ok = prepare_call(Some(&parse(call).unwrap())).unwrap_or_else(|e| panic!("{call}: {e:?}"));
+            let ok = prepare_call(Some(&parse(call).unwrap()))
+                .unwrap_or_else(|e| panic!("{call}: {e:?}"));
             let args: Vec<&str> = ok.args.iter().map(String::as_str).collect();
-            let (tool, inputs) = resolve(&args).unwrap_or_else(|| panic!("{args:?} must parse back"));
-            assert!(tool.name.starts_with("task_") && inputs.str("note").is_some_and(|n| n.starts_with(['-']) || n.contains('\n')), "{args:?}");
+            let (tool, inputs) =
+                resolve(&args).unwrap_or_else(|| panic!("{args:?} must parse back"));
+            assert!(
+                tool.name.starts_with("task_")
+                    && inputs
+                        .str("note")
+                        .is_some_and(|n| n.starts_with(['-']) || n.contains('\n')),
+                "{args:?}"
+            );
         }
         // the refusal stays everywhere else: a NUL anywhere, a leading dash or line break in a plain value (names, ids, owner)
         for (call, param) in [
-            (r#"{"name":"task_add","arguments":{"project":"p","title":"a\u0000b","claims":["src"]}}"#, "title"),
-            (r#"{"name":"task_done","arguments":{"id":"t-1","note":"a\u0000b"}}"#, "note"),
-            (r#"{"name":"task_add","arguments":{"project":"-p","title":"t","claims":["src"]}}"#, "project"),
-            (r#"{"name":"task_add","arguments":{"project":"p\nq","title":"t","claims":["src"]}}"#, "project"),
-            (r#"{"name":"task_done","arguments":{"id":"-t","note":"n"}}"#, "id"),
-            (r#"{"name":"task_start","arguments":{"id":"t-1","owner":"-o"}}"#, "owner"),
-            (r#"{"name":"task_start","arguments":{"id":"t-1","owner":"o\np"}}"#, "owner"),
-            (r#"{"name":"queue_add","arguments":{"task":"t-1","risk":"low","coder":"-c"}}"#, "coder"),
+            (
+                r#"{"name":"task_add","arguments":{"project":"p","title":"a\u0000b","claims":["src"]}}"#,
+                "title",
+            ),
+            (
+                r#"{"name":"task_done","arguments":{"id":"t-1","note":"a\u0000b"}}"#,
+                "note",
+            ),
+            (
+                r#"{"name":"task_add","arguments":{"project":"-p","title":"t","claims":["src"]}}"#,
+                "project",
+            ),
+            (
+                r#"{"name":"task_add","arguments":{"project":"p\nq","title":"t","claims":["src"]}}"#,
+                "project",
+            ),
+            (
+                r#"{"name":"task_done","arguments":{"id":"-t","note":"n"}}"#,
+                "id",
+            ),
+            (
+                r#"{"name":"task_start","arguments":{"id":"t-1","owner":"-o"}}"#,
+                "owner",
+            ),
+            (
+                r#"{"name":"task_start","arguments":{"id":"t-1","owner":"o\np"}}"#,
+                "owner",
+            ),
+            (
+                r#"{"name":"queue_add","arguments":{"task":"t-1","risk":"low","coder":"-c"}}"#,
+                "coder",
+            ),
         ] {
             match prepare_call(Some(&parse(call).unwrap())) {
-                Err(crate::mcp::Reject::Tool(m)) => assert!(m.contains(&format!("`{param}`")), "{call}: {m}"),
+                Err(crate::mcp::Reject::Tool(m)) => {
+                    assert!(m.contains(&format!("`{param}`")), "{call}: {m}")
+                }
                 other => panic!("{call} must be refused, got {other:?}"),
             }
         }
@@ -903,16 +1291,38 @@ mod tests {
     fn every_string_parameter_description_says_which_refusal_rule_applies() {
         for t in TOOLS {
             for p in t.params.iter().filter(|p| p.ty == Ty::String) {
-                let free = FREE_TEXT.iter().any(|(tool, name, _)| *tool == t.name && *name == p.name);
+                let free = FREE_TEXT
+                    .iter()
+                    .any(|(tool, name, _)| *tool == t.name && *name == p.name);
                 if free {
-                    assert!(p.description.contains("FREE TEXT") && p.description.contains("starts with `-`"), "{}.{}: {}", t.name, p.name, p.description);
+                    assert!(
+                        p.description.contains("FREE TEXT")
+                            && p.description.contains("starts with `-`"),
+                        "{}.{}: {}",
+                        t.name,
+                        p.name,
+                        p.description
+                    );
                 } else {
-                    assert!(p.description.contains("must not start with `-`") && p.description.contains("line break"), "{}.{} must document the refusal: {}", t.name, p.name, p.description);
+                    assert!(
+                        p.description.contains("must not start with `-`")
+                            && p.description.contains("line break"),
+                        "{}.{} must document the refusal: {}",
+                        t.name,
+                        p.name,
+                        p.description
+                    );
                 }
             }
         }
         for (tool, name, _) in FREE_TEXT {
-            assert!(find(tool).is_some_and(|t| t.params.iter().any(|p| p.name == *name && p.ty == Ty::String)), "FREE_TEXT names {tool}.{name}, which does not exist");
+            assert!(
+                find(tool).is_some_and(|t| t
+                    .params
+                    .iter()
+                    .any(|p| p.name == *name && p.ty == Ty::String)),
+                "FREE_TEXT names {tool}.{name}, which does not exist"
+            );
         }
     }
 
@@ -931,7 +1341,10 @@ mod tests {
             ("projects", Inputs::default()),
             ("recover", Inputs::default()),
             ("recover", Inputs::default().with("all", Val::Bool(true))),
-            ("recover", Inputs::default().with("id", s("20261117-120000-ab12"))),
+            (
+                "recover",
+                Inputs::default().with("id", s("20261117-120000-ab12")),
+            ),
             ("jobs", Inputs::default()),
             ("install", Inputs::default()),
             ("resume", Inputs::default()),
@@ -939,52 +1352,142 @@ mod tests {
             ("build", Inputs::default().with("project", s("broadsword"))),
             ("test", Inputs::default().with("project", s("crash-sim"))),
             ("check", Inputs::default().with("project", s("p"))),
-            ("run", Inputs::default().with("project", s("p")).with("command", Val::List(vec!["cargo".into(), "--version".into()]))),
-            ("run", Inputs::default().with("project", s("p")).with("command", Val::List(vec!["echo".into(), "a b".into(), "--".into()]))),
-            ("abandon", Inputs::default().with("id", s("20261117-120000-ab12"))),
-            ("task_add", Inputs::default().with("project", s("p")).with("title", s("do a thing")).with("claims", Val::List(vec!["src".into(), "docs\\x".into()]))),
-            ("task_add", Inputs::default().with("project", s("p")).with("title", s("do a thing")).with("claims", Val::List(vec!["src".into()])).with("brief", s("docs/briefs/t.md"))),
-            ("task_start", Inputs::default().with("id", s("t-1")).with("owner", s("coder-1"))),
+            (
+                "run",
+                Inputs::default().with("project", s("p")).with(
+                    "command",
+                    Val::List(vec!["cargo".into(), "--version".into()]),
+                ),
+            ),
+            (
+                "run",
+                Inputs::default().with("project", s("p")).with(
+                    "command",
+                    Val::List(vec!["echo".into(), "a b".into(), "--".into()]),
+                ),
+            ),
+            (
+                "abandon",
+                Inputs::default().with("id", s("20261117-120000-ab12")),
+            ),
+            (
+                "task_add",
+                Inputs::default()
+                    .with("project", s("p"))
+                    .with("title", s("do a thing"))
+                    .with("claims", Val::List(vec!["src".into(), "docs\\x".into()])),
+            ),
+            (
+                "task_add",
+                Inputs::default()
+                    .with("project", s("p"))
+                    .with("title", s("do a thing"))
+                    .with("claims", Val::List(vec!["src".into()]))
+                    .with("brief", s("docs/briefs/t.md")),
+            ),
+            (
+                "task_start",
+                Inputs::default()
+                    .with("id", s("t-1"))
+                    .with("owner", s("coder-1")),
+            ),
             ("task_done", Inputs::default().with("id", s("t-1"))),
-            ("task_done", Inputs::default().with("id", s("t-1")).with("note", s("all merged"))),
-            ("task_fail", Inputs::default().with("id", s("t-1")).with("note", s(""))),
+            (
+                "task_done",
+                Inputs::default()
+                    .with("id", s("t-1"))
+                    .with("note", s("all merged")),
+            ),
+            (
+                "task_fail",
+                Inputs::default().with("id", s("t-1")).with("note", s("")),
+            ),
             ("task_abandon", Inputs::default().with("id", s("t-1"))),
             ("task_list", Inputs::default()),
             ("task_list", Inputs::default().with("status", s("running"))),
-            ("task_list", Inputs::default().with("status", s("open")).with("project", s("p"))),
-            ("task_start", Inputs::default().with("id", s("t-1")).with("owner", s("coder-1")).with("worktree", Val::Bool(true))),
+            (
+                "task_list",
+                Inputs::default()
+                    .with("status", s("open"))
+                    .with("project", s("p")),
+            ),
+            (
+                "task_start",
+                Inputs::default()
+                    .with("id", s("t-1"))
+                    .with("owner", s("coder-1"))
+                    .with("worktree", Val::Bool(true)),
+            ),
             ("worktree_create", Inputs::default().with("id", s("t-1"))),
             ("worktree_remove", Inputs::default().with("id", s("t-1"))),
-            ("worktree_remove", Inputs::default().with("id", s("t-1")).with("keep_branch", Val::Bool(true))),
+            (
+                "worktree_remove",
+                Inputs::default()
+                    .with("id", s("t-1"))
+                    .with("keep_branch", Val::Bool(true)),
+            ),
             ("worktree_prune", Inputs::default()),
             ("worktree_list", Inputs::default()),
             ("worktree_repair", Inputs::default()),
             ("task_show", Inputs::default().with("id", s("t-1"))),
             ("task_archive", Inputs::default()),
-            ("task_check", Inputs::default().with("project", s("p")).with("claims", Val::List(vec!["*".into()]))),
-            ("queue_add", Inputs::default().with("task", s("t-1")).with("risk", s("low")).with("coder", s("sonnet"))),
-            ("queue_add", Inputs::default().with("task", s("t-1")).with("risk", s("high")).with("coder", s("sonnet")).with("brief", s("b.md"))),
+            (
+                "task_check",
+                Inputs::default()
+                    .with("project", s("p"))
+                    .with("claims", Val::List(vec!["*".into()])),
+            ),
+            (
+                "queue_add",
+                Inputs::default()
+                    .with("task", s("t-1"))
+                    .with("risk", s("low"))
+                    .with("coder", s("sonnet")),
+            ),
+            (
+                "queue_add",
+                Inputs::default()
+                    .with("task", s("t-1"))
+                    .with("risk", s("high"))
+                    .with("coder", s("sonnet"))
+                    .with("brief", s("b.md")),
+            ),
             ("queue_list", Inputs::default()),
             ("queue_show", Inputs::default().with("entry", s("q-1"))),
             ("queue_run", Inputs::default()),
             ("queue_run", Inputs::default().with("entry", s("q-1"))),
             ("queue_run", Inputs::default().with("all", Val::Bool(true))),
-            ("queue_run", Inputs::default().with("entry", s("q-1")).with("all", Val::Bool(true))),
+            (
+                "queue_run",
+                Inputs::default()
+                    .with("entry", s("q-1"))
+                    .with("all", Val::Bool(true)),
+            ),
             ("queue_cancel", Inputs::default().with("entry", s("q-1"))),
             ("tools", Inputs::default()),
             ("tools", Inputs::default().with("name", s("check"))),
             ("tools", Inputs::default().with("json", Val::Bool(true))),
-            ("tools", Inputs::default().with("name", s("check")).with("json", Val::Bool(true))),
+            (
+                "tools",
+                Inputs::default()
+                    .with("name", s("check"))
+                    .with("json", Val::Bool(true)),
+            ),
         ];
         for (name, inputs) in &samples {
             let t = find(name).unwrap();
             let args = (t.to_args)(inputs);
             let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-            let (hit, parsed) = resolve(&refs).unwrap_or_else(|| panic!("{name}: {args:?} resolves to no tool"));
+            let (hit, parsed) =
+                resolve(&refs).unwrap_or_else(|| panic!("{name}: {args:?} resolves to no tool"));
             assert_eq!((hit.name, &parsed), (*name, inputs), "{name}: {args:?}");
         }
         for t in TOOLS {
-            assert!(samples.iter().any(|(n, _)| *n == t.name), "no round-trip sample for {}", t.name);
+            assert!(
+                samples.iter().any(|(n, _)| *n == t.name),
+                "no round-trip sample for {}",
+                t.name
+            );
         }
     }
 
@@ -1000,14 +1503,19 @@ mod tests {
             name: "odd",
             summary: "s",
             description: "say \"hi\" \\ back\nnext line é\ttab",
-            params: &[Param { name: "p", ty: Ty::String, required: true, description: "a \"q\" \\ \n é" }],
+            params: &[Param {
+                name: "p",
+                ty: Ty::String,
+                required: true,
+                description: "a \"q\" \\ \n é",
+            }],
             outputs: "o",
             exit_codes: &[E0],
             read_only: true,
             long_running: false,
             changes_files: false,
-        destructive: false,
-        idempotent: true,
+            destructive: false,
+            idempotent: true,
             cli: "broadsword odd \"x\"",
             cli_examples: &[],
             parse: |_| None,
@@ -1016,11 +1524,28 @@ mod tests {
             handler: |_, _| Ok(ExitCode::SUCCESS),
         };
         let text = registry_json_of(std::slice::from_ref(&ODD));
-        assert!(text.contains(r#"say \"hi\" \\ back\nnext line é\ttab"#), "{text}");
-        let J::Arr(items) = parse(&text).unwrap() else { panic!() };
-        assert_eq!(items[0].get("description").and_then(J::str), Some(ODD.description));
-        let p = items[0].get("inputSchema").unwrap().get("properties").unwrap().get("p").unwrap();
-        assert_eq!(p.get("description").and_then(J::str), Some(ODD.params[0].description));
+        assert!(
+            text.contains(r#"say \"hi\" \\ back\nnext line é\ttab"#),
+            "{text}"
+        );
+        let J::Arr(items) = parse(&text).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            items[0].get("description").and_then(J::str),
+            Some(ODD.description)
+        );
+        let p = items[0]
+            .get("inputSchema")
+            .unwrap()
+            .get("properties")
+            .unwrap()
+            .get("p")
+            .unwrap();
+        assert_eq!(
+            p.get("description").and_then(J::str),
+            Some(ODD.params[0].description)
+        );
     }
 
     /// Round-trip through Python's own parser when python is installed (skipped silently otherwise).
@@ -1041,15 +1566,28 @@ mod tests {
             eprintln!("skipped: python not found");
             return;
         };
-        child.stdin.take().unwrap().write_all(registry_json().as_bytes()).unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(registry_json().as_bytes())
+            .unwrap();
         let out = child.wait_with_output().unwrap();
-        if !out.status.success() && String::from_utf8_lossy(&out.stderr).contains("Microsoft Store") {
+        if !out.status.success() && String::from_utf8_lossy(&out.stderr).contains("Microsoft Store")
+        {
             eprintln!("skipped: python not found (only the Windows Store shim)");
             return;
         }
         eprintln!("python validated the registry JSON");
-        assert!(out.status.success(), "python rejected the JSON: {}", String::from_utf8_lossy(&out.stderr));
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), TOOLS.len().to_string());
+        assert!(
+            out.status.success(),
+            "python rejected the JSON: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            TOOLS.len().to_string()
+        );
     }
 
     #[test]
@@ -1058,7 +1596,8 @@ mod tests {
             assert!(!t.cli_examples.is_empty(), "{} has no CLI example", t.name);
             for ex in t.cli_examples {
                 let args: Vec<&str> = ex.split(' ').collect();
-                let (hit, _) = resolve(&args).unwrap_or_else(|| panic!("`{ex}` resolves to no tool"));
+                let (hit, _) =
+                    resolve(&args).unwrap_or_else(|| panic!("`{ex}` resolves to no tool"));
                 assert_eq!(hit.name, t.name, "`{ex}` resolved to the wrong tool");
             }
             assert!(t.cli.starts_with("broadsword "), "{} cli form", t.name);
@@ -1069,33 +1608,81 @@ mod tests {
     fn every_cli_command_maps_to_an_entry() {
         // Every form the CLI accepted before the registry existed, plus the new `tools`; `hook` is the one exception.
         let forms = [
-            "status", "cleanup", "watch", "resume", "resume --force", "projects", "build p", "test p", "check p", "run p -- cmd a b", "recover", "recover --all", "recover some-id", "recover --abandon id",
-            "recover --list", "jobs", "tools", "tools x", "tools --json", "install",
+            "status",
+            "cleanup",
+            "watch",
+            "resume",
+            "resume --force",
+            "projects",
+            "build p",
+            "test p",
+            "check p",
+            "run p -- cmd a b",
+            "recover",
+            "recover --all",
+            "recover some-id",
+            "recover --abandon id",
+            "recover --list",
+            "jobs",
+            "tools",
+            "tools x",
+            "tools --json",
+            "install",
         ];
         for f in forms {
             let args: Vec<&str> = f.split(' ').collect();
             assert!(resolve(&args).is_some(), "`{f}` has no registry entry");
         }
-        assert!(resolve(&["hook", "pre-tool"]).is_none(), "hook is plumbing outside the registry");
+        assert!(
+            resolve(&["hook", "pre-tool"]).is_none(),
+            "hook is plumbing outside the registry"
+        );
         // and nothing else resolves
-        for bad in [&[][..], &["nope"], &["status", "x"], &["run", "p"], &["run", "p", "--"], &["build"], &["resume", "-f"], &["recover", "--abandon"], &["tools", "a", "b"], &["tools", "--bogus"]] {
+        for bad in [
+            &[][..],
+            &["nope"],
+            &["status", "x"],
+            &["run", "p"],
+            &["run", "p", "--"],
+            &["build"],
+            &["resume", "-f"],
+            &["recover", "--abandon"],
+            &["tools", "a", "b"],
+            &["tools", "--bogus"],
+        ] {
             assert!(resolve(bad).is_none(), "{bad:?} should not resolve");
         }
         // typed inputs come through
         let (t, i) = resolve(&["run", "p", "--", "cargo", "x"]).unwrap();
-        assert_eq!((t.name, i.str("project"), i.list("command")), ("run", Some("p"), vec!["cargo", "x"]));
+        assert_eq!(
+            (t.name, i.str("project"), i.list("command")),
+            ("run", Some("p"), vec!["cargo", "x"])
+        );
         assert!(resolve(&["resume", "--force"]).unwrap().1.bool("force"));
         assert!(!resolve(&["resume"]).unwrap().1.bool("force"));
-        assert_eq!(resolve(&["recover", "--abandon", "j1"]).unwrap().1.str("id"), Some("j1"));
+        assert_eq!(
+            resolve(&["recover", "--abandon", "j1"])
+                .unwrap()
+                .1
+                .str("id"),
+            Some("j1")
+        );
         let (t, i) = resolve(&["tools", "--json", "check"]).unwrap();
-        assert_eq!((t.name, i.str("name"), i.bool("json")), ("tools", Some("check"), true));
+        assert_eq!(
+            (t.name, i.str("name"), i.bool("json")),
+            ("tools", Some("check"), true)
+        );
     }
 
     #[test]
     fn every_documented_cli_word_is_in_usage() {
         let u = usage_text();
         for t in TOOLS {
-            assert!(u.contains(t.cli.strip_prefix("broadsword ").unwrap()), "usage lacks {}", t.name);
+            assert!(
+                u.contains(t.cli.strip_prefix("broadsword ").unwrap()),
+                "usage lacks {}",
+                t.name
+            );
         }
         assert!(u.contains("hook pre-tool"));
     }
@@ -1103,7 +1690,15 @@ mod tests {
     #[test]
     fn job_exit_constants_match_the_documented_codes() {
         // The behaviour of each code is proved through the real binary in tests/tools.rs; this pins the numbers.
-        assert_eq!((job::EXIT_FAILED, job::EXIT_UNKNOWN_PROJECT, job::EXIT_REFUSED, job::EXIT_DISK_DROPPED), (1, 2, 3, 4));
+        assert_eq!(
+            (
+                job::EXIT_FAILED,
+                job::EXIT_UNKNOWN_PROJECT,
+                job::EXIT_REFUSED,
+                job::EXIT_DISK_DROPPED
+            ),
+            (1, 2, 3, 4)
+        );
         let docs: Vec<&str> = JOB_EXITS.iter().map(|e| e.code).collect();
         assert_eq!(docs, ["0", "1", "2", "3", "4"]);
     }

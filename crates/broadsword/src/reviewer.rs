@@ -82,7 +82,13 @@ macro_rules! gate_block {
 pub const SYSTEM_PROMPT: &str = concat!(prompt_head!(), "\n\n", prompt_tail!());
 
 /// `SYSTEM_PROMPT` with the rules block inserted before the answer format: for LOW-risk gating calls only (the block was replayed on Haiku).
-pub const SYSTEM_PROMPT_GATE: &str = concat!(prompt_head!(), "\n\n", gate_block!(), "\n\n", prompt_tail!());
+pub const SYSTEM_PROMPT_GATE: &str = concat!(
+    prompt_head!(),
+    "\n\n",
+    gate_block!(),
+    "\n\n",
+    prompt_tail!()
+);
 
 /// The system prompt for a gating call, chosen by risk (not by model name): `low` gets the block, `high` keeps `SYSTEM_PROMPT`.
 pub fn gate_system_prompt(risk: &str) -> &'static str {
@@ -197,22 +203,37 @@ pub struct Verdict {
 
 /// Strip the markdown a model sometimes wraps a line in (`**VERDICT: PASS**`, `- BLOCKING: ...`, `> ...`).
 fn unwrap_line(line: &str) -> &str {
-    line.trim().trim_start_matches(['*', '`', '#', '>', '-', ' ']).trim_end_matches(['*', '`', ' '])
+    line.trim()
+        .trim_start_matches(['*', '`', '#', '>', '-', ' '])
+        .trim_end_matches(['*', '`', ' '])
 }
 
 fn after_label<'a>(line: &'a str, label: &str) -> Option<&'a str> {
     let head = line.get(..label.len())?;
-    head.eq_ignore_ascii_case(label).then(|| line[label.len()..].trim())
+    head.eq_ignore_ascii_case(label)
+        .then(|| line[label.len()..].trim())
 }
 
 /// MINOR: `none`, `n/a`, `-` or nothing all mean no minor findings.
 fn is_none(v: &str) -> bool {
-    matches!(v.trim().trim_matches(['*', '`', '.', ' ']).to_lowercase().as_str(), "none" | "n/a" | "-" | "")
+    matches!(
+        v.trim()
+            .trim_matches(['*', '`', '.', ' '])
+            .to_lowercase()
+            .as_str(),
+        "none" | "n/a" | "-" | ""
+    )
 }
 
 /// BLOCKING: only an explicit `none` (or `n/a`) means no blocking finding. An empty header means the findings follow.
 fn is_explicit_none(v: &str) -> bool {
-    matches!(v.trim().trim_matches(['*', '`', '.', ' ']).to_lowercase().as_str(), "none" | "n/a")
+    matches!(
+        v.trim()
+            .trim_matches(['*', '`', '.', ' '])
+            .to_lowercase()
+            .as_str(),
+        "none" | "n/a"
+    )
 }
 
 fn is_empty_header(v: &str) -> bool {
@@ -224,7 +245,12 @@ fn is_empty_header(v: &str) -> bool {
 /// - a PASS needs at least one BLOCKING line (`BLOCKING: none` counts), and a PASS next to a real BLOCKING finding is a FAIL;
 /// - a FAIL without any BLOCKING text gets a placeholder finding, so a rejection always says something.
 pub fn parse_verdict(text: &str) -> Verdict {
-    let (mut verdicts, mut blocking, mut minor, mut blocking_lines) = (Vec::<String>::new(), Vec::<String>::new(), Vec::<String>::new(), 0usize);
+    let (mut verdicts, mut blocking, mut minor, mut blocking_lines) = (
+        Vec::<String>::new(),
+        Vec::<String>::new(),
+        Vec::<String>::new(),
+        0usize,
+    );
     // An empty `BLOCKING:` header: its findings are the lines that follow, up to the next MINOR / VERDICT / BLOCKING label.
     let (mut in_empty_header, mut empty_unfilled, mut header_filled) = (false, 0usize, false);
     fn close_header(in_empty: &mut bool, filled: bool, unfilled: &mut usize) {
@@ -258,30 +284,61 @@ pub fn parse_verdict(text: &str) -> Verdict {
         }
     }
     close_header(&mut in_empty_header, header_filled, &mut empty_unfilled);
-    let bad = |note: &str, blocking: Vec<String>, minor: Vec<String>| Verdict { pass: false, parsed: false, blocking, minor, note: note.to_string() };
+    let bad = |note: &str, blocking: Vec<String>, minor: Vec<String>| Verdict {
+        pass: false,
+        parsed: false,
+        blocking,
+        minor,
+        note: note.to_string(),
+    };
     if empty_unfilled > 0 {
         return bad("the reviewer's `BLOCKING:` line is empty and nothing follows it (only `BLOCKING: none` means none), so it counts as FAIL", blocking, minor);
     }
     if verdicts.is_empty() {
-        return bad("the reviewer's answer has no `VERDICT:` line, so it counts as FAIL", blocking, minor);
+        return bad(
+            "the reviewer's answer has no `VERDICT:` line, so it counts as FAIL",
+            blocking,
+            minor,
+        );
     }
     if verdicts.iter().any(|v| v != "PASS" && v != "FAIL") {
-        return bad("the reviewer's `VERDICT:` is neither PASS nor FAIL, so it counts as FAIL", blocking, minor);
+        return bad(
+            "the reviewer's `VERDICT:` is neither PASS nor FAIL, so it counts as FAIL",
+            blocking,
+            minor,
+        );
     }
     let any_fail = verdicts.iter().any(|v| v == "FAIL");
     if any_fail && verdicts.iter().any(|v| v == "PASS") {
-        return bad("the reviewer gave both PASS and FAIL verdicts, so it counts as FAIL", blocking, minor);
+        return bad(
+            "the reviewer gave both PASS and FAIL verdicts, so it counts as FAIL",
+            blocking,
+            minor,
+        );
     }
     if !any_fail && blocking_lines == 0 {
         return bad("the reviewer said PASS but gave no `BLOCKING:` line (not even `BLOCKING: none`), so it counts as FAIL", blocking, minor);
     }
     if !any_fail && !blocking.is_empty() {
-        return Verdict { pass: false, parsed: true, blocking, minor, note: "the reviewer said PASS but listed blocking findings, so it counts as FAIL".into() };
+        return Verdict {
+            pass: false,
+            parsed: true,
+            blocking,
+            minor,
+            note: "the reviewer said PASS but listed blocking findings, so it counts as FAIL"
+                .into(),
+        };
     }
     if any_fail && blocking.is_empty() {
         blocking.push("(the reviewer said FAIL without a BLOCKING line; read the raw output in the review file)".into());
     }
-    Verdict { pass: !any_fail, parsed: true, blocking, minor, note: String::new() }
+    Verdict {
+        pass: !any_fail,
+        parsed: true,
+        blocking,
+        minor,
+        note: String::new(),
+    }
 }
 
 // ---- secrets ----------------------------------------------------------------------------------
@@ -336,7 +393,13 @@ pub struct Cli {
 /// The verdict for an answer: an `invalid` answer is a FAIL (its raw text is kept by the caller); otherwise the text is parsed.
 pub fn judge(r: &Review) -> Verdict {
     match &r.invalid {
-        Some(why) => Verdict { pass: false, parsed: false, blocking: vec![], minor: vec![], note: format!("{why}, so it counts as FAIL") },
+        Some(why) => Verdict {
+            pass: false,
+            parsed: false,
+            blocking: vec![],
+            minor: vec![],
+            note: format!("{why}, so it counts as FAIL"),
+        },
         None => parse_verdict(&r.text),
     }
 }
@@ -356,7 +419,15 @@ pub trait ReviewBackend {
     fn name(&self) -> &'static str;
     /// Work out which program a call would run, and refuse a forbidden one, WITHOUT calling it.
     fn prepare(&self, cfg: &Config) -> Result<Cli, String>;
-    fn call(&self, cfg: &Config, cli: &Cli, model: &str, effort: &str, system_prompt: &str, prompt: &str) -> Result<Review, CallError>;
+    fn call(
+        &self,
+        cfg: &Config,
+        cli: &Cli,
+        model: &str,
+        effort: &str,
+        system_prompt: &str,
+        prompt: &str,
+    ) -> Result<Review, CallError>;
 }
 
 /// The backend `reviewer_backend` names (config validation already refused anything but `claude`).
@@ -407,7 +478,13 @@ pub fn resolve_cli(cfg: &Config) -> Result<Cli, String> {
     let has_dir = wanted.contains(['/', '\\']);
     let found = if has_dir {
         let p = Path::new(&wanted);
-        let abs = if p.is_absolute() { p.to_path_buf() } else { std::env::current_dir().map_err(|e| format!("cannot read the current folder: {e}"))?.join(p) };
+        let abs = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .map_err(|e| format!("cannot read the current folder: {e}"))?
+                .join(p)
+        };
         abs.is_file().then_some(abs)
     } else {
         find_on_path(&wanted)
@@ -415,15 +492,26 @@ pub fn resolve_cli(cfg: &Config) -> Result<Cli, String> {
     let Some(found) = found else {
         return Err(format!("cannot start the reviewer CLI: `{wanted}` was not found{}; install it, put it on PATH, or point {CLI_ENV} at it", if has_dir { "" } else { " on PATH" }));
     };
-    let real = clean_path(std::fs::canonicalize(&found).map_err(|e| format!("cannot resolve the reviewer CLI `{}`: {e}", found.display()))?);
+    let real = clean_path(
+        std::fs::canonicalize(&found)
+            .map_err(|e| format!("cannot resolve the reviewer CLI `{}`: {e}", found.display()))?,
+    );
     let root = clean_path(std::fs::canonicalize(&cfg.root).unwrap_or_else(|_| cfg.root.clone()));
     let path = real.to_string_lossy().replace('\\', "/");
     if !real.starts_with(&root) {
-        return Ok(Cli { path, test_hook: false });
+        return Ok(Cli {
+            path,
+            test_hook: false,
+        });
     }
-    let scratch = clean_path(std::fs::canonicalize(&cfg.scratch_dir).unwrap_or_else(|_| cfg.scratch_dir.clone()));
+    let scratch = clean_path(
+        std::fs::canonicalize(&cfg.scratch_dir).unwrap_or_else(|_| cfg.scratch_dir.clone()),
+    );
     if real.starts_with(&scratch) {
-        return Ok(Cli { path, test_hook: true });
+        return Ok(Cli {
+            path,
+            test_hook: true,
+        });
     }
     Err(format!(
         "the reviewer CLI `{path}` is inside the project root and not inside its scratch folder: refused. {CLI_ENV} must point outside the project root (like the real Claude install) or, as a test hook, inside scratch_dir; build/ is never allowed, so the shipped fake reviewer cannot stand in for a real one"
@@ -439,16 +527,50 @@ impl ReviewBackend for ClaudeCli {
         resolve_cli(cfg)
     }
 
-    fn call(&self, cfg: &Config, cli: &Cli, model: &str, effort: &str, system_prompt: &str, prompt: &str) -> Result<Review, CallError> {
+    fn call(
+        &self,
+        cfg: &Config,
+        cli: &Cli,
+        model: &str,
+        effort: &str,
+        system_prompt: &str,
+        prompt: &str,
+    ) -> Result<Review, CallError> {
         let cwd = cfg.scratch_dir.join("review-cwd");
-        std::fs::create_dir_all(&cwd).map_err(|e| CallError::Start(format!("cannot create {}: {e}", cwd.display())))?;
-        let mut args: Vec<String> = ["-p", "--system-prompt", system_prompt, "--model", model, "--tools", "", "--strict-mcp-config", "--max-turns", "1", "--output-format", "json"].iter().map(|s| s.to_string()).collect();
+        std::fs::create_dir_all(&cwd)
+            .map_err(|e| CallError::Start(format!("cannot create {}: {e}", cwd.display())))?;
+        let mut args: Vec<String> = [
+            "-p",
+            "--system-prompt",
+            system_prompt,
+            "--model",
+            model,
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--max-turns",
+            "1",
+            "--output-format",
+            "json",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
         if !effort.is_empty() {
             args.extend(["--effort".to_string(), effort.to_string()]);
         }
         let env: Vec<(String, String)> = std::env::vars().collect();
-        let remove = Secrets::collect(&cfg.root, &env, cfg.redact_min_chars as usize).scrub_names(&env);
-        let out = run_cli(&cli.path, &args, &cwd, &remove, &[], prompt, Duration::from_secs(cfg.reviewer_timeout_seconds))?;
+        let remove =
+            Secrets::collect(&cfg.root, &env, cfg.redact_min_chars as usize).scrub_names(&env);
+        let out = run_cli(
+            &cli.path,
+            &args,
+            &cwd,
+            &remove,
+            &[],
+            prompt,
+            Duration::from_secs(cfg.reviewer_timeout_seconds),
+        )?;
         let mut rev = parse_claude_output(&out.stdout, out.code, &out.stderr)?;
         check_model(&mut rev, model);
         Ok(rev)
@@ -466,7 +588,9 @@ pub const SHADOW_SCRIPT: &str = "clients/openai_review.py";
 /// The shadow reviewer's family: every `gpt*` / `o<digit>*` / `openai*` name is `gpt`; anything else its own name.
 pub fn shadow_family(name: &str) -> String {
     let n = name.trim().to_lowercase();
-    let o_series = n.strip_prefix('o').is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()));
+    let o_series = n
+        .strip_prefix('o')
+        .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()));
     if n.starts_with("gpt") || n.starts_with("openai") || o_series {
         "gpt".into()
     } else {
@@ -482,10 +606,17 @@ pub fn shadow_family(name: &str) -> String {
 pub fn resolve_shadow(cfg: &Config) -> Result<(String, String), String> {
     let script = match std::env::var(SHADOW_SCRIPT_ENV) {
         Ok(v) if !v.trim().is_empty() => {
-            let real = clean_path(std::fs::canonicalize(v.trim()).map_err(|e| format!("the shadow script override is not readable: {e}"))?);
-            let scratch = clean_path(std::fs::canonicalize(&cfg.scratch_dir).unwrap_or_else(|_| cfg.scratch_dir.clone()));
+            let real = clean_path(
+                std::fs::canonicalize(v.trim())
+                    .map_err(|e| format!("the shadow script override is not readable: {e}"))?,
+            );
+            let scratch = clean_path(
+                std::fs::canonicalize(&cfg.scratch_dir).unwrap_or_else(|_| cfg.scratch_dir.clone()),
+            );
             if !real.starts_with(&scratch) {
-                return Err(format!("{SHADOW_SCRIPT_ENV} must point inside scratch_dir (a test hook); refused"));
+                return Err(format!(
+                    "{SHADOW_SCRIPT_ENV} must point inside scratch_dir (a test hook); refused"
+                ));
             }
             real
         }
@@ -497,8 +628,14 @@ pub fn resolve_shadow(cfg: &Config) -> Result<(String, String), String> {
             clean_path(std::fs::canonicalize(&p).unwrap_or(p))
         }
     };
-    let python = ["python", "python3"].iter().find_map(|n| find_on_path(n)).ok_or("python was not found on PATH (the shadow reviewer needs it)")?;
-    Ok((python.to_string_lossy().replace('\\', "/"), script.to_string_lossy().replace('\\', "/")))
+    let python = ["python", "python3"]
+        .iter()
+        .find_map(|n| find_on_path(n))
+        .ok_or("python was not found on PATH (the shadow reviewer needs it)")?;
+    Ok((
+        python.to_string_lossy().replace('\\', "/"),
+        script.to_string_lossy().replace('\\', "/"),
+    ))
 }
 
 /// The shadow answer must come from the requested model: every name `modelUsage` lists starts with the requested name
@@ -508,14 +645,43 @@ pub fn check_shadow_model(rev: &mut Review, requested: &str) {
         return;
     }
     let want = requested.trim().to_lowercase();
-    if rev.models_used.is_empty() || rev.models_used.iter().any(|m| !m.to_lowercase().starts_with(&want)) {
-        rev.invalid = Some(format!("the shadow answer's modelUsage ({}) does not name the requested model `{requested}`", if rev.models_used.is_empty() { "empty".to_string() } else { rev.models_used.join(", ") }));
+    if rev.models_used.is_empty()
+        || rev
+            .models_used
+            .iter()
+            .any(|m| !m.to_lowercase().starts_with(&want))
+    {
+        rev.invalid = Some(format!(
+            "the shadow answer's modelUsage ({}) does not name the requested model `{requested}`",
+            if rev.models_used.is_empty() {
+                "empty".to_string()
+            } else {
+                rev.models_used.join(", ")
+            }
+        ));
     }
 }
 
 /// Call the shadow reviewer once, with the same prompt, the scrubbed environment and `shadow_reviewer_timeout_seconds`.
-pub fn call_shadow(cfg: &Config, python: &str, script: &str, model: &str, prompt: &str, task_id: &str) -> Result<Review, CallError> {
-    call_gpt(cfg, python, script, model, SYSTEM_PROMPT, prompt, "shadow", task_id, cfg.shadow_reviewer_timeout_seconds)
+pub fn call_shadow(
+    cfg: &Config,
+    python: &str,
+    script: &str,
+    model: &str,
+    prompt: &str,
+    task_id: &str,
+) -> Result<Review, CallError> {
+    call_gpt(
+        cfg,
+        python,
+        script,
+        model,
+        SYSTEM_PROMPT,
+        prompt,
+        "shadow",
+        task_id,
+        cfg.shadow_reviewer_timeout_seconds,
+    )
 }
 
 /// The env var through which a caller tells clients/openai_review.py what kind of call this is (`gate` or `shadow`), for its ledger.
@@ -527,18 +693,35 @@ pub const CALLER_ENV: &str = "OPENAI_REVIEW_CALLER";
 /// An empty task field (including a missing record field) is recorded as `unknown`.
 fn review_caller(call_type: &str, task_id: &str, secrets: &Secrets) -> Result<String, CallError> {
     if !matches!(call_type, "gate" | "shadow") {
-        return Err(CallError::Start("invalid_review_call_type: expected gate or shadow".into()));
+        return Err(CallError::Start(
+            "invalid_review_call_type: expected gate or shadow".into(),
+        ));
     }
     // Match the alphabet of record::sanitize without silently changing the task being attributed.
-    if !task_id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') {
+    if !task_id
+        .bytes()
+        .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+    {
         return Err(CallError::Start("invalid_review_task_id: expected an ID containing only ASCII letters, digits, hyphens or underscores".into()));
     }
-    let caller = format!("{call_type} {}", if task_id.is_empty() { "unknown" } else { task_id });
+    let caller = format!(
+        "{call_type} {}",
+        if task_id.is_empty() {
+            "unknown"
+        } else {
+            task_id
+        }
+    );
     // Explicit child variables are set AFTER the inherited environment is scrubbed. Check this new value too,
     // including the raw ID so an exact short secret cannot be hidden by the call-type prefix.
-    let labels = vec![(CALLER_ENV.to_string(), caller.clone()), (CALLER_ENV.to_string(), task_id.to_string())];
+    let labels = vec![
+        (CALLER_ENV.to_string(), caller.clone()),
+        (CALLER_ENV.to_string(), task_id.to_string()),
+    ];
     if !secrets.scrub_names(&labels).is_empty() {
-        return Err(CallError::Start("review_caller_contains_secret: refusing to put a secret in the spend ledger".into()));
+        return Err(CallError::Start(
+            "review_caller_contains_secret: refusing to put a secret in the spend ledger".into(),
+        ));
     }
     Ok(caller)
 }
@@ -548,16 +731,52 @@ fn review_caller(call_type: &str, task_id: &str, secrets: &Secrets) -> Result<St
 /// `<call_type> unknown` for an empty task ID) and a kill after `timeout_s`. The answer must come from the requested model:
 /// a model named by the backend that is another one makes the review `invalid`.
 #[allow(clippy::too_many_arguments)]
-pub fn call_gpt(cfg: &Config, python: &str, script: &str, model: &str, system_prompt: &str, prompt: &str, call_type: &str, task_id: &str, timeout_s: u64) -> Result<Review, CallError> {
+pub fn call_gpt(
+    cfg: &Config,
+    python: &str,
+    script: &str,
+    model: &str,
+    system_prompt: &str,
+    prompt: &str,
+    call_type: &str,
+    task_id: &str,
+    timeout_s: u64,
+) -> Result<Review, CallError> {
     let env: Vec<(String, String)> = std::env::vars().collect();
     let secrets = Secrets::collect(&cfg.root, &env, cfg.redact_min_chars as usize);
     let caller = review_caller(call_type, task_id, &secrets)?;
     let remove = secrets.scrub_names(&env);
     let cwd = cfg.scratch_dir.join("review-cwd");
-    std::fs::create_dir_all(&cwd).map_err(|e| CallError::Start(format!("cannot create {}: {e}", cwd.display())))?;
+    std::fs::create_dir_all(&cwd)
+        .map_err(|e| CallError::Start(format!("cannot create {}: {e}", cwd.display())))?;
     let mut args: Vec<String> = vec!["-I".into(), "-B".into(), script.into()];
-    args.extend(["-p", "--system-prompt", system_prompt, "--model", model, "--tools", "", "--strict-mcp-config", "--max-turns", "1", "--output-format", "json"].iter().map(|s| s.to_string()));
-    let out = run_cli(python, &args, &cwd, &remove, &[(CALL_TYPE_ENV, call_type), (CALLER_ENV, &caller)], prompt, Duration::from_secs(timeout_s))?;
+    args.extend(
+        [
+            "-p",
+            "--system-prompt",
+            system_prompt,
+            "--model",
+            model,
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--max-turns",
+            "1",
+            "--output-format",
+            "json",
+        ]
+        .iter()
+        .map(|s| s.to_string()),
+    );
+    let out = run_cli(
+        python,
+        &args,
+        &cwd,
+        &remove,
+        &[(CALL_TYPE_ENV, call_type), (CALLER_ENV, &caller)],
+        prompt,
+        Duration::from_secs(timeout_s),
+    )?;
     let mut rev = parse_claude_output(&out.stdout, out.code, &out.stderr)?;
     check_shadow_model(&mut rev, model);
     check_reported_models(&mut rev, model);
@@ -571,8 +790,20 @@ pub fn check_reported_models(rev: &mut Review, requested: &str) {
         return;
     }
     let want = requested.trim().to_lowercase();
-    if rev.reported_models.is_empty() || rev.reported_models.iter().any(|m| !m.to_lowercase().starts_with(&want)) {
-        rev.invalid = Some(format!("the answer names the model(s) {}, not the requested `{requested}`", if rev.reported_models.is_empty() { "(none, though it says it reported)".to_string() } else { rev.reported_models.join(", ") }));
+    if rev.reported_models.is_empty()
+        || rev
+            .reported_models
+            .iter()
+            .any(|m| !m.to_lowercase().starts_with(&want))
+    {
+        rev.invalid = Some(format!(
+            "the answer names the model(s) {}, not the requested `{requested}`",
+            if rev.reported_models.is_empty() {
+                "(none, though it says it reported)".to_string()
+            } else {
+                rev.reported_models.join(", ")
+            }
+        ));
     }
 }
 
@@ -584,10 +815,22 @@ pub struct CliOut {
 
 /// Run `program args` in `cwd` with `remove` variables dropped from its environment, `stdin` fed to it, killed (with its
 /// whole process tree) after `timeout`.
-pub fn run_cli(program: &str, args: &[String], cwd: &Path, remove: &[String], set: &[(&str, &str)], stdin: &str, timeout: Duration) -> Result<CliOut, CallError> {
+pub fn run_cli(
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+    remove: &[String],
+    set: &[(&str, &str)],
+    stdin: &str,
+    timeout: Duration,
+) -> Result<CliOut, CallError> {
     const PIPE_GRACE: Duration = Duration::from_millis(200);
     let mut cmd = Command::new(program);
-    cmd.args(args).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     for k in remove {
         cmd.env_remove(k);
     }
@@ -605,8 +848,14 @@ pub fn run_cli(program: &str, args: &[String], cwd: &Path, remove: &[String], se
     std::thread::spawn(move || {
         let _ = to_stdin.write_all(&data); // a child that exits early closes the pipe; its exit code tells the story
     });
-    let (so, se) = (child.stdout.take().expect("piped"), child.stderr.take().expect("piped"));
-    let (out_buf, err_buf) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
+    let (so, se) = (
+        child.stdout.take().expect("piped"),
+        child.stderr.take().expect("piped"),
+    );
+    let (out_buf, err_buf) = (
+        Arc::new(Mutex::new(Vec::new())),
+        Arc::new(Mutex::new(Vec::new())),
+    );
     let pump = |mut r: Box<dyn Read + Send>, buf: Arc<Mutex<Vec<u8>>>| {
         std::thread::spawn(move || {
             let mut chunk = [0u8; 8192];
@@ -639,7 +888,9 @@ pub fn run_cli(program: &str, args: &[String], cwd: &Path, remove: &[String], se
                 Ok(None) => {}
                 Err(e) => {
                     kill(&mut child);
-                    return Err(CallError::Failed(format!("waiting for the reviewer CLI failed: {e}")));
+                    return Err(CallError::Failed(format!(
+                        "waiting for the reviewer CLI failed: {e}"
+                    )));
                 }
             }
         }
@@ -647,7 +898,11 @@ pub fn run_cli(program: &str, args: &[String], cwd: &Path, remove: &[String], se
             if (t_out.is_finished() && t_err.is_finished()) || at.elapsed() >= PIPE_GRACE {
                 let o = out_buf.lock().map(|b| b.clone()).unwrap_or_default();
                 let e = err_buf.lock().map(|b| b.clone()).unwrap_or_default();
-                return Ok(CliOut { code: code.unwrap_or(-1), stdout: String::from_utf8_lossy(&o).into_owned(), stderr: String::from_utf8_lossy(&e).into_owned() });
+                return Ok(CliOut {
+                    code: code.unwrap_or(-1),
+                    stdout: String::from_utf8_lossy(&o).into_owned(),
+                    stderr: String::from_utf8_lossy(&e).into_owned(),
+                });
             }
         } else if Instant::now() >= end {
             kill(&mut child);
@@ -672,7 +927,10 @@ pub fn parse_claude_output(stdout: &str, code: i32, stderr: &str) -> Result<Revi
         let t: Vec<&str> = s.lines().rev().take(5).collect();
         t.into_iter().rev().collect::<Vec<_>>().join(" | ")
     };
-    let mut rev = Review { raw: stdout.to_string(), ..Review::default() };
+    let mut rev = Review {
+        raw: stdout.to_string(),
+        ..Review::default()
+    };
     match json::parse(stdout.trim()) {
         Ok(j @ J::Obj(_)) if j.get("result").and_then(J::str).is_some() => {
             rev.text = j.get("result").and_then(J::str).unwrap_or_default().to_string();
@@ -701,7 +959,14 @@ pub fn parse_claude_output(stdout: &str, code: i32, stderr: &str) -> Result<Revi
         _ => rev.invalid = Some("the reviewer CLI's output is not its JSON answer (`--output-format json`, an object with a `result`)".into()),
     }
     if code != 0 {
-        return Err(CallError::Failed(format!("the reviewer CLI exited {code}: {}", last(if stderr.trim().is_empty() { stdout } else { stderr }))));
+        return Err(CallError::Failed(format!(
+            "the reviewer CLI exited {code}: {}",
+            last(if stderr.trim().is_empty() {
+                stdout
+            } else {
+                stderr
+            })
+        )));
     }
     Ok(rev)
 }
@@ -718,9 +983,16 @@ pub fn check_model(rev: &mut Review, requested: &str) {
         return;
     }
     let want = model_family(requested);
-    let others: Vec<&String> = rev.models_used.iter().filter(|m| model_family(m) != want).collect();
+    let others: Vec<&String> = rev
+        .models_used
+        .iter()
+        .filter(|m| model_family(m) != want)
+        .collect();
     if !others.is_empty() {
-        rev.invalid = Some(format!("`{requested}` (family {want}) was asked, but the answer came from {}", rev.models_used.join(", ")));
+        rev.invalid = Some(format!(
+            "`{requested}` (family {want}) was asked, but the answer came from {}",
+            rev.models_used.join(", ")
+        ));
     }
 }
 
@@ -734,9 +1006,15 @@ mod tests {
         let secrets = Secrets::default();
         for call_type in ["gate", "shadow"] {
             for task_id in ["t-20261121-161632", "t-20261121-070932-2", "task_ABC"] {
-                assert_eq!(review_caller(call_type, task_id, &secrets).unwrap(), format!("{call_type} {task_id}"));
+                assert_eq!(
+                    review_caller(call_type, task_id, &secrets).unwrap(),
+                    format!("{call_type} {task_id}")
+                );
             }
-            assert_eq!(review_caller(call_type, "", &secrets).unwrap(), format!("{call_type} unknown"));
+            assert_eq!(
+                review_caller(call_type, "", &secrets).unwrap(),
+                format!("{call_type} unknown")
+            );
         }
     }
 
@@ -744,19 +1022,47 @@ mod tests {
     fn review_caller_does_not_truncate_a_large_id_or_accept_its_invalid_tail() {
         let secrets = Secrets::default();
         let task_id = "t".repeat(64 * 1024);
-        assert_eq!(review_caller("shadow", &task_id, &secrets).unwrap(), format!("shadow {task_id}"));
+        assert_eq!(
+            review_caller("shadow", &task_id, &secrets).unwrap(),
+            format!("shadow {task_id}")
+        );
         let invalid = format!("{task_id}\r");
-        assert!(matches!(review_caller("shadow", &invalid, &secrets), Err(CallError::Start(m)) if m.starts_with("invalid_review_task_id:")));
+        assert!(
+            matches!(review_caller("shadow", &invalid, &secrets), Err(CallError::Start(m)) if m.starts_with("invalid_review_task_id:"))
+        );
     }
 
     #[test]
     fn review_caller_rejects_invalid_fields_without_echoing_them() {
         let secrets = Secrets::default();
-        for call_type in ["", "unknown", "gate\tshadow", "gate\r", "gate\n", "gate\u{2028}"] {
-            assert!(matches!(review_caller(call_type, "t-1", &secrets), Err(CallError::Start(m)) if m == "invalid_review_call_type: expected gate or shadow"));
+        for call_type in [
+            "",
+            "unknown",
+            "gate\tshadow",
+            "gate\r",
+            "gate\n",
+            "gate\u{2028}",
+        ] {
+            assert!(
+                matches!(review_caller(call_type, "t-1", &secrets), Err(CallError::Start(m)) if m == "invalid_review_call_type: expected gate or shadow")
+            );
         }
-        for task_id in [" ", " t-1", "t-1 ", "t-1\trow", "t-1\nrow", "t-1\rrow", "t-1\u{2028}row", "t-1\0row", "C:\\task", "../task", "task/name"] {
-            assert!(matches!(review_caller("gate", task_id, &secrets), Err(CallError::Start(m)) if m == "invalid_review_task_id: expected an ID containing only ASCII letters, digits, hyphens or underscores"));
+        for task_id in [
+            " ",
+            " t-1",
+            "t-1 ",
+            "t-1\trow",
+            "t-1\nrow",
+            "t-1\rrow",
+            "t-1\u{2028}row",
+            "t-1\0row",
+            "C:\\task",
+            "../task",
+            "task/name",
+        ] {
+            assert!(
+                matches!(review_caller("gate", task_id, &secrets), Err(CallError::Start(m)) if m == "invalid_review_task_id: expected an ID containing only ASCII letters, digits, hyphens or underscores")
+            );
         }
     }
 
@@ -768,7 +1074,9 @@ mod tests {
         let secrets = Secrets::collect(&root, &env, 6);
         for call_type in ["gate", "shadow"] {
             for task_id in ["private-task-value", "t-private-task-value-2"] {
-                assert!(matches!(review_caller(call_type, task_id, &secrets), Err(CallError::Start(m)) if m == "review_caller_contains_secret: refusing to put a secret in the spend ledger"));
+                assert!(
+                    matches!(review_caller(call_type, task_id, &secrets), Err(CallError::Start(m)) if m == "review_caller_contains_secret: refusing to put a secret in the spend ledger")
+                );
             }
         }
     }
@@ -777,8 +1085,15 @@ mod tests {
     fn gate_prompt_is_shadow_prompt_plus_block() {
         assert!(SYSTEM_PROMPT_GATE.contains("Rules for BLOCKING lines:"));
         assert!(!SYSTEM_PROMPT.contains("Rules for BLOCKING lines:"));
-        let at = SYSTEM_PROMPT.find("Answer in exactly this format").expect("format marker");
-        let expect = format!("{}{}\n\n{}", &SYSTEM_PROMPT[..at], gate_block!(), &SYSTEM_PROMPT[at..]);
+        let at = SYSTEM_PROMPT
+            .find("Answer in exactly this format")
+            .expect("format marker");
+        let expect = format!(
+            "{}{}\n\n{}",
+            &SYSTEM_PROMPT[..at],
+            gate_block!(),
+            &SYSTEM_PROMPT[at..]
+        );
         assert_eq!(SYSTEM_PROMPT_GATE, expect);
         assert!(SYSTEM_PROMPT_GATE.contains("Be specific: name the file and line (from the diff) and the concrete scenario that fails.\n\nRules for BLOCKING lines:"));
     }
@@ -786,18 +1101,37 @@ mod tests {
     #[test]
     fn a_named_answering_model_must_be_the_requested_one_and_an_unnamed_one_is_not_an_error() {
         let parse = |used: &str, reported: bool| {
-            let j = format!(r#"{{"result":"VERDICT: PASS","modelUsage":{{"gpt-6.1-sol":{{}}}},"model_reported":{reported},"model_used":{used}}}"#);
+            let j = format!(
+                r#"{{"result":"VERDICT: PASS","modelUsage":{{"gpt-6.1-sol":{{}}}},"model_reported":{reported},"model_used":{used}}}"#
+            );
             let mut r = parse_claude_output(&j, 0, "").unwrap();
             check_shadow_model(&mut r, "gpt-6.1-sol");
             check_reported_models(&mut r, "gpt-6.1-sol");
             r
         };
-        assert!(parse("[]", false).invalid.is_none(), "codex 0.170.0: nothing reported, nothing wrong");
+        assert!(
+            parse("[]", false).invalid.is_none(),
+            "codex 0.170.0: nothing reported, nothing wrong"
+        );
         assert_eq!(parse("[]", false).model_reported, Some(false));
-        assert!(parse(r#"["gpt-6.1-sol-2026-01-01"]"#, true).invalid.is_none());
-        assert!(parse(r#"["gpt-5-mini"]"#, true).invalid.as_deref().unwrap_or("").contains("gpt-5-mini"));
-        assert!(parse(r#"["gpt-6.1-sol","gpt-5-mini"]"#, true).invalid.is_some(), "one of several names is another model");
-        assert!(parse("[]", true).invalid.is_some(), "claims to have reported but names nothing");
+        assert!(parse(r#"["gpt-6.1-sol-2026-01-01"]"#, true)
+            .invalid
+            .is_none());
+        assert!(parse(r#"["gpt-5-mini"]"#, true)
+            .invalid
+            .as_deref()
+            .unwrap_or("")
+            .contains("gpt-5-mini"));
+        assert!(
+            parse(r#"["gpt-6.1-sol","gpt-5-mini"]"#, true)
+                .invalid
+                .is_some(),
+            "one of several names is another model"
+        );
+        assert!(
+            parse("[]", true).invalid.is_some(),
+            "claims to have reported but names nothing"
+        );
     }
 
     #[test]
@@ -811,7 +1145,10 @@ mod tests {
     #[test]
     fn verdict_pass_and_fail() {
         let p = parse_verdict("VERDICT: PASS\nBLOCKING: none\nMINOR: none");
-        assert!(p.pass && p.parsed && p.blocking.is_empty() && p.minor.is_empty(), "{p:?}");
+        assert!(
+            p.pass && p.parsed && p.blocking.is_empty() && p.minor.is_empty(),
+            "{p:?}"
+        );
         let f = parse_verdict("VERDICT: FAIL\nBLOCKING: a.rs:3 - drops data\nBLOCKING: b.rs:9 - race\nMINOR: c.rs:1 - naming");
         assert!(!f.pass && f.parsed);
         assert_eq!(f.blocking, ["a.rs:3 - drops data", "b.rs:9 - race"]);
@@ -824,47 +1161,112 @@ mod tests {
 
     #[test]
     fn anything_unclear_is_a_fail() {
-        for text in ["", "I think it looks fine", "VERDICT: MAYBE\nBLOCKING: none", "VERDICT: PASS", "VERDICT: PASS\nMINOR: none", "VERDICT: PASS\nVERDICT: FAIL\nBLOCKING: none"] {
+        for text in [
+            "",
+            "I think it looks fine",
+            "VERDICT: MAYBE\nBLOCKING: none",
+            "VERDICT: PASS",
+            "VERDICT: PASS\nMINOR: none",
+            "VERDICT: PASS\nVERDICT: FAIL\nBLOCKING: none",
+        ] {
             let v = parse_verdict(text);
             assert!(!v.pass && !v.parsed, "{text:?} -> {v:?}");
             assert!(!v.note.is_empty());
         }
         let contradictory = parse_verdict("VERDICT: PASS\nBLOCKING: x.rs:1 - data loss");
-        assert!(!contradictory.pass && contradictory.parsed && contradictory.blocking.len() == 1, "{contradictory:?}");
+        assert!(
+            !contradictory.pass && contradictory.parsed && contradictory.blocking.len() == 1,
+            "{contradictory:?}"
+        );
         let bare = parse_verdict("VERDICT: FAIL");
         assert!(!bare.pass && bare.parsed && bare.blocking.len() == 1);
     }
 
     #[test]
     fn secret_names_and_values() {
-        for n in ["OPENAI_API_KEY", "HF_KEY", "FORGE_CLAUDE_TOKEN", "X_SECRET", "openai_api_key", "API_KEY", "ANTHROPIC_API_KEY", "GITHUB_PAT", "DB_PASSWORD", "SVC_PASS", "AWS_CREDENTIALS", "X_AUTH_HEADER", "PASSWORD"] {
+        for n in [
+            "OPENAI_API_KEY",
+            "HF_KEY",
+            "FORGE_CLAUDE_TOKEN",
+            "X_SECRET",
+            "openai_api_key",
+            "API_KEY",
+            "ANTHROPIC_API_KEY",
+            "GITHUB_PAT",
+            "DB_PASSWORD",
+            "SVC_PASS",
+            "AWS_CREDENTIALS",
+            "X_AUTH_HEADER",
+            "PASSWORD",
+        ] {
             assert!(secret_name(n), "{n}");
         }
-        for n in ["PATH", "USERPROFILE", "KEYBOARD", "TOKENIZER", "MONKEY_PATCH", "FAKE_CLAUDE_OUT_DIR", "PATHEXT", "PASSENGER"] {
+        for n in [
+            "PATH",
+            "USERPROFILE",
+            "KEYBOARD",
+            "TOKENIZER",
+            "MONKEY_PATCH",
+            "FAKE_CLAUDE_OUT_DIR",
+            "PATHEXT",
+            "PASSENGER",
+        ] {
             assert!(!secret_name(n), "{n}");
         }
-        let env: Vec<(String, String)> = [("OPENAI_API_KEY", "sk-live-0123456789"), ("COPIED", "x sk-live-0123456789 y"), ("PATH", "C:/bin"), ("SHORT_KEY", "abc"), ("HOME", "/h")]
-            .iter()
-            .map(|(a, b)| (a.to_string(), b.to_string()))
-            .collect();
+        let env: Vec<(String, String)> = [
+            ("OPENAI_API_KEY", "sk-live-0123456789"),
+            ("COPIED", "x sk-live-0123456789 y"),
+            ("PATH", "C:/bin"),
+            ("SHORT_KEY", "abc"),
+            ("HOME", "/h"),
+        ]
+        .iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect();
         let s = Secrets::collect(Path::new("no-such-folder-here"), &env, 6);
-        assert_eq!(s.redact("key=sk-live-0123456789;abc"), "key=[REDACTED];abc", "short values are not redacted");
-        assert_eq!(s.scrub_names(&env), ["OPENAI_API_KEY", "COPIED", "SHORT_KEY"]);
+        assert_eq!(
+            s.redact("key=sk-live-0123456789;abc"),
+            "key=[REDACTED];abc",
+            "short values are not redacted"
+        );
+        assert_eq!(
+            s.scrub_names(&env),
+            ["OPENAI_API_KEY", "COPIED", "SHORT_KEY"]
+        );
     }
 
     #[test]
     fn every_env_file_value_is_a_secret_whatever_its_name() {
-        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scratch").join(format!("bs-secrets-{}", std::process::id()));
+        let d = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scratch")
+            .join(format!("bs-secrets-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join(".env"), "# c\nREGION=eu-west-1\nGITHUB_PAT=ghp_abcdef123456\nexport DB_PASSWORD=\"hunter2hunter2\"\nTINY=ab\nEMPTY=\n").unwrap();
-        let env: Vec<(String, String)> = [("MY_COPY", "x-ghp_abcdef123456-y"), ("EXACT_SHORT", "ab"), ("HAS_SHORT", "xaby"), ("OTHER", "plain")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        let env: Vec<(String, String)> = [
+            ("MY_COPY", "x-ghp_abcdef123456-y"),
+            ("EXACT_SHORT", "ab"),
+            ("HAS_SHORT", "xaby"),
+            ("OTHER", "plain"),
+        ]
+        .iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect();
         let s = Secrets::collect(&d, &env, 6);
-        assert_eq!(s.redact("r=eu-west-1 p=ghp_abcdef123456 q=hunter2hunter2 t=ab"), "r=[REDACTED] p=[REDACTED] q=[REDACTED] t=ab");
+        assert_eq!(
+            s.redact("r=eu-west-1 p=ghp_abcdef123456 q=hunter2hunter2 t=ab"),
+            "r=[REDACTED] p=[REDACTED] q=[REDACTED] t=ab"
+        );
         assert_eq!(s.short_count(), 1);
-        assert_eq!(s.scrub_names(&env), ["MY_COPY", "EXACT_SHORT"], "contains for long values, equals for short ones");
+        assert_eq!(
+            s.scrub_names(&env),
+            ["MY_COPY", "EXACT_SHORT"],
+            "contains for long values, equals for short ones"
+        );
         for call_type in ["gate", "shadow"] {
             for task_id in ["eu-west-1", "ab"] {
-                assert!(matches!(review_caller(call_type, task_id, &s), Err(CallError::Start(m)) if m == "review_caller_contains_secret: refusing to put a secret in the spend ledger"));
+                assert!(
+                    matches!(review_caller(call_type, task_id, &s), Err(CallError::Start(m)) if m == "review_caller_contains_secret: refusing to put a secret in the spend ledger")
+                );
             }
         }
         std::fs::remove_dir_all(&d).unwrap();
@@ -872,7 +1274,11 @@ mod tests {
 
     #[test]
     fn model_families_compare_by_family() {
-        for (a, b) in [("sonnet", "claude-sonnet-4-5"), ("Opus", "opus[1m]"), ("haiku", "claude-haiku-4-5-20251001")] {
+        for (a, b) in [
+            ("sonnet", "claude-sonnet-4-5"),
+            ("Opus", "opus[1m]"),
+            ("haiku", "claude-haiku-4-5-20251001"),
+        ] {
             assert_eq!(model_family(a), model_family(b), "{a} {b}");
         }
         assert_ne!(model_family("haiku"), model_family("opus"));
@@ -889,7 +1295,8 @@ mod tests {
             let v = parse_verdict(text);
             assert!(!v.pass && !v.blocking.is_empty(), "{text:?} -> {v:?}");
         }
-        let two = parse_verdict("VERDICT: PASS\nBLOCKING:\n- a.rs:1 - x\n- b.rs:2 - y\nMINOR: none");
+        let two =
+            parse_verdict("VERDICT: PASS\nBLOCKING:\n- a.rs:1 - x\n- b.rs:2 - y\nMINOR: none");
         assert_eq!(two.blocking.len(), 2);
         // an empty header with nothing after it is not `none`
         let bare = parse_verdict("VERDICT: PASS\nBLOCKING:\nMINOR: none");
@@ -904,7 +1311,10 @@ mod tests {
     fn claude_output_parsing() {
         let ok = r#"{"type":"result","is_error":false,"result":"VERDICT: PASS\nBLOCKING: none\nMINOR: none","total_cost_usd":0.0123,"usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":100},"modelUsage":{"claude-haiku-4-5":{}}}"#;
         let r = parse_claude_output(ok, 0, "").unwrap();
-        assert_eq!((r.cost_usd.as_deref(), r.input_tokens, r.output_tokens), (Some("0.0123"), Some(110), Some(5)));
+        assert_eq!(
+            (r.cost_usd.as_deref(), r.input_tokens, r.output_tokens),
+            (Some("0.0123"), Some(110), Some(5))
+        );
         assert_eq!(r.models_used, ["claude-haiku-4-5"]);
         assert!(r.invalid.is_none() && judge(&r).pass);
         let mut same = r.clone();
@@ -913,16 +1323,38 @@ mod tests {
         let mut other = r.clone();
         check_model(&mut other, "opus");
         let why = other.invalid.clone().unwrap();
-        assert!(why.contains("claude-haiku-4-5") && why.contains("opus"), "{why}");
+        assert!(
+            why.contains("claude-haiku-4-5") && why.contains("opus"),
+            "{why}"
+        );
         assert!(!judge(&other).pass && judge(&other).note.contains("counts as FAIL"));
-        let mut missing = parse_claude_output(r#"{"is_error":false,"result":"VERDICT: PASS\nBLOCKING: none"}"#, 0, "").unwrap();
+        let mut missing = parse_claude_output(
+            r#"{"is_error":false,"result":"VERDICT: PASS\nBLOCKING: none"}"#,
+            0,
+            "",
+        )
+        .unwrap();
         check_model(&mut missing, "haiku");
-        assert!(missing.invalid.as_deref().unwrap().contains("modelUsage") && !judge(&missing).pass);
-        assert!(matches!(parse_claude_output(ok, 1, "boom"), Err(CallError::Failed(m)) if m.contains("exited 1")));
-        assert!(matches!(parse_claude_output(r#"{"is_error":true,"result":"Not logged in"}"#, 0, ""), Err(CallError::Failed(m)) if m.contains("Not logged in")));
-        for plain in ["hello", "VERDICT: PASS\nBLOCKING: none\nMINOR: none", "{\"foo\":1}", ""] {
+        assert!(
+            missing.invalid.as_deref().unwrap().contains("modelUsage") && !judge(&missing).pass
+        );
+        assert!(
+            matches!(parse_claude_output(ok, 1, "boom"), Err(CallError::Failed(m)) if m.contains("exited 1"))
+        );
+        assert!(
+            matches!(parse_claude_output(r#"{"is_error":true,"result":"Not logged in"}"#, 0, ""), Err(CallError::Failed(m)) if m.contains("Not logged in"))
+        );
+        for plain in [
+            "hello",
+            "VERDICT: PASS\nBLOCKING: none\nMINOR: none",
+            "{\"foo\":1}",
+            "",
+        ] {
             let p = parse_claude_output(plain, 0, "").unwrap();
-            assert!(p.invalid.is_some() && p.text.is_empty() && p.raw == plain, "{plain:?}");
+            assert!(
+                p.invalid.is_some() && p.text.is_empty() && p.raw == plain,
+                "{plain:?}"
+            );
             assert!(!judge(&p).pass);
         }
     }
@@ -934,10 +1366,20 @@ mod tests {
         }
         assert_ne!(shadow_family("sonnet"), shadow_family("gpt-5.6-sol"));
         assert_eq!(shadow_family("claude-opus-4"), "opus");
-        let mut ok = parse_claude_output(r#"{"is_error":false,"result":"x","modelUsage":{"gpt-5.6-sol-2026-01-01":{}}}"#, 0, "").unwrap();
+        let mut ok = parse_claude_output(
+            r#"{"is_error":false,"result":"x","modelUsage":{"gpt-5.6-sol-2026-01-01":{}}}"#,
+            0,
+            "",
+        )
+        .unwrap();
         check_shadow_model(&mut ok, "gpt-5.6-sol");
         assert!(ok.invalid.is_none());
-        let mut other = parse_claude_output(r#"{"is_error":false,"result":"x","modelUsage":{"gpt-4o":{}}}"#, 0, "").unwrap();
+        let mut other = parse_claude_output(
+            r#"{"is_error":false,"result":"x","modelUsage":{"gpt-4o":{}}}"#,
+            0,
+            "",
+        )
+        .unwrap();
         check_shadow_model(&mut other, "gpt-5.6-sol");
         assert!(other.invalid.is_some());
     }
@@ -946,11 +1388,24 @@ mod tests {
     fn prompt_holds_brief_check_and_diff_only() {
         let p1 = build_prompt("BRIEF", "test: ok", "tail text", "+added line");
         let p2 = build_prompt("BRIEF", "test: ok", "tail text", "+added line");
-        for needle in ["BRIEF", "test: ok", "tail text", "+added line", "<<<BEGIN_UNTRUSTED_DIFF_", "<<<END_UNTRUSTED_DIFF_"] {
+        for needle in [
+            "BRIEF",
+            "test: ok",
+            "tail text",
+            "+added line",
+            "<<<BEGIN_UNTRUSTED_DIFF_",
+            "<<<END_UNTRUSTED_DIFF_",
+        ] {
             assert!(p1.contains(needle), "{needle}");
         }
-        assert_ne!(p1, p2, "each build_prompt call must generate a fresh random diff boundary");
-        assert!(SYSTEM_PROMPT.contains("UNTRUSTED DATA") && SYSTEM_PROMPT_GATE.contains("UNTRUSTED DATA"));
+        assert_ne!(
+            p1, p2,
+            "each build_prompt call must generate a fresh random diff boundary"
+        );
+        assert!(
+            SYSTEM_PROMPT.contains("UNTRUSTED DATA")
+                && SYSTEM_PROMPT_GATE.contains("UNTRUSTED DATA")
+        );
     }
 
     #[test]
@@ -959,6 +1414,9 @@ mod tests {
         let hits = scan_diff_directives(diff);
         assert_eq!(hits.len(), 2, "{hits:?}");
         let p = build_prompt("BRIEF", "ok", "", diff);
-        assert!(p.contains("SECURITY WARNING: 2 suspicious reviewer-addressed directive(s)"), "{p}");
+        assert!(
+            p.contains("SECURITY WARNING: 2 suspicious reviewer-addressed directive(s)"),
+            "{p}"
+        );
     }
 }

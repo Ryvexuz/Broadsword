@@ -100,7 +100,10 @@ impl J {
 /// Parse exactly one JSON value (RFC 8259, strict): no trailing data, no comments, no trailing commas,
 /// no leading zeros, no raw control characters in strings, no lone surrogates, nesting at most `MAX_DEPTH`.
 pub fn parse(text: &str) -> Result<J, String> {
-    let mut p = P { b: text.as_bytes(), i: 0 };
+    let mut p = P {
+        b: text.as_bytes(),
+        i: 0,
+    };
     p.ws();
     let v = p.value(0)?;
     p.ws();
@@ -176,7 +179,9 @@ impl P<'_> {
             }
         }
         // Only ASCII bytes were consumed, so this slice is valid UTF-8.
-        Ok(J::Num(String::from_utf8_lossy(&self.b[s..self.i]).into_owned()))
+        Ok(J::Num(
+            String::from_utf8_lossy(&self.b[s..self.i]).into_owned(),
+        ))
     }
 
     fn value(&mut self, depth: usize) -> Result<J, String> {
@@ -252,7 +257,8 @@ impl P<'_> {
         }
         self.i += 4;
         // All four bytes are ASCII hex digits.
-        u32::from_str_radix(std::str::from_utf8(h).map_err(|_| "bad \\u escape")?, 16).map_err(|_| "bad \\u escape".to_string())
+        u32::from_str_radix(std::str::from_utf8(h).map_err(|_| "bad \\u escape")?, 16)
+            .map_err(|_| "bad \\u escape".to_string())
     }
 
     fn string(&mut self) -> Result<String, String> {
@@ -262,8 +268,16 @@ impl P<'_> {
             let c = *self.b.get(self.i).ok_or("unterminated string")?;
             self.i += 1;
             match c {
-                b'"' => return String::from_utf8(out).map_err(|_| "invalid UTF-8 in string".to_string()),
-                0..=0x1f => return Err(format!("raw control character in string at byte {}", self.i - 1)),
+                b'"' => {
+                    return String::from_utf8(out)
+                        .map_err(|_| "invalid UTF-8 in string".to_string())
+                }
+                0..=0x1f => {
+                    return Err(format!(
+                        "raw control character in string at byte {}",
+                        self.i - 1
+                    ))
+                }
                 b'\\' => {
                     let e = *self.b.get(self.i).ok_or("unterminated escape")?;
                     self.i += 1;
@@ -287,9 +301,13 @@ impl P<'_> {
                                     self.i += 2;
                                     let lo = self.hex4()?;
                                     if !(0xDC00..=0xDFFF).contains(&lo) {
-                                        return Err("high surrogate not followed by a low surrogate".to_string());
+                                        return Err(
+                                            "high surrogate not followed by a low surrogate"
+                                                .to_string(),
+                                        );
                                     }
-                                    char::from_u32(0x10000 + ((n - 0xD800) << 10) + (lo - 0xDC00)).ok_or("bad surrogate pair")?
+                                    char::from_u32(0x10000 + ((n - 0xD800) << 10) + (lo - 0xDC00))
+                                        .ok_or("bad surrogate pair")?
                                 }
                                 0xDC00..=0xDFFF => return Err("lone low surrogate".to_string()),
                                 _ => char::from_u32(n).ok_or("bad \\u escape")?,
@@ -316,8 +334,14 @@ mod tests {
 
     #[test]
     fn escapes() {
-        assert_eq!(string("a\"b\\c\nd\té\u{1}"), "\"a\\\"b\\\\c\\nd\\té\\u0001\"");
-        assert_eq!(parse(&string("q\"\\\n\r\t\u{8}\u{c}\u{1f}é日本")).unwrap(), s("q\"\\\n\r\t\u{8}\u{c}\u{1f}é日本"));
+        assert_eq!(
+            string("a\"b\\c\nd\té\u{1}"),
+            "\"a\\\"b\\\\c\\nd\\té\\u0001\""
+        );
+        assert_eq!(
+            parse(&string("q\"\\\n\r\t\u{8}\u{c}\u{1f}é日本")).unwrap(),
+            s("q\"\\\n\r\t\u{8}\u{c}\u{1f}é日本")
+        );
     }
 
     #[test]
@@ -328,7 +352,17 @@ mod tests {
         assert_eq!(parse("[]").unwrap(), J::Arr(vec![]));
         assert_eq!(parse("{}").unwrap(), J::Obj(vec![]));
         let v = parse(r#"{"a":[1,2.5,-3e2,true,null,"xé\n"],"b":{"c":{}}}"#).unwrap();
-        assert_eq!(v.get("a"), Some(&J::Arr(vec![J::Num("1".into()), J::Num("2.5".into()), J::Num("-3e2".into()), J::Bool(true), J::Null, s("xé\n")])));
+        assert_eq!(
+            v.get("a"),
+            Some(&J::Arr(vec![
+                J::Num("1".into()),
+                J::Num("2.5".into()),
+                J::Num("-3e2".into()),
+                J::Bool(true),
+                J::Null,
+                s("xé\n")
+            ]))
+        );
         assert_eq!(v.get("b").and_then(|b| b.get("c")), Some(&J::Obj(vec![])));
         assert_eq!(v.get("zzz"), None);
         // key order and duplicate keys are preserved; get returns the first
@@ -339,17 +373,48 @@ mod tests {
 
     #[test]
     fn numbers_keep_their_text_and_follow_the_grammar() {
-        for good in ["0", "-0", "7", "-12", "0.5", "10.25", "1e5", "1E+5", "2.5e-3", "-0.0e0", "123456789012345678901234567890"] {
+        for good in [
+            "0",
+            "-0",
+            "7",
+            "-12",
+            "0.5",
+            "10.25",
+            "1e5",
+            "1E+5",
+            "2.5e-3",
+            "-0.0e0",
+            "123456789012345678901234567890",
+        ] {
             assert_eq!(parse(good).unwrap(), J::Num(good.to_string()), "{good}");
         }
-        for bad in ["01", "-", "-a", "1.", ".5", "1e", "1e+", "+1", "1.2.3", "0x10", "--1", "1 2", "NaN", "Infinity", "-Infinity"] {
+        for bad in [
+            "01",
+            "-",
+            "-a",
+            "1.",
+            ".5",
+            "1e",
+            "1e+",
+            "+1",
+            "1.2.3",
+            "0x10",
+            "--1",
+            "1 2",
+            "NaN",
+            "Infinity",
+            "-Infinity",
+        ] {
             assert!(parse(bad).is_err(), "should reject {bad:?}");
         }
     }
 
     #[test]
     fn string_escapes() {
-        assert_eq!(parse(r#""\"\\\/\b\f\n\r\t""#).unwrap(), s("\"\\/\u{8}\u{c}\n\r\t"));
+        assert_eq!(
+            parse(r#""\"\\\/\b\f\n\r\t""#).unwrap(),
+            s("\"\\/\u{8}\u{c}\n\r\t")
+        );
         assert_eq!(parse(r#""\u0041\u00e9\u65E5""#).unwrap(), s("Aé日"));
         assert_eq!(parse(r#""\u0000""#).unwrap(), s("\0"));
         // surrogate pair -> one supplementary-plane scalar
@@ -362,7 +427,19 @@ mod tests {
     #[test]
     fn rejects_bad_strings() {
         for bad in [
-            r#""\x""#, r#""\u12""#, r#""\u12G4""#, r#""\ud83d""#, r#""\ud83dx""#, r#""\ud83d\u0041""#, r#""\ude00""#, r#""\ud83d\ud83d""#, "\"a\nb\"", "\"a\tb\"", "\"abc", "\"abc\\", "'a'",
+            r#""\x""#,
+            r#""\u12""#,
+            r#""\u12G4""#,
+            r#""\ud83d""#,
+            r#""\ud83dx""#,
+            r#""\ud83d\u0041""#,
+            r#""\ude00""#,
+            r#""\ud83d\ud83d""#,
+            "\"a\nb\"",
+            "\"a\tb\"",
+            "\"abc",
+            "\"abc\\",
+            "'a'",
             r#""\U0041""#,
         ] {
             assert!(parse(bad).is_err(), "should reject {bad:?}");
@@ -372,8 +449,33 @@ mod tests {
     #[test]
     fn rejects_malformed_documents() {
         for bad in [
-            "", "   ", "{", "}", "[", "]", "[1,]", "[,1]", "[1 2]", r#"{"a":1,}"#, r#"{"a"}"#, r#"{"a":}"#, r#"{a:1}"#, r#"{"a" 1}"#, r#"{1:2}"#, "{} {}", "[] x", "1 2", "nul", "tru", "truee", "True", "// c\n1", "/* c */ 1", "[1,2",
-            r#"{"a":[1,2}"#, "\u{feff}1",
+            "",
+            "   ",
+            "{",
+            "}",
+            "[",
+            "]",
+            "[1,]",
+            "[,1]",
+            "[1 2]",
+            r#"{"a":1,}"#,
+            r#"{"a"}"#,
+            r#"{"a":}"#,
+            r#"{a:1}"#,
+            r#"{"a" 1}"#,
+            r#"{1:2}"#,
+            "{} {}",
+            "[] x",
+            "1 2",
+            "nul",
+            "tru",
+            "truee",
+            "True",
+            "// c\n1",
+            "/* c */ 1",
+            "[1,2",
+            r#"{"a":[1,2}"#,
+            "\u{feff}1",
         ] {
             assert!(parse(bad).is_err(), "should reject {bad:?}");
         }
@@ -382,8 +484,14 @@ mod tests {
     #[test]
     fn whitespace_rules() {
         assert!(parse(" \t\r\n[ 1 ,\n2 ]\n").is_ok());
-        assert!(parse("\u{a0}1").is_err(), "non-breaking space is not JSON whitespace");
-        assert!(parse("[1,\u{b}2]").is_err(), "vertical tab is not JSON whitespace");
+        assert!(
+            parse("\u{a0}1").is_err(),
+            "non-breaking space is not JSON whitespace"
+        );
+        assert!(
+            parse("[1,\u{b}2]").is_err(),
+            "vertical tab is not JSON whitespace"
+        );
     }
 
     #[test]
@@ -394,7 +502,11 @@ mod tests {
         assert!(parse(&deep).unwrap_err().contains("nesting"));
         let ok_obj = format!("{}1{}", "{\"a\":".repeat(MAX_DEPTH), "}".repeat(MAX_DEPTH));
         assert!(parse(&ok_obj).is_ok());
-        let deep_obj = format!("{}1{}", "{\"a\":".repeat(MAX_DEPTH + 1), "}".repeat(MAX_DEPTH + 1));
+        let deep_obj = format!(
+            "{}1{}",
+            "{\"a\":".repeat(MAX_DEPTH + 1),
+            "}".repeat(MAX_DEPTH + 1)
+        );
         assert!(parse(&deep_obj).is_err());
         // a hostile megabyte of open brackets fails fast instead of overflowing the stack
         assert!(parse(&"[".repeat(1_000_000)).is_err());
@@ -408,6 +520,9 @@ mod tests {
         let out = v.to_json();
         assert!(!out.contains('\n') && !out.contains(": ") && !out.contains(", "));
         assert_eq!(parse(&out).unwrap(), v);
-        assert_eq!(out, "{\"id\":\"abc\",\"n\":[1,-2.50e+3,true,null],\"s\":\"q\\\"\\u0001é\u{1F600}\"}");
+        assert_eq!(
+            out,
+            "{\"id\":\"abc\",\"n\":[1,-2.50e+3,true,null],\"s\":\"q\\\"\\u0001é\u{1F600}\"}"
+        );
     }
 }

@@ -16,13 +16,8 @@ use std::time::{Duration, Instant};
 mod support;
 use support::bin;
 
-#[path = "../src/lock.rs"]
-mod priority_lock;
-
-// The product's own process-identity code, to plant an owner record naming a live process exactly (start time included).
-#[allow(dead_code)]
-#[path = "../src/sys.rs"]
-mod sys;
+use broadsword::lock as priority_lock;
+use broadsword::sys;
 const SYNC_GATE: &str = "BROADSWORD_INTERNAL_TEST_BUILD_SYNC_GATE_FILE";
 /// scrub::RUN_LOCK_MARKER: a `run` sets it on its command; `Root::cmd` removes any inherited one so every test starts clean.
 const RUN_MARKER: &str = "BROADSWORD_RUN_HOLDS_BUILD_LOCK";

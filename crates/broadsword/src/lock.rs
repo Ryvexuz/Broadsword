@@ -27,7 +27,11 @@ impl Drop for Lock {
 
 /// Take the lock on `path` (created if missing, with its folder), waiting up to `wait`. On timeout `busy(owner_pid)`
 /// is the error; the pid is the holder's as written in the file, `None` if it cannot be read.
-pub fn acquire(path: &Path, wait: Duration, busy: &dyn Fn(Option<u32>) -> String) -> Result<Lock, String> {
+pub fn acquire(
+    path: &Path,
+    wait: Duration,
+    busy: &dyn Fn(Option<u32>) -> String,
+) -> Result<Lock, String> {
     let mut file = open(path)?;
     let started = Instant::now();
     loop {
@@ -104,7 +108,8 @@ fn ticket(name: &std::ffi::OsStr) -> Result<(Priority, u64), String> {
         _ => return Err(bad()),
     };
     // Fixed-width decimal is the format, not a configurable resource limit.
-    if s.len() != 22 || s.as_bytes()[1] != b'-' || !s.as_bytes()[2..].iter().all(u8::is_ascii_digit) {
+    if s.len() != 22 || s.as_bytes()[1] != b'-' || !s.as_bytes()[2..].iter().all(u8::is_ascii_digit)
+    {
         return Err(bad());
     }
     let n = s[2..].parse::<u64>().map_err(|_| bad())?;
@@ -119,7 +124,8 @@ fn ticket(name: &std::ffi::OsStr) -> Result<(Priority, u64), String> {
 /// Never delete a locked marker, and never write through an existing marker.
 fn live_waiters(dir: &Path, own: Option<&Path>) -> Result<Vec<(Priority, u64)>, String> {
     let mut live = Vec::new();
-    for entry in std::fs::read_dir(dir).map_err(|e| format!("cannot list {}: {e}", dir.display()))?
+    for entry in
+        std::fs::read_dir(dir).map_err(|e| format!("cannot list {}: {e}", dir.display()))?
     {
         let entry = entry.map_err(|e| format!("cannot list {}: {e}", dir.display()))?;
         let path = entry.path();
@@ -188,7 +194,11 @@ pub fn acquire_priority(
                         .unwrap_or(0)
                         .checked_add(1)
                         .ok_or("lock waiter ticket overflow")?;
-                    let prefix = if priority == Priority::Human { 'h' } else { 'a' };
+                    let prefix = if priority == Priority::Human {
+                        'h'
+                    } else {
+                        'a'
+                    };
                     let marker = dir.join(format!("{prefix}-{n:020}"));
                     let f = OpenOptions::new()
                         .read(true)
@@ -198,9 +208,8 @@ pub fn acquire_priority(
                         .map_err(|e| {
                             format!("cannot create lock waiter {}: {e}", marker.display())
                         })?;
-                    f.try_lock().map_err(|e| {
-                        format!("cannot lock new waiter {}: {e}", marker.display())
-                    })?;
+                    f.try_lock()
+                        .map_err(|e| format!("cannot lock new waiter {}: {e}", marker.display()))?;
                     lease = Some((marker, f, n));
                     live.push((priority, n));
                 }
@@ -227,7 +236,9 @@ mod tests {
     use std::path::PathBuf;
 
     fn dir(tag: &str) -> PathBuf {
-        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scratch").join(format!("bs-lockmod-{tag}-{}", std::process::id()));
+        let d = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scratch")
+            .join(format!("bs-lockmod-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
@@ -281,12 +292,10 @@ mod tests {
         std::fs::create_dir_all(&markers).unwrap();
         let bad = markers.join("not-a-ticket");
         std::fs::write(&bad, "ignored").unwrap();
-        assert!(
-            acquire_priority(&p, Duration::ZERO, Priority::Human, &busy)
-                .err()
-                .unwrap()
-                .starts_with("invalid lock waiter marker")
-        );
+        assert!(acquire_priority(&p, Duration::ZERO, Priority::Human, &busy)
+            .err()
+            .unwrap()
+            .starts_with("invalid lock waiter marker"));
         std::fs::remove_file(bad).unwrap();
         // A failure midway through registration also releases arbitration and never grants the build lock.
         let max = markers.join("h-18446744073709551615");
@@ -328,7 +337,12 @@ mod tests {
         let d = dir("excl");
         let p = d.join("sub").join("x.lock");
         let a = acquire(&p, Duration::from_millis(0), &busy).unwrap();
-        assert_eq!(acquire(&p, Duration::from_millis(50), &busy).err().as_deref(), Some("busy"));
+        assert_eq!(
+            acquire(&p, Duration::from_millis(50), &busy)
+                .err()
+                .as_deref(),
+            Some("busy")
+        );
         drop(a);
         assert!(p.exists(), "the lock file stays");
         drop(acquire(&p, Duration::from_millis(0), &busy).unwrap());
@@ -357,7 +371,11 @@ mod tests {
                 std::thread::spawn(move || {
                     for _ in 0..20 {
                         let l = acquire(&p, Duration::from_secs(20), &busy).unwrap();
-                        assert_eq!(inside.fetch_add(1, std::sync::atomic::Ordering::SeqCst), 0, "two holders at once");
+                        assert_eq!(
+                            inside.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+                            0,
+                            "two holders at once"
+                        );
                         std::thread::sleep(Duration::from_millis(1));
                         inside.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                         drop(l);
@@ -386,7 +404,8 @@ mod tests {
                         Priority::Agent
                     };
                     for _ in 0..20 {
-                        let l = acquire_priority(&p, Duration::from_secs(20), priority, &busy).unwrap();
+                        let l =
+                            acquire_priority(&p, Duration::from_secs(20), priority, &busy).unwrap();
                         assert_eq!(
                             inside.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
                             0,

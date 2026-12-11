@@ -1,11 +1,11 @@
+use super::merge::trunk_checkout;
+use super::review::{effort_for, gating_model};
+use super::view::{short, some};
+use super::{Run, BLOCKED, CONFLICT, EXIT_RETRY, R};
 use crate::record::Record;
 use crate::worktree::{self, JobDirError};
 use crate::{git, wtgit};
 use std::path::Path;
-use super::merge::trunk_checkout;
-use super::{BLOCKED, CONFLICT, EXIT_RETRY, R, Run};
-use super::review::{effort_for, gating_model};
-use super::view::{short, some};
 
 impl<'a> Run<'a> {
     /// LEFT-TRAIN RULE for a run outside a train (`s_preconditions`, `s_merge`): an entry whose branch is still chained on other
@@ -16,7 +16,10 @@ impl<'a> Run<'a> {
         if self.g(chained_base(&dir, &branch, &self.e))?.is_some() {
             return Err(self.leave_train(BLOCKED, "it was run while its branch still carries those entries' commits; nothing was reviewed or merged", EXIT_RETRY));
         }
-        let base = chain_bases_of(&self.e).into_iter().next().unwrap_or_default();
+        let base = chain_bases_of(&self.e)
+            .into_iter()
+            .next()
+            .unwrap_or_default();
         let had = !self.e.get("left_train_base").is_empty() || !self.e.get("train_onto").is_empty();
         if had {
             self.e.set("left_train_base", "");
@@ -78,10 +81,17 @@ impl<'a> Run<'a> {
         }
         let (dir, wt, branch) = (self.dir.clone(), self.wt.clone(), self.branch());
         if !git::is_repo(&dir) {
-            return Err(self.blocked(&format!("project `{}` is not a Git repo", self.e.get("project"))));
+            return Err(self.blocked(&format!(
+                "project `{}` is not a Git repo",
+                self.e.get("project")
+            )));
         }
         // the entry's `main branch` is the project's TRUNK (never what HEAD happens to be), and it must be what is checked out
-        let recorded = if start == 0 { String::new() } else { self.e.get("main_branch").to_string() };
+        let recorded = if start == 0 {
+            String::new()
+        } else {
+            self.e.get("main_branch").to_string()
+        };
         let (main_branch, trunk_at) = match trunk_checkout(&dir, &recorded) {
             Ok(t) => t,
             Err(m) => return Err(self.blocked(&format!("{m}; nothing merged"))),
@@ -94,8 +104,12 @@ impl<'a> Run<'a> {
         match self.g(wtgit::current_branch(&wt))? {
             Some(b) if b == branch => {}
             other => {
-                let on = other.map(|b| format!("`{b}`")).unwrap_or_else(|| "a detached HEAD".into());
-                return Err(self.blocked(&format!("the task's worktree is on {on}, not `{branch}`")));
+                let on = other
+                    .map(|b| format!("`{b}`"))
+                    .unwrap_or_else(|| "a detached HEAD".into());
+                return Err(
+                    self.blocked(&format!("the task's worktree is on {on}, not `{branch}`"))
+                );
             }
         }
         // tracked and untracked only: a rebase leaves ignored files alone (see `cmd_add`)
@@ -106,12 +120,21 @@ impl<'a> Run<'a> {
         self.refuse_chained("preconditions")?;
         let coder = self.e.get("coder").to_string();
         let (model, why) = match gating_model(self.cfg, self.e.get("risk"), &coder) {
-            Ok(g) => (g.model, if g.why.is_empty() { String::new() } else { format!(" ({})", g.why) }),
+            Ok(g) => (
+                g.model,
+                if g.why.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", g.why)
+                },
+            ),
             Err(msg) => return Err(self.blocked(&msg)),
         };
         let ahead = self.g(wtgit::rev_count(&dir, &format!("{trunk_at}..{branch}")))?;
         if ahead == 0 {
-            return Err(self.blocked(&format!("nothing to merge: `{branch}` has no commit that `{main_branch}` lacks")));
+            return Err(self.blocked(&format!(
+                "nothing to merge: `{branch}` has no commit that `{main_branch}` lacks"
+            )));
         }
         self.log("preconditions", &format!("ok: main `{main_branch}` clean, worktree clean, task running, {ahead} commit(s) to merge, reviewer `{model}`{why}, effort `{}`, differs from coder `{coder}`", effort_for(self.cfg, self.e.get("risk"))))
     }
@@ -121,7 +144,10 @@ impl<'a> Run<'a> {
     /// recorded `pre_rebase` tip (a rebase moves the ref only when it completes), and the worktree's HEAD is on top of `train_onto`
     /// (where that rebase replays the commits). Anything else is the coder's own rebase. A git error answers no (it is not aborted).
     pub(super) fn own_chain_rebase(&mut self) -> R<bool> {
-        let (onto, before) = (self.e.get("train_onto").to_string(), self.e.get("pre_rebase").to_string());
+        let (onto, before) = (
+            self.e.get("train_onto").to_string(),
+            self.e.get("pre_rebase").to_string(),
+        );
         if onto.is_empty() || before.is_empty() {
             return Ok(false);
         }
@@ -136,7 +162,10 @@ impl<'a> Run<'a> {
         let wt = self.wt.clone();
         if self.g(wtgit::rebase_in_progress(&wt))? {
             self.g(wtgit::rebase_abort(&wt))?;
-            let (tip, before) = (self.g(wtgit::branch_tip(&self.dir.clone(), &self.branch()))?, self.e.get("pre_rebase").to_string());
+            let (tip, before) = (
+                self.g(wtgit::branch_tip(&self.dir.clone(), &self.branch()))?,
+                self.e.get("pre_rebase").to_string(),
+            );
             if !before.is_empty() && tip != before {
                 return Err(self.internal(&format!("after aborting the rebase an interrupted run left, the branch is at {} but was at {} before it; the old tip is saved in {}", short(&tip), short(&before), self.e.get("pre_rebase_ref"))));
             }
@@ -151,7 +180,11 @@ impl<'a> Run<'a> {
     /// moved: a numbered or suffixed name is used instead). Returns the ref name.
     pub(super) fn keep_pre_rebase(&mut self, tip: &str) -> R<String> {
         let attempt = self.e.get_num("attempt").unwrap_or(1);
-        let leaf = if attempt <= 1 { "pre-rebase".to_string() } else { format!("pre-rebase-{attempt}") };
+        let leaf = if attempt <= 1 {
+            "pre-rebase".to_string()
+        } else {
+            format!("pre-rebase-{attempt}")
+        };
         let name = format!("refs/broadsword/queue/{}/{leaf}", self.e.id());
         let dir = self.dir.clone();
         if wtgit::keep_ref(&dir, &name, tip).is_ok() {
@@ -169,12 +202,26 @@ impl<'a> Run<'a> {
         let tip = self.g(wtgit::branch_tip(&dir, &branch))?;
         if self.g(wtgit::is_ancestor(&dir, &head, &tip))? {
             self.e.set("rebased_tip", tip.clone());
-            return self.log("rebase", &format!("`{branch}` already contains main's HEAD {}: no rebase needed (tip {})", short(&head), short(&tip)));
+            return self.log(
+                "rebase",
+                &format!(
+                    "`{branch}` already contains main's HEAD {}: no rebase needed (tip {})",
+                    short(&head),
+                    short(&tip)
+                ),
+            );
         }
         self.e.set("pre_rebase", tip.clone());
         let r = self.keep_pre_rebase(&tip)?;
         self.e.set("pre_rebase_ref", r.clone());
-        self.log("rebase", &format!("rebasing `{branch}` (tip {}) onto main's HEAD {}; the old tip is saved in {r}", short(&tip), short(&head)))?;
+        self.log(
+            "rebase",
+            &format!(
+                "rebasing `{branch}` (tip {}) onto main's HEAD {}; the old tip is saved in {r}",
+                short(&tip),
+                short(&head)
+            ),
+        )?;
         match self.g(wtgit::rebase(&wt, &head))? {
             wtgit::Rebase::Done => {
                 let now = self.g(wtgit::branch_tip(&dir, &branch))?;
@@ -185,7 +232,10 @@ impl<'a> Run<'a> {
                     return Err(self.blocked(&format!("after the rebase `{branch}` has no commit that main lacks (its changes are already in main); the old tip {} is saved in {r}", short(&tip))));
                 }
                 self.e.set("rebased_tip", now.clone());
-                self.log("rebase", &format!("rebased: tip {} -> {}", short(&tip), short(&now)))
+                self.log(
+                    "rebase",
+                    &format!("rebased: tip {} -> {}", short(&tip), short(&now)),
+                )
             }
             wtgit::Rebase::Conflict(files) => {
                 let now = self.g(wtgit::branch_tip(&dir, &branch))?;
@@ -197,9 +247,15 @@ impl<'a> Run<'a> {
             wtgit::Rebase::Failed(m) => {
                 let now = self.g(wtgit::branch_tip(&dir, &branch))?;
                 if now != tip {
-                    return Err(self.internal(&format!("{m}; and `{branch}` is at {} instead of {}: the old tip is saved in {r}", short(&now), short(&tip))));
+                    return Err(self.internal(&format!(
+                        "{m}; and `{branch}` is at {} instead of {}: the old tip is saved in {r}",
+                        short(&now),
+                        short(&tip)
+                    )));
                 }
-                Err(self.blocked(&format!("the rebase could not run: {m}. The branch is unchanged")))
+                Err(self.blocked(&format!(
+                    "the rebase could not run: {m}. The branch is unchanged"
+                )))
             }
         }
     }

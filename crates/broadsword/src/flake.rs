@@ -17,7 +17,10 @@ pub enum Decision {
 }
 
 fn identifier(text: &str) -> bool {
-    !text.is_empty() && text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
 fn test_name(text: &str) -> bool {
@@ -96,7 +99,10 @@ fn seconds(text: &str) -> bool {
 }
 
 fn counts(line: &str, status: &str) -> Option<Counts> {
-    let rest = line.strip_prefix("test result: ")?.strip_prefix(status)?.strip_prefix(' ')?;
+    let rest = line
+        .strip_prefix("test result: ")?
+        .strip_prefix(status)?
+        .strip_prefix(' ')?;
     let (passed, rest) = rest.split_once(" passed; ")?;
     let (failed, rest) = rest.split_once(" failed; ")?;
     let (ignored, rest) = rest.split_once(" ignored; ")?;
@@ -140,7 +146,10 @@ fn failed_tests(stdout: &str) -> Result<Vec<String>, String> {
             failures = true;
             break;
         }
-        if let Some(name) = line.strip_prefix("test ").and_then(|s| s.strip_suffix(" ... FAILED")) {
+        if let Some(name) = line
+            .strip_prefix("test ")
+            .and_then(|s| s.strip_suffix(" ... FAILED"))
+        {
             if !test_name(name) || !unique.insert(name) {
                 return Err("malformed or duplicate named failure".into());
             }
@@ -220,9 +229,15 @@ mod tests {
 
     #[test]
     fn listed_failure_is_eligible_and_single_rerun_passes() {
-        assert_eq!(decide(Some(101), FAILED), Decision::Rerun(vec!["suite::flaky".into()]));
+        assert_eq!(
+            decide(Some(101), FAILED),
+            Decision::Rerun(vec!["suite::flaky".into()])
+        );
         assert!(rerun_passed(Some(0), OK));
-        assert!(!rerun_passed(Some(101), FAILED), "a consistent failure remains a failure");
+        assert!(
+            !rerun_passed(Some(101), FAILED),
+            "a consistent failure remains a failure"
+        );
         assert!(!rerun_passed(Some(0), FAILED));
     }
 
@@ -247,7 +262,10 @@ mod tests {
     #[test]
     fn summary_cut_after_ignored_is_not_rerun() {
         refused(Some(101), FAILED.split_once("; 0 measured").unwrap().0);
-        assert!(!rerun_passed(Some(0), OK.split_once("; 0 measured").unwrap().0));
+        assert!(!rerun_passed(
+            Some(0),
+            OK.split_once("; 0 measured").unwrap().0
+        ));
     }
 
     #[test]
@@ -258,15 +276,20 @@ mod tests {
 
     #[test]
     fn unlisted_failure_is_not_rerun() {
-        for (project, target) in
-            [("other", "--lib"), ("demo", "--test demo"), ("demo", "--bin demo")]
-        {
+        for (project, target) in [
+            ("other", "--lib"),
+            ("demo", "--test demo"),
+            ("demo", "--bin demo"),
+        ] {
             assert!(matches!(
                 eligible(Some(101), FAILED, &list(), project, target),
                 Decision::NoRerun(_)
             ));
         }
-        assert!(matches!(eligible(Some(101), FAILED, &[], "demo", "--lib"), Decision::NoRerun(_)));
+        assert!(matches!(
+            eligible(Some(101), FAILED, &[], "demo", "--lib"),
+            Decision::NoRerun(_)
+        ));
         refused(Some(101), &FAILED.replace("suite::flaky", "suite::other"));
     }
 
@@ -378,7 +401,10 @@ mod tests {
             ),
         );
         refused(Some(101), &FAILED.replace("1 failed", "2 failed"));
-        refused(Some(101), &FAILED.replace("test suite::flaky ... FAILED\n", ""));
+        refused(
+            Some(101),
+            &FAILED.replace("test suite::flaky ... FAILED\n", ""),
+        );
         refused(Some(101), &FAILED.replace("failures:", "missing:"));
         refused(Some(101), &FAILED.replace("1 failed", "0 failed"));
     }
@@ -415,7 +441,10 @@ mod tests {
 
     #[test]
     fn crlf_is_accepted_but_embedded_cr_is_not() {
-        assert_eq!(decide(Some(101), &FAILED.replace('\n', "\r\n")), decide(Some(101), FAILED));
+        assert_eq!(
+            decide(Some(101), &FAILED.replace('\n', "\r\n")),
+            decide(Some(101), FAILED)
+        );
         assert!(rerun_passed(Some(0), &OK.replace('\n', "\r\n")));
         refused(Some(101), &FAILED.replace("1 failed", "1\r failed"));
     }
@@ -444,9 +473,15 @@ mod tests {
     #[test]
     fn large_hostile_fields_fail_closed_without_numeric_overflow() {
         let huge = "9".repeat(100_000);
-        refused(Some(101), &FAILED.replace("1 failed", &format!("{huge} failed")));
+        refused(
+            Some(101),
+            &FAILED.replace("1 failed", &format!("{huge} failed")),
+        );
         refused(Some(101), &format!("{FAILED}{huge}"));
-        assert!(!rerun_passed(Some(0), &OK.replace("1 passed", &format!("{huge} passed"))));
+        assert!(!rerun_passed(
+            Some(0),
+            &OK.replace("1 passed", &format!("{huge} passed"))
+        ));
         let hostile = format!("demo --lib suite::flaky # {huge}\ndemo --lib suite::other");
         assert_eq!(parse_list(&hostile).unwrap().len(), 2);
     }

@@ -1,9 +1,9 @@
+use super::entry::queue_dir;
+use super::view::short;
+use super::{Run, EXIT_REJECTED, EXIT_RETRY, R, REJECTED, STALE};
 use crate::config::Config;
 use crate::reviewer::{self, CallError};
 use crate::wtgit;
-use super::entry::queue_dir;
-use super::{EXIT_REJECTED, EXIT_RETRY, R, REJECTED, Run, STALE};
-use super::view::short;
 
 mod gate;
 mod shadow;
@@ -59,7 +59,11 @@ impl<'a> Run<'a> {
         };
         let cli = match backend.prepare(self.cfg) {
             Ok(c) => c,
-            Err(m) => return Err(self.blocked(&format!("the reviewer CLI was refused: {m}. No model was called, nothing merged"))),
+            Err(m) => {
+                return Err(self.blocked(&format!(
+                    "the reviewer CLI was refused: {m}. No model was called, nothing merged"
+                )))
+            }
         };
         let calls = self.e.get_num("review_calls").unwrap_or(0);
         if calls >= self.cfg.reviewer_max_calls_per_entry {
@@ -71,13 +75,21 @@ impl<'a> Run<'a> {
         let directives = reviewer::scan_diff_directives(&diff);
         if !directives.is_empty() {
             self.e.set("injection_warnings", directives.join("\n"));
-            self.log("review", &format!("warning: detected {} reviewer-addressed directive(s) in diff: {}", directives.len(), directives.join("; ")))?;
+            self.log(
+                "review",
+                &format!(
+                    "warning: detected {} reviewer-addressed directive(s) in diff: {}",
+                    directives.len(),
+                    directives.join("; ")
+                ),
+            )?;
         } else {
             self.e.set("injection_warnings", "");
         }
         self.e.set("reviewed_tip", checked.clone());
         self.e.set("reviewer_cli", cli.path.clone());
-        self.e.set("test_hook", if cli.test_hook { "true" } else { "false" });
+        self.e
+            .set("test_hook", if cli.test_hook { "true" } else { "false" });
         self.save()?;
         if cli.test_hook {
             println!("TEST HOOK ACTIVE: reviewer CLI is {}", cli.path);
@@ -85,8 +97,17 @@ impl<'a> Run<'a> {
             println!("queue entry {}: reviewer CLI is {}", self.e.id(), cli.path);
         }
         let brief = with_done_check(self.e.get("brief"), self.e.get("done_check"));
-        let prompt = self.secrets.redact(&reviewer::build_prompt(&brief, self.e.get("check_summary"), self.e.get("check_tail"), &diff));
-        let short_note = if self.secrets.short_count() > 0 { format!("; {} value(s) of .env are shorter than {} characters: not redacted from text (too common) but kept out of the reviewer's environment", self.secrets.short_count(), self.cfg.redact_min_chars) } else { String::new() };
+        let prompt = self.secrets.redact(&reviewer::build_prompt(
+            &brief,
+            self.e.get("check_summary"),
+            self.e.get("check_tail"),
+            &diff,
+        ));
+        let short_note = if self.secrets.short_count() > 0 {
+            format!("; {} value(s) of .env are shorter than {} characters: not redacted from text (too common) but kept out of the reviewer's environment", self.secrets.short_count(), self.cfg.redact_min_chars)
+        } else {
+            String::new()
+        };
         // Which gate runs: a GPT gate first when the rule picked one; a SKIPPED GPT call falls back to Claude in this same run.
         let mut model = gate.model.clone();
         let mut gpt_answer = None;
@@ -101,15 +122,24 @@ impl<'a> Run<'a> {
                 }
                 Err(reason) => {
                     model = gate.fallback.clone().unwrap_or_default();
-                    self.e.set("gate", format!("fallback: GPT gate `{}` SKIPPED ({reason})", gate.model));
+                    self.e.set(
+                        "gate",
+                        format!("fallback: GPT gate `{}` SKIPPED ({reason})", gate.model),
+                    );
                     self.log("review", &format!("the GPT gate `{}` was SKIPPED: {reason}; the Claude reviewer `{model}` gates this entry in the same run", gate.model))?;
                 }
             }
         }
         let answered = if let Some((review, script, hook)) = gpt_answer {
-            self.e.set("reviewer_cli", format!("{script} ({SHADOW_CLIENT_LABEL})"));
+            self.e
+                .set("reviewer_cli", format!("{script} ({SHADOW_CLIENT_LABEL})"));
             self.e.set("test_hook", if hook { "true" } else { "false" });
-            (review, format!("openai ({SHADOW_CLIENT_LABEL})"), script, hook)
+            (
+                review,
+                format!("openai ({SHADOW_CLIENT_LABEL})"),
+                script,
+                hook,
+            )
         } else {
             let effort = effort_for(self.cfg, self.e.get("risk")).to_string();
             self.e.set("reviewer_model", model.clone());
@@ -121,19 +151,50 @@ impl<'a> Run<'a> {
                 Err(CallError::Timeout(s)) => return Err(self.blocked(&format!("the reviewer `{model}` gave no answer within {s} s (reviewer_timeout_seconds) and was killed: no verdict, nothing merged. Run `queue run --entry {}` to ask again", self.e.id()))),
                 Err(CallError::Start(m) | CallError::Failed(m)) => return Err(self.blocked(&format!("the reviewer `{model}` could not be used: {m}. No verdict, nothing merged. Fix it, then `queue run --entry {}`", self.e.id()))),
             };
-            (r, backend.name().to_string(), cli.path.clone(), cli.test_hook)
+            (
+                r,
+                backend.name().to_string(),
+                cli.path.clone(),
+                cli.test_hook,
+            )
         };
         let (review, backend_name, cli_path, test_hook) = answered;
-        let used = if self.e.get("gate") == "gpt" && review.model_reported != Some(true) { "model not reported".to_string() } else { review.models_used.join(", ") };
+        let used = if self.e.get("gate") == "gpt" && review.model_reported != Some(true) {
+            "model not reported".to_string()
+        } else {
+            review.models_used.join(", ")
+        };
         self.e.set("gate_model_used", used);
         let verdict = reviewer::judge(&review);
-        let file = self.write_review(&model, &checked, &base, prompt.len(), (&backend_name, &cli_path, test_hook), &review, &verdict)?;
-        self.e.set("verdict", if verdict.pass { "PASS" } else { "FAIL" });
+        let file = self.write_review(
+            &model,
+            &checked,
+            &base,
+            prompt.len(),
+            (&backend_name, &cli_path, test_hook),
+            &review,
+            &verdict,
+        )?;
+        self.e
+            .set("verdict", if verdict.pass { "PASS" } else { "FAIL" });
         self.e.set("blocking", verdict.blocking.join("\n"));
         self.e.set("minor", verdict.minor.join("\n"));
-        self.e.set("cost_usd", review.cost_usd.clone().unwrap_or_default());
-        self.e.set("tokens_in", review.input_tokens.map(|n| n.to_string()).unwrap_or_default());
-        self.e.set("tokens_out", review.output_tokens.map(|n| n.to_string()).unwrap_or_default());
+        self.e
+            .set("cost_usd", review.cost_usd.clone().unwrap_or_default());
+        self.e.set(
+            "tokens_in",
+            review
+                .input_tokens
+                .map(|n| n.to_string())
+                .unwrap_or_default(),
+        );
+        self.e.set(
+            "tokens_out",
+            review
+                .output_tokens
+                .map(|n| n.to_string())
+                .unwrap_or_default(),
+        );
         self.e.set("review_file", file.clone());
         let advisory = self.prepare_advisory(&prompt);
         self.save()?;
@@ -149,7 +210,11 @@ impl<'a> Run<'a> {
         if verdict.pass {
             return Ok(());
         }
-        let why = if verdict.note.is_empty() { verdict.blocking.join("; ") } else { format!("{} ({})", verdict.note, verdict.blocking.join("; ")) };
+        let why = if verdict.note.is_empty() {
+            verdict.blocking.join("; ")
+        } else {
+            format!("{} ({})", verdict.note, verdict.blocking.join("; "))
+        };
         Err(self.end(REJECTED, &format!("the `{model}` reviewer FAILED it: {why}. The task is still running and its worktree is kept: fix, commit, and queue it again with `queue add`. Full review: {file}"), EXIT_REJECTED))
     }
 
@@ -169,7 +234,11 @@ impl<'a> Run<'a> {
     /// call type `gate`) the shadow review uses. Ok(Err(reason)) means the call was SKIPPED (no python or script, cap reached, GPT
     /// unavailable, error, timeout, output that is not the wrapper's JSON, or another model answering): the caller falls back to
     /// Claude in the same run. Ok(Ok(..)) is an answer to judge like a Claude one: (review, script, test hook).
-    fn gpt_gate(&mut self, model: &str, prompt: &str) -> R<Result<(reviewer::Review, String, bool), String>> {
+    fn gpt_gate(
+        &mut self,
+        model: &str,
+        prompt: &str,
+    ) -> R<Result<(reviewer::Review, String, bool), String>> {
         let (python, script) = match reviewer::resolve_shadow(self.cfg) {
             Ok(p) => p,
             Err(m) => return Ok(Err(m)),
@@ -177,12 +246,31 @@ impl<'a> Run<'a> {
         let hook = std::env::var(reviewer::SHADOW_SCRIPT_ENV).is_ok_and(|v| !v.trim().is_empty());
         let n = self.take_review_call()?;
         self.log("review", &format!("calling the GPT gate `{model}` through {script}{} (call {n} of at most {}, at most {} s); this spends money (plan, then credits under the daily cap) and uses the network", if hook { " [TEST HOOK]" } else { "" }, self.cfg.reviewer_max_calls_per_entry, self.cfg.reviewer_timeout_seconds))?;
-        let one_line = |m: &str| m.lines().next().unwrap_or("").chars().take(300).collect::<String>();
+        let one_line = |m: &str| {
+            m.lines()
+                .next()
+                .unwrap_or("")
+                .chars()
+                .take(300)
+                .collect::<String>()
+        };
         let gpt = gpt_call_lock(); // PARALLEL REVIEW: one GPT call at a time (see `GPT_CALL`)
-        let answer = reviewer::call_gpt(self.cfg, &python, &script, model, reviewer::gate_system_prompt(self.e.get("risk")), prompt, "gate", self.e.get("task"), self.cfg.reviewer_timeout_seconds);
+        let answer = reviewer::call_gpt(
+            self.cfg,
+            &python,
+            &script,
+            model,
+            reviewer::gate_system_prompt(self.e.get("risk")),
+            prompt,
+            "gate",
+            self.e.get("task"),
+            self.cfg.reviewer_timeout_seconds,
+        );
         drop(gpt);
         Ok(match answer {
-            Err(CallError::Timeout(s)) => Err(format!("no answer within {s} s (reviewer_timeout_seconds)")),
+            Err(CallError::Timeout(s)) => {
+                Err(format!("no answer within {s} s (reviewer_timeout_seconds)"))
+            }
             Err(CallError::Start(m) | CallError::Failed(m)) => Err(one_line(&m)),
             Ok(r) => match &r.invalid {
                 Some(why) => Err(one_line(why)),
@@ -208,10 +296,17 @@ impl<'a> Run<'a> {
             let model = self.e.get("reviewer_model").to_string();
             let file = self.e.get("review_file").to_string();
             let blocking = self.e.get("blocking").replace('\n', "; ");
-            let why = if blocking.is_empty() { format!("verdict `{}`", self.e.get("verdict")) } else { blocking };
+            let why = if blocking.is_empty() {
+                format!("verdict `{}`", self.e.get("verdict"))
+            } else {
+                blocking
+            };
             return Err(self.end(REJECTED, &format!("the `{model}` reviewer FAILED it: {why}. The task is still running and its worktree is kept: fix, commit, and queue it again with `queue add`. Full review: {file}"), EXIT_REJECTED));
         }
-        let (checked, reviewed) = (self.e.get("checked_tip").to_string(), self.e.get("reviewed_tip").to_string());
+        let (checked, reviewed) = (
+            self.e.get("checked_tip").to_string(),
+            self.e.get("reviewed_tip").to_string(),
+        );
         if checked.is_empty() || reviewed.is_empty() || checked != reviewed {
             return Err(self.end(STALE, &format!("the recorded PASS does not name the checked commit (checked `{}`, reviewed `{}`), so it cannot be trusted; nothing was merged. Run `queue run --entry {id}` to check and review it again", short(&checked), short(&reviewed)), EXIT_RETRY));
         }
@@ -220,9 +315,22 @@ impl<'a> Run<'a> {
 
     /// The review file: header lines, then the reviewer's raw output. Returns its path relative to root. Written atomically.
     #[allow(clippy::too_many_arguments)]
-    fn write_review(&mut self, model: &str, tip: &str, base: &str, prompt_bytes: usize, via: (&str, &str, bool), r: &reviewer::Review, v: &reviewer::Verdict) -> R<String> {
+    fn write_review(
+        &mut self,
+        model: &str,
+        tip: &str,
+        base: &str,
+        prompt_bytes: usize,
+        via: (&str, &str, bool),
+        r: &reviewer::Review,
+        v: &reviewer::Verdict,
+    ) -> R<String> {
         let attempt = self.e.get_num("attempt").unwrap_or(1);
-        let name = if attempt <= 1 { format!("{}.review", self.e.id()) } else { format!("{}.{attempt}.review", self.e.id()) };
+        let name = if attempt <= 1 {
+            format!("{}.review", self.e.id())
+        } else {
+            format!("{}.{attempt}.review", self.e.id())
+        };
         let path = queue_dir(self.cfg).join(&name);
         let or_unknown = |o: Option<String>| o.unwrap_or_else(|| "unknown".into());
         let text = format!(
@@ -248,18 +356,29 @@ impl<'a> Run<'a> {
         );
         let text = self.secrets.redact(&text);
         let tmp = path.with_extension("review.tmp");
-        let written = std::fs::write(&tmp, text.as_bytes()).and_then(|_| std::fs::rename(&tmp, &path));
+        let written =
+            std::fs::write(&tmp, text.as_bytes()).and_then(|_| std::fs::rename(&tmp, &path));
         if let Err(e) = written {
-            return Err(self.internal(&format!("cannot write the review file {}: {e}", path.display())));
+            return Err(self.internal(&format!(
+                "cannot write the review file {}: {e}",
+                path.display()
+            )));
         }
-        Ok(path.strip_prefix(&self.cfg.root).unwrap_or(&path).to_string_lossy().replace('\\', "/"))
+        Ok(path
+            .strip_prefix(&self.cfg.root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/"))
     }
 
     fn high_risk_disagreement(&self, gate_verdict: &str) -> Option<String> {
         if self.e.get("risk") != "high" || !matches!(gate_verdict, "PASS" | "FAIL") {
             return None;
         }
-        for (which, field) in [("shadow", "shadow_verdict"), ("advisory", "advisory_verdict")] {
+        for (which, field) in [
+            ("shadow", "shadow_verdict"),
+            ("advisory", "advisory_verdict"),
+        ] {
             let other = self.e.get(field);
             if matches!(other, "PASS" | "FAIL") && other != gate_verdict {
                 return Some(format!(
@@ -297,7 +416,11 @@ pub(super) fn has_mechanical_donecheck(done_check: &str) -> bool {
 /// The last `max` bytes of a file as text (empty if it cannot be read). Cut at a line start when it cut anything.
 /// The brief as the reviewer gets it: the brief, then the done check the queue ran (`s_done_check`).
 fn with_done_check(brief: &str, done_check: &str) -> String {
-    let body = if done_check.is_empty() { "not recorded for this entry (its check step ran before the queue ran done checks); nothing was run by the queue" } else { done_check };
+    let body = if done_check.is_empty() {
+        "not recorded for this entry (its check step ran before the queue ran done checks); nothing was run by the queue"
+    } else {
+        done_check
+    };
     format!("{brief}\n\nDONE CHECK, RUN BY THE QUEUE (the brief's done-check commands that the queue may run were run by it on the reviewed commit, and this is their real output; a line marked NOT RUN was not run by anyone here, so do not take it as passed):\n{body}")
 }
 
@@ -314,7 +437,9 @@ mod tests {
     #[test]
     fn mechanical_donecheck_requires_at_least_one_executed_pass() {
         assert!(!has_mechanical_donecheck(""));
-        assert!(!has_mechanical_donecheck("commit: abc\nThe brief has no \"Done check\" section: nothing was run by the queue.\n"));
+        assert!(!has_mechanical_donecheck(
+            "commit: abc\nThe brief has no \"Done check\" section: nothing was run by the queue.\n"
+        ));
         assert!(!has_mechanical_donecheck("1 item(s) in the brief's Done check: 0 runnable, 0 run by the queue, 0 COVERED by the queue's check, 1 NOT RUN.\n\n[1] NOT RUN (manual): python check.py\n"));
         assert!(!has_mechanical_donecheck("1 item(s) in the brief's Done check: 0 runnable, 0 run by the queue, 1 COVERED by the queue's check, 0 NOT RUN.\n\n[1] COVERED by the queue's check\n"));
         assert!(has_mechanical_donecheck("2 item(s) in the brief's Done check: 1 runnable, 1 run by the queue, 0 COVERED by the queue's check, 1 NOT RUN.\n\n[1] RUN: broadsword build p --task t-1\n  argv: [\"build\"]\n  result: PASS; exit 0; 0.5 s\n"));

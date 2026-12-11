@@ -22,7 +22,10 @@ impl Root {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("scratch")).unwrap();
         fs::create_dir_all(dir.join("projects")).unwrap();
-        let toml = support::config(&[("disk_floor_gb", &floor_gb.to_string()), ("job_disk_reserve_gb", &reserve_gb.to_string())]);
+        let toml = support::config(&[
+            ("disk_floor_gb", &floor_gb.to_string()),
+            ("job_disk_reserve_gb", &reserve_gb.to_string()),
+        ]);
         fs::write(dir.join("broadsword.toml"), toml).unwrap();
         Root { dir }
     }
@@ -31,9 +34,20 @@ impl Root {
     fn alert_marker(&self) -> PathBuf {
         let path = self.dir.join("broadsword.toml");
         let text = fs::read_to_string(&path).unwrap();
-        let cmd = if cfg!(windows) { "echo alerted>>scratch\\alert-marker.txt" } else { "echo alerted >> scratch/alert-marker.txt" };
+        let cmd = if cfg!(windows) {
+            "echo alerted>>scratch\\\\alert-marker.txt"
+        } else {
+            "echo alerted >> scratch/alert-marker.txt"
+        };
         assert!(text.contains("alert_command = \"\""));
-        fs::write(&path, text.replace("alert_command = \"\"", &format!("alert_command = \"{cmd}\""))).unwrap();
+        fs::write(
+            &path,
+            text.replace(
+                "alert_command = \"\"",
+                &format!("alert_command = \"{cmd}\""),
+            ),
+        )
+        .unwrap();
         self.dir.join("scratch/alert-marker.txt")
     }
 
@@ -50,7 +64,10 @@ impl Root {
 
     fn cmd(&self, args: &[&str]) -> Command {
         let mut c = Command::new(bin());
-        c.args(args).current_dir(&self.dir).env_remove(HOOK).stdin(Stdio::null());
+        c.args(args)
+            .current_dir(&self.dir)
+            .env_remove(HOOK)
+            .stdin(Stdio::null());
         c
     }
 
@@ -59,7 +76,9 @@ impl Root {
     }
 
     fn job_logs(&self) -> Vec<PathBuf> {
-        fs::read_dir(self.dir.join("scratch/logs/jobs")).map(|rd| rd.flatten().map(|e| e.path()).collect()).unwrap_or_default()
+        fs::read_dir(self.dir.join("scratch/logs/jobs"))
+            .map(|rd| rd.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default()
     }
 }
 
@@ -101,7 +120,11 @@ fn passing_project_check_exits_0_with_counts() {
 #[test]
 fn failing_test_exits_1() {
     let r = Root::new("failtest", 1, 0);
-    r.project("bad", "#[cfg(test)] mod t { #[test] fn good() {} #[test] fn bad() { panic!(\"no\"); } }\n", None);
+    r.project(
+        "bad",
+        "#[cfg(test)] mod t { #[test] fn good() {} #[test] fn bad() { panic!(\"no\"); } }\n",
+        None,
+    );
     let out = r.run(&["check", "bad"]);
     let so = text(&out.stdout);
     assert_eq!(out.status.code(), Some(1), "{so}\n{}", text(&out.stderr));
@@ -118,8 +141,14 @@ fn compile_error_exits_1_and_skips_tests() {
     let so = text(&out.stdout);
     assert_eq!(out.status.code(), Some(1), "{so}\n{}", text(&out.stderr));
     assert!(so.contains("build: FAILED (exit 101)"), "{so}");
-    assert!(!so.contains("test:"), "tests must not run after a failed build: {so}");
-    assert!(text(&out.stderr).contains("error"), "cargo's stderr should be teed to the terminal");
+    assert!(
+        !so.contains("test:"),
+        "tests must not run after a failed build: {so}"
+    );
+    assert!(
+        text(&out.stderr).contains("error"),
+        "cargo's stderr should be teed to the terminal"
+    );
 }
 
 #[test]
@@ -129,10 +158,18 @@ fn unknown_project_exits_2_and_lists_known() {
     for bad in ["nope", "..", "../x"] {
         let out = r.run(&["build", bad]);
         assert_eq!(out.status.code(), Some(2), "{bad}");
-        assert!(text(&out.stderr).contains("known projects: broadsword, real"), "{}", text(&out.stderr));
+        assert!(
+            text(&out.stderr).contains("known projects: broadsword, real"),
+            "{}",
+            text(&out.stderr)
+        );
     }
     let list = text(&r.run(&["projects"]).stdout);
-    assert!(list.lines().any(|l| l.starts_with("broadsword\t")) && list.lines().any(|l| l.starts_with("real\t")), "{list}");
+    assert!(
+        list.lines().any(|l| l.starts_with("broadsword\t"))
+            && list.lines().any(|l| l.starts_with("real\t")),
+        "{list}"
+    );
 }
 
 #[test]
@@ -142,7 +179,11 @@ fn disk_guard_refuses_and_never_starts_cargo() {
     r.project("ok", TWO_TESTS, None);
     let out = r.run(&["build", "ok"]);
     assert_eq!(out.status.code(), Some(3), "{}", text(&out.stderr));
-    assert!(text(&out.stderr).contains("refusing to start"), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("refusing to start"),
+        "{}",
+        text(&out.stderr)
+    );
     assert!(!r.dir.join("build").exists(), "cargo must not have run");
     let log = fs::read_to_string(&r.job_logs()[0]).unwrap();
     assert!(!log.contains("==="), "no step should have started: {log}");
@@ -163,7 +204,11 @@ fn disk_guard_refuses_while_paused() {
 fn disk_dropping_mid_job_kills_cargo_pauses_and_exits_4() {
     let r = Root::new("drop", 1, 0);
     // build.rs keeps cargo busy for a minute: only the kill can end this job quickly.
-    r.project("slow", TWO_TESTS, Some("fn main() { std::thread::sleep(std::time::Duration::from_secs(60)); }\n"));
+    r.project(
+        "slow",
+        TWO_TESTS,
+        Some("fn main() { std::thread::sleep(std::time::Duration::from_secs(60)); }\n"),
+    );
     // Test hook: first sample (the start guard) is huge, every later sample (the poll) is 0.
     let hook = r.dir.join("scratch/free.txt");
     fs::write(&hook, "99999999999999 0").unwrap();
@@ -171,11 +216,16 @@ fn disk_dropping_mid_job_kills_cargo_pauses_and_exits_4() {
     let out = r.cmd(&["build", "slow"]).env(HOOK, &hook).output().unwrap();
     let (so, se) = (text(&out.stdout), text(&out.stderr));
     assert_eq!(out.status.code(), Some(4), "stdout: {so}\nstderr: {se}");
-    assert!(start.elapsed() < Duration::from_secs(50), "job was not killed early");
+    assert!(
+        start.elapsed() < Duration::from_secs(50),
+        "job was not killed early"
+    );
     assert!(se.contains("TEST HOOK ACTIVE"), "{se}");
     let pause = fs::read_to_string(r.dir.join("broadsword.paused")).expect("pause file written");
     assert!(pause.contains("job killed"), "{pause}");
-    assert!(fs::read_to_string(r.dir.join("scratch/logs/monitor.log")).unwrap().contains("PAUSED"));
+    assert!(fs::read_to_string(r.dir.join("scratch/logs/monitor.log"))
+        .unwrap()
+        .contains("PAUSED"));
     assert!(!so.contains("build: ok"), "{so}");
 }
 
@@ -183,7 +233,12 @@ fn disk_dropping_mid_job_kills_cargo_pauses_and_exits_4() {
 fn old_scratch_file(r: &Root) -> PathBuf {
     let p = r.dir.join("scratch/old-file.txt");
     fs::write(&p, "old").unwrap();
-    fs::File::options().write(true).open(&p).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(48 * 3600)).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&p)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(48 * 3600))
+        .unwrap();
     p
 }
 
@@ -198,12 +253,27 @@ fn a_refused_job_runs_cleanup_first_and_goes_on_when_that_frees_enough_space() {
     let out = r.cmd(&["build", "ok"]).env(HOOK, &hook).output().unwrap();
     let (so, se) = (text(&out.stdout), text(&out.stderr));
     assert_eq!(out.status.code(), Some(0), "stdout: {so}\nstderr: {se}");
-    assert!(so.contains("running one cleanup pass before refusing"), "{so}");
-    assert!(so.contains("deleted") && so.contains("old-file.txt"), "what was freed is printed: {so}");
+    assert!(
+        so.contains("running one cleanup pass before refusing"),
+        "{so}"
+    );
+    assert!(
+        so.contains("deleted") && so.contains("old-file.txt"),
+        "what was freed is printed: {so}"
+    );
     assert!(so.contains("freed ") && so.contains("free space:"), "{so}");
-    assert!(so.contains("cleanup freed enough space") && so.contains("build: ok"), "{so}");
-    assert!(!old.exists(), "the cleanup pass really deleted the old scratch file");
-    assert!(!r.dir.join("broadsword.paused").exists(), "enough space was freed: no pause");
+    assert!(
+        so.contains("cleanup freed enough space") && so.contains("build: ok"),
+        "{so}"
+    );
+    assert!(
+        !old.exists(),
+        "the cleanup pass really deleted the old scratch file"
+    );
+    assert!(
+        !r.dir.join("broadsword.paused").exists(),
+        "enough space was freed: no pause"
+    );
 }
 
 #[test]
@@ -218,11 +288,21 @@ fn a_refused_job_pauses_only_if_cleanup_could_not_free_enough_space() {
     let (so, se) = (text(&out.stdout), text(&out.stderr));
     assert_eq!(out.status.code(), Some(3), "stdout: {so}\nstderr: {se}");
     assert!(se.contains("refusing to start"), "{se}");
-    assert!(so.contains("running one cleanup pass") && so.contains("old-file.txt"), "{so}");
+    assert!(
+        so.contains("running one cleanup pass") && so.contains("old-file.txt"),
+        "{so}"
+    );
     assert!(!old.exists(), "cleanup ran before the pause");
-    let pause = fs::read_to_string(r.dir.join("broadsword.paused")).expect("still below the floor after cleanup: paused");
-    assert!(pause.contains("after cleanup") && pause.contains("job refused"), "{pause}");
-    assert!(fs::read_to_string(&marker).is_ok_and(|s| s.contains("alerted")), "the configured alert command ran when the refusal paused");
+    let pause = fs::read_to_string(r.dir.join("broadsword.paused"))
+        .expect("still below the floor after cleanup: paused");
+    assert!(
+        pause.contains("after cleanup") && pause.contains("job refused"),
+        "{pause}"
+    );
+    assert!(
+        fs::read_to_string(&marker).is_ok_and(|s| s.contains("alerted")),
+        "the configured alert command ran when the refusal paused"
+    );
     assert!(!r.dir.join("build").exists(), "cargo must not have run");
 }
 
@@ -234,14 +314,21 @@ fn an_existing_pause_is_not_a_low_disk_case_and_runs_no_cleanup() {
     fs::write(r.dir.join("broadsword.paused"), "reason: test\n").unwrap();
     let out = r.run(&["build", "ok"]);
     assert_eq!(out.status.code(), Some(3));
-    assert!(old.exists(), "a pause that is not about space must not delete anything");
+    assert!(
+        old.exists(),
+        "a pause that is not about space must not delete anything"
+    );
     assert!(!text(&out.stdout).contains("cleanup pass"));
 }
 
 #[test]
 fn a_job_killed_for_low_disk_runs_cleanup_and_does_not_pause_when_that_frees_enough() {
     let r = Root::new("lowclean-kill-ok", 1, 0);
-    r.project("slow", TWO_TESTS, Some("fn main() { std::thread::sleep(std::time::Duration::from_secs(60)); }\n"));
+    r.project(
+        "slow",
+        TWO_TESTS,
+        Some("fn main() { std::thread::sleep(std::time::Duration::from_secs(60)); }\n"),
+    );
     let old = old_scratch_file(&r);
     // start guard: huge; the first poll: 0 (kill); cleanup before: 0, after: huge (and huge from then on)
     let hook = r.dir.join("scratch/free.txt");
@@ -250,18 +337,34 @@ fn a_job_killed_for_low_disk_runs_cleanup_and_does_not_pause_when_that_frees_eno
     let out = r.cmd(&["build", "slow"]).env(HOOK, &hook).output().unwrap();
     let (so, se) = (text(&out.stdout), text(&out.stderr));
     assert_eq!(out.status.code(), Some(4), "stdout: {so}\nstderr: {se}");
-    assert!(start.elapsed() < Duration::from_secs(50), "job was not killed early");
-    assert!(se.contains("job killed; running one cleanup pass before pausing"), "{se}");
-    assert!(so.contains("old-file.txt") && so.contains("freed "), "what was freed is printed: {so}");
+    assert!(
+        start.elapsed() < Duration::from_secs(50),
+        "job was not killed early"
+    );
+    assert!(
+        se.contains("job killed; running one cleanup pass before pausing"),
+        "{se}"
+    );
+    assert!(
+        so.contains("old-file.txt") && so.contains("freed "),
+        "what was freed is printed: {so}"
+    );
     assert!(se.contains("Broadsword is NOT paused"), "{se}");
     assert!(!old.exists(), "cleanup really ran");
-    assert!(!r.dir.join("broadsword.paused").exists(), "cleanup freed enough: no pause");
+    assert!(
+        !r.dir.join("broadsword.paused").exists(),
+        "cleanup freed enough: no pause"
+    );
 }
 
 #[test]
 fn a_job_killed_for_low_disk_pauses_after_cleanup_when_space_is_still_below_the_floor() {
     let r = Root::new("lowclean-kill-pause", 1, 0);
-    r.project("slow", TWO_TESTS, Some("fn main() { std::thread::sleep(std::time::Duration::from_secs(60)); }\n"));
+    r.project(
+        "slow",
+        TWO_TESTS,
+        Some("fn main() { std::thread::sleep(std::time::Duration::from_secs(60)); }\n"),
+    );
     let old = old_scratch_file(&r);
     let marker = r.alert_marker();
     let hook = r.dir.join("scratch/free.txt");
@@ -270,28 +373,51 @@ fn a_job_killed_for_low_disk_pauses_after_cleanup_when_space_is_still_below_the_
     let (so, se) = (text(&out.stdout), text(&out.stderr));
     assert_eq!(out.status.code(), Some(4), "stdout: {so}\nstderr: {se}");
     assert!(!old.exists(), "cleanup ran before the pause");
-    let pause = fs::read_to_string(r.dir.join("broadsword.paused")).expect("still below the floor: paused");
-    assert!(pause.contains("after cleanup") && pause.contains("job killed"), "{pause}");
+    let pause =
+        fs::read_to_string(r.dir.join("broadsword.paused")).expect("still below the floor: paused");
+    assert!(
+        pause.contains("after cleanup") && pause.contains("job killed"),
+        "{pause}"
+    );
     assert!(se.contains("Broadsword is paused"), "{se}");
-    assert!(fs::read_to_string(&marker).is_ok_and(|s| s.contains("alerted")), "the configured alert command ran when the kill paused: stderr {se}");
+    assert!(
+        fs::read_to_string(&marker).is_ok_and(|s| s.contains("alerted")),
+        "the configured alert command ran when the kill paused: stderr {se}"
+    );
 }
 
 #[test]
 fn a_kill_when_already_paused_does_not_blame_the_disk() {
     let r = Root::new("lowclean-kill-already", 1, 0);
-    r.project("slow", TWO_TESTS, Some("fn main() { std::thread::sleep(std::time::Duration::from_secs(60)); }
-"));
+    r.project(
+        "slow",
+        TWO_TESTS,
+        Some(
+            "fn main() { std::thread::sleep(std::time::Duration::from_secs(60)); }
+",
+        ),
+    );
     let hook = r.dir.join("scratch/free.txt");
     // Deterministic order: the hook says "plenty free" until the pause file is in place; only THEN is it rewritten to "0",
     // so no poll can see a low disk before the pause exists (the hook file is re-read on every poll).
     fs::write(&hook, "99999999999999").unwrap();
-    let mut child = r.cmd(&["build", "slow"]).env(HOOK, &hook).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut child = r
+        .cmd(&["build", "slow"])
+        .env(HOOK, &hook)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
     let end = Instant::now() + Duration::from_secs(50);
     while Instant::now() < end && child.try_wait().unwrap().is_none() {
         // wait until the job started its cargo child (the build folder exists), then pause by hand, then drop the free space
         if r.dir.join("build").exists() {
-            fs::write(r.dir.join("broadsword.paused"), "reason: paused by hand
-").unwrap();
+            fs::write(
+                r.dir.join("broadsword.paused"),
+                "reason: paused by hand
+",
+            )
+            .unwrap();
             let tmp = r.dir.join("scratch/free.txt.tmp");
             fs::write(&tmp, "0").unwrap();
             fs::rename(&tmp, &hook).unwrap(); // atomic: a poll never reads a half-written hook
@@ -302,7 +428,11 @@ fn a_kill_when_already_paused_does_not_blame_the_disk() {
     let out = child.wait_with_output().unwrap();
     let se = text(&out.stderr);
     assert_eq!(out.status.code(), Some(4), "{se}");
-    assert!(se.contains("was already paused before this job was killed") && se.contains("paused by hand"), "{se}");
+    assert!(
+        se.contains("was already paused before this job was killed")
+            && se.contains("paused by hand"),
+        "{se}"
+    );
     assert!(!se.contains("still below the floor after cleanup"), "{se}");
 }
 
@@ -312,10 +442,18 @@ fn test_hook_outside_scratch_is_ignored() {
     r.project("ok", TWO_TESTS, None);
     let outside = std::env::temp_dir().join(format!("bs-hook-outside-{}.txt", std::process::id()));
     fs::write(&outside, "0").unwrap();
-    let out = r.cmd(&["build", "ok"]).env(HOOK, &outside).output().unwrap();
+    let out = r
+        .cmd(&["build", "ok"])
+        .env(HOOK, &outside)
+        .output()
+        .unwrap();
     let _ = fs::remove_file(&outside);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert!(text(&out.stderr).contains("ignoring"), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("ignoring"),
+        "{}",
+        text(&out.stderr)
+    );
 }
 
 #[test]
@@ -341,14 +479,25 @@ fn disk_guard_counts_the_job_reserve_exactly() {
     // reason unrelated to the reserve. On a disk that is too full the test SKIPS with a printed note (the suite must not
     // fail on a nearly full machine); a `status` output with no parsable `disk:` line FAILS, since the guard cannot then be tested.
     let st = text(&r.cmd(&["status"]).output().unwrap().stdout);
-    let disk_line = st.lines().find_map(|l| l.strip_prefix("disk:")).unwrap_or_else(|| panic!("`broadsword status` printed no `disk:` line, so the real free space is unknown:
-{st}"));
+    let disk_line = st
+        .lines()
+        .find_map(|l| l.strip_prefix("disk:"))
+        .unwrap_or_else(|| {
+            panic!(
+                "`broadsword status` printed no `disk:` line, so the real free space is unknown:
+{st}"
+            )
+        });
     let real_free_gb: f64 = disk_line
         .split_whitespace()
         .next()
         .and_then(|n| n.parse().ok())
-        .unwrap_or_else(|| panic!("cannot parse the free space in the `disk:` line `{disk_line}`:
-{st}"));
+        .unwrap_or_else(|| {
+            panic!(
+                "cannot parse the free space in the `disk:` line `{disk_line}`:
+{st}"
+            )
+        });
     if real_free_gb < 4.0 {
         eprintln!("SKIPPED disk_guard_counts_the_job_reserve_exactly: it needs at least 4 GB free on the real disk and it has {real_free_gb} GB");
         return;
@@ -360,7 +509,10 @@ fn disk_guard_counts_the_job_reserve_exactly() {
     let out = r.cmd(&["build", "ok"]).env(HOOK, &hook).output().unwrap();
     let (so, se) = (text(&out.stdout), text(&out.stderr));
     assert_eq!(out.status.code(), Some(3), "stdout: {so}\nstderr: {se}");
-    assert!(se.contains("refusing to start") && se.contains("reserve"), "{se}");
+    assert!(
+        se.contains("refusing to start") && se.contains("reserve"),
+        "{se}"
+    );
     assert!(!r.dir.join("build").exists(), "cargo must not have run");
     // strictly above floor + reserve: allowed, the job runs and ends ok
     fs::write(&hook, (3 * GB + 1024 * 1024).to_string()).unwrap();
@@ -383,8 +535,24 @@ fn same_second_jobs_keep_separate_logs() {
 /// Make `projects/<name>` a Git repository with one commit (`run` refuses a project without a checkpoint to roll back to).
 fn git_init(p: &Path) {
     fs::write(p.join(".gitignore"), "target\n").unwrap();
-    for args in [&["init", "-q"][..], &["config", "user.email", "t@t"], &["config", "user.name", "t"], &["config", "core.autocrlf", "false"], &["add", "-A"], &["commit", "-q", "-m", "init"]] {
-        assert!(Command::new("git").args(args).current_dir(p).output().unwrap().status.success(), "git {args:?}");
+    for args in [
+        &["init", "-q"][..],
+        &["config", "user.email", "t@t"],
+        &["config", "user.name", "t"],
+        &["config", "core.autocrlf", "false"],
+        &["add", "-A"],
+        &["commit", "-q", "-m", "init"],
+    ] {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(p)
+                .output()
+                .unwrap()
+                .status
+                .success(),
+            "git {args:?}"
+        );
     }
 }
 
@@ -395,21 +563,43 @@ fn a_run_job_gets_the_scrubbed_environment_and_a_redacted_log() {
     git_init(&r.dir.join("projects/p"));
     // a FAKE .env in this throwaway root (never the real one) and a parent environment that also carries its value
     fs::write(r.dir.join(".env"), "FAKE_TOKEN=zzsecretvalue123\n").unwrap();
-    let print_env: &[&str] = if cfg!(windows) { &["run", "p", "--", "set"] } else { &["run", "p", "--", "env"] };
+    let print_env: &[&str] = if cfg!(windows) {
+        &["run", "p", "--", "set"]
+    } else {
+        &["run", "p", "--", "env"]
+    };
     let mut c = r.cmd(print_env);
-    c.env("SOME_API_KEY", "zzsecretvalue123").env("CONTAINS_IT", "prefix-zzsecretvalue123-suffix").env("HARMLESS", "ok").env_remove("OPENAI_API_KEY");
+    c.env("SOME_API_KEY", "zzsecretvalue123")
+        .env("CONTAINS_IT", "prefix-zzsecretvalue123-suffix")
+        .env("HARMLESS", "ok")
+        .env_remove("OPENAI_API_KEY");
     let out = c.output().unwrap();
     let (so, se) = (text(&out.stdout), text(&out.stderr));
     assert_eq!(out.status.code(), Some(0), "stdout: {so}\nstderr: {se}");
-    assert!(so.lines().any(|l| l.trim_end() == "HARMLESS=ok"), "a harmless variable must reach the child: {so}");
-    assert!(!so.contains("SOME_API_KEY"), "a secret-named variable must not reach the child: {so}");
-    assert!(!so.contains("CONTAINS_IT"), "a variable holding a .env value must not reach the child: {so}");
+    assert!(
+        so.lines().any(|l| l.trim_end() == "HARMLESS=ok"),
+        "a harmless variable must reach the child: {so}"
+    );
+    assert!(
+        !so.contains("SOME_API_KEY"),
+        "a secret-named variable must not reach the child: {so}"
+    );
+    assert!(
+        !so.contains("CONTAINS_IT"),
+        "a variable holding a .env value must not reach the child: {so}"
+    );
     assert!(!so.contains("zzsecretvalue123"), "{so}");
-    assert!(so.lines().any(|l| l.starts_with("CARGO_TARGET_DIR=")), "the shared build folder is still set: {so}");
+    assert!(
+        so.lines().any(|l| l.starts_with("CARGO_TARGET_DIR=")),
+        "the shared build folder is still set: {so}"
+    );
     let logs = r.job_logs();
     assert_eq!(logs.len(), 1, "{logs:?}");
     let log = fs::read_to_string(&logs[0]).unwrap();
-    assert!(!log.contains("zzsecretvalue123") && !log.contains("SOME_API_KEY"), "the job log must hold no secret: {log}");
+    assert!(
+        !log.contains("zzsecretvalue123") && !log.contains("SOME_API_KEY"),
+        "the job log must hold no secret: {log}"
+    );
 }
 
 #[test]
@@ -418,25 +608,42 @@ fn job_output_that_prints_a_dotenv_value_is_redacted_in_the_log_and_on_the_termi
     r.project("p", TWO_TESTS, None);
     git_init(&r.dir.join("projects/p"));
     fs::write(r.dir.join(".env"), "FAKE_TOKEN=zzsecretvalue123\n").unwrap();
-    let show: &[&str] = if cfg!(windows) { &["run", "p", "--", "type", "..\\..\\.env"] } else { &["run", "p", "--", "cat", "../../.env"] };
+    let show: &[&str] = if cfg!(windows) {
+        &["run", "p", "--", "type", "..\\..\\.env"]
+    } else {
+        &["run", "p", "--", "cat", "../../.env"]
+    };
     let out = r.run(show);
     let (so, se) = (text(&out.stdout), text(&out.stderr));
     assert_eq!(out.status.code(), Some(0), "stdout: {so}\nstderr: {se}");
     assert!(so.contains("[REDACTED]"), "{so}");
     assert!(!so.contains("zzsecretvalue123"), "{so}");
     let log = fs::read_to_string(&r.job_logs()[0]).unwrap();
-    assert!(log.contains("[REDACTED]") && !log.contains("zzsecretvalue123"), "{log}");
+    assert!(
+        log.contains("[REDACTED]") && !log.contains("zzsecretvalue123"),
+        "{log}"
+    );
 }
 
 // ---- the test step runs from copies; the build lock covers compiling only ---------------------------------------------
 
 /// A crate `name` with a bin (prints `hi`), a lib with `lib_rs`, and the integration tests in `tests` (file name, source).
-fn bin_project(r: &Root, name: &str, version: &str, lib_rs: &str, tests: &[(&str, &str)]) -> PathBuf {
+fn bin_project(
+    r: &Root,
+    name: &str,
+    version: &str,
+    lib_rs: &str,
+    tests: &[(&str, &str)],
+) -> PathBuf {
     let p = r.dir.join("projects").join(name);
     fs::create_dir_all(p.join("src")).unwrap();
     fs::create_dir_all(p.join("tests")).unwrap();
     fs::write(p.join("Cargo.toml"), format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\nedition = \"2021\"\ndescription = \"a probe\"\nauthors = [\"A\", \"B\"]\n\n[workspace]\n")).unwrap();
-    fs::write(p.join("src/main.rs"), "fn main() { println!(\"hi\"); }\n#[cfg(test)] mod t { #[test] fn in_bin() {} }\n").unwrap();
+    fs::write(
+        p.join("src/main.rs"),
+        "fn main() { println!(\"hi\"); }\n#[cfg(test)] mod t { #[test] fn in_bin() {} }\n",
+    )
+    .unwrap();
     fs::write(p.join("src/lib.rs"), lib_rs).unwrap();
     for (f, src) in tests {
         fs::write(p.join("tests").join(f), src).unwrap();
@@ -482,13 +689,30 @@ fn the_test_step_runs_copied_executables_with_cargos_run_time_environment() {
     assert_eq!(out.status.code(), Some(0), "stdout: {so}\nstderr: {se}");
     // lib unit test, bin unit test, the integration test and the doc-test
     assert!(so.contains("test: ok — 4 passed, 0 failed"), "{so}");
-    assert!(so.contains("build lock: released after") && so.contains("(compiling only); 3 test executable(s) copied to"), "{so}");
+    assert!(
+        so.contains("build lock: released after")
+            && so.contains("(compiling only); 3 test executable(s) copied to"),
+        "{so}"
+    );
     let log = fs::read_to_string(&r.job_logs()[0]).unwrap();
-    assert!(log.contains("Running tests/env.rs") || log.contains("Running tests\\env.rs") || log.contains("env.rs ("), "{log}");
-    assert!(!log.contains("\"reason\":\"compiler-artifact\""), "cargo's JSON stays out of the log: {log}");
-    assert!(!so.contains("\"reason\":"), "cargo's JSON stays off the terminal");
+    assert!(
+        log.contains("Running tests/env.rs")
+            || log.contains("Running tests\\env.rs")
+            || log.contains("env.rs ("),
+        "{log}"
+    );
+    assert!(
+        !log.contains("\"reason\":\"compiler-artifact\""),
+        "cargo's JSON stays out of the log: {log}"
+    );
+    assert!(
+        !so.contains("\"reason\":"),
+        "cargo's JSON stays off the terminal"
+    );
     // the copies are gone once the step ends
-    let left: Vec<_> = fs::read_dir(r.dir.join("scratch/test-bins")).map(|rd| rd.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+    let left: Vec<_> = fs::read_dir(r.dir.join("scratch/test-bins"))
+        .map(|rd| rd.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default();
     assert!(left.is_empty(), "copies left behind: {left:?}");
 }
 
@@ -496,7 +720,9 @@ fn the_test_step_runs_copied_executables_with_cargos_run_time_environment() {
 fn counts(text: &str) -> (u64, u64, u64) {
     let mut c = (0, 0, 0);
     for line in text.lines() {
-        let Some(rest) = line.trim_start().strip_prefix("test result:") else { continue };
+        let Some(rest) = line.trim_start().strip_prefix("test result:") else {
+            continue;
+        };
         for part in rest.split([';', '.']) {
             let w: Vec<&str> = part.split_whitespace().collect();
             if let [n, label, ..] = w[..] {
@@ -535,16 +761,41 @@ fn test_results_match_plain_cargo_test() {
     let out = r.run(&["test", "okp"]);
     let so = text(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{so}{}", text(&out.stderr));
-    assert!(so.contains(&format!("test: ok — {pass} passed, {fail} failed, {ign} ignored")), "plain cargo: {pass}/{fail}/{ign}; broadsword: {so}");
+    assert!(
+        so.contains(&format!(
+            "test: ok — {pass} passed, {fail} failed, {ign} ignored"
+        )),
+        "plain cargo: {pass}/{fail}/{ign}; broadsword: {so}"
+    );
     // failing: cargo stops at the first failing executable, and so does the job (no doc-test here: cargo runs those last)
-    let q = bin_project(&r, "badp", "0.1.0", "#[cfg(test)] mod t { #[test] fn a() {} }\n", &[("a.rs", "#[test] fn x() {}\n#[test] fn boom() { panic!(\"no\") }\n"), ("b.rs", "#[test] fn z() {}\n")]);
+    let q = bin_project(
+        &r,
+        "badp",
+        "0.1.0",
+        "#[cfg(test)] mod t { #[test] fn a() {} }\n",
+        &[
+            (
+                "a.rs",
+                "#[test] fn x() {}\n#[test] fn boom() { panic!(\"no\") }\n",
+            ),
+            ("b.rs", "#[test] fn z() {}\n"),
+        ],
+    );
     let ((pass, fail, _), code) = plain_cargo_test(&r, &q);
     assert_eq!(code, Some(101));
     let out = r.run(&["test", "badp"]);
     let (so, se) = (text(&out.stdout), text(&out.stderr));
     assert_eq!(out.status.code(), Some(1), "{so}{se}");
-    assert!(so.contains(&format!("test: FAILED (exit 101) — {pass} passed, {fail} failed")), "plain cargo: {pass}/{fail}; broadsword: {so}");
-    assert!(se.contains("error: test failed, to rerun pass `--test a`"), "{se}");
+    assert!(
+        so.contains(&format!(
+            "test: FAILED (exit 101) — {pass} passed, {fail} failed"
+        )),
+        "plain cargo: {pass}/{fail}; broadsword: {so}"
+    );
+    assert!(
+        se.contains("error: test failed, to rerun pass `--test a`"),
+        "{se}"
+    );
     // cargo runs doc-tests LAST and only when every executable passed: a failing unit test hides a failing doc-test (the doc-test's
     // pass and fail are not counted); with the unit tests passing, the failing doc-test is counted after them
     let both = "/// ```
@@ -564,8 +815,17 @@ pub fn g() {}
 #[cfg(test)] mod t { #[test] fn ok() {} #[test] fn ok2() {} }
 ";
     for (name, lib) in [("unitdoc", both), ("onlydoc", doc_only)] {
-        let d = bin_project(&r, name, "0.1.0", lib, &[("a.rs", "#[test] fn x() {}
-")]);
+        let d = bin_project(
+            &r,
+            name,
+            "0.1.0",
+            lib,
+            &[(
+                "a.rs",
+                "#[test] fn x() {}
+",
+            )],
+        );
         let ((pass, fail, ign), code) = plain_cargo_test(&r, &d);
         assert_eq!(code, Some(101), "{name}");
         let out = r.run(&["test", name]);
@@ -573,12 +833,26 @@ pub fn g() {}
         assert_eq!(out.status.code(), Some(1), "{name}: {so}{se}");
         let want = format!("test: FAILED (exit 101) — {pass} passed, {fail} failed, {ign} ignored");
         let want_short = format!("test: FAILED (exit 101) — {pass} passed, {fail} failed");
-        assert!(so.contains(&want) || so.contains(&want_short), "{name}: plain cargo {pass}/{fail}/{ign}; broadsword: {so}");
+        assert!(
+            so.contains(&want) || so.contains(&want_short),
+            "{name}: plain cargo {pass}/{fail}/{ign}; broadsword: {so}"
+        );
         if name == "unitdoc" {
-            assert_eq!((pass, fail), (1, 1), "cargo stops at the failing unit test; no doc-test is counted");
-            assert!(!so.contains("doc boom") && !se.contains("Doc-tests"), "no doc-test may run after a failing unit test: {so}{se}");
+            assert_eq!(
+                (pass, fail),
+                (1, 1),
+                "cargo stops at the failing unit test; no doc-test is counted"
+            );
+            assert!(
+                !so.contains("doc boom") && !se.contains("Doc-tests"),
+                "no doc-test may run after a failing unit test: {so}{se}"
+            );
         } else {
-            assert_eq!((pass, fail), (5, 1), "lib, bin and integration tests pass, then one doc-test passes and one fails");
+            assert_eq!(
+                (pass, fail),
+                (5, 1),
+                "lib, bin and integration tests pass, then one doc-test passes and one fails"
+            );
         }
     }
 }
@@ -591,21 +865,40 @@ fn every_cargo_child_gets_the_scrubbed_environment_including_cargo_metadata() {
     let dump = r.dir.join("scratch/meta-env.txt");
     let fake = r.dir.join("scratch/fakecargo.cmd");
     let real = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    fs::write(&fake, format!("@echo off
+    fs::write(
+        &fake,
+        format!(
+            "@echo off
 if not \"%1\"==\"metadata\" goto run
 echo ---- metadata >> \"{}\"
 set >> \"{}\"
 :run
 \"{real}\" %*
-", dump.display(), dump.display())).unwrap();
-    let out = r.cmd(&["test", "p"]).env("CARGO", &fake).env("PLANTED_API_KEY", "topsecretvalue123").output().unwrap();
+",
+            dump.display(),
+            dump.display()
+        ),
+    )
+    .unwrap();
+    let out = r
+        .cmd(&["test", "p"])
+        .env("CARGO", &fake)
+        .env("PLANTED_API_KEY", "topsecretvalue123")
+        .output()
+        .unwrap();
     let (so, se) = (text(&out.stdout), text(&out.stderr));
     assert_eq!(out.status.code(), Some(0), "{so}{se}");
     let env = fs::read_to_string(&dump).expect("the fake cargo saw a `metadata` call");
     // one call lists the packages for the build-source check, one reads the package variables for the copied tests
     assert!(env.matches("---- metadata").count() >= 2, "{env}");
-    assert!(env.contains("CARGO_TARGET_DIR") || env.to_uppercase().contains("PATH="), "the child still gets its ordinary environment: {env}");
-    assert!(!env.contains("topsecretvalue123") && !env.contains("PLANTED_API_KEY"), "a secret reached a cargo metadata child: {env}");
+    assert!(
+        env.contains("CARGO_TARGET_DIR") || env.to_uppercase().contains("PATH="),
+        "the child still gets its ordinary environment: {env}"
+    );
+    assert!(
+        !env.contains("topsecretvalue123") && !env.contains("PLANTED_API_KEY"),
+        "a secret reached a cargo metadata child: {env}"
+    );
 }
 
 #[test]
@@ -619,10 +912,18 @@ fn a_build_in_the_same_root_does_not_wait_while_another_jobs_tests_run() {
     );
     r.project("slow", &wait_test, None);
     r.project("other", TWO_TESTS, None);
-    let mut a = r.cmd(&["test", "slow"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut a = r
+        .cmd(&["test", "slow"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
     let t = Instant::now();
     while !started.exists() {
-        assert!(t.elapsed() < Duration::from_secs(120), "job A never reached its tests");
+        assert!(
+            t.elapsed() < Duration::from_secs(120),
+            "job A never reached its tests"
+        );
         if let Ok(Some(st)) = a.try_wait() {
             panic!("job A ended early: {st}");
         }
@@ -636,10 +937,27 @@ fn a_build_in_the_same_root_does_not_wait_while_another_jobs_tests_run() {
     let a_out = a.wait_with_output().unwrap();
     let (bo, be) = (text(&b.stdout), text(&b.stderr));
     assert_eq!(b.status.code(), Some(0), "job B: {bo}{be}");
-    let waited: f64 = bo.lines().find_map(|l| l.strip_prefix("build lock: taken after waiting ")).and_then(|w| w.trim_end_matches(" s").parse().ok()).expect("B prints its lock wait");
-    assert!(waited < 5.0, "B waited {waited} s for the lock while A ran its tests (B took {b_secs:.1} s)");
-    assert_eq!(a_out.status.code(), Some(0), "job A: {}{}", text(&a_out.stdout), text(&a_out.stderr));
-    assert!(text(&a_out.stdout).contains("test: ok — 1 passed, 0 failed"), "{}", text(&a_out.stdout));
+    let waited: f64 = bo
+        .lines()
+        .find_map(|l| l.strip_prefix("build lock: taken after waiting "))
+        .and_then(|w| w.trim_end_matches(" s").parse().ok())
+        .expect("B prints its lock wait");
+    assert!(
+        waited < 5.0,
+        "B waited {waited} s for the lock while A ran its tests (B took {b_secs:.1} s)"
+    );
+    assert_eq!(
+        a_out.status.code(),
+        Some(0),
+        "job A: {}{}",
+        text(&a_out.stdout),
+        text(&a_out.stderr)
+    );
+    assert!(
+        text(&a_out.stdout).contains("test: ok — 1 passed, 0 failed"),
+        "{}",
+        text(&a_out.stdout)
+    );
 }
 
 // ---- Python tests behind the job interface (SCALING F9) ----------------------------------------
@@ -650,7 +968,11 @@ impl Root {
         let path = self.dir.join("broadsword.toml");
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("python_tests = \"\""), "{text}");
-        fs::write(&path, text.replace("python_tests = \"\"", &format!("python_tests = {value}"))).unwrap();
+        fs::write(
+            &path,
+            text.replace("python_tests = \"\"", &format!("python_tests = {value}")),
+        )
+        .unwrap();
     }
 
     /// Write `body` to the Python file `rel` inside project `project`.
@@ -662,7 +984,14 @@ impl Root {
 
     /// The text of every job record (state/jobs/*.rec).
     fn records(&self) -> String {
-        fs::read_dir(self.dir.join("state/jobs")).map(|rd| rd.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "rec")).map(|e| fs::read_to_string(e.path()).unwrap()).collect()).unwrap_or_default()
+        fs::read_dir(self.dir.join("state/jobs"))
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| e.path().extension().is_some_and(|x| x == "rec"))
+                    .map(|e| fs::read_to_string(e.path()).unwrap())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -673,7 +1002,11 @@ fn marker_py(name: &str, code: i32) -> String {
 
 /// The names `marker_py` scripts of `project` wrote, in the order they ran.
 fn ran(r: &Root, project: &str) -> Vec<String> {
-    fs::read_to_string(r.dir.join("projects").join(project).join("ran.txt")).unwrap().lines().map(String::from).collect()
+    fs::read_to_string(r.dir.join("projects").join(project).join("ran.txt"))
+        .unwrap()
+        .lines()
+        .map(String::from)
+        .collect()
 }
 
 #[test]
@@ -687,16 +1020,40 @@ fn python_tests_run_after_cargo_and_the_first_failing_one_fails_the_job() {
     r.python_tests("\"p: py/test_ok.py py/test_fail.py py/test_never.py\"");
     let out = r.run(&["check", "p"]);
     let (so, se) = (text(&out.stdout), text(&out.stderr));
-    assert_eq!(out.status.code(), Some(1), "a failing Python test fails the job: {so}{se}");
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "a failing Python test fails the job: {so}{se}"
+    );
     assert!(so.contains("build: ok"), "{so}");
-    assert!(so.contains("test: FAILED (python py/test_fail.py: exit 1) — 2 passed, 0 failed"), "{so}");
-    assert_eq!(ran(&r, "p"), ["ok", "fail"], "in order; the first failure stops the rest");
+    assert!(
+        so.contains("test: FAILED (python py/test_fail.py: exit 1) — 2 passed, 0 failed"),
+        "{so}"
+    );
+    assert_eq!(
+        ran(&r, "p"),
+        ["ok", "fail"],
+        "in order; the first failure stops the rest"
+    );
     let log = fs::read_to_string(&r.job_logs()[0]).unwrap();
-    assert!(log.contains("error: python test failed: `python -I -B py/test_fail.py` (exit 1)"), "the log names the failing script: {log}");
-    assert!(log.contains("python says ok") && log.contains("python says fail"), "the scripts' output is in the job log: {log}");
+    assert!(
+        log.contains("error: python test failed: `python -I -B py/test_fail.py` (exit 1)"),
+        "the log names the failing script: {log}"
+    );
+    assert!(
+        log.contains("python says ok") && log.contains("python says fail"),
+        "the scripts' output is in the job log: {log}"
+    );
     let rec = r.records();
-    assert!(rec.contains("status = failed") && rec.contains("python_tests = failed: py/test_fail.py (exit 1)"), "{rec}");
-    assert!(rec.contains("python -I -B py/test_ok.py"), "the record's command lists the Python tests: {rec}");
+    assert!(
+        rec.contains("status = failed")
+            && rec.contains("python_tests = failed: py/test_fail.py (exit 1)"),
+        "{rec}"
+    );
+    assert!(
+        rec.contains("python -I -B py/test_ok.py"),
+        "the record's command lists the Python tests: {rec}"
+    );
 }
 
 #[test]
@@ -709,35 +1066,67 @@ fn python_tests_pass_in_a_test_job_and_are_named_in_the_test_line() {
     let out = r.run(&["test", "p"]);
     let (so, se) = (text(&out.stdout), text(&out.stderr));
     assert_eq!(out.status.code(), Some(0), "{so}{se}");
-    assert!(so.contains("test: ok — 2 passed, 0 failed; python: 2 script(s) ok ("), "{so}");
+    assert!(
+        so.contains("test: ok — 2 passed, 0 failed; python: 2 script(s) ok ("),
+        "{so}"
+    );
     assert_eq!(ran(&r, "p"), ["a", "b"]);
     // the build lock was released before the Python tests started (they never need the shared build folder)
     let log = fs::read_to_string(&r.job_logs()[0]).unwrap();
-    let released = log.find("build lock: released").expect("the test step releases the build lock");
-    let first_py = log.find("Running python -I -B py/test_a.py").expect("the log shows the Python test starting");
+    let released = log
+        .find("build lock: released")
+        .expect("the test step releases the build lock");
+    let first_py = log
+        .find("Running python -I -B py/test_a.py")
+        .expect("the log shows the Python test starting");
     assert!(released < first_py, "{log}");
-    assert!(r.records().contains("python_tests = ok: 2 script(s)"), "{}", r.records());
-    assert!(!r.dir.join("projects/p/py/__pycache__").exists(), "-B: no .pyc files are written into the checkout");
+    assert!(
+        r.records().contains("python_tests = ok: 2 script(s)"),
+        "{}",
+        r.records()
+    );
+    assert!(
+        !r.dir.join("projects/p/py/__pycache__").exists(),
+        "-B: no .pyc files are written into the checkout"
+    );
 }
 
 #[test]
 fn no_python_test_runs_when_cargo_tests_fail_or_the_project_declares_none() {
     let r = Root::new("pyskip", 1, 0);
-    r.project("bad", "#[cfg(test)] mod t { #[test] fn bad() { panic!(\"no\"); } }\n", None);
+    r.project(
+        "bad",
+        "#[cfg(test)] mod t { #[test] fn bad() { panic!(\"no\"); } }\n",
+        None,
+    );
     r.project("plain", TWO_TESTS, None);
     r.py("bad", "py/test_a.py", &marker_py("a", 0));
     r.py("plain", "py/test_a.py", &marker_py("a", 0));
     r.python_tests("\"bad: py/test_a.py\"");
     let out = r.run(&["test", "bad"]);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stdout));
-    assert!(text(&out.stdout).contains("test: FAILED (exit 101)"), "{}", text(&out.stdout));
-    assert!(!r.dir.join("projects/bad/ran.txt").exists(), "no Python test runs after a cargo test failure");
+    assert!(
+        text(&out.stdout).contains("test: FAILED (exit 101)"),
+        "{}",
+        text(&out.stdout)
+    );
+    assert!(
+        !r.dir.join("projects/bad/ran.txt").exists(),
+        "no Python test runs after a cargo test failure"
+    );
     // a project not named in python_tests has none: the job says so and its summary is the plain cargo one
     let out = r.run(&["test", "plain"]);
     let (so, se) = (text(&out.stdout), text(&out.stderr));
     assert_eq!(out.status.code(), Some(0), "{so}{se}");
-    assert!(so.contains("test: ok — 2 passed, 0 failed\n") || so.contains("test: ok — 2 passed, 0 failed\r\n"), "{so}");
-    assert!(se.contains("python tests: none (this project is not named in python_tests)"), "{se}");
+    assert!(
+        so.contains("test: ok — 2 passed, 0 failed\n")
+            || so.contains("test: ok — 2 passed, 0 failed\r\n"),
+        "{so}"
+    );
+    assert!(
+        se.contains("python tests: none (this project is not named in python_tests)"),
+        "{se}"
+    );
     assert!(!r.dir.join("projects/plain/ran.txt").exists());
 }
 
@@ -748,8 +1137,15 @@ fn a_declared_python_test_that_does_not_exist_fails_the_job() {
     r.python_tests("\"p: py/test_gone.py\"");
     let out = r.run(&["test", "p"]);
     let (so, se) = (text(&out.stdout), text(&out.stderr));
-    assert_eq!(out.status.code(), Some(1), "a missing script is a failure, never a skip: {so}{se}");
-    assert!(so.contains("test: FAILED (python py/test_gone.py: script not found)"), "{so}");
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "a missing script is a failure, never a skip: {so}{se}"
+    );
+    assert!(
+        so.contains("test: FAILED (python py/test_gone.py: script not found)"),
+        "{so}"
+    );
 }
 
 #[test]
@@ -790,8 +1186,20 @@ impl Root {
     fn set(&self, key: &str, value: &str) {
         let path = self.dir.join("broadsword.toml");
         let text = fs::read_to_string(&path).unwrap();
-        assert!(text.lines().any(|l| l.starts_with(&format!("{key} = "))), "{key} not in {text}");
-        let new: String = text.lines().map(|l| if l.starts_with(&format!("{key} = ")) { format!("{key} = {value}\n") } else { format!("{l}\n") }).collect();
+        assert!(
+            text.lines().any(|l| l.starts_with(&format!("{key} = "))),
+            "{key} not in {text}"
+        );
+        let new: String = text
+            .lines()
+            .map(|l| {
+                if l.starts_with(&format!("{key} = ")) {
+                    format!("{key} = {value}\n")
+                } else {
+                    format!("{l}\n")
+                }
+            })
+            .collect();
         fs::write(&path, new).unwrap();
     }
 }
@@ -851,9 +1259,21 @@ fn test_executables_and_python_tests_run_side_by_side_and_print_in_a_stable_orde
     r.set("test_parallel_binaries", "4");
     let (gate, jobs) = (r.dir.join("scratch/gate"), r.dir.join("state/jobs"));
     let sep = std::path::MAIN_SEPARATOR;
-    let tests: Vec<(String, String)> = ["a", "b", "c"].iter().map(|n| (format!("{n}.rs"), gated_test(n, &gate, &jobs, 3))).collect();
-    let tests: Vec<(&str, &str)> = tests.iter().map(|(f, s)| (f.as_str(), s.as_str())).collect();
-    bin_project(&r, "side", "0.1.0", "pub fn f() {}\n#[cfg(test)] mod t { #[test] fn in_lib() {} }\n", &tests);
+    let tests: Vec<(String, String)> = ["a", "b", "c"]
+        .iter()
+        .map(|n| (format!("{n}.rs"), gated_test(n, &gate, &jobs, 3)))
+        .collect();
+    let tests: Vec<(&str, &str)> = tests
+        .iter()
+        .map(|(f, s)| (f.as_str(), s.as_str()))
+        .collect();
+    bin_project(
+        &r,
+        "side",
+        "0.1.0",
+        "pub fn f() {}\n#[cfg(test)] mod t { #[test] fn in_lib() {} }\n",
+        &tests,
+    );
     r.py("side", "py/test_one.py", &marker_py("one", 0));
     r.py("side", "py/test_two.py", &marker_py("two", 0));
     r.python_tests("\"side: py/test_one.py py/test_two.py\"");
@@ -861,25 +1281,56 @@ fn test_executables_and_python_tests_run_side_by_side_and_print_in_a_stable_orde
     let (so, se) = (text(&out.stdout), text(&out.stderr));
     assert_eq!(out.status.code(), Some(0), "{so}{se}");
     // one summed line: in_lib + in_bin + a + b + c, and the scripts
-    assert!(so.contains("test: ok — 5 passed, 0 failed; python: 2 script(s) ok ("), "{so}");
+    assert!(
+        so.contains("test: ok — 5 passed, 0 failed; python: 2 script(s) ok ("),
+        "{so}"
+    );
     let log = fs::read_to_string(&r.job_logs()[0]).unwrap();
-    assert!(log.contains("up to 4 at once (test_parallel_binaries)"), "{log}");
+    assert!(
+        log.contains("up to 4 at once (test_parallel_binaries)"),
+        "{log}"
+    );
     // printed whole, in cargo's order and then the declared script order, whatever order they ended in
-    let at: Vec<usize> = [format!("src{sep}lib.rs"), format!("src{sep}main.rs"), format!("tests{sep}a.rs"), format!("tests{sep}b.rs"), format!("tests{sep}c.rs"), "py/test_one.py".into(), "py/test_two.py".into()]
-        .iter()
-        .map(|t| running_at(&log, t))
-        .collect();
-    assert!(at.windows(2).all(|w| w[0] < w[1]), "Running lines out of order {at:?}: {log}");
+    let at: Vec<usize> = [
+        format!("src{sep}lib.rs"),
+        format!("src{sep}main.rs"),
+        format!("tests{sep}a.rs"),
+        format!("tests{sep}b.rs"),
+        format!("tests{sep}c.rs"),
+        "py/test_one.py".into(),
+        "py/test_two.py".into(),
+    ]
+    .iter()
+    .map(|t| running_at(&log, t))
+    .collect();
+    assert!(
+        at.windows(2).all(|w| w[0] < w[1]),
+        "Running lines out of order {at:?}: {log}"
+    );
     for n in ["a", "b", "c"] {
-        let seen = log.find(&format!("{n} saw 3 running")).unwrap_or_else(|| panic!("{n}'s output is in the log: {log}"));
-        let next_running = log[running_at(&log, &format!("tests{sep}{n}.rs")) + 1..].find("     Running ").map(|i| i + running_at(&log, &format!("tests{sep}{n}.rs")) + 1).unwrap_or(log.len());
-        assert!(seen > running_at(&log, &format!("tests{sep}{n}.rs")) && seen < next_running, "{n}'s output sits under its own Running line: {log}");
+        let seen = log
+            .find(&format!("{n} saw 3 running"))
+            .unwrap_or_else(|| panic!("{n}'s output is in the log: {log}"));
+        let next_running = log[running_at(&log, &format!("tests{sep}{n}.rs")) + 1..]
+            .find("     Running ")
+            .map(|i| i + running_at(&log, &format!("tests{sep}{n}.rs")) + 1)
+            .unwrap_or(log.len());
+        assert!(
+            seen > running_at(&log, &format!("tests{sep}{n}.rs")) && seen < next_running,
+            "{n}'s output sits under its own Running line: {log}"
+        );
     }
     let mut ran = ran(&r, "side");
     ran.sort();
     assert_eq!(ran, ["one", "two"]);
     let rec = r.records();
-    assert!(rec.lines().any(|l| l.trim_end() == "child_pids =") && !rec.lines().any(|l| l.starts_with("child_pid") && l.contains(':') && l.chars().any(|c| c.is_ascii_digit())), "the record names no child once the job ended: {rec}");
+    assert!(
+        rec.lines().any(|l| l.trim_end() == "child_pids =")
+            && !rec.lines().any(|l| l.starts_with("child_pid")
+                && l.contains(':')
+                && l.chars().any(|c| c.is_ascii_digit())),
+        "the record names no child once the job ended: {rec}"
+    );
 }
 
 #[test]
@@ -920,24 +1371,47 @@ fn b() {
 }
 "#
     .replace("GATE", &gate.display().to_string());
-    bin_project(&r, "sidefail", "0.1.0", "pub fn f() {}\n", &[("a.rs", &a), ("b.rs", &b), ("c.rs", "#[test] fn c() {}\n")]);
+    bin_project(
+        &r,
+        "sidefail",
+        "0.1.0",
+        "pub fn f() {}\n",
+        &[("a.rs", &a), ("b.rs", &b), ("c.rs", "#[test] fn c() {}\n")],
+    );
     let out = r.run(&["test", "sidefail"]);
     let (so, se) = (text(&out.stdout), text(&out.stderr));
-    assert_eq!(out.status.code(), Some(1), "a failing executable fails the job: {so}{se}");
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "a failing executable fails the job: {so}{se}"
+    );
     assert!(so.contains("test: FAILED (exit 101)"), "{so}");
     let log = fs::read_to_string(&r.job_logs()[0]).unwrap();
-    assert!(log.contains("error: test failed, to rerun pass `--test b` (exit 3"), "{log}");
-    assert!(log.contains("a finished after b died"), "the executable still running at the failure finished and was printed: {log}");
+    assert!(
+        log.contains("error: test failed, to rerun pass `--test b` (exit 3"),
+        "{log}"
+    );
+    assert!(
+        log.contains("a finished after b died"),
+        "the executable still running at the failure finished and was printed: {log}"
+    );
     assert!(r.records().contains("status = failed"), "{}", r.records());
 }
 
 /// Is process `pid` still running?
 fn alive(pid: u32) -> bool {
     if cfg!(windows) {
-        let out = Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"]).output().unwrap();
+        let out = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .output()
+            .unwrap();
         text(&out.stdout).contains(&format!("\"{pid}\""))
     } else {
-        Command::new("kill").args(["-0", &pid.to_string()]).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+        Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
     }
 }
 
@@ -971,17 +1445,45 @@ fn NAME() {
         .replace("HOOK", &hook.display().to_string())
     };
     let (a, b, c) = (src("a"), src("b"), src("c"));
-    bin_project(&r, "sidedrop", "0.1.0", "pub fn f() {}\n", &[("a.rs", &a), ("b.rs", &b), ("c.rs", &c)]);
+    bin_project(
+        &r,
+        "sidedrop",
+        "0.1.0",
+        "pub fn f() {}\n",
+        &[("a.rs", &a), ("b.rs", &b), ("c.rs", &c)],
+    );
     let start = Instant::now();
-    let out = r.cmd(&["test", "sidedrop"]).env(HOOK, &hook).output().unwrap();
+    let out = r
+        .cmd(&["test", "sidedrop"])
+        .env(HOOK, &hook)
+        .output()
+        .unwrap();
     let (so, se) = (text(&out.stdout), text(&out.stderr));
     assert_eq!(out.status.code(), Some(4), "{so}{se}");
-    assert!(start.elapsed() < Duration::from_secs(50), "the running executables were not killed early: {so}{se}");
-    assert!(se.contains("GB floor during `test sidedrop`; job killed"), "{se}");
-    let pids: Vec<u32> = ["a", "b", "c"].iter().map(|n| fs::read_to_string(gate.join(n)).unwrap().trim().parse().unwrap()).collect();
+    assert!(
+        start.elapsed() < Duration::from_secs(50),
+        "the running executables were not killed early: {so}{se}"
+    );
+    assert!(
+        se.contains("GB floor during `test sidedrop`; job killed"),
+        "{se}"
+    );
+    let pids: Vec<u32> = ["a", "b", "c"]
+        .iter()
+        .map(|n| {
+            fs::read_to_string(gate.join(n))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap()
+        })
+        .collect();
     let t = Instant::now();
     while pids.iter().any(|p| alive(*p)) {
-        assert!(t.elapsed() < Duration::from_secs(10), "a test executable outlived the disk-floor kill: {pids:?}");
+        assert!(
+            t.elapsed() < Duration::from_secs(10),
+            "a test executable outlived the disk-floor kill: {pids:?}"
+        );
         std::thread::sleep(Duration::from_millis(100));
     }
 }
@@ -1002,33 +1504,71 @@ fn a() {
 }
 "#
     .replace("GPID", &gpid.display().to_string());
-    bin_project(&r, "sidepipe", "0.1.0", "pub fn f() {}\n", &[("a.rs", &a), ("b.rs", "#[test] fn b() {}\n")]);
+    bin_project(
+        &r,
+        "sidepipe",
+        "0.1.0",
+        "pub fn f() {}\n",
+        &[("a.rs", &a), ("b.rs", "#[test] fn b() {}\n")],
+    );
     // broadsword's own output goes to files: a pipe would be held open by the grandchild too, and this test times broadsword alone
     let (so_f, se_f) = (r.dir.join("scratch/so.txt"), r.dir.join("scratch/se.txt"));
     let start = Instant::now();
-    let status = r.cmd(&["test", "sidepipe"]).stdout(fs::File::create(&so_f).unwrap()).stderr(fs::File::create(&se_f).unwrap()).status().unwrap();
+    let status = r
+        .cmd(&["test", "sidepipe"])
+        .stdout(fs::File::create(&so_f).unwrap())
+        .stderr(fs::File::create(&se_f).unwrap())
+        .status()
+        .unwrap();
     let end = std::time::SystemTime::now();
     let took = start.elapsed();
-    let (so, se) = (fs::read_to_string(&so_f).unwrap(), fs::read_to_string(&se_f).unwrap());
+    let (so, se) = (
+        fs::read_to_string(&so_f).unwrap(),
+        fs::read_to_string(&se_f).unwrap(),
+    );
     if let Ok(p) = fs::read_to_string(&gpid) {
         let p = p.trim().to_string();
-        let _ = if cfg!(windows) { Command::new("taskkill").args(["/F", "/PID", &p]).output() } else { Command::new("kill").arg(&p).output() };
+        let _ = if cfg!(windows) {
+            Command::new("taskkill").args(["/F", "/PID", &p]).output()
+        } else {
+            Command::new("kill").arg(&p).output()
+        };
     }
     assert_eq!(status.code(), Some(0), "{so}{se}");
-    let modified = fs::metadata(&gpid).unwrap_or_else(|e| panic!("grandchild pid file missing or unreadable: {e}")).modified().expect("grandchild pid file modification time unavailable");
-    let window = end.duration_since(modified).expect("grandchild pid file modification time is after command completion");
+    let modified = fs::metadata(&gpid)
+        .unwrap_or_else(|e| panic!("grandchild pid file missing or unreadable: {e}"))
+        .modified()
+        .expect("grandchild pid file modification time unavailable");
+    let window = end
+        .duration_since(modified)
+        .expect("grandchild pid file modification time is after command completion");
     println!("pool window after grandchild started: {window:?}; whole command: {took:?} (build included)");
     assert!(window < Duration::from_secs(90), "the pool waited {window:?} after the grandchild started (whole command {took:?}, build included); a pool that waits on the pipe waits about 120 s: {so}{se}");
-    assert!(so.contains("test: ok — 3 passed, 0 failed"), "a's result was read before the wait ran out: {so}");
+    assert!(
+        so.contains("test: ok — 3 passed, 0 failed"),
+        "a's result was read before the wait ran out: {so}"
+    );
     let log = fs::read_to_string(&r.job_logs()[0]).unwrap();
-    assert!(log.contains("TRUNCATED") && log.contains("a started a grandchild"), "the cut is said, never silent, and what was read is kept: {log}");
+    assert!(
+        log.contains("TRUNCATED") && log.contains("a started a grandchild"),
+        "the cut is said, never silent, and what was read is kept: {log}"
+    );
 }
 
 /// Working set of process `pid` in bytes (Windows: `tasklist`'s "Mem Usage"), or `None` if it is gone or cannot be read.
 fn working_set(pid: u32) -> Option<u64> {
-    let out = Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"]).output().ok()?;
+    let out = Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+        .output()
+        .ok()?;
     let line = text(&out.stdout);
-    let kb = line.trim().rsplit("\",\"").next()?.trim_matches('"').trim_end_matches(" K").replace([',', '.', '\u{a0}', ' '], "");
+    let kb = line
+        .trim()
+        .rsplit("\",\"")
+        .next()?
+        .trim_matches('"')
+        .trim_end_matches(" K")
+        .replace([',', '.', '\u{a0}', ' '], "");
     kb.parse::<u64>().ok().map(|k| k * 1024)
 }
 
@@ -1065,9 +1605,20 @@ fn flood() {
 }
 "#;
     let b = "#[test] fn b() { std::thread::sleep(std::time::Duration::from_secs(14)); }\n";
-    bin_project(&r, "sideflood", "0.1.0", "pub fn f() {}\n", &[("a.rs", a), ("b.rs", b)]);
+    bin_project(
+        &r,
+        "sideflood",
+        "0.1.0",
+        "pub fn f() {}\n",
+        &[("a.rs", a), ("b.rs", b)],
+    );
     let (so_f, se_f) = (r.dir.join("scratch/so.txt"), r.dir.join("scratch/se.txt"));
-    let mut child = r.cmd(&["test", "sideflood"]).stdout(fs::File::create(&so_f).unwrap()).stderr(fs::File::create(&se_f).unwrap()).spawn().unwrap();
+    let mut child = r
+        .cmd(&["test", "sideflood"])
+        .stdout(fs::File::create(&so_f).unwrap())
+        .stderr(fs::File::create(&se_f).unwrap())
+        .spawn()
+        .unwrap();
     let mut peak = 0u64;
     let status = loop {
         if let Some(s) = child.try_wait().unwrap() {
@@ -1076,12 +1627,19 @@ fn flood() {
         peak = peak.max(working_set(child.id()).unwrap_or(0));
         std::thread::sleep(Duration::from_millis(200));
     };
-    let (so, se) = (fs::read_to_string(&so_f).unwrap(), fs::read_to_string(&se_f).unwrap());
+    let (so, se) = (
+        fs::read_to_string(&so_f).unwrap(),
+        fs::read_to_string(&se_f).unwrap(),
+    );
     assert_eq!(status.code(), Some(0), "{so}{se}");
     let log = fs::read_to_string(&r.job_logs()[0]).unwrap();
     assert!(log.contains("TRUNCATED"), "a's output was cut: {log}");
     assert!(peak > 0, "the job's memory was read");
-    assert!(peak < 150 << 20, "the job kept what a grandchild wrote after its output was cut: peak working set {} MB", peak >> 20);
+    assert!(
+        peak < 150 << 20,
+        "the job kept what a grandchild wrote after its output was cut: peak working set {} MB",
+        peak >> 20
+    );
 }
 
 #[test]
@@ -1096,8 +1654,19 @@ fn a_failing_python_test_beside_others_fails_the_job_and_is_named() {
     let out = r.run(&["check", "p"]);
     let (so, se) = (text(&out.stdout), text(&out.stderr));
     assert_eq!(out.status.code(), Some(1), "{so}{se}");
-    assert!(so.contains("test: FAILED (python py/test_fail.py: exit 1) — 2 passed, 0 failed"), "{so}");
+    assert!(
+        so.contains("test: FAILED (python py/test_fail.py: exit 1) — 2 passed, 0 failed"),
+        "{so}"
+    );
     let log = fs::read_to_string(&r.job_logs()[0]).unwrap();
-    assert!(log.contains("error: python test failed: `python -I -B py/test_fail.py` (exit 1)"), "{log}");
-    assert!(r.records().contains("python_tests = failed: py/test_fail.py (exit 1)"), "{}", r.records());
+    assert!(
+        log.contains("error: python test failed: `python -I -B py/test_fail.py` (exit 1)"),
+        "{log}"
+    );
+    assert!(
+        r.records()
+            .contains("python_tests = failed: py/test_fail.py (exit 1)"),
+        "{}",
+        r.records()
+    );
 }

@@ -46,7 +46,10 @@ mod tests {
         });
         let start = Instant::now();
         while !dir.join("up.txt").exists() {
-            assert!(start.elapsed() < Duration::from_secs(20), "grandchild did not start");
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "grandchild did not start"
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
         (g, child, dir)
@@ -55,8 +58,18 @@ mod tests {
     // A killed process's handles close asynchronously on Windows, so removal retries for up to 10 s (sharing violations).
     fn cleanup(dir: &Path) {
         let start = Instant::now();
-        while let Err(e) = ["up.txt", "late.txt"].iter().map(|f| dir.join(f)).filter(|f| f.exists()).try_for_each(std::fs::remove_file).and_then(|_| std::fs::remove_dir(dir)) {
-            assert!(start.elapsed() < Duration::from_secs(10), "cannot clean {}: {e}", dir.display());
+        while let Err(e) = ["up.txt", "late.txt"]
+            .iter()
+            .map(|f| dir.join(f))
+            .filter(|f| f.exists())
+            .try_for_each(std::fs::remove_file)
+            .and_then(|_| std::fs::remove_dir(dir))
+        {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "cannot clean {}: {e}",
+                dir.display()
+            );
             std::thread::sleep(Duration::from_millis(100));
         }
     }
@@ -64,7 +77,9 @@ mod tests {
     #[test]
     fn the_job_is_killed_before_a_slow_tree_kill() {
         let (g, mut child, dir) = running_grandchild("slow");
-        everything(&g, &mut child, |_| std::thread::sleep(Duration::from_secs(5)));
+        everything(&g, &mut child, |_| {
+            std::thread::sleep(Duration::from_secs(5))
+        });
         std::thread::sleep(Duration::from_secs(3));
         let late = dir.join("late.txt").exists();
         cleanup(&dir);
@@ -80,6 +95,9 @@ mod tests {
         let waited = child.try_wait();
         cleanup(&dir);
         assert_eq!(seen.get(), Some(pid));
-        assert!(matches!(waited, Ok(Some(_))), "child was not reaped: {waited:?}");
+        assert!(
+            matches!(waited, Ok(Some(_))),
+            "child was not reaped: {waited:?}"
+        );
     }
 }

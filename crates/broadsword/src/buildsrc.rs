@@ -126,12 +126,19 @@ pub fn notes_dir(cfg: &Config) -> PathBuf {
 /// A cargo package name: letters, digits, `-` and `_`, never empty. Anything else is refused before it reaches a file name
 /// or a command line.
 pub fn valid_package(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 64 && !name.starts_with('-') && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    !name.is_empty()
+        && name.len() <= 64
+        && !name.starts_with('-')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 /// The source folder of `dir` relative to root, `/` separated; `.` for root itself. `dir` must be inside root.
 pub fn rel_source(cfg: &Config, dir: &Path) -> Result<String, String> {
-    let rel = dir.strip_prefix(&cfg.root).map_err(|_| format!("{} is not inside root", dir.display()))?;
+    let rel = dir
+        .strip_prefix(&cfg.root)
+        .map_err(|_| format!("{} is not inside root", dir.display()))?;
     let parts: Vec<String> = rel
         .components()
         .map(|c| match c {
@@ -140,8 +147,16 @@ pub fn rel_source(cfg: &Config, dir: &Path) -> Result<String, String> {
             _ => Err(format!("{} has a `..` or prefix part", dir.display())),
         })
         .collect::<Result<_, _>>()?;
-    let parts: Vec<&str> = parts.iter().map(String::as_str).filter(|p| !p.is_empty()).collect();
-    Ok(if parts.is_empty() { MAIN_SOURCE.to_string() } else { parts.join("/") })
+    let parts: Vec<&str> = parts
+        .iter()
+        .map(String::as_str)
+        .filter(|p| !p.is_empty())
+        .collect();
+    Ok(if parts.is_empty() {
+        MAIN_SOURCE.to_string()
+    } else {
+        parts.join("/")
+    })
 }
 
 /// The recorded source of `package`, `None` if there is no (readable) note.
@@ -209,39 +224,44 @@ mod buildlock;
 pub use buildlock::{lock, run_proof, EXIT_BUSY};
 
 mod packages;
-pub use packages::{bins_of, cargo, clean_command, metadata_json, note_folder, parse_bins, Profile, CLEAN_PROFILES, RUN_NOTE_PREFIX};
 #[cfg(test)]
 pub use packages::parse_packages;
+pub use packages::{
+    bins_of, cargo, clean_command, metadata_json, note_folder, parse_bins, Profile, CLEAN_PROFILES,
+    RUN_NOTE_PREFIX,
+};
 use packages::{guard_build_dir, link_in_path};
 
 mod kept;
-pub use kept::{kept_exe, kept_project, main_folder, read_kept_note, stale_marker};
-#[cfg(test)]
-pub use kept::KEEP_DIR;
 #[cfg(test)]
 use kept::copy_tmp;
-use kept::{atomic_tmp, built_exe, copy_atomic, create_fresh, fingerprint, guard_kept_files, in_use, kept_note, vouched_by_marker, CopyFail, Keep, STALE_BUILT};
+#[cfg(test)]
+pub use kept::KEEP_DIR;
+use kept::{
+    atomic_tmp, built_exe, copy_atomic, create_fresh, fingerprint, guard_kept_files, in_use,
+    kept_note, vouched_by_marker, CopyFail, Keep, STALE_BUILT,
+};
+pub use kept::{kept_exe, kept_project, main_folder, read_kept_note, stale_marker};
 
 mod mainbins;
-pub use mainbins::{refresh_main_bins, snapshot_main_bins, StepBins};
-use mainbins::{keep_mains_sharing_exe_paths, mains_with_packages, PackageBins};
 #[cfg(test)]
 use mainbins::keep_main_bins;
+use mainbins::{keep_mains_sharing_exe_paths, mains_with_packages, PackageBins};
+pub use mainbins::{refresh_main_bins, snapshot_main_bins, StepBins};
 
 mod provenance;
 pub use provenance::{
-    collect_contaminated_packages, inspect_executable, Contamination,
-    Context as ProvenanceContext,
+    collect_contaminated_packages, inspect_executable, Contamination, Context as ProvenanceContext,
 };
 
 mod prepare_step;
+use prepare_step::unlisted_dir;
+#[cfg(test)]
+pub use prepare_step::workspace_members_in;
 pub use prepare_step::{
     clean_contaminated_packages, invalidate_worktree, package_name_in, prepare, prepare_for_run,
     prune_stale_worktree_notes, unlisted_markers,
 };
-#[cfg(test)]
-pub use prepare_step::workspace_members_in;
-use prepare_step::unlisted_dir;
 #[cfg(test)]
 use prepare_step::{guard_run_manifest, marker_file, write_unlisted_marker};
 
@@ -315,8 +335,15 @@ pub fn check_running_binary(cfg: &Config, running: &Path) -> Result<(), String> 
             }
             crate::config::normalize(&out)
         });
-        let t = p.to_string_lossy().trim_start_matches(r"\\?\").replace('\\', "/");
-        if cfg!(windows) { t.to_lowercase() } else { t }
+        let t = p
+            .to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .replace('\\', "/");
+        if cfg!(windows) {
+            t.to_lowercase()
+        } else {
+            t
+        }
     };
     if norm(running) == norm(&expected) {
         Ok(())
@@ -340,7 +367,9 @@ mod tests {
     }
 
     fn tmp(tag: &str) -> PathBuf {
-        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scratch").join(format!("bs-buildsrc-{tag}-{}", std::process::id()));
+        let d = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scratch")
+            .join(format!("bs-buildsrc-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
@@ -383,7 +412,10 @@ mod tests {
                 "{command:?}: {error}"
             );
         }
-        let absolute = d.join("copy with spaces/Cargo.toml").canonicalize().unwrap();
+        let absolute = d
+            .join("copy with spaces/Cargo.toml")
+            .canonicalize()
+            .unwrap();
         assert!(guard_run_manifest(
             &d,
             &format!("cargo build --manifest-path \"{}\"", absolute.display())
@@ -451,12 +483,17 @@ mod tests {
         );
         assert_eq!(read_note(&cfg, pkg).as_deref(), Some(MAIN_SOURCE));
         assert_eq!(read_bin_note(&cfg, pkg).as_deref(), Some("run:."));
-        assert!(check_installable(&cfg).unwrap_err().contains("binary target"));
+        assert!(check_installable(&cfg)
+            .unwrap_err()
+            .contains("binary target"));
         // A failure writing the invalidation must fail setup, not let the caller start its command.
         std::fs::remove_file(notes_dir(&cfg).join(bin_note_file(pkg))).unwrap();
         std::fs::create_dir(notes_dir(&cfg).join(bin_note_file(pkg))).unwrap();
         let error = prepare_for_run(&cfg, &d, MAIN_SOURCE, "some-script").unwrap_err();
-        assert!(error.contains("cannot write the build-source note"), "{error}");
+        assert!(
+            error.contains("cannot write the build-source note"),
+            "{error}"
+        );
         assert!(!notes_dir(&cfg).join(format!("bin.{pkg}.tmp")).exists());
         assert!(check_installable(&cfg).is_err());
         // The metadata-failure fallback must invalidate the same shared exe too.
@@ -485,7 +522,11 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&from, std::fs::Permissions::from_mode(0o755)).unwrap();
             copy(&from, &to);
-            assert_eq!(std::fs::metadata(&to).unwrap().permissions().mode() & 0o777, 0o755, "the execute bits are kept");
+            assert_eq!(
+                std::fs::metadata(&to).unwrap().permissions().mode() & 0o777,
+                0o755,
+                "the execute bits are kept"
+            );
         }
         #[cfg(not(unix))]
         {
@@ -493,7 +534,10 @@ mod tests {
             p.set_readonly(true);
             std::fs::set_permissions(&from, p).unwrap();
             copy(&from, &to);
-            assert!(std::fs::metadata(&to).unwrap().permissions().readonly(), "the read-only flag is kept");
+            assert!(
+                std::fs::metadata(&to).unwrap().permissions().readonly(),
+                "the read-only flag is kept"
+            );
             // a read-only kept copy must still be replaceable by the next refresh
             copy(&from, &to);
             assert_eq!(std::fs::read(&to).unwrap(), b"exe bytes");
@@ -513,7 +557,10 @@ mod tests {
     fn a_current_copy_in_use_only_gets_its_note_updated() {
         let d = tmp("samebytes");
         let cfg = cfg_at(&d.canonicalize().unwrap());
-        let (from, to) = (built_exe(&cfg, Profile::Release, "probe"), kept_exe(&cfg, "p", Profile::Release, "probe"));
+        let (from, to) = (
+            built_exe(&cfg, Profile::Release, "probe"),
+            kept_exe(&cfg, "p", Profile::Release, "probe"),
+        );
         for p in [&from, &to] {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, b"main's exe").unwrap();
@@ -528,16 +575,42 @@ mod tests {
         std::os::windows::fs::OpenOptionsExt::share_mode(&mut hold, 1);
         let _running = hold.open(&to).unwrap();
         // before another folder's clean nothing is renamed: the copy and its note stay as the last main step left them
-        let r = keep_main_bins(&cfg, "projects/p", "pkg", &["probe".to_string()], "in the test", Keep::BeforeForeignClean);
+        let r = keep_main_bins(
+            &cfg,
+            "projects/p",
+            "pkg",
+            &["probe".to_string()],
+            "in the test",
+            Keep::BeforeForeignClean,
+        );
         assert!(r.is_ok(), "{r:?}");
-        assert_eq!(read_kept_note(&cfg, "p", Profile::Release, "probe").as_deref(), Some("run:projects/p"));
+        assert_eq!(
+            read_kept_note(&cfg, "p", Profile::Release, "probe").as_deref(),
+            Some("run:projects/p")
+        );
         // after a main step that wrote the exe (no record of it before the step: it appeared), only the note is updated
-        let step = StepBins { before: Ok(Vec::new()) };
-        let r = keep_main_bins(&cfg, "projects/p", "pkg", &["probe".to_string()], "in the test", Keep::AfterMainStep(&step));
+        let step = StepBins {
+            before: Ok(Vec::new()),
+        };
+        let r = keep_main_bins(
+            &cfg,
+            "projects/p",
+            "pkg",
+            &["probe".to_string()],
+            "in the test",
+            Keep::AfterMainStep(&step),
+        );
         assert!(r.is_ok(), "{r:?}");
-        assert_eq!(read_kept_note(&cfg, "p", Profile::Release, "probe").as_deref(), Some("projects/p"));
+        assert_eq!(
+            read_kept_note(&cfg, "p", Profile::Release, "probe").as_deref(),
+            Some("projects/p")
+        );
         assert_eq!(std::fs::read(&to).unwrap(), b"main's exe");
-        assert_eq!(std::fs::metadata(&to).unwrap().modified().unwrap(), modified, "the binary was not rewritten");
+        assert_eq!(
+            std::fs::metadata(&to).unwrap().modified().unwrap(),
+            modified,
+            "the binary was not rewritten"
+        );
         assert!(!stale_marker(&to).exists());
         drop(_running);
         let _ = std::fs::remove_dir_all(&d);
@@ -548,7 +621,17 @@ mod tests {
         for ok in ["a", "broadsword", "crash-sim", "x_1", "A9"] {
             assert!(valid_package(ok), "{ok}");
         }
-        for bad in ["", "a/b", "a\\b", "..", "a b", "a.b", "a:b", "-p", &"x".repeat(65)] {
+        for bad in [
+            "",
+            "a/b",
+            "a\\b",
+            "..",
+            "a b",
+            "a.b",
+            "a:b",
+            "-p",
+            &"x".repeat(65),
+        ] {
             assert!(!valid_package(bad), "{bad}");
         }
     }
@@ -557,7 +640,15 @@ mod tests {
     fn parses_cargo_metadata() {
         let m = r#"{"packages":[{"name":"a","version":"0.1.0","deps":[{"name":"zzz"}]},{"name":"b-c"},{"name":"a"}],"workspace_root":"x","version":1}"#;
         assert_eq!(parse_packages(m).unwrap(), ["a", "b-c"]);
-        for bad in ["", "{}", r#"{"packages":[]}"#, r#"{"packages":[{"name":"a/b"}]}"#, r#"{"packages":[{}]}"#, r#"{"packages":3}"#, "nope"] {
+        for bad in [
+            "",
+            "{}",
+            r#"{"packages":[]}"#,
+            r#"{"packages":[{"name":"a/b"}]}"#,
+            r#"{"packages":[{}]}"#,
+            r#"{"packages":3}"#,
+            "nope",
+        ] {
             assert!(parse_packages(bad).is_err(), "{bad}");
         }
     }
@@ -566,8 +657,14 @@ mod tests {
     fn source_is_relative_with_slashes() {
         let cfg = cfg_at(Path::new("r"));
         assert_eq!(rel_source(&cfg, &cfg.root).unwrap(), ".");
-        assert_eq!(rel_source(&cfg, &cfg.root.join("projects").join("sim")).unwrap(), "projects/sim");
-        assert_eq!(rel_source(&cfg, &cfg.worktrees_dir.join("p").join("t-1")).unwrap(), "worktrees/p/t-1");
+        assert_eq!(
+            rel_source(&cfg, &cfg.root.join("projects").join("sim")).unwrap(),
+            "projects/sim"
+        );
+        assert_eq!(
+            rel_source(&cfg, &cfg.worktrees_dir.join("p").join("t-1")).unwrap(),
+            "worktrees/p/t-1"
+        );
         assert!(rel_source(&cfg, Path::new("elsewhere")).is_err());
     }
 
@@ -575,16 +672,46 @@ mod tests {
     fn the_main_folder_of_a_source_is_an_exact_allow_list() {
         let cfg = cfg_at(Path::new("r"));
         assert_eq!(main_folder(&cfg, ".").as_deref(), Some("."));
-        assert_eq!(main_folder(&cfg, "projects/crash-sim").as_deref(), Some("projects/crash-sim"));
-        assert_eq!(main_folder(&cfg, "worktrees/crash-sim/t-1").as_deref(), Some("projects/crash-sim"));
-        assert_eq!(main_folder(&cfg, "worktrees/broadsword/t-1").as_deref(), Some("."), "Broadsword's own main checkout is the root");
-        for bad in ["", "projects", "projects/", "projects/a/b", "projects/..", "worktrees/p", "worktrees/p/", "worktrees/p/t/x", "worktrees/../t", "scratch/x", "run:projects/p", "elsewhere/p/t"] {
+        assert_eq!(
+            main_folder(&cfg, "projects/crash-sim").as_deref(),
+            Some("projects/crash-sim")
+        );
+        assert_eq!(
+            main_folder(&cfg, "worktrees/crash-sim/t-1").as_deref(),
+            Some("projects/crash-sim")
+        );
+        assert_eq!(
+            main_folder(&cfg, "worktrees/broadsword/t-1").as_deref(),
+            Some("."),
+            "Broadsword's own main checkout is the root"
+        );
+        for bad in [
+            "",
+            "projects",
+            "projects/",
+            "projects/a/b",
+            "projects/..",
+            "worktrees/p",
+            "worktrees/p/",
+            "worktrees/p/t/x",
+            "worktrees/../t",
+            "scratch/x",
+            "run:projects/p",
+            "elsewhere/p/t",
+        ] {
             assert_eq!(main_folder(&cfg, bad), None, "{bad}");
         }
         assert_eq!(Profile::Dev.dir(), "debug");
         assert_eq!(Profile::Release.dir(), "release");
         let k = kept_exe(&cfg, "crash-sim", Profile::Release, "crash-sim");
-        assert_eq!(k, cfg.build_dir.join(KEEP_DIR).join("crash-sim").join("release").join(format!("crash-sim{}", std::env::consts::EXE_SUFFIX)));
+        assert_eq!(
+            k,
+            cfg.build_dir
+                .join(KEEP_DIR)
+                .join("crash-sim")
+                .join("release")
+                .join(format!("crash-sim{}", std::env::consts::EXE_SUFFIX))
+        );
     }
 
     /// Review q-20261121-011535 (minor at kept_exe): two projects with the same bin name must never share one kept copy. The
@@ -593,17 +720,54 @@ mod tests {
     fn kept_copies_are_keyed_by_project() {
         let cfg = cfg_at(Path::new("r"));
         assert_eq!(kept_project(&cfg, ".").as_deref(), Some("broadsword"));
-        assert_eq!(kept_project(&cfg, "projects/crash-sim").as_deref(), Some("crash-sim"));
-        assert_eq!(kept_project(&cfg, "projects/other").as_deref(), Some("other"));
-        for bad in ["", "projects", "projects/", "projects/a/b", "projects/..", "projects/.", "projects/a\\b", "projects/c:x", "projects/broadsword", "projects/Broadsword", "worktrees/p/t", "run:projects/p", "elsewhere/p"] {
+        assert_eq!(
+            kept_project(&cfg, "projects/crash-sim").as_deref(),
+            Some("crash-sim")
+        );
+        assert_eq!(
+            kept_project(&cfg, "projects/other").as_deref(),
+            Some("other")
+        );
+        for bad in [
+            "",
+            "projects",
+            "projects/",
+            "projects/a/b",
+            "projects/..",
+            "projects/.",
+            "projects/a\\b",
+            "projects/c:x",
+            "projects/broadsword",
+            "projects/Broadsword",
+            "worktrees/p/t",
+            "run:projects/p",
+            "elsewhere/p",
+        ] {
             assert_eq!(kept_project(&cfg, bad), None, "{bad}");
         }
         // the same bin of two projects (and of the root) lands in three different places
-        let paths: Vec<PathBuf> = ["broadsword", "crash-sim", "other"].iter().map(|p| kept_exe(&cfg, p, Profile::Dev, "tool")).collect();
-        assert!(paths[0] != paths[1] && paths[1] != paths[2] && paths[0] != paths[2], "{paths:?}");
+        let paths: Vec<PathBuf> = ["broadsword", "crash-sim", "other"]
+            .iter()
+            .map(|p| kept_exe(&cfg, p, Profile::Dev, "tool"))
+            .collect();
+        assert!(
+            paths[0] != paths[1] && paths[1] != paths[2] && paths[0] != paths[2],
+            "{paths:?}"
+        );
         // and every main folder main_folder gives maps to its own project
-        for (source, project) in [(".", "broadsword"), ("worktrees/broadsword/t-1", "broadsword"), ("projects/crash-sim", "crash-sim"), ("worktrees/crash-sim/t-1", "crash-sim")] {
-            assert_eq!(main_folder(&cfg, source).and_then(|m| kept_project(&cfg, &m)).as_deref(), Some(project), "{source}");
+        for (source, project) in [
+            (".", "broadsword"),
+            ("worktrees/broadsword/t-1", "broadsword"),
+            ("projects/crash-sim", "crash-sim"),
+            ("worktrees/crash-sim/t-1", "crash-sim"),
+        ] {
+            assert_eq!(
+                main_folder(&cfg, source)
+                    .and_then(|m| kept_project(&cfg, &m))
+                    .as_deref(),
+                Some(project),
+                "{source}"
+            );
         }
     }
 
@@ -621,12 +785,26 @@ mod tests {
         ro.set_readonly(true);
         std::fs::set_permissions(&to, ro).unwrap();
         // a program running the copy: open with sharing for reads only, so it can be neither replaced nor deleted
-        let running = std::fs::OpenOptions::new().read(true).share_mode(1).open(&to).unwrap();
+        let running = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&to)
+            .unwrap();
         let r = copy_atomic(&from, &to);
-        assert!(matches!(r, Err(CopyFail::Replace(_))), "the replace must fail while the copy is open");
+        assert!(
+            matches!(r, Err(CopyFail::Replace(_))),
+            "the replace must fail while the copy is open"
+        );
         drop(running);
-        assert_eq!(std::fs::read(&to).unwrap(), b"old build", "the old copy stays");
-        assert!(std::fs::metadata(&to).unwrap().permissions().readonly(), "and stays read-only");
+        assert_eq!(
+            std::fs::read(&to).unwrap(),
+            b"old build",
+            "the old copy stays"
+        );
+        assert!(
+            std::fs::metadata(&to).unwrap().permissions().readonly(),
+            "and stays read-only"
+        );
         assert!(!copy_tmp(&to).exists(), "no temp file is left");
         let plain = d.join("plain");
         std::fs::write(&plain, b"").unwrap();
@@ -644,11 +822,18 @@ mod tests {
         assert_eq!(read_note(&cfg, "p").as_deref(), Some("worktrees/p/t-1"));
         write_note(&cfg, "p", ".").unwrap();
         assert_eq!(read_note(&cfg, "p").as_deref(), Some("."));
-        assert!(!notes_dir(&cfg).join("p.tmp").exists(), "no temp file is left");
+        assert!(
+            !notes_dir(&cfg).join("p.tmp").exists(),
+            "no temp file is left"
+        );
         assert!(write_note(&cfg, "../x", ".").is_err());
         assert_eq!(read_note(&cfg, "../x"), None);
         std::fs::write(notes_dir(&cfg).join("empty"), "\n").unwrap();
-        assert_eq!(read_note(&cfg, "empty"), None, "an empty note means unknown");
+        assert_eq!(
+            read_note(&cfg, "empty"),
+            None,
+            "an empty note means unknown"
+        );
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -657,44 +842,87 @@ mod tests {
         let cfg = cfg_at(Path::new("r"));
         let dir = cfg.worktrees_dir.join("p").join("t");
         let c = clean_command(&cfg, &dir, "my-pkg", Profile::Dev).unwrap();
-        let args: Vec<String> = c.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        let args: Vec<String> = c
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
         assert_eq!(args[0], "clean");
-        let at = args.iter().position(|a| a == "-p").expect("-p is always there");
+        let at = args
+            .iter()
+            .position(|a| a == "-p")
+            .expect("-p is always there");
         assert_eq!(args[at + 1], "my-pkg");
         assert!(args.contains(&"--offline".to_string()));
-        let t = args.iter().position(|a| a == "--target-dir").expect("the target dir is explicit");
+        let t = args
+            .iter()
+            .position(|a| a == "--target-dir")
+            .expect("the target dir is explicit");
         assert_eq!(Path::new(&args[t + 1]), cfg.build_dir);
-        let env: Vec<_> = c.get_envs().filter(|(k, _)| *k == "CARGO_TARGET_DIR").collect();
+        let env: Vec<_> = c
+            .get_envs()
+            .filter(|(k, _)| *k == "CARGO_TARGET_DIR")
+            .collect();
         assert_eq!(env.len(), 1);
         assert_eq!(Path::new(env[0].1.unwrap()), cfg.build_dir);
         // refusals: no package name, a name that is not plain, a build folder that is not inside root, sources inside it
         for bad in ["", "a b", "../x", "a/b"] {
-            assert!(clean_command(&cfg, &dir, bad, Profile::Dev).is_err(), "{bad}");
+            assert!(
+                clean_command(&cfg, &dir, bad, Profile::Dev).is_err(),
+                "{bad}"
+            );
         }
         let mut wild = cfg.clone();
         wild.build_dir = wild.root.clone();
-        assert!(clean_command(&wild, &dir, "p", Profile::Dev).is_err(), "build_dir == root");
+        assert!(
+            clean_command(&wild, &dir, "p", Profile::Dev).is_err(),
+            "build_dir == root"
+        );
         wild.build_dir = PathBuf::from("elsewhere").join("build");
-        assert!(clean_command(&wild, &dir, "p", Profile::Dev).is_err(), "build_dir outside root");
+        assert!(
+            clean_command(&wild, &dir, "p", Profile::Dev).is_err(),
+            "build_dir outside root"
+        );
         wild.build_dir = cfg.root.join("..").join("build");
-        assert!(clean_command(&wild, &dir, "p", Profile::Dev).is_err(), "build_dir with ..");
-        assert!(clean_command(&cfg, &cfg.build_dir.join("deep"), "p", Profile::Dev).is_err(), "source inside the build folder");
-        assert!(clean_command(&cfg, &cfg.root, "p", Profile::Dev).is_ok(), "the main checkout contains the build folder, which is fine");
+        assert!(
+            clean_command(&wild, &dir, "p", Profile::Dev).is_err(),
+            "build_dir with .."
+        );
+        assert!(
+            clean_command(&cfg, &cfg.build_dir.join("deep"), "p", Profile::Dev).is_err(),
+            "source inside the build folder"
+        );
+        assert!(
+            clean_command(&cfg, &cfg.root, "p", Profile::Dev).is_ok(),
+            "the main checkout contains the build folder, which is fine"
+        );
     }
 
     #[test]
     fn a_stale_package_is_cleaned_in_the_release_profile_too_with_the_same_guards() {
         let cfg = cfg_at(Path::new("r"));
         let dir = cfg.worktrees_dir.join("p").join("t");
-        let args = |p: Profile| -> Vec<String> { clean_command(&cfg, &dir, "my-pkg", p).unwrap().get_args().map(|a| a.to_string_lossy().into_owned()).collect() };
+        let args = |p: Profile| -> Vec<String> {
+            clean_command(&cfg, &dir, "my-pkg", p)
+                .unwrap()
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
         let (dev, rel) = (args(Profile::Dev), args(Profile::Release));
         assert!(!dev.contains(&"--release".to_string()), "{dev:?}");
-        assert_eq!(rel.iter().filter(|a| *a == "--release").count(), 1, "{rel:?}");
+        assert_eq!(
+            rel.iter().filter(|a| *a == "--release").count(),
+            1,
+            "{rel:?}"
+        );
         // the release clean is the same per-package clean aimed at the build folder, plus the flag
         assert_eq!(rel[..rel.len() - 1], dev[..], "{rel:?} vs {dev:?}");
         let at = rel.iter().position(|a| a == "-p").unwrap();
         assert_eq!(rel[at + 1], "my-pkg");
-        assert!(clean_command(&cfg, &dir, "a b", Profile::Release).is_err(), "the release clean keeps the refusals");
+        assert!(
+            clean_command(&cfg, &dir, "a b", Profile::Release).is_err(),
+            "the release clean keeps the refusals"
+        );
         // and every stale package is cleaned in both profiles
         assert_eq!(CLEAN_PROFILES, [Profile::Dev, Profile::Release]);
     }
@@ -703,11 +931,19 @@ mod tests {
     fn the_only_clean_in_this_file_is_the_guarded_one() {
         let marker = "#[cfg(test)]\nmod tests";
         let parent = include_str!("buildsrc.rs").replace("\r\n", "\n");
-        let (parent_code, _) = parent.split_once(marker).expect("buildsrc.rs has its inline test module");
+        let (parent_code, _) = parent
+            .split_once(marker)
+            .expect("buildsrc.rs has its inline test module");
         let child = include_str!("buildsrc/packages.rs").replace("\r\n", "\n");
-        assert!(!child.contains(marker), "packages.rs has no inline test module, so all of it is code");
+        assert!(
+            !child.contains(marker),
+            "packages.rs has no inline test module, so all of it is code"
+        );
         let prepare = include_str!("buildsrc/prepare_step.rs").replace("\r\n", "\n");
-        assert!(!prepare.contains(marker), "prepare_step.rs has no inline test module, so all of it is code");
+        assert!(
+            !prepare.contains(marker),
+            "prepare_step.rs has no inline test module, so all of it is code"
+        );
         let code = [parent_code, child.as_str(), prepare.as_str()].concat();
         assert_eq!(code.matches(".arg(\"clean\")").count(), 1);
         assert_eq!(code.matches("\"clean\"").count(), 1);
@@ -718,9 +954,32 @@ mod tests {
         let cfg = cfg_at(Path::new("r"));
         let exe = format!("broadsword{}", std::env::consts::EXE_SUFFIX);
         assert!(check_running_binary(&cfg, &cfg.build_dir.join("debug").join(&exe)).is_ok());
-        assert!(check_running_binary(&cfg, &cfg.build_dir.join("debug").join("..").join("debug").join(&exe)).is_ok(), "normalised");
-        let e = check_running_binary(&cfg, &cfg.worktrees_dir.join("p").join("t").join("build").join("debug").join(&exe)).unwrap_err();
-        assert!(e.contains("running binary is") && e.contains("vouches only for"), "{e}");
+        assert!(
+            check_running_binary(
+                &cfg,
+                &cfg.build_dir
+                    .join("debug")
+                    .join("..")
+                    .join("debug")
+                    .join(&exe)
+            )
+            .is_ok(),
+            "normalised"
+        );
+        let e = check_running_binary(
+            &cfg,
+            &cfg.worktrees_dir
+                .join("p")
+                .join("t")
+                .join("build")
+                .join("debug")
+                .join(&exe),
+        )
+        .unwrap_err();
+        assert!(
+            e.contains("running binary is") && e.contains("vouches only for"),
+            "{e}"
+        );
         assert!(check_running_binary(&cfg, &cfg.build_dir.join("release").join(&exe)).is_err());
     }
 
@@ -728,7 +987,12 @@ mod tests {
     #[test]
     fn clean_refuses_a_build_folder_that_is_a_junction() {
         let d = tmp("junction");
-        let d = PathBuf::from(d.canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\?\"));
+        let d = PathBuf::from(
+            d.canonicalize()
+                .unwrap()
+                .to_string_lossy()
+                .trim_start_matches(r"\?\"),
+        );
         let mut cfg = cfg_at(&d);
         let real = d.join("elsewhere");
         std::fs::create_dir_all(&real).unwrap();
@@ -737,14 +1001,27 @@ mod tests {
         let link = parent.join("link");
         let ok = {
             use std::os::windows::process::CommandExt;
-            Command::new("cmd").arg("/C").raw_arg(format!("mklink /J \"{}\" \"{}\"", link.display(), real.display())).output().unwrap().status.success()
+            Command::new("cmd")
+                .arg("/C")
+                .raw_arg(format!(
+                    "mklink /J \"{}\" \"{}\"",
+                    link.display(),
+                    real.display()
+                ))
+                .output()
+                .unwrap()
+                .status
+                .success()
         };
         assert!(ok, "mklink /J failed");
         cfg.build_dir = link.join("build"); // a parent of the build folder is a junction
         let e = clean_command(&cfg, &d, "p", Profile::Dev).unwrap_err();
         assert!(e.contains("junction"), "{e}");
         cfg.build_dir = link.clone();
-        assert!(clean_command(&cfg, &d, "p", Profile::Dev).is_err(), "the build folder itself");
+        assert!(
+            clean_command(&cfg, &d, "p", Profile::Dev).is_err(),
+            "the build folder itself"
+        );
         cfg.build_dir = parent;
         assert!(clean_command(&cfg, &d, "p", Profile::Dev).is_ok());
         let _ = std::fs::remove_dir(&link);
@@ -769,7 +1046,10 @@ mod tests {
     fn package_table_is_not_a_package_subtable() {
         let t = "[package.metadata.x]\nname = \"decoy\"\n[package]\nname = \"real\" # c\n";
         assert_eq!(package_name_in(t).as_deref(), Some("real"));
-        assert_eq!(package_name_in("[package.metadata.x]\nname = \"decoy\"\n"), None);
+        assert_eq!(
+            package_name_in("[package.metadata.x]\nname = \"decoy\"\n"),
+            None
+        );
         assert_eq!(package_name_in("[dependencies]\nname = \"x\"\n"), None);
         let ws = "[workspace]\nmembers = [\"a\", 'b/*',\n  \"c\"] # x\nresolver = \"2\"\n[other]\nmembers = [\"no\"]\n";
         assert_eq!(workspace_members_in(ws), ["a", "b/*", "c"]);
@@ -788,9 +1068,15 @@ mod tests {
         assert_eq!(unlisted_markers(&cfg).len(), 2);
         assert!(marker_file(&cfg, "worktrees/p/t-1") != marker_file(&cfg, "worktrees%2Fp/t-1"));
         let e = check_installable(&cfg).unwrap_err();
-        assert!(e.contains("folder marker") && e.contains("worktrees/p/t-1"), "{e}");
+        assert!(
+            e.contains("folder marker") && e.contains("worktrees/p/t-1"),
+            "{e}"
+        );
         std::fs::remove_file(marker_file(&cfg, ".")).unwrap();
-        assert!(check_installable(&cfg).is_err(), "a marker for another folder still refuses");
+        assert!(
+            check_installable(&cfg).is_err(),
+            "a marker for another folder still refuses"
+        );
         std::fs::remove_file(marker_file(&cfg, "worktrees/p/t-1")).unwrap();
         assert!(check_installable(&cfg).is_ok());
         std::fs::remove_dir_all(&d).unwrap();
@@ -799,7 +1085,13 @@ mod tests {
     #[test]
     fn bin_targets_are_read_from_cargo_metadata() {
         let m = r#"{"packages":[{"name":"a","targets":[{"kind":["lib"],"name":"a"},{"kind":["bin"],"name":"tool"},{"kind":["test"],"name":"t"},{"kind":["bin"],"name":"tool"}]},{"name":"b","targets":[]}],"version":1}"#;
-        assert_eq!(parse_bins(m).unwrap(), [("a".to_string(), vec!["tool".to_string()]), ("b".to_string(), vec![])]);
+        assert_eq!(
+            parse_bins(m).unwrap(),
+            [
+                ("a".to_string(), vec!["tool".to_string()]),
+                ("b".to_string(), vec![])
+            ]
+        );
         for bad in [
             r#"{"packages":[{"name":"a","targets":[{"kind":["bin"],"name":"x/y"}]}]}"#,
             r#"{"packages":[{"name":"a","targets":[{"kind":["bin"],"name":"x.y"}]}]}"#,
@@ -822,10 +1114,24 @@ mod tests {
         cfg.state_dir = d.join("state");
         assert_eq!(read_bin_note(&cfg, "tool"), None);
         write_bin_note(&cfg, "tool", "worktrees/p/t-1").unwrap();
-        assert_eq!(read_bin_note(&cfg, "tool").as_deref(), Some("worktrees/p/t-1"));
-        assert!(notes_dir(&cfg).join("bin.tool").is_file() && !notes_dir(&cfg).join("bin.tool.tmp").exists());
-        assert_eq!(read_note(&cfg, "tool"), None, "a bin note is not the package note of the same name");
-        assert_eq!(read_note(&cfg, "bin.tool"), None, "and no package name reaches it");
+        assert_eq!(
+            read_bin_note(&cfg, "tool").as_deref(),
+            Some("worktrees/p/t-1")
+        );
+        assert!(
+            notes_dir(&cfg).join("bin.tool").is_file()
+                && !notes_dir(&cfg).join("bin.tool.tmp").exists()
+        );
+        assert_eq!(
+            read_note(&cfg, "tool"),
+            None,
+            "a bin note is not the package note of the same name"
+        );
+        assert_eq!(
+            read_note(&cfg, "bin.tool"),
+            None,
+            "and no package name reaches it"
+        );
         assert!(write_bin_note(&cfg, "../x", ".").is_err());
         assert_eq!(read_bin_note(&cfg, "a b"), None);
         std::fs::remove_dir_all(&d).unwrap();
@@ -840,17 +1146,29 @@ mod tests {
         cfg.state_dir = d.join("state");
         let pkg = env!("CARGO_PKG_NAME");
         write_note(&cfg, pkg, MAIN_SOURCE).unwrap();
-        assert!(check_installable(&cfg).is_ok(), "a main package note and no bin note (an older build): accepted");
+        assert!(
+            check_installable(&cfg).is_ok(),
+            "a main package note and no bin note (an older build): accepted"
+        );
         write_bin_note(&cfg, pkg, MAIN_SOURCE).unwrap();
         assert!(check_installable(&cfg).is_ok());
         write_bin_note(&cfg, pkg, "worktrees/broadsword/t-1").unwrap();
         let e = check_installable(&cfg).unwrap_err();
-        assert!(e.contains("binary target") && e.contains("worktrees/broadsword/t-1"), "{e}");
+        assert!(
+            e.contains("binary target") && e.contains("worktrees/broadsword/t-1"),
+            "{e}"
+        );
         write_bin_note(&cfg, pkg, "run:.").unwrap();
-        assert!(check_installable(&cfg).is_err(), "a run note on the bin refuses too");
+        assert!(
+            check_installable(&cfg).is_err(),
+            "a run note on the bin refuses too"
+        );
         std::fs::write(notes_dir(&cfg).join(format!("bin.{pkg}")), "\n").unwrap();
         let e = check_installable(&cfg).unwrap_err();
-        assert!(e.contains("cannot be read or is empty"), "an empty bin note refuses: {e}");
+        assert!(
+            e.contains("cannot be read or is empty"),
+            "an empty bin note refuses: {e}"
+        );
         write_bin_note(&cfg, pkg, MAIN_SOURCE).unwrap();
         assert!(check_installable(&cfg).is_ok());
         std::fs::remove_dir_all(&d).unwrap();
@@ -865,7 +1183,10 @@ mod tests {
         assert!(check_installable(&cfg).unwrap_err().contains("no record"));
         write_note(&cfg, pkg, "worktrees/broadsword/t-1").unwrap();
         let e = check_installable(&cfg).unwrap_err();
-        assert!(e.contains("worktrees/broadsword/t-1") && e.contains("main checkout"), "{e}");
+        assert!(
+            e.contains("worktrees/broadsword/t-1") && e.contains("main checkout"),
+            "{e}"
+        );
         write_note(&cfg, pkg, "projects/broadsword").unwrap();
         assert!(check_installable(&cfg).is_err());
         write_note(&cfg, pkg, MAIN_SOURCE).unwrap();

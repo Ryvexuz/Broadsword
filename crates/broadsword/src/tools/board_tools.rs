@@ -374,7 +374,15 @@ const TASK_BRIEF: Param = Param {
     required: false,
     description: concat!("Optional path to an orchestrator-owned brief file inside `state/briefs/` or `docs/briefs/` on main. When given, its canonical relative path and SHA-256 digest are recorded on the task and verified by `queue_add`.", NO_DASH!()),
 };
-const TASK_ID: Param = Param { name: "id", ty: Ty::String, required: true, description: concat!("The exact task id, as printed by `task_add` and shown in the first column of `task_list`.", NO_DASH!()) };
+const TASK_ID: Param = Param {
+    name: "id",
+    ty: Ty::String,
+    required: true,
+    description: concat!(
+        "The exact task id, as printed by `task_add` and shown in the first column of `task_list`.",
+        NO_DASH!()
+    ),
+};
 const TASK_OWNER: Param = Param { name: "owner", ty: Ty::String, required: true, description: concat!("Free text naming who runs the task, for example `coder-1`. Shown in conflict messages so others know whom to wait for. Must not be empty.", NO_DASH!()) };
 const TASK_NOTE: Param = Param { name: "note", ty: Ty::String, required: false, description: concat!("A short note stored with the task, for example what was merged or why it failed. Whitespace runs are collapsed. Default: none.", " FREE TEXT: over MCP a value that starts with `-` and a value with line breaks are both accepted (the command line gets it as the single argument after `--note`; whitespace runs, line breaks included, are collapsed). A NUL is refused.") };
 const TASK_WORKTREE: Param = Param {

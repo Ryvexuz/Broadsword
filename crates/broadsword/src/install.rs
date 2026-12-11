@@ -42,7 +42,12 @@ pub struct Report {
 fn leftovers(dir: &Path) -> Vec<String> {
     let (old, tmp) = (aside_prefix(), temp_prefix());
     let mut v: Vec<String> = fs::read_dir(dir)
-        .map(|rd| rd.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| n.starts_with(&old) || n.starts_with(&tmp)).collect())
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| e.file_name().into_string().ok())
+                .filter(|n| n.starts_with(&old) || n.starts_with(&tmp))
+                .collect()
+        })
         .unwrap_or_default();
     v.sort();
     v
@@ -51,7 +56,10 @@ fn leftovers(dir: &Path) -> Vec<String> {
 /// Install `src` into `dir` as `broadsword[.exe]`. `stamp` makes the temporary and renamed-aside names unique.
 pub fn install(src: &Path, dir: &Path, stamp: &str) -> Result<Report, String> {
     let target = dir.join(exe_name());
-    let mut report = Report { target: target.clone(), ..Report::default() };
+    let mut report = Report {
+        target: target.clone(),
+        ..Report::default()
+    };
     fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     if let (Ok(a), Ok(b)) = (src.canonicalize(), target.canonicalize()) {
         if a == b {
@@ -67,7 +75,11 @@ pub fn install(src: &Path, dir: &Path, stamp: &str) -> Result<Report, String> {
             Err(_) => report.still_in_use.push(name),
         }
     }
-    let temp = dir.join(format!("{}{stamp}{}", temp_prefix(), std::env::consts::EXE_SUFFIX));
+    let temp = dir.join(format!(
+        "{}{stamp}{}",
+        temp_prefix(),
+        std::env::consts::EXE_SUFFIX
+    ));
     report.bytes = fs::copy(src, &temp).map_err(|e| {
         let _ = fs::remove_file(&temp);
         format!("cannot copy {} to {}: {e}", src.display(), temp.display())
@@ -82,7 +94,10 @@ pub fn install(src: &Path, dir: &Path, stamp: &str) -> Result<Report, String> {
                 let _ = fs::rename(&aside, &target); // put the old binary back: never leave the install empty
             }
             let _ = fs::remove_file(&temp);
-            return Err(format!("cannot move the new binary into place at {}: {e}", target.display()));
+            return Err(format!(
+                "cannot move the new binary into place at {}: {e}",
+                target.display()
+            ));
         }
         if moved {
             report.moved_aside = Some(aside_name);
@@ -104,12 +119,16 @@ pub fn print_report(r: &Report) {
         println!("removed old copies: {}", r.removed.join(", "));
     }
     if !r.still_in_use.is_empty() {
-        println!("old copies still in use (left in place): {}", r.still_in_use.join(", "));
+        println!(
+            "old copies still in use (left in place): {}",
+            r.still_in_use.join(", ")
+        );
     }
 }
 
 pub fn cmd_install(cfg: &Config) -> Result<ExitCode, String> {
-    let src = std::env::current_exe().map_err(|e| format!("cannot find the running binary: {e}"))?;
+    let src =
+        std::env::current_exe().map_err(|e| format!("cannot find the running binary: {e}"))?;
     // Only the main checkout's code may become the installed copy (it runs the hook and the MCP server for everyone). The
     // already-installed file is exempt: installing it onto itself does nothing.
     let is_installed_copy = matches!((src.canonicalize(), cfg.install_dir.join(exe_name()).canonicalize()), (Ok(a), Ok(b)) if a == b);
@@ -117,8 +136,16 @@ pub fn cmd_install(cfg: &Config) -> Result<ExitCode, String> {
         crate::buildsrc::check_installable(cfg)?;
         crate::buildsrc::check_running_binary(cfg, &src)?;
     }
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| (d.as_secs(), d.subsec_millis())).unwrap_or((0, 0));
-    let stamp = format!("{}{:03}-{}", crate::job::file_stamp(secs.0), secs.1, std::process::id());
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| (d.as_secs(), d.subsec_millis()))
+        .unwrap_or((0, 0));
+    let stamp = format!(
+        "{}{:03}-{}",
+        crate::job::file_stamp(secs.0),
+        secs.1,
+        std::process::id()
+    );
     let report = install(&src, &cfg.install_dir, &stamp)?;
     print_report(&report);
     Ok(ExitCode::SUCCESS)
@@ -131,7 +158,9 @@ mod tests {
     struct Dir(PathBuf);
     impl Dir {
         fn new(name: &str) -> Dir {
-            let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scratch").join(format!("inst-{name}-{}", std::process::id()));
+            let d = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../scratch")
+                .join(format!("inst-{name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&d);
             fs::create_dir_all(&d).unwrap();
             Dir(d)
@@ -154,12 +183,22 @@ mod tests {
         let d = Dir::new("new");
         let bin = d.0.join("deep/bin");
         let r = install(&source(&d, "one"), &bin, "s1").unwrap();
-        assert_eq!((r.bytes, r.moved_aside, r.already_installed), (3, None, false));
+        assert_eq!(
+            (r.bytes, r.moved_aside, r.already_installed),
+            (3, None, false)
+        );
         assert_eq!(fs::read_to_string(&r.target).unwrap(), "one");
         let r = install(&source(&d, "two!"), &bin, "s2").unwrap();
         assert_eq!(fs::read_to_string(&r.target).unwrap(), "two!");
-        assert_eq!(r.moved_aside, None, "an unlocked target is replaced in place");
-        assert_eq!(fs::read_dir(&bin).unwrap().count(), 1, "no temp file is left behind");
+        assert_eq!(
+            r.moved_aside, None,
+            "an unlocked target is replaced in place"
+        );
+        assert_eq!(
+            fs::read_dir(&bin).unwrap().count(),
+            1,
+            "no temp file is left behind"
+        );
     }
 
     #[test]
@@ -179,7 +218,11 @@ mod tests {
         let bin = d.0.join("bin");
         fs::create_dir_all(&bin).unwrap();
         let suffix = std::env::consts::EXE_SUFFIX;
-        for n in [format!("broadsword.old-1{suffix}"), format!("broadsword.new-2{suffix}"), "notes.txt".to_string()] {
+        for n in [
+            format!("broadsword.old-1{suffix}"),
+            format!("broadsword.new-2{suffix}"),
+            "notes.txt".to_string(),
+        ] {
             fs::write(bin.join(n), "x").unwrap();
         }
         let r = install(&source(&d, "n"), &bin, "s").unwrap();
@@ -193,7 +236,11 @@ mod tests {
     #[cfg(windows)]
     fn lock(path: &Path) -> fs::File {
         use std::os::windows::fs::OpenOptionsExt;
-        fs::OpenOptions::new().read(true).share_mode(0).open(path).unwrap()
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(path)
+            .unwrap()
     }
 
     #[cfg(windows)]
@@ -207,10 +254,21 @@ mod tests {
         let first = install(&source(&d, "old"), &bin, "s1").unwrap();
         let held = lock(&first.target);
         let err = install(&source(&d, "new"), &bin, "s2").unwrap_err();
-        assert!(err.contains("cannot move the new binary into place"), "{err}");
+        assert!(
+            err.contains("cannot move the new binary into place"),
+            "{err}"
+        );
         drop(held);
-        assert_eq!(fs::read_to_string(&first.target).unwrap(), "old", "the old binary is untouched");
-        assert_eq!(fs::read_dir(&bin).unwrap().count(), 1, "no temp file or aside file is left behind");
+        assert_eq!(
+            fs::read_to_string(&first.target).unwrap(),
+            "old",
+            "the old binary is untouched"
+        );
+        assert_eq!(
+            fs::read_dir(&bin).unwrap().count(),
+            1,
+            "no temp file or aside file is left behind"
+        );
         let again = install(&source(&d, "new"), &bin, "s3").unwrap();
         assert_eq!(fs::read_to_string(&again.target).unwrap(), "new");
     }

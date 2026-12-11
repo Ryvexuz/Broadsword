@@ -14,7 +14,11 @@ use std::path::{Path, PathBuf};
 /// One record value from a list: the items joined by `|`, with a `\` or `|` inside an item written `\\` or `\|`.
 /// (Line breaks need nothing here: the record escapes them when it is saved.)
 pub fn encode_list<S: AsRef<str>>(items: &[S]) -> String {
-    items.iter().map(|i| i.as_ref().replace('\\', "\\\\").replace('|', "\\|")).collect::<Vec<_>>().join("|")
+    items
+        .iter()
+        .map(|i| i.as_ref().replace('\\', "\\\\").replace('|', "\\|"))
+        .collect::<Vec<_>>()
+        .join("|")
 }
 
 /// The items of an `encode_list` value: split only on a `|` that is not escaped, then `\\` -> `\` and `\|` -> `|`.
@@ -60,7 +64,9 @@ pub struct Record {
 }
 
 fn esc(v: &str) -> String {
-    v.replace('\\', "\\\\").replace('\r', "\\r").replace('\n', "\\n")
+    v.replace('\\', "\\\\")
+        .replace('\r', "\\r")
+        .replace('\n', "\\n")
 }
 
 fn unesc(v: &str) -> String {
@@ -103,21 +109,34 @@ impl Record {
     }
 
     pub fn render(&self) -> String {
-        self.fields.iter().map(|(k, v)| format!("{k} = {}\n", esc(v))).collect()
+        self.fields
+            .iter()
+            .map(|(k, v)| format!("{k} = {}\n", esc(v)))
+            .collect()
     }
 
     pub fn parse(path: &Path, text: &str) -> Record {
         let fields = text
             .lines()
-            .filter_map(|l| l.split_once(" = ").or_else(|| l.strip_suffix(" =").map(|k| (k, ""))))
+            .filter_map(|l| {
+                l.split_once(" = ")
+                    .or_else(|| l.strip_suffix(" =").map(|k| (k, "")))
+            })
             .map(|(k, v)| (k.trim().to_string(), unesc(v)))
             .collect();
-        Record { path: path.to_path_buf(), fields }
+        Record {
+            path: path.to_path_buf(),
+            fields,
+        }
     }
 
     /// Write atomically: temp file in the same folder, then rename over the record.
     pub fn save(&self) -> std::io::Result<()> {
-        let ext = self.path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+        let ext = self
+            .path
+            .extension()
+            .map(|e| e.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let tmp = self.path.with_extension(format!("{ext}.tmp"));
         {
             let mut f = std::fs::File::create(&tmp)?;
@@ -134,7 +153,15 @@ pub fn jobs_dir(cfg: &Config) -> PathBuf {
 
 /// Keep ids safe for file names and Git ref names.
 pub fn sanitize(s: &str) -> String {
-    s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 /// Claim a unique job id: `<base>`, `<base>-2`, ... The claim is an exclusive create of the `.rec`
@@ -148,11 +175,22 @@ pub fn create_ext(dir: &Path, base: &str, ext: &str) -> std::io::Result<Record> 
     std::fs::create_dir_all(dir)?;
     let base = sanitize(base);
     for n in 1u32.. {
-        let id = if n == 1 { base.clone() } else { format!("{base}-{n}") };
+        let id = if n == 1 {
+            base.clone()
+        } else {
+            format!("{base}-{n}")
+        };
         let path = dir.join(format!("{id}.{ext}"));
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
             Ok(_) => {
-                let mut r = Record { path, fields: BTreeMap::new() };
+                let mut r = Record {
+                    path,
+                    fields: BTreeMap::new(),
+                };
                 r.set("id", id);
                 return Ok(r);
             }
@@ -164,7 +202,8 @@ pub fn create_ext(dir: &Path, base: &str, ext: &str) -> std::io::Result<Record> 
 }
 
 pub fn load(path: &Path) -> Result<Record, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     Ok(Record::parse(path, &text))
 }
 
@@ -194,7 +233,9 @@ mod tests {
     use super::*;
 
     fn tmp(tag: &str) -> PathBuf {
-        let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scratch").join(format!("bs-rec-{tag}-{}", std::process::id()));
+        let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scratch")
+            .join(format!("bs-rec-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
     }
@@ -213,7 +254,11 @@ mod tests {
         assert_eq!(back.get("command"), "echo a = b\\c\nsecond line");
         assert_eq!(back.get("empty"), "");
         assert_eq!(back.get("missing"), "");
-        assert_eq!(std::fs::read_to_string(&r.path).unwrap().lines().count(), 4, "newline must be escaped: one line per field");
+        assert_eq!(
+            std::fs::read_to_string(&r.path).unwrap().lines().count(),
+            4,
+            "newline must be escaped: one line per field"
+        );
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -221,17 +266,33 @@ mod tests {
     #[test]
     fn lists_round_trip_through_a_record() {
         let d = tmp("list");
-        let names = ["plain.txt", ".env.a|b", "a\\b\\", "\\|", "x\ny", "cr\r\nlf", "|", "trailing\\"];
+        let names = [
+            "plain.txt",
+            ".env.a|b",
+            "a\\b\\",
+            "\\|",
+            "x\ny",
+            "cr\r\nlf",
+            "|",
+            "trailing\\",
+        ];
         let mut r = create(&d, "l").unwrap();
         r.set("names", encode_list(&names));
         r.set("raw", "a\r\nb");
         r.save().unwrap();
         let text = std::fs::read_to_string(&r.path).unwrap();
         assert_eq!(text.lines().count(), 3, "one line per field: {text:?}");
-        assert!(!text.contains('\r'), "a carriage return is escaped, not written raw");
+        assert!(
+            !text.contains('\r'),
+            "a carriage return is escaped, not written raw"
+        );
         let back = load(&r.path).unwrap();
         assert_eq!(decode_list(back.get("names")), names);
-        assert_eq!(back.get("raw"), "a\r\nb", "a carriage return is kept, never dropped");
+        assert_eq!(
+            back.get("raw"),
+            "a\r\nb",
+            "a carriage return is kept, never dropped"
+        );
         assert_eq!(decode_list(""), Vec::<String>::new());
         std::fs::remove_dir_all(&d).unwrap();
     }
@@ -240,9 +301,16 @@ mod tests {
     #[test]
     fn old_unescaped_lists_still_parse() {
         let back = Record::parse(Path::new("old.rec"), "id = old\nsecret_skipped = .env|.env.local|sub/.env\nignored_skipped_len = 600|10\nwin = a\\\\b|c\n");
-        assert_eq!(decode_list(back.get("secret_skipped")), [".env", ".env.local", "sub/.env"]);
+        assert_eq!(
+            decode_list(back.get("secret_skipped")),
+            [".env", ".env.local", "sub/.env"]
+        );
         assert_eq!(decode_list(back.get("ignored_skipped_len")), ["600", "10"]);
-        assert_eq!(decode_list(back.get("win")), ["a\\b", "c"], "an old lone backslash is kept");
+        assert_eq!(
+            decode_list(back.get("win")),
+            ["a\\b", "c"],
+            "an old lone backslash is kept"
+        );
     }
 
     #[test]
@@ -254,7 +322,10 @@ mod tests {
         r.set("status", DONE);
         r.save().unwrap();
         assert_eq!(load(&r.path).unwrap().status(), "done");
-        assert!(!d.join("j.rec.tmp").exists(), "temp file must be renamed away");
+        assert!(
+            !d.join("j.rec.tmp").exists(),
+            "temp file must be renamed away"
+        );
         // a half-written temp left by a kill is never read as a record
         std::fs::write(d.join("k.rec.tmp"), "id = k\nstatus = run").unwrap();
         let all = load_all(&d);
@@ -266,10 +337,22 @@ mod tests {
     #[test]
     fn ids_are_unique_and_safe() {
         let d = tmp("ids");
-        let ids: Vec<String> = (0..4).map(|_| create(&d, "20260101-000000-my proj-run").unwrap().id().to_string()).collect();
+        let ids: Vec<String> = (0..4)
+            .map(|_| {
+                create(&d, "20260101-000000-my proj-run")
+                    .unwrap()
+                    .id()
+                    .to_string()
+            })
+            .collect();
         assert_eq!(
             ids,
-            ["20260101-000000-my_proj-run", "20260101-000000-my_proj-run-2", "20260101-000000-my_proj-run-3", "20260101-000000-my_proj-run-4"]
+            [
+                "20260101-000000-my_proj-run",
+                "20260101-000000-my_proj-run-2",
+                "20260101-000000-my_proj-run-3",
+                "20260101-000000-my_proj-run-4"
+            ]
         );
         std::fs::remove_dir_all(&d).unwrap();
     }

@@ -4,7 +4,11 @@ use super::*;
 
 /// The files that may be claimed by key (`<file>#<key>`): the settings file, its loader and the shared test support,
 /// which many tasks touch one key at a time. clients/codex_coder.py keeps the same list.
-pub const KEY_CLAIM_FILES: [&str; 3] = ["broadsword.toml", "crates/broadsword/src/config.rs", "crates/broadsword/tests/support/mod.rs"];
+pub const KEY_CLAIM_FILES: [&str; 3] = [
+    "broadsword.toml",
+    "crates/broadsword/src/config.rs",
+    "crates/broadsword/tests/support/mod.rs",
+];
 
 /// Validate and normalise one claim: a file or folder path relative to the project root.
 /// `/` and `\` are the same, `.` segments and a trailing slash vanish. Absolute paths, drive letters, `..`,
@@ -25,7 +29,11 @@ pub fn normalize_claim(raw: &str) -> Result<String, String> {
     // Trim the path as before, but never trim an invalid key into a valid one.
     let (path, key) = match raw.trim_start().split_once('#') {
         Some((path, key)) => {
-            if key.is_empty() || !key.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_') {
+            if key.is_empty()
+                || !key
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+            {
                 return bad("key must match [a-z0-9_]+");
             }
             (path.trim(), Some(key))
@@ -67,10 +75,20 @@ pub fn overlaps_with(a: &str, b: &str, case_insensitive: bool) -> bool {
     if a == WHOLE_PROJECT || b == WHOLE_PROJECT {
         return true;
     }
-    let fold = |s: &str| if case_insensitive { s.to_lowercase() } else { s.to_string() };
+    let fold = |s: &str| {
+        if case_insensitive {
+            s.to_lowercase()
+        } else {
+            s.to_string()
+        }
+    };
     let (a, b) = (fold(a), fold(b));
-    let (a, ak) = a.split_once('#').map_or((a.as_str(), None), |(p, k)| (p, Some(k)));
-    let (b, bk) = b.split_once('#').map_or((b.as_str(), None), |(p, k)| (p, Some(k)));
+    let (a, ak) = a
+        .split_once('#')
+        .map_or((a.as_str(), None), |(p, k)| (p, Some(k)));
+    let (b, bk) = b
+        .split_once('#')
+        .map_or((b.as_str(), None), |(p, k)| (p, Some(k)));
     if a == b {
         return ak.is_none() || bk.is_none() || ak == bk;
     }
@@ -112,4 +130,3 @@ fn same(a: &str, b: &str) -> bool {
         a == b
     }
 }
-

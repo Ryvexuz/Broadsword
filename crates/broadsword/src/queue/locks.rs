@@ -1,15 +1,15 @@
-use crate::config::Config;
-use crate::job;
-use crate::lock::{self, Lock};
-use crate::record::{self, Record};
-use crate::task::fail;
-use crate::pause;
-use std::path::PathBuf;
-use std::process::ExitCode;
-use std::time::Duration;
 use super::check::main_check_now;
 use super::entry::{load_entry, queue_dir};
 use super::{EXIT_BAD_INPUT, EXIT_BUSY, EXIT_ERROR, EXIT_RETRY};
+use crate::config::Config;
+use crate::job;
+use crate::lock::{self, Lock};
+use crate::pause;
+use crate::record::{self, Record};
+use crate::task::fail;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
 
 mod bash_gate;
 
@@ -25,7 +25,11 @@ fn take(cfg: &Config, file: &str, what: &str) -> Result<Lock, ExitCode> {
 }
 
 fn queue_lock(cfg: &Config) -> Result<Lock, ExitCode> {
-    take(cfg, "queue.lock", "another `queue run` (or a cancel of a running entry)")
+    take(
+        cfg,
+        "queue.lock",
+        "another `queue run` (or a cancel of a running entry)",
+    )
 }
 
 /// A run LANE (SCALING F2): the entries one `queue run` may take, and the OS lock that proves no other run takes them. Holding it is
@@ -40,7 +44,9 @@ impl Lane {
     /// Whether entry `e` is in this lane. Project names are matched without case, like `job::canonical_project` matches them (the
     /// canonical name of a plain name is that name up to case), so this is exact without reading the projects folder.
     pub(super) fn holds(&self, e: &Record) -> bool {
-        self.key.as_ref().is_none_or(|k| e.get("project").to_lowercase() == *k)
+        self.key
+            .as_ref()
+            .is_none_or(|k| e.get("project").to_lowercase() == *k)
     }
 }
 
@@ -63,16 +69,30 @@ fn hold_path(cfg: &Config, project: &str) -> PathBuf {
 }
 
 /// Write the hold of `project`'s lane: UTC time, the entry, the project and the reason, one `key = value` line each.
-pub(super) fn write_hold(cfg: &Config, project: &str, entry: &str, reason: &str) -> Result<PathBuf, String> {
+pub(super) fn write_hold(
+    cfg: &Config,
+    project: &str,
+    entry: &str,
+    reason: &str,
+) -> Result<PathBuf, String> {
     let path = hold_path(cfg, project);
-    let text = format!("time = {}\nentry = {entry}\nproject = {project}\nreason = {}\n", pause::now_string(), reason.replace(['\n', '\r'], " "));
-    std::fs::create_dir_all(queue_dir(cfg)).and_then(|_| std::fs::write(&path, text)).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    let text = format!(
+        "time = {}\nentry = {entry}\nproject = {project}\nreason = {}\n",
+        pause::now_string(),
+        reason.replace(['\n', '\r'], " ")
+    );
+    std::fs::create_dir_all(queue_dir(cfg))
+        .and_then(|_| std::fs::write(&path, text))
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     Ok(path)
 }
 
 /// One field of a hold file's text (empty when it is missing).
 fn hold_field(text: &str, key: &str) -> String {
-    text.lines().find_map(|l| l.strip_prefix(&format!("{key} = "))).unwrap_or("").to_string()
+    text.lines()
+        .find_map(|l| l.strip_prefix(&format!("{key} = ")))
+        .unwrap_or("")
+        .to_string()
 }
 
 /// The reason `project`'s lane is held, or None. A hold file that cannot be read still holds the lane (fail closed).
@@ -91,13 +111,33 @@ pub(super) fn lane_hold(cfg: &Config, project: &str) -> Option<String> {
 /// check of its main runs first; when it passes the hold is removed (the ONE place a hold file is ever deleted), otherwise the run merges
 /// and runs nothing (exit 3) and says why.
 pub(super) fn hold_gate(cfg: &Config, lane: &Lane) -> Result<(), ExitCode> {
-    let Ok(rd) = std::fs::read_dir(queue_dir(cfg)) else { return Ok(()) };
-    let mut holds: Vec<PathBuf> = rd.flatten().map(|d| d.path()).filter(|p| p.is_file() && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("hold-"))).collect();
+    let Ok(rd) = std::fs::read_dir(queue_dir(cfg)) else {
+        return Ok(());
+    };
+    let mut holds: Vec<PathBuf> = rd
+        .flatten()
+        .map(|d| d.path())
+        .filter(|p| {
+            p.is_file()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("hold-"))
+        })
+        .collect();
     holds.sort();
     let mut still: Vec<String> = Vec::new();
     for path in holds {
-        let key = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix("hold-")).unwrap_or("").to_string();
-        if lane.key.as_ref().is_some_and(|k| record::sanitize(k) != key) {
+        let key = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_prefix("hold-"))
+            .unwrap_or("")
+            .to_string();
+        if lane
+            .key
+            .as_ref()
+            .is_some_and(|k| record::sanitize(k) != key)
+        {
             continue;
         }
         let text = match std::fs::read_to_string(&path) {
@@ -107,10 +147,13 @@ pub(super) fn hold_gate(cfg: &Config, lane: &Lane) -> Result<(), ExitCode> {
                 continue;
             }
         };
-        let project = Some(hold_field(&text, "project")).filter(|p| !p.is_empty()).unwrap_or_else(|| key.clone());
+        let project = Some(hold_field(&text, "project"))
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| key.clone());
         let reason = hold_field(&text, "reason");
         println!("lane {project} is held ({reason}); checking its main first");
-        let checked = job::resolve_project(&cfg.root, &cfg.projects_dir, &project).and_then(|dir| main_check_now(cfg, &dir, &project));
+        let checked = job::resolve_project(&cfg.root, &cfg.projects_dir, &project)
+            .and_then(|dir| main_check_now(cfg, &dir, &project));
         match checked {
             Ok(job) => match std::fs::remove_file(&path) {
                 Ok(()) => println!("lane {project}: hold cleared: the check of main passed (job {job})"),
@@ -133,7 +176,14 @@ pub(super) fn hold_gate(cfg: &Config, lane: &Lane) -> Result<(), ExitCode> {
 
 /// The lane key of a `--project` the caller typed: it must be a project (exit 2 otherwise, nothing run).
 fn project_key(cfg: &Config, name: &str) -> Result<String, ExitCode> {
-    job::canonical_project(&cfg.projects_dir, name).map(|c| c.to_lowercase()).map_err(|m| fail(EXIT_BAD_INPUT, format!("--project: {m}; nothing was run (see `broadsword projects`)")))
+    job::canonical_project(&cfg.projects_dir, name)
+        .map(|c| c.to_lowercase())
+        .map_err(|m| {
+            fail(
+                EXIT_BAD_INPUT,
+                format!("--project: {m}; nothing was run (see `broadsword projects`)"),
+            )
+        })
 }
 
 /// The run lock file of a lane key: `<project>.queue.lock` next to queue.lock. `sanitize` maps any other character to `_`, so two
@@ -150,19 +200,35 @@ fn lane_lock_file(key: &str) -> String {
 /// cannot be taken for any other reason fails closed (exit 1).
 pub(super) fn run_lock(cfg: &Config, key: Option<String>) -> Result<Lane, ExitCode> {
     if !cfg.queue_per_project {
-        return Ok(Lane { _lock: queue_lock(cfg)?, key });
+        return Ok(Lane {
+            _lock: queue_lock(cfg)?,
+            key,
+        });
     }
     let Some(k) = key else {
         return Err(fail(EXIT_BAD_INPUT, "queue_per_project is on: every project has its own run lock, so name the project with `--project <p>` (or one entry with `--entry <id>`); nothing was run"));
     };
-    let lock = take(cfg, &lane_lock_file(&k), &format!("another `queue run` of project `{k}` (or a cancel of one of its running entries)"))?;
-    Ok(Lane { _lock: lock, key: Some(k) })
+    let lock = take(
+        cfg,
+        &lane_lock_file(&k),
+        &format!(
+            "another `queue run` of project `{k}` (or a cancel of one of its running entries)"
+        ),
+    )?;
+    Ok(Lane {
+        _lock: lock,
+        key: Some(k),
+    })
 }
 
 /// The lane of `queue run [--entry <id>] [--project <p>]`. `--project` must name a project, and an `--entry` given with it must be
 /// of that project. With `--entry` alone and the setting on, the lane is the entry's own project (an entry's project never changes,
 /// so reading it before the lock is safe); with the setting off, `--entry` alone is exactly as before (no lane key).
-pub(super) fn lane_for(cfg: &Config, entry: Option<&str>, project: Option<&str>) -> Result<Option<String>, ExitCode> {
+pub(super) fn lane_for(
+    cfg: &Config,
+    entry: Option<&str>,
+    project: Option<&str>,
+) -> Result<Option<String>, ExitCode> {
     let of_entry = |id: &str| -> Result<String, ExitCode> {
         let e = load_entry(cfg, id).map_err(|m| fail(EXIT_BAD_INPUT, m))?;
         lane_key(cfg, e.get("project")).map_err(|m| fail(EXIT_BAD_INPUT, format!("queue entry {id}: its project `{}` cannot have a run lock: {m}; nothing was run", e.get("project"))))
@@ -173,7 +239,12 @@ pub(super) fn lane_for(cfg: &Config, entry: Option<&str>, project: Option<&str>)
             if let Some(id) = entry {
                 let ek = of_entry(id)?;
                 if ek != k {
-                    return Err(fail(EXIT_BAD_INPUT, format!("queue entry {id} is of project `{ek}`, not `{k}`; nothing was run")));
+                    return Err(fail(
+                        EXIT_BAD_INPUT,
+                        format!(
+                            "queue entry {id} is of project `{ek}`, not `{k}`; nothing was run"
+                        ),
+                    ));
                 }
             }
             Some(k)

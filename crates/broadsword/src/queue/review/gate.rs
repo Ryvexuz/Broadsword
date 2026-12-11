@@ -25,20 +25,42 @@ pub struct Gate {
 /// `reviewer_model_high_fallback` as the Claude fallback for a skipped GPT call; any other coder is gated by `reviewer_model_high`.
 /// Err names the problem when no allowed model is left.
 pub fn gating_model(cfg: &Config, risk: &str, coder: &str) -> Result<Gate, String> {
-    let claude = |m: &str, why: String| Gate { backend: GateBackend::Claude, model: m.to_string(), why, fallback: None };
+    let claude = |m: &str, why: String| Gate {
+        backend: GateBackend::Claude,
+        model: m.to_string(),
+        why,
+        fallback: None,
+    };
     if risk != "high" {
         let m = cfg.reviewer_model_low.as_str();
-        return if same_model(coder, m) { Err(format!("the reviewer model for low risk is `{m}`, the same as the coder (`{coder}`); a model never reviews its own code. Queue the task again with another --coder, or change reviewer_model_low in broadsword.toml")) } else { Ok(claude(m, String::new())) };
+        return if same_model(coder, m) {
+            Err(format!("the reviewer model for low risk is `{m}`, the same as the coder (`{coder}`); a model never reviews its own code. Queue the task again with another --coder, or change reviewer_model_low in broadsword.toml"))
+        } else {
+            Ok(claude(m, String::new()))
+        };
     }
-    let (hi, fb) = (cfg.reviewer_model_high.as_str(), cfg.reviewer_model_high_fallback.as_str());
+    let (hi, fb) = (
+        cfg.reviewer_model_high.as_str(),
+        cfg.reviewer_model_high_fallback.as_str(),
+    );
     if !same_model(coder, hi) {
         Ok(claude(hi, String::new()))
     } else if same_model(coder, fb) {
         Err(format!("reviewer_model_high `{hi}` and reviewer_model_high_fallback `{fb}` are both the same as the coder (`{coder}`); a model never reviews its own code. Queue the task again with another --coder, or change reviewer_model_high or reviewer_model_high_fallback in broadsword.toml"))
-    } else if cfg.reviewer_model_high_gpt != "off" && reviewer::shadow_family(coder) != reviewer::shadow_family(&cfg.reviewer_model_high_gpt) {
-        Ok(Gate { backend: GateBackend::Gpt, model: cfg.reviewer_model_high_gpt.clone(), why: format!("GPT gate; `{fb}` if the call is skipped"), fallback: Some(fb.to_string()) })
+    } else if cfg.reviewer_model_high_gpt != "off"
+        && reviewer::shadow_family(coder) != reviewer::shadow_family(&cfg.reviewer_model_high_gpt)
+    {
+        Ok(Gate {
+            backend: GateBackend::Gpt,
+            model: cfg.reviewer_model_high_gpt.clone(),
+            why: format!("GPT gate; `{fb}` if the call is skipped"),
+            fallback: Some(fb.to_string()),
+        })
     } else {
-        Ok(claude(fb, format!("fallback: coder is {}", reviewer::model_family(coder))))
+        Ok(claude(
+            fb,
+            format!("fallback: coder is {}", reviewer::model_family(coder)),
+        ))
     }
 }
 

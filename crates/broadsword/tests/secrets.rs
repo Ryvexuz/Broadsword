@@ -12,10 +12,7 @@ use std::time::{Duration, Instant};
 mod support;
 use support::bin;
 
-// The product's own process-identity code, so the test cleanup applies the very same exact-match rule.
-#[allow(dead_code)]
-#[path = "../src/sys.rs"]
-mod sys;
+use broadsword::sys;
 
 fn text(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()

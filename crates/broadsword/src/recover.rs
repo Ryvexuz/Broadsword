@@ -47,18 +47,26 @@ pub enum Mode<'a> {
     List,
     /// Before a job of `project` for `task` (`None` = the main checkout) starts: never rolls anything back, prints no list,
     /// and touches only interrupted jobs of exactly that project and task (see `is_callers`).
-    Auto { project: &'a str, task: Option<&'a str> },
+    Auto {
+        project: &'a str,
+        task: Option<&'a str>,
+    },
 }
 
 /// Is record `r` a job of the automatic recovery's caller: the same project (records store the canonical name) and exactly
 /// the same task, where a task-less job matches only a task-less caller. The ONE place this is decided.
 fn is_callers(cfg: &Config, r: &Record, project: &str, task: Option<&str>) -> bool {
-    let canon = job::canonical_project(&cfg.projects_dir, project).unwrap_or_else(|_| project.to_string());
+    let canon =
+        job::canonical_project(&cfg.projects_dir, project).unwrap_or_else(|_| project.to_string());
     r.get("project") == canon && r.get("task") == task.unwrap_or("")
 }
 
 fn task_text(task: &str) -> String {
-    if task.is_empty() { "no task".to_string() } else { format!("task {task}") }
+    if task.is_empty() {
+        "no task".to_string()
+    } else {
+        format!("task {task}")
+    }
 }
 
 pub fn cmd_list(cfg: &Config) -> ExitCode {
@@ -72,7 +80,14 @@ pub fn cmd_list(cfg: &Config) -> ExitCode {
             record::ROLLED_BACK => format!(" (partial work: {})", r.get("interrupted")),
             _ => String::new(),
         };
-        println!("{}\t{}\t{} {}\t{}{note}", r.id(), r.status(), r.get("kind"), r.get("project"), r.get("command"));
+        println!(
+            "{}\t{}\t{} {}\t{}{note}",
+            r.id(),
+            r.status(),
+            r.get("kind"),
+            r.get("project"),
+            r.get("command")
+        );
     }
     ExitCode::SUCCESS
 }
@@ -95,11 +110,19 @@ fn interrupted_run(r: &Record) -> bool {
 /// it with) and must equal the interrupted run's recorded `source` exactly. A record with no `source` (older records)
 /// blocks the whole project, and so does a new job whose source cannot be worked out: when in doubt, block.
 /// An interrupted run that never started its command (`settle_never_started`) is settled here instead of blocking.
-pub fn blocked_by_interrupted_run(cfg: &Config, project: &str, task: Option<&str>) -> Option<(String, String)> {
+pub fn blocked_by_interrupted_run(
+    cfg: &Config,
+    project: &str,
+    task: Option<&str>,
+) -> Option<(String, String)> {
     let mine = job::job_source(cfg, project, task).ok();
     record::load_all(&record::jobs_dir(cfg))
         .into_iter()
-        .filter(|r| r.get("project") == project && interrupted_run(r) && blocks_source(r.get("source"), mine.as_deref()))
+        .filter(|r| {
+            r.get("project") == project
+                && interrupted_run(r)
+                && blocks_source(r.get("source"), mine.as_deref())
+        })
         .find(|r| !settle_never_started(cfg, r))
         .map(|r| (r.id().to_string(), shown_source(&r)))
 }
@@ -143,10 +166,14 @@ fn settle_never_started(cfg: &Config, seen: &Record) -> bool {
         r.get("pid")
     );
     let log_path = r.get("log").to_string();
-    let logged = std::fs::OpenOptions::new().create(true).append(true).open(&log_path).and_then(|mut f| {
-        use std::io::Write;
-        writeln!(f, "{line}")
-    });
+    let logged = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .and_then(|mut f| {
+            use std::io::Write;
+            writeln!(f, "{line}")
+        });
     if let Err(e) = logged {
         println!("  error: could not write the recovery line to the job log `{log_path}`: {e}; the record is left as it is and still blocks");
         return false;
@@ -156,7 +183,10 @@ fn settle_never_started(cfg: &Config, seen: &Record) -> bool {
         println!("  {e}; it still blocks");
         return false;
     }
-    println!("  marked rolled_back: it no longer blocks new jobs in {}", shown_source(&r));
+    println!(
+        "  marked rolled_back: it no longer blocks new jobs in {}",
+        shown_source(&r)
+    );
     true
 }
 
@@ -171,11 +201,20 @@ fn blocks_source(recorded: &str, mine: Option<&str>) -> bool {
 /// it is never guessed at, so nothing is killed on it.
 pub fn recorded_children(r: &Record) -> Vec<(u32, Option<u64>)> {
     let mut v: Vec<(u32, Option<u64>)> = Vec::new();
-    for pair in r.get("child_pids").split('|').map(str::trim).filter(|p| !p.is_empty()) {
+    for pair in r
+        .get("child_pids")
+        .split('|')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
         let parsed = pair.split_once(':').and_then(|(p, s)| {
             let pid = p.trim().parse::<u32>().ok()?;
             let s = s.trim();
-            let start = if s.is_empty() { None } else { Some(s.parse::<u64>().ok()?) };
+            let start = if s.is_empty() {
+                None
+            } else {
+                Some(s.parse::<u64>().ok()?)
+            };
             Some((pid, start))
         });
         match parsed {
@@ -215,16 +254,19 @@ fn kill_one(pid: u32, recorded: Option<u64>) {
 }
 
 fn save(r: &Record) -> Result<(), String> {
-    r.save().map_err(|e| format!("cannot write job record {}: {e}", r.path.display()))
+    r.save()
+        .map_err(|e| format!("cannot write job record {}: {e}", r.path.display()))
 }
 
 /// Take `state/recover.lock` (an OS file lock, see lock.rs): waited for briefly, then an error says another recover
 /// is in progress. The lock frees itself when its holder ends, so the message never suggests deleting anything.
 fn acquire(cfg: &Config, wait: Duration) -> Result<Lock, String> {
     let path = cfg.state_dir.join("recover.lock");
-    lock::acquire(&path, wait, &|owner| match owner {
+    lock::acquire(&path, wait, &|owner| {
+        match owner {
         Some(pid) => format!("another recover is in progress (pid {pid}); wait for it to finish (the lock is released when it ends)"),
         None => "another recover is in progress; wait for it to finish (the lock is released when it ends)".to_string(),
+    }
     })
 }
 
@@ -232,19 +274,33 @@ fn acquire(cfg: &Config, wait: Duration) -> Result<Lock, String> {
 /// changes an interrupted record (a recover resuming, rolling back or failing it, or an abandon) holds it, and re-reads the
 /// record once it has it. `id` must be a sanitized record id (it names the file).
 fn acquire_record(cfg: &Config, id: &str) -> Result<Lock, String> {
-    let path = cfg.state_dir.join("recover-locks").join(format!("{id}.lock"));
-    lock::acquire(&path, Duration::from_secs(cfg.recover_lock_wait_seconds), &|owner| match owner {
+    let path = cfg
+        .state_dir
+        .join("recover-locks")
+        .join(format!("{id}.lock"));
+    lock::acquire(
+        &path,
+        Duration::from_secs(cfg.recover_lock_wait_seconds),
+        &|owner| {
+            match owner {
         Some(pid) => format!("job {id} is being recovered by another process (pid {pid}); try again when it has finished"),
         None => format!("job {id} is being recovered by another process; try again when it has finished"),
-    })
+    }
+        },
+    )
 }
 
 /// Re-read record `id` from disk (after its lock is taken): `Ok` only if it is still `running` with a dead broadsword.
 fn reread_interrupted(cfg: &Config, id: &str) -> Result<Record, String> {
     match record::load(&record::jobs_dir(cfg).join(format!("{id}.rec"))) {
         Ok(r) if r.id() == id && r.status() == record::RUNNING && !broadsword_alive(&r) => Ok(r),
-        Ok(r) if r.id() == id => Err(format!("job {id} changed while waiting for its lock (now `{}`); left alone", r.status())),
-        _ => Err(format!("job {id}: its record can no longer be read; left alone")),
+        Ok(r) if r.id() == id => Err(format!(
+            "job {id} changed while waiting for its lock (now `{}`); left alone",
+            r.status()
+        )),
+        _ => Err(format!(
+            "job {id}: its record can no longer be read; left alone"
+        )),
     }
 }
 
@@ -272,7 +328,10 @@ pub fn recover(cfg: &Config, mode: Mode) -> ExitCode {
         any = true;
         let id = seen.id().to_string();
         if broadsword_alive(&seen) {
-            println!("job {id}: still running (broadsword pid {}), left alone", seen.get("pid"));
+            println!(
+                "job {id}: still running (broadsword pid {}), left alone",
+                seen.get("pid")
+            );
             continue;
         }
         if let Mode::Auto { project, task } = mode {
@@ -308,14 +367,22 @@ pub fn recover(cfg: &Config, mode: Mode) -> ExitCode {
                 continue;
             }
         };
-        println!("recovering job {id}: {} {} was interrupted (broadsword pid {} is gone)", r.get("kind"), r.get("project"), r.get("pid"));
+        println!(
+            "recovering job {id}: {} {} was interrupted (broadsword pid {} is gone)",
+            r.get("kind"),
+            r.get("project"),
+            r.get("pid")
+        );
         kill_orphan(&r);
         let kind = r.get("kind").to_string();
         let project = r.get("project").to_string();
         if kind == "run" {
             if mode != Mode::All {
                 if mode == Mode::List {
-                    let started = r.get_num("started").map(pause::format_utc).unwrap_or_else(|| "unknown".into());
+                    let started = r
+                        .get_num("started")
+                        .map(pause::format_utc)
+                        .unwrap_or_else(|| "unknown".into());
                     println!("  source folder: {}", shown_source(&r));
                     println!("  started: {started}");
                     listed.push(id.clone());
@@ -344,7 +411,9 @@ pub fn recover(cfg: &Config, mode: Mode) -> ExitCode {
             if let Some(t) = &task {
                 // A job that ran in a task's worktree resumes there or not at all (never in the main checkout instead).
                 if let Err((_, why)) = job::job_folder(cfg, &project, Some(t)) {
-                    let why = format!("it ran in the worktree of task {t}, which can no longer be used: {why}");
+                    let why = format!(
+                        "it ran in the worktree of task {t}, which can no longer be used: {why}"
+                    );
                     println!("  {why}");
                     r.set("status", record::FAILED);
                     r.set("failure_reason", why);
@@ -357,9 +426,24 @@ pub fn recover(cfg: &Config, mode: Mode) -> ExitCode {
             }
             let steps = job::steps_for(&kind);
             let first = steps.iter().position(|s| *s == r.get("step")).unwrap_or(0);
-            println!("  read-only job: resuming `{kind} {project}` from step `{}`", steps[first]);
+            println!(
+                "  read-only job: resuming `{kind} {project}` from step `{}`",
+                steps[first]
+            );
             let mut info = JobInfo::default();
-            let c = job::run_job_info(cfg, JobSpec { kind: kind.clone(), name: project.clone(), command: None, first_step: first, resumed_from: Some(id.clone()), resume_count: count + 1, task }, &mut info);
+            let c = job::run_job_info(
+                cfg,
+                JobSpec {
+                    kind: kind.clone(),
+                    name: project.clone(),
+                    command: None,
+                    first_step: first,
+                    resumed_from: Some(id.clone()),
+                    resume_count: count + 1,
+                    task,
+                },
+                &mut info,
+            );
             if c != 0 {
                 resumed_failed = true;
             }
@@ -385,7 +469,11 @@ pub fn recover(cfg: &Config, mode: Mode) -> ExitCode {
 }
 
 fn shown_source(r: &Record) -> String {
-    if r.get("source").is_empty() { "unknown (older record: the whole project)".to_string() } else { r.get("source").to_string() }
+    if r.get("source").is_empty() {
+        "unknown (older record: the whole project)".to_string()
+    } else {
+        r.get("source").to_string()
+    }
 }
 
 /// `broadsword recover <id>`: roll back exactly this one interrupted `run` job and nothing else. Anything else (no such
@@ -418,12 +506,20 @@ pub fn recover_one(cfg: &Config, id: &str) -> ExitCode {
         _ => return refuse("no job record with that exact id (see `broadsword jobs`)".into()),
     };
     if r.status() != record::RUNNING || r.get("kind") != "run" {
-        return refuse(format!("it is a `{}` job with status `{}`: only an interrupted `run` job can be rolled back", r.get("kind"), r.status()));
+        return refuse(format!(
+            "it is a `{}` job with status `{}`: only an interrupted `run` job can be rolled back",
+            r.get("kind"),
+            r.status()
+        ));
     }
     if broadsword_alive(&r) {
         return refuse(format!("its broadsword (pid {}) is still running, so the job is not interrupted; nothing was changed", r.get("pid")));
     }
-    println!("recovering job {id}: run {} was interrupted (broadsword pid {} is gone)", r.get("project"), r.get("pid"));
+    println!(
+        "recovering job {id}: run {} was interrupted (broadsword pid {} is gone)",
+        r.get("project"),
+        r.get("pid")
+    );
     kill_orphan(&r);
     let project = r.get("project").to_string();
     match rollback_run(cfg, &mut r, &project) {
@@ -438,23 +534,36 @@ pub fn recover_one(cfg: &Config, id: &str) -> ExitCode {
 
 fn rollback_run(cfg: &Config, r: &mut Record, project: &str) -> Result<(), String> {
     let id = r.id().to_string();
-    for entry in std::fs::read_dir(&cfg.state_dir).into_iter().flatten().flatten() {
-        if entry.file_name().to_string_lossy().starts_with(&format!("tmp-index-{id}")) {
+    for entry in std::fs::read_dir(&cfg.state_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(&format!("tmp-index-{id}"))
+        {
             let _ = std::fs::remove_file(entry.path()); // this dead job's leftovers only
         }
     }
     let task = Some(r.get("task").to_string()).filter(|t| !t.is_empty());
     // A run that ran in a task's worktree is rolled back THERE: its checkpoint is of that folder, never of the main checkout.
-    let dir = job::job_folder(cfg, project, task.as_deref()).map_err(|(_, e)| format!("cannot roll back {id}: {e}; record left as running"))?;
+    let dir = job::job_folder(cfg, project, task.as_deref())
+        .map_err(|(_, e)| format!("cannot roll back {id}: {e}; record left as running"))?;
     let ckpt = r.get("checkpoint").to_string();
     if ckpt == "pending" {
         // killed before the checkpoint existed, which is before the command could start: nothing changed
-        println!("  no checkpoint was taken yet, so the command never started: nothing to roll back");
+        println!(
+            "  no checkpoint was taken yet, so the command never started: nothing to roll back"
+        );
         r.set("status", record::ROLLED_BACK);
         return save(r);
     }
     if ckpt == "none" || ckpt.is_empty() {
-        return Err(format!("cannot roll back {id}: record has no checkpoint; record left as running"));
+        return Err(format!(
+            "cannot roll back {id}: record has no checkpoint; record left as running"
+        ));
     }
     let nonempty = |k: &str| Some(r.get(k).to_string()).filter(|t| !t.is_empty());
     let (index_tree, ign) = (nonempty("index_tree"), nonempty("checkpoint_ignored"));
@@ -466,11 +575,28 @@ fn rollback_run(cfg: &Config, r: &mut Record, project: &str) -> Result<(), Strin
         .filter(|(p, _)| !p.is_empty())
         .filter_map(|(p, n)| n.parse().ok().map(|n| (p, n)))
         .collect();
-    let rb = git::rollback(&dir, &cfg.state_dir, &id, &ckpt, ign.as_deref(), &skipped, index_tree.as_deref(), &git::Opts::for_project(cfg, &dir))
-        .map_err(|e| format!("rollback of {id} failed, record left as running so it can be retried: {e}"))?;
+    let rb = git::rollback(
+        &dir,
+        &cfg.state_dir,
+        &id,
+        &ckpt,
+        ign.as_deref(),
+        &skipped,
+        index_tree.as_deref(),
+        &git::Opts::for_project(cfg, &dir),
+    )
+    .map_err(|e| {
+        format!("rollback of {id} failed, record left as running so it can be retried: {e}")
+    })?;
     r.set("interrupted", rb.interrupted_ref.as_str());
-    r.set("interrupted_ignored", rb.interrupted_ignored_ref.clone().unwrap_or_default());
-    r.set("interrupted_index", rb.interrupted_index_ref.clone().unwrap_or_default());
+    r.set(
+        "interrupted_ignored",
+        rb.interrupted_ignored_ref.clone().unwrap_or_default(),
+    );
+    r.set(
+        "interrupted_index",
+        rb.interrupted_index_ref.clone().unwrap_or_default(),
+    );
     r.set("not_restored", record::encode_list(&rb.not_restored));
     r.set("not_protected", record::encode_list(&rb.not_protected));
     r.set("secret_left", record::encode_list(&rb.secret_skipped));
@@ -482,13 +608,20 @@ fn rollback_run(cfg: &Config, r: &mut Record, project: &str) -> Result<(), Strin
     save(r)?;
     println!(
         "  {}: restored {} file(s), removed {} new file(s), restored {} ignored file(s)",
-        if partial { "PARTIAL rollback" } else { "rolled back to the checkpoint" },
+        if partial {
+            "PARTIAL rollback"
+        } else {
+            "rolled back to the checkpoint"
+        },
         rb.restored,
         rb.removed,
         rb.ignored_restored
     );
     println!("  checkpoint (state before the job):  {ckpt}");
-    println!("  interrupted (partial work, kept):   {}", rb.interrupted_ref);
+    println!(
+        "  interrupted (partial work, kept):   {}",
+        rb.interrupted_ref
+    );
     if let Some(i) = &rb.interrupted_ignored_ref {
         println!("  interrupted ignored files, kept:    {i}");
     }
@@ -504,7 +637,10 @@ fn rollback_run(cfg: &Config, r: &mut Record, project: &str) -> Result<(), Strin
     // Secret files are never saved, restored, overwritten or deleted, and never silently: each one is named (names only,
     // never content; control characters escaped, as a name can hold a line break).
     for p in record::decode_list(r.get("secret_skipped")) {
-        println!("  secret file the checkpoint did not save, left as it is: {}", p.escape_debug());
+        println!(
+            "  secret file the checkpoint did not save, left as it is: {}",
+            p.escape_debug()
+        );
     }
     for p in &rb.secret_skipped {
         println!("  secret file left exactly as it is (a rollback never restores, overwrites or deletes one): {}", p.escape_debug());
@@ -512,7 +648,11 @@ fn rollback_run(cfg: &Config, r: &mut Record, project: &str) -> Result<(), Strin
     for p in &rb.index_secrets {
         println!("  secret index entry left as it is: {}", p.escape_debug());
     }
-    println!("  see the partial work: git -C {} diff {ckpt} {}", dir.display(), rb.interrupted_ref);
+    println!(
+        "  see the partial work: git -C {} diff {ckpt} {}",
+        dir.display(),
+        rb.interrupted_ref
+    );
     if partial {
         return Err(format!(
             "rollback of {id} is PARTIAL: {} file(s) were left untouched because their current bytes are in no snapshot (listed above); the record stays `running`. Save or move those files, then run `broadsword recover` again, or run `broadsword recover --abandon {id}` to give up on this rollback",
@@ -547,28 +687,50 @@ pub fn abandon(cfg: &Config, id: &str) -> ExitCode {
         }
     };
     if r.status() != record::RUNNING {
-        eprintln!("broadsword: job {id} is `{}`, not `running`: nothing to abandon", r.status());
+        eprintln!(
+            "broadsword: job {id} is `{}`, not `running`: nothing to abandon",
+            r.status()
+        );
         return ExitCode::from(1);
     }
     if broadsword_alive(&r) {
-        eprintln!("broadsword: job {id} is still running (broadsword pid {}); not abandoning it", r.get("pid"));
+        eprintln!(
+            "broadsword: job {id} is still running (broadsword pid {}); not abandoning it",
+            r.get("pid")
+        );
         return ExitCode::from(1);
     }
     kill_orphan(&r);
     r.set("status", record::ABANDONED);
-    r.set("ended", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0).to_string());
+    r.set(
+        "ended",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+            .to_string(),
+    );
     if let Err(e) = save(&r) {
         eprintln!("broadsword: ERROR: {e}");
         return ExitCode::from(1);
     }
     println!("job {id} abandoned: no file was changed, and the record and all refs are kept");
-    for k in ["checkpoint", "checkpoint_ignored", "interrupted", "interrupted_ignored", "interrupted_index"] {
+    for k in [
+        "checkpoint",
+        "checkpoint_ignored",
+        "interrupted",
+        "interrupted_ignored",
+        "interrupted_index",
+    ] {
         if !r.get(k).is_empty() && r.get(k) != "pending" && r.get(k) != "none" {
             println!("  {k}: {}", r.get(k));
         }
     }
     println!("  see everything saved for this job: git -C <project folder> for-each-ref \"refs/broadsword/*/{id}*\"");
-    println!("  compare the files with the checkpoint: git -C <project folder> diff {}", r.get("checkpoint"));
+    println!(
+        "  compare the files with the checkpoint: git -C <project folder> diff {}",
+        r.get("checkpoint")
+    );
     ExitCode::SUCCESS
 }
 
@@ -580,16 +742,31 @@ mod tests {
     fn a_run_blocks_only_its_own_source_folder() {
         assert!(blocks_source("worktrees/p/t-1", Some("worktrees/p/t-1")));
         assert!(!blocks_source("worktrees/p/t-1", Some("worktrees/p/t-2")));
-        assert!(!blocks_source("worktrees/p/t-1", Some("projects/p")), "main is not the worktree");
+        assert!(
+            !blocks_source("worktrees/p/t-1", Some("projects/p")),
+            "main is not the worktree"
+        );
         assert!(!blocks_source("projects/p", Some("worktrees/p/t-1")));
-        assert!(!blocks_source("worktrees/p/t-1", Some("worktrees/p/t-10")), "exact match, not a prefix");
-        assert!(!blocks_source("worktrees/p/t-1", Some("Worktrees/p/t-1")), "compared exactly as stored");
+        assert!(
+            !blocks_source("worktrees/p/t-1", Some("worktrees/p/t-10")),
+            "exact match, not a prefix"
+        );
+        assert!(
+            !blocks_source("worktrees/p/t-1", Some("Worktrees/p/t-1")),
+            "compared exactly as stored"
+        );
     }
 
     #[test]
     fn when_in_doubt_it_blocks() {
-        assert!(blocks_source("", Some("worktrees/p/t-1")), "an older record with no source blocks the whole project");
+        assert!(
+            blocks_source("", Some("worktrees/p/t-1")),
+            "an older record with no source blocks the whole project"
+        );
         assert!(blocks_source("", None));
-        assert!(blocks_source("worktrees/p/t-1", None), "a new job whose folder cannot be worked out is blocked");
+        assert!(
+            blocks_source("worktrees/p/t-1", None),
+            "a new job whose folder cannot be worked out is blocked"
+        );
     }
 }

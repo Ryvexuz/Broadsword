@@ -58,7 +58,10 @@ pub fn lock(cfg: &Config, priority: lock::Priority) -> Result<Lock, (u8, String)
 /// lock go (job.rs `BuildHold` drops its proof first). So the proof lock is held only by a run that holds the build lock, and
 /// only one process holds the build lock at a time. (A second file because on Windows a locked file cannot be read.)
 fn run_proof_paths(cfg: &Config) -> (PathBuf, PathBuf) {
-    (cfg.state_dir.join("build.lock.run.id"), cfg.state_dir.join("build.lock.run"))
+    (
+        cfg.state_dir.join("build.lock.run.id"),
+        cfg.state_dir.join("build.lock.run"),
+    )
 }
 
 /// Called by a `run` job that HOLDS the build lock, before it starts its command: write `marker` as the id, then take the proof
@@ -69,7 +72,11 @@ pub fn run_proof(cfg: &Config, marker: &str) -> Result<Lock, String> {
     let (id, proof) = run_proof_paths(cfg);
     std::fs::write(&id, marker).map_err(|e| format!("cannot write {}: {e}", id.display()))?;
     // a nested call may hold a shared lock on it for an instant while it checks it (`nested_in_holder`)
-    lock::acquire(&proof, Duration::from_secs(cfg.build_lock_wait_seconds), &|_| format!("{} stayed busy", proof.display()))
+    lock::acquire(
+        &proof,
+        Duration::from_secs(cfg.build_lock_wait_seconds),
+        &|_| format!("{} stayed busy", proof.display()),
+    )
 }
 
 /// Is the build lock held right now by the run whose marker is `marker`? Yes only if the id reads `marker`, the proof lock is
@@ -85,7 +92,15 @@ fn nested_in_holder(cfg: &Config, marker: &str) -> bool {
         return false;
     }
     // a SHARED try: two nested checks never block each other, only a run's exclusive proof blocks it
-    let Ok(f) = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&proof) else { return false };
+    let Ok(f) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&proof)
+    else {
+        return false;
+    };
     match f.try_lock_shared() {
         Err(std::fs::TryLockError::WouldBlock) => reads(),
         Ok(()) => false, // released when `f` closes: no run proved it holds the build lock
@@ -97,12 +112,9 @@ const TRY_BUSY: &str = "busy";
 
 /// One priority-aware try: `Some` when this waiter could take it (and now holds it), `None` when unavailable.
 fn try_once(path: &Path, priority: lock::Priority) -> Result<Option<Lock>, (u8, String)> {
-    match lock::acquire_priority(path, Duration::ZERO, priority, &|_| {
-        TRY_BUSY.to_string()
-    }) {
+    match lock::acquire_priority(path, Duration::ZERO, priority, &|_| TRY_BUSY.to_string()) {
         Ok(l) => Ok(Some(l)),
         Err(e) if e == TRY_BUSY => Ok(None),
         Err(e) => Err((EXIT_FAILED, e)),
     }
 }
-

@@ -2,13 +2,7 @@
 //! source files it needs by path; `deprule.rs` reaches the JSON parser as `crate::json`, which resolves to the copy
 //! included here.
 
-#[path = "../src/json.rs"]
-mod json;
-
-#[path = "../src/deprule.rs"]
-mod deprule;
-
-use deprule::{check, DepRuleError, Rules, Violation};
+use broadsword::deprule::{check, DepRuleError, Rules, Violation};
 
 /// `cargo metadata` shaped text: (name, source is registry, dependency names).
 fn metadata(pkgs: &[(&str, bool, &[&str])]) -> String {
@@ -191,7 +185,17 @@ fn four_layer_dag_allows_valid_downward_and_same_layer_edges() {
         ("raster", false, &["numerics", "gpu"]),
         ("brush-engine", false, &["raster", "editor-shell"]),
         ("crash-sim", false, &["foundation"]),
-        ("desktop-studio", false, &["studio-shell", "brush-engine", "crash-sim", "gpu", "foundation"]),
+        (
+            "desktop-studio",
+            false,
+            &[
+                "studio-shell",
+                "brush-engine",
+                "crash-sim",
+                "gpu",
+                "foundation",
+            ],
+        ),
         ("studio-shell", false, &["editor-shell", "raster"]),
     ]);
     let r = Rules::four_layer_dag(&[
@@ -251,10 +255,7 @@ fn four_layer_dag_rejects_unknown_legacy_group_names() {
 
 #[test]
 fn four_layer_dag_rejects_same_layer_and_multi_node_cycles() {
-    let md2 = metadata(&[
-        ("a", false, &["b"]),
-        ("b", false, &["a"]),
-    ]);
+    let md2 = metadata(&[("a", false, &["b"]), ("b", false, &["a"])]);
     let r2 = Rules::four_layer_dag(&[("a", "core"), ("b", "core")]);
     let err2 = check(&md2, &r2).unwrap_err();
     assert_eq!(

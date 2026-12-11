@@ -133,7 +133,10 @@ fn read_sources(source: &Path) -> Result<String, String> {
         let meta = fs::symlink_metadata(&dir)
             .map_err(|e| format!("cannot inspect {}: {e}", dir.display()))?;
         if !meta.is_dir() || meta.is_symlink() {
-            return Err(format!("untrusted Rust source directory: {}", dir.display()));
+            return Err(format!(
+                "untrusted Rust source directory: {}",
+                dir.display()
+            ));
         }
         for entry in
             fs::read_dir(&dir).map_err(|e| format!("cannot list {}: {e}", dir.display()))?
@@ -231,10 +234,15 @@ fn subset_plan(
     changed: Result<Vec<String>, String>,
 ) -> Result<Option<SubsetPython>, String> {
     let (mut selected, why) = match changed {
-        Ok(paths) => (select_python(scripts, &paths), "touched by this diff".into()),
+        Ok(paths) => (
+            select_python(scripts, &paths),
+            "touched by this diff".into(),
+        ),
         Err(error) => (
             select_python(scripts, scripts),
-            format!("the changed files could not be read ({error}), so every configured script runs"),
+            format!(
+                "the changed files could not be read ({error}), so every configured script runs"
+            ),
         ),
     };
     // Reject noncanonical configured paths before interpreting them as worktree-relative.
@@ -388,7 +396,11 @@ mod tests {
 
     #[test]
     fn selection_keeps_config_order_and_ignores_case() {
-        let scripts = paths(&["scripts/test_b.py", "scripts/test_a.py", "Scripts/TEST_A.py"]);
+        let scripts = paths(&[
+            "scripts/test_b.py",
+            "scripts/test_a.py",
+            "Scripts/TEST_A.py",
+        ]);
         assert_eq!(
             select_python(&scripts, &paths(&["Scripts/Test_A.py"])),
             paths(&["scripts/test_a.py"])
@@ -696,7 +708,14 @@ mod tests {
 
     #[test]
     fn allow_list_requires_both_location_and_extension() {
-        for folder in ["docs", "evidence", "templates", "scripts", "clients", "bench"] {
+        for folder in [
+            "docs",
+            "evidence",
+            "templates",
+            "scripts",
+            "clients",
+            "bench",
+        ] {
             for extension in ["md", "txt", "py", "json", "csv", "tsv", "ps1"] {
                 let path = format!("{folder}/nested/file.{extension}");
                 assert_eq!(no_rust_paths(&paths(&[&path]), ""), Ok(()), "{path}");
@@ -818,7 +837,11 @@ mod tests {
             Err("git failed".into())
         );
         assert_eq!(
-            plan(&scripts, Ok(paths(&["README.md"])), Err("read failed".into())),
+            plan(
+                &scripts,
+                Ok(paths(&["README.md"])),
+                Err("read failed".into())
+            ),
             Err("read failed".into())
         );
         assert!(plan(&scripts, Ok(vec![]), Ok(String::new())).is_err());

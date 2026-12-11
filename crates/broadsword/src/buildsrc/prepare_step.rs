@@ -57,7 +57,10 @@ fn targets_with_manifests(cfg: &Config, dir: &Path) -> Result<(PackageBins, Vec<
                 checkout.display()
             ));
         }
-        lines.push(format!("build manifest: {} (package: {name})", path.display()));
+        lines.push(format!(
+            "build manifest: {} (package: {name})",
+            path.display()
+        ));
     }
     Ok((targets, lines))
 }
@@ -101,7 +104,10 @@ pub(super) fn guard_run_manifest(dir: &Path, command: &str) -> Result<(), String
     if !word.is_empty() {
         words.push(word);
     }
-    if !matches!(words.first().map(String::as_str), Some("cargo" | "cargo.exe")) {
+    if !matches!(
+        words.first().map(String::as_str),
+        Some("cargo" | "cargo.exe")
+    ) {
         return Err(refuse());
     }
     let mut manifest = None;
@@ -129,9 +135,10 @@ pub(super) fn guard_run_manifest(dir: &Path, command: &str) -> Result<(), String
     {
         return Err(refuse());
     }
-    let requested = dir.join(manifest).canonicalize().map_err(|e| {
-        format!("refusing run: cannot resolve --manifest-path {manifest:?}: {e}")
-    })?;
+    let requested = dir
+        .join(manifest)
+        .canonicalize()
+        .map_err(|e| format!("refusing run: cannot resolve --manifest-path {manifest:?}: {e}"))?;
     let own = dir
         .join("Cargo.toml")
         .canonicalize()
@@ -194,7 +201,11 @@ pub fn prepare_for_run(
     };
     // Last, after preservation/cleaning, but before the caller can spawn the command. This is keyed by the shared exe,
     // not by the package the user selected. A later main build must clean it even if Cargo would call its fingerprint fresh.
-    write_bin_note(cfg, env!("CARGO_PKG_NAME"), &format!("{RUN_NOTE_PREFIX}{source}"))?;
+    write_bin_note(
+        cfg,
+        env!("CARGO_PKG_NAME"),
+        &format!("{RUN_NOTE_PREFIX}{source}"),
+    )?;
     lines.push(
         "build source: install provenance invalidated; an arbitrary run may build packages outside its job checkout".into(),
     );
@@ -227,16 +238,26 @@ pub(super) fn write_unlisted_marker(cfg: &Config, source: &str) -> Result<(), St
     let dir = unlisted_dir(cfg);
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let path = marker_file(cfg, source);
-    std::fs::write(&path, format!("{source}\n")).map_err(|e| format!("cannot write the build-source marker {}: {e}", path.display()))
+    std::fs::write(&path, format!("{source}\n")).map_err(|e| {
+        format!(
+            "cannot write the build-source marker {}: {e}",
+            path.display()
+        )
+    })
 }
 
 /// Every folder marker that exists: (file, the folder it holds). An unreadable marker names the folder `?`.
 pub fn unlisted_markers(cfg: &Config) -> Vec<(PathBuf, String)> {
-    let Ok(rd) = std::fs::read_dir(unlisted_dir(cfg)) else { return Vec::new() };
+    let Ok(rd) = std::fs::read_dir(unlisted_dir(cfg)) else {
+        return Vec::new();
+    };
     let mut v: Vec<(PathBuf, String)> = rd
         .flatten()
         .map(|e| {
-            let f = std::fs::read_to_string(e.path()).ok().and_then(|t| t.lines().next().map(|l| l.trim().to_string())).filter(|l| !l.is_empty());
+            let f = std::fs::read_to_string(e.path())
+                .ok()
+                .and_then(|t| t.lines().next().map(|l| l.trim().to_string()))
+                .filter(|l| !l.is_empty());
             (e.path(), f.unwrap_or_else(|| "?".into()))
         })
         .collect();
@@ -313,13 +334,19 @@ pub fn workspace_members_in(text: &str) -> Vec<String> {
 /// folder's subfolders), plus whether the list is complete: false if the root manifest is unreadable, nothing was found, or a
 /// member's manifest could not be read or has no name. Incomplete means the caller marks the whole folder.
 fn manifest_package_names(dir: &Path) -> (Vec<String>, bool) {
-    let Ok(text) = std::fs::read_to_string(dir.join("Cargo.toml")) else { return (Vec::new(), false) };
+    let Ok(text) = std::fs::read_to_string(dir.join("Cargo.toml")) else {
+        return (Vec::new(), false);
+    };
     let mut names: Vec<String> = package_name_in(&text).into_iter().collect();
     let mut complete = true;
     for m in workspace_members_in(&text) {
         let folders: Vec<PathBuf> = match m.strip_suffix("/*") {
             Some(parent) => match std::fs::read_dir(dir.join(parent)) {
-                Ok(rd) => rd.flatten().filter(|e| e.path().is_dir()).map(|e| e.path()).collect(),
+                Ok(rd) => rd
+                    .flatten()
+                    .filter(|e| e.path().is_dir())
+                    .map(|e| e.path())
+                    .collect(),
                 Err(_) => {
                     complete = false;
                     continue;
@@ -332,7 +359,11 @@ fn manifest_package_names(dir: &Path) -> (Vec<String>, bool) {
             None => vec![dir.join(&m)],
         };
         for f in folders {
-            match std::fs::read_to_string(f.join("Cargo.toml")).ok().as_deref().and_then(package_name_in) {
+            match std::fs::read_to_string(f.join("Cargo.toml"))
+                .ok()
+                .as_deref()
+                .and_then(package_name_in)
+            {
                 Some(n) => {
                     if !names.contains(&n) {
                         names.push(n);
@@ -355,7 +386,11 @@ enum StaleReason {
 
 fn run_selective_package_clean(cfg: &Config, dir: &Path, pkg: &str) -> Result<(), String> {
     for profile in CLEAN_PROFILES {
-        let flag = if profile == Profile::Release { " --release" } else { "" };
+        let flag = if profile == Profile::Release {
+            " --release"
+        } else {
+            ""
+        };
         let out = clean_command(cfg, dir, pkg, profile)?
             .output()
             .map_err(|e| format!("cannot start `cargo clean -p {pkg}{flag}`: {e}"))?;
@@ -377,16 +412,29 @@ fn run_selective_package_clean(cfg: &Config, dir: &Path, pkg: &str) -> Result<()
 /// path (e.g. raw `cargo` bypassed `broadsword.exe`). Cleaning it (`cargo clean -p`, which removes the exes of ITS bin targets
 /// while keeping unrelated packages and external dependencies) removes contaminated/stale artifacts. Every note of a cleaned
 /// package, bins included, is then written before the build.
-fn prepare_packages(cfg: &Config, dir: &Path, source: &str, targets: Vec<(String, Vec<String>)>, as_run: bool) -> Result<Prepared, String> {
+fn prepare_packages(
+    cfg: &Config,
+    dir: &Path,
+    source: &str,
+    targets: Vec<(String, Vec<String>)>,
+    as_run: bool,
+) -> Result<Prepared, String> {
     let packages: Vec<String> = targets.iter().map(|(p, _)| p.clone()).collect();
-    let bins_of_pkg = |p: &str| -> &[String] { targets.iter().find(|(n, _)| n == p).map(|(_, b)| b.as_slice()).unwrap_or(&[]) };
+    let bins_of_pkg = |p: &str| -> &[String] {
+        targets
+            .iter()
+            .find(|(n, _)| n == p)
+            .map(|(_, b)| b.as_slice())
+            .unwrap_or(&[])
+    };
     // A plain build also cleans a package whose note is `run:<this folder>` (the run may have replaced the built exe while
     // cargo's fingerprint stays fresh), and every package of the folder when a run in THIS folder left a folder marker (only
     // that folder's marker is removed, and only after every package here is cleaned).
     let marker = marker_file(cfg, source);
     let marked = !as_run && marker.exists();
     let is_stale = |n: &Option<String>| -> bool {
-        n.as_deref().map(note_folder) != Some(source) || (!as_run && (marked || n.as_deref().is_some_and(|x| x.starts_with(RUN_NOTE_PREFIX))))
+        n.as_deref().map(note_folder) != Some(source)
+            || (!as_run && (marked || n.as_deref().is_some_and(|x| x.starts_with(RUN_NOTE_PREFIX))))
     };
     // the note that decides a package's staleness, or artifact provenance contamination if notes still match `source`
     let stale: Vec<(String, StaleReason)> = packages
@@ -396,24 +444,49 @@ fn prepare_packages(cfg: &Config, dir: &Path, source: &str, targets: Vec<(String
             if is_stale(&own) {
                 return Some((p.clone(), StaleReason::Note(own)));
             }
-            if let Some(n) = bins_of_pkg(p).iter().map(|b| read_bin_note(cfg, b)).find(|n| is_stale(n)) {
+            if let Some(n) = bins_of_pkg(p)
+                .iter()
+                .map(|b| read_bin_note(cfg, b))
+                .find(|n| is_stale(n))
+            {
                 return Some((p.clone(), StaleReason::Note(n)));
             }
             provenance::inspect_package_artifacts(cfg, dir, p, bins_of_pkg(p))
                 .map(|c| (p.clone(), StaleReason::Contaminated(c)))
         })
         .collect();
-    task::wait_for_gate(cfg, TEST_SYNC_GATE_ENV, "the build-source sync (holding the build lock)");
-    let mut lines = vec![format!("build source: {source} (packages: {})", packages.join(", "))];
-    let wanted = if as_run { format!("{RUN_NOTE_PREFIX}{source}") } else { source.to_string() };
+    task::wait_for_gate(
+        cfg,
+        TEST_SYNC_GATE_ENV,
+        "the build-source sync (holding the build lock)",
+    );
+    let mut lines = vec![format!(
+        "build source: {source} (packages: {})",
+        packages.join(", ")
+    )];
+    let wanted = if as_run {
+        format!("{RUN_NOTE_PREFIX}{source}")
+    } else {
+        source.to_string()
+    };
     // main's binaries: before a job of ANOTHER folder cleans a package, a successful main build that main.bins could not take yet
     // (its copy was in use) is kept (see `keep_main_bins`), for EVERY project whose main checkout has a bin with the same exe
     // name (`keep_mains_sharing_exe_paths`: an exe path is shared whichever package builds it, so another project's main exe can
     // be the one this clean removes or the build after it overwrites). Nothing is
     // ever copied back into cargo's folder after the clean: it then holds only what this job builds.
-    let mains = if stale.is_empty() { Vec::new() } else { mains_with_packages(cfg)? };
+    let mains = if stale.is_empty() {
+        Vec::new()
+    } else {
+        mains_with_packages(cfg)?
+    };
     for (p, why) in &stale {
-        lines.extend(keep_mains_sharing_exe_paths(cfg, source, &mains, p, bins_of_pkg(p))?);
+        lines.extend(keep_mains_sharing_exe_paths(
+            cfg,
+            source,
+            &mains,
+            p,
+            bins_of_pkg(p),
+        )?);
         run_selective_package_clean(cfg, dir, p)?;
         if let Some(still) = provenance::inspect_package_artifacts(cfg, dir, p, bins_of_pkg(p)) {
             return Err(format!(
@@ -440,11 +513,18 @@ fn prepare_packages(cfg: &Config, dir: &Path, source: &str, targets: Vec<(String
         });
     }
     if marked {
-        std::fs::remove_file(&marker).map_err(|e| format!("cannot remove the build-source marker {}: {e}", marker.display()))?;
+        std::fs::remove_file(&marker).map_err(|e| {
+            format!(
+                "cannot remove the build-source marker {}: {e}",
+                marker.display()
+            )
+        })?;
     }
     // same folder: no clean; only the note's kind may change (run -> vouched by a build step, or a build -> run), for the
     // package note and each bin note alike (read again: a cleaned package's notes are already `wanted`)
-    let same_kind_only = |was: Option<String>| was.as_deref().map(note_folder) == Some(source) && was.as_deref() != Some(wanted.as_str());
+    let same_kind_only = |was: Option<String>| {
+        was.as_deref().map(note_folder) == Some(source) && was.as_deref() != Some(wanted.as_str())
+    };
     for p in &packages {
         if same_kind_only(read_note(cfg, p)) {
             write_note(cfg, p, &wanted)?;
@@ -519,8 +599,8 @@ fn clean_pkgs_for_removed_worktree(
     };
     for (pkg, bins) in &targets {
         let by_note = noted_pkgs.iter().any(|n| n == pkg);
-        let by_artifact = abs_worktree
-            .is_some_and(|abs| provenance::package_references_dir(cfg, pkg, bins, abs));
+        let by_artifact =
+            abs_worktree.is_some_and(|abs| provenance::package_references_dir(cfg, pkg, bins, abs));
         if !by_note && !by_artifact {
             continue;
         }
@@ -528,7 +608,9 @@ fn clean_pkgs_for_removed_worktree(
             Ok(()) => {
                 remove_note_file(&notes_dir(cfg).join(pkg));
                 for b in bins {
-                    if read_bin_note(cfg, b).as_deref().map(note_folder) == Some(rel_worktree) || by_artifact {
+                    if read_bin_note(cfg, b).as_deref().map(note_folder) == Some(rel_worktree)
+                        || by_artifact
+                    {
                         remove_note_file(&notes_dir(cfg).join(bin_note_file(b)));
                     }
                 }
@@ -620,7 +702,8 @@ pub fn prune_stale_worktree_notes(cfg: &Config) -> Result<Vec<String>, String> {
     };
     let wt_prefix = format!("{wt_rel_prefix}/");
     let _lock = lock(cfg, crate::lock::Priority::Agent).map_err(|(_, m)| m)?;
-    let mut stale_by_wt: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
+    let mut stale_by_wt: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
     let mut removed_notes = 0usize;
     if let Ok(rd) = std::fs::read_dir(&notes) {
         for entry in rd.flatten() {
@@ -664,8 +747,14 @@ pub fn prune_stale_worktree_notes(cfg: &Config) -> Result<Vec<String>, String> {
     }
     let mut lines = Vec::new();
     for (rel_wt, noted_pkgs) in &stale_by_wt {
-        let Some(main) = main_folder(cfg, rel_wt) else { continue };
-        let proj_dir = if main == MAIN_SOURCE { cfg.root.clone() } else { cfg.root.join(&main) };
+        let Some(main) = main_folder(cfg, rel_wt) else {
+            continue;
+        };
+        let proj_dir = if main == MAIN_SOURCE {
+            cfg.root.clone()
+        } else {
+            cfg.root.join(&main)
+        };
         let abs_wt = cfg.root.join(rel_wt);
         lines.extend(clean_pkgs_for_removed_worktree(
             cfg,
@@ -678,7 +767,9 @@ pub fn prune_stale_worktree_notes(cfg: &Config) -> Result<Vec<String>, String> {
     // Also detect and clean any build artifacts still referencing deleted worktrees even when raw cargo bypassed notes.
     if cfg.build_dir.is_dir() {
         for proj_name in crate::job::list_projects(cfg) {
-            let Ok(proj_dir) = crate::job::resolve_project(&cfg.root, &cfg.projects_dir, &proj_name) else {
+            let Ok(proj_dir) =
+                crate::job::resolve_project(&cfg.root, &cfg.projects_dir, &proj_name)
+            else {
                 continue;
             };
             if !proj_dir.join("Cargo.toml").is_file() {
@@ -688,7 +779,8 @@ pub fn prune_stale_worktree_notes(cfg: &Config) -> Result<Vec<String>, String> {
                 continue;
             };
             for (pkg, bins) in &targets {
-                let Some(hit) = provenance::inspect_package_artifacts(cfg, &proj_dir, pkg, bins) else {
+                let Some(hit) = provenance::inspect_package_artifacts(cfg, &proj_dir, pkg, bins)
+                else {
                     continue;
                 };
                 if hit.kind != "foreign worktree path" {
@@ -724,4 +816,3 @@ pub fn prune_stale_worktree_notes(cfg: &Config) -> Result<Vec<String>, String> {
     }
     Ok(lines)
 }
-

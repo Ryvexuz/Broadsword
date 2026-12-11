@@ -154,7 +154,8 @@ impl Advisory {
         for key in [
             "model", "verdict", "started", "secs", "blocking", "cost_usd", "raw", "reason",
         ] {
-            self.record.set(key, self.secrets.redact(self.record.get(key)));
+            self.record
+                .set(key, self.secrets.redact(self.record.get(key)));
         }
         self.record.save().map_err(|error| {
             self.secrets.redact(&format!(
@@ -283,7 +284,10 @@ mod tests {
                 _ => "VERDICT: PASS\nBLOCKING: none\nMINOR: none",
             };
             let raw = if self.kind == "large" {
-                format!("{text}\n{}", "x".repeat(cfg.reviewer_diff_max_kb as usize * 1024))
+                format!(
+                    "{text}\n{}",
+                    "x".repeat(cfg.reviewer_diff_max_kb as usize * 1024)
+                )
             } else {
                 text.into()
             };
@@ -461,7 +465,10 @@ mod tests {
             .unwrap();
         let error =
             Config::from_text(&text.replace(line, ""), std::path::Path::new("p")).unwrap_err();
-        assert!(error.contains("reviewer_model_low_advisory"), "{error}");
+        assert!(
+            error.to_string().contains("reviewer_model_low_advisory"),
+            "{error}"
+        );
         for invalid in [
             "",
             "--evil",
@@ -471,8 +478,10 @@ mod tests {
             "a\rmodel",
             "a\nmodel",
         ] {
-            let changed =
-                text.replace(line, &format!("reviewer_model_low_advisory = \"{invalid}\""));
+            let changed = text.replace(
+                line,
+                &format!("reviewer_model_low_advisory = \"{invalid}\""),
+            );
             assert!(
                 Config::from_text(&changed, std::path::Path::new("p")).is_err(),
                 "{invalid:?}"

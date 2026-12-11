@@ -15,8 +15,8 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     (
         "scrub.rs",
         "Command::new(program)",
-        1,
-        "the spawn helper itself: scrub::command applies the scrubbed environment",
+        2,
+        "the spawn helper itself: scrub::command and scrub::command_in apply the scrubbed environment",
     ),
     (
         "buildsrc/packages.rs",
@@ -26,7 +26,7 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     ),
     (
         "buildsrc.rs",
-        "Command::new(\"cmd\").arg(\"/C\").raw_arg(format!(\"mklink /J",
+        "Command::new(\"cmd\")",
         1,
         "test-only (#[cfg(test)]): makes a junction, no secret reaches it",
     ),
@@ -74,7 +74,13 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     ),
     (
         "sys.rs",
-        "Command::new(\"cmd\").args([\"/C\", \"exit 0\"])",
+        "Command::new(\"df\")",
+        1,
+        "system binary querying POSIX filesystem capacity with cleared env",
+    ),
+    (
+        "sys.rs",
+        "Command::new(\"cmd\")",
         1,
         "test-only (#[cfg(test)]): a child that exits at once",
     ),
@@ -309,8 +315,16 @@ fn ssh_auth_sock_and_git_author_committer_are_preserved_in_child_env() {
         &["add", "-A"],
         &["commit", "-q", "-m", "init"],
     ] {
-        let o = Command::new("git").args(a).current_dir(&p).output().unwrap();
-        assert!(o.status.success(), "git {a:?}: {}", String::from_utf8_lossy(&o.stderr));
+        let o = Command::new("git")
+            .args(a)
+            .current_dir(&p)
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "git {a:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
     }
 
     let dump: &[&str] = if cfg!(windows) { &["set"] } else { &["env"] };
@@ -327,10 +341,21 @@ fn ssh_auth_sock_and_git_author_committer_are_preserved_in_child_env() {
         .unwrap();
     let out = String::from_utf8_lossy(&o.stdout).into_owned();
     let _ = fs::remove_dir_all(&dir);
-    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
     assert!(out.contains("SSH_AUTH_SOCK=/tmp/ssh-agent.sock"), "{out}");
     assert!(out.contains("GIT_AUTHOR_NAME=Alice"), "{out}");
-    assert!(out.contains("GIT_COMMITTER_EMAIL=alice@example.com"), "{out}");
-    assert!(!out.contains("MY_AUTH_SECRET"), "other *_AUTH* vars still dropped: {out}");
+    assert!(
+        out.contains("GIT_COMMITTER_EMAIL=alice@example.com"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("MY_AUTH_SECRET"),
+        "other *_AUTH* vars still dropped: {out}"
+    );
     assert!(!out.contains("should-be-dropped-value"), "{out}");
 }

@@ -241,7 +241,10 @@ pub fn workspace_edges(metadata: &str) -> Result<WorkspaceGraph, DepRuleError> {
 }
 
 /// Detect directed dependency cycles among workspace crates via deterministic DFS.
-pub fn find_cycles(crates: &BTreeSet<String>, edges: &BTreeSet<(String, String)>) -> Vec<Vec<String>> {
+pub fn find_cycles(
+    crates: &BTreeSet<String>,
+    edges: &BTreeSet<(String, String)>,
+) -> Vec<Vec<String>> {
     let mut adj: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for (from, to) in edges {
         if crates.contains(from) && crates.contains(to) {
@@ -271,8 +274,10 @@ pub fn find_cycles(crates: &BTreeSet<String>, edges: &BTreeSet<(String, String)>
                 match state.get(nxt).copied().unwrap_or(0) {
                     1 => {
                         let start_idx = on_stack[nxt];
-                        let body: Vec<String> =
-                            stack[start_idx..].iter().map(|s| (*s).to_string()).collect();
+                        let body: Vec<String> = stack[start_idx..]
+                            .iter()
+                            .map(|s| (*s).to_string())
+                            .collect();
                         let min_idx = (0..body.len())
                             .min_by(|&i, &j| body[i].cmp(&body[j]))
                             .unwrap_or(0);
@@ -365,4 +370,135 @@ pub fn check_edges(
 pub fn check(metadata: &str, rules: &Rules) -> Result<(), DepRuleError> {
     let (crates, edges) = workspace_edges(metadata)?;
     check_edges(&crates, &edges, rules)
+}
+
+/// True when `dir` looks like a 4-layer ADR 0005 Rust workspace (`Cargo.toml` plus >= 2 of `core/`, `platform/`, `domains/`, `host/`).
+pub fn is_four_layer_workspace(dir: &std::path::Path) -> bool {
+    if !dir.join("Cargo.toml").is_file() {
+        return false;
+    }
+    let layer_dirs = ["core", "platform", "domains", "host"]
+        .iter()
+        .filter(|d| dir.join(d).is_dir())
+        .count();
+    layer_dirs >= 2
+}
+
+fn layer_group_from_manifest(workspace_root: &str, manifest_path: &str) -> Option<(String, bool)> {
+    let norm_root = workspace_root.replace('\\', "/");
+    let norm_root = norm_root.trim_end_matches('/');
+    let norm_manifest = manifest_path.replace('\\', "/");
+    let rel = norm_manifest
+        .strip_prefix(norm_root)
+        .map(|s| s.trim_start_matches('/'))
+        .unwrap_or(&norm_manifest);
+    let mut parts = rel.split('/').filter(|s| !s.is_empty());
+    let first = parts.next()?;
+    match first {
+        "core" => {
+            let is_foundation = parts.next() == Some("foundation");
+            Some(("core".to_string(), is_foundation))
+        }
+        "platform" => Some(("platform".to_string(), false)),
+        "host" => Some(("host".to_string(), false)),
+        "domains" => {
+            let domain = parts.next()?;
+            Some((format!("domains/{domain}"), false))
+        }
+        _ => None,
+    }
+}
+
+/// Validate an ADR 0005 4-layer workspace (`core/*`, `platform/*`, `domains/<d>/*`, `host/*`),
+/// including `core/foundation` having zero workspace dependencies and zero dependency cycles.
+pub fn check_four_layer_metadata(metadata: &str) -> Result<usize, DepRuleError> {
+    let bad = |m: &str| DepRuleError::Metadata(m.to_string());
+    let j = json::parse(metadata).map_err(DepRuleError::Metadata)?;
+    let root = j
+        .get("workspace_root")
+        .and_then(J::str)
+        .ok_or_else(|| bad("no `workspace_root`"))?;
+    let J::Arr(pkgs) = j.get("packages").ok_or_else(|| bad("no `packages`"))? else {
+        return Err(bad("`packages` is not an array"));
+    };
+    let mut group_pairs: Vec<(String, String)> = Vec::new();
+    let mut foundation_crates: BTreeSet<String> = BTreeSet::new();
+    for p in pkgs {
+        if !matches!(p.get("source"), Some(J::Null)) {
+            continue;
+        }
+        let name = p
+            .get("name")
+            .and_then(J::str)
+            .ok_or_else(|| bad("workspace package has no string `name`"))?;
+        let manifest = p
+            .get("manifest_path")
+            .and_then(J::str)
+            .ok_or_else(|| bad(&format!("package {name} has no `manifest_path`")))?;
+        if let Some((group, is_foundation)) = layer_group_from_manifest(root, manifest) {
+            if is_foundation {
+                foundation_crates.insert(name.to_string());
+            }
+            group_pairs.push((name.to_string(), group));
+        }
+    }
+    let borrowed: Vec<(&str, &str)> = group_pairs
+        .iter()
+        .map(|(c, g)| (c.as_str(), g.as_str()))
+        .collect();
+    let rules = Rules::four_layer_dag(&borrowed);
+    let (crates, edges) = workspace_edges(metadata)?;
+    check_edges(&crates, &edges, &rules)?;
+    if !foundation_crates.is_empty() {
+        let mut violations = Vec::new();
+        for (from, to) in &edges {
+            if foundation_crates.contains(from) {
+                violations.push(Violation {
+                    from: from.clone(),
+                    from_group: "core/foundation".to_string(),
+                    to: to.clone(),
+                    to_group: rules
+                        .groups
+                        .get(to)
+                        .cloned()
+                        .unwrap_or_else(|| "unknown".to_string()),
+                });
+            }
+        }
+        if !violations.is_empty() {
+            return Err(DepRuleError::Forbidden(violations));
+        }
+    }
+    Ok(crates.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_four_layer_metadata_validates_dag_and_foundation_zero_deps() {
+        let good = r#"{
+            "workspace_root": "/ws",
+            "packages": [
+                {"name": "foundation", "source": null, "manifest_path": "/ws/core/foundation/Cargo.toml", "dependencies": []},
+                {"name": "timeline", "source": null, "manifest_path": "/ws/platform/timeline/Cargo.toml", "dependencies": [{"name": "foundation"}]},
+                {"name": "render", "source": null, "manifest_path": "/ws/domains/render/render/Cargo.toml", "dependencies": [{"name": "foundation"}, {"name": "timeline"}]},
+                {"name": "app", "source": null, "manifest_path": "/ws/host/app/Cargo.toml", "dependencies": [{"name": "render"}]}
+            ]
+        }"#;
+        assert_eq!(check_four_layer_metadata(good), Ok(4));
+
+        let bad_foundation = r#"{
+            "workspace_root": "/ws",
+            "packages": [
+                {"name": "foundation", "source": null, "manifest_path": "/ws/core/foundation/Cargo.toml", "dependencies": [{"name": "timeline"}]},
+                {"name": "timeline", "source": null, "manifest_path": "/ws/platform/timeline/Cargo.toml", "dependencies": []}
+            ]
+        }"#;
+        assert!(matches!(
+            check_four_layer_metadata(bad_foundation),
+            Err(DepRuleError::Forbidden(_))
+        ));
+    }
 }

@@ -37,7 +37,12 @@ pub(super) fn cmd_status(cfg: &Config) -> Result<(), String> {
         cfg.ram_warn_percent,
         flag(used < cfg.ram_warn_percent as f64)
     );
-    println!("cpu:  {:.0}% over 1s (warn at {}%) [{}]", cpu, cfg.cpu_warn_percent, flag(cpu < cfg.cpu_warn_percent as f64));
+    println!(
+        "cpu:  {:.0}% over 1s (warn at {}%) [{}]",
+        cpu,
+        cfg.cpu_warn_percent,
+        flag(cpu < cfg.cpu_warn_percent as f64)
+    );
     match pause::read_pause(&cfg.root) {
         Some(body) => println!("paused: YES\n{}", body.trim_end()),
         None => println!("paused: no"),
@@ -62,7 +67,11 @@ pub(super) fn cmd_watch(cfg: &Config) -> Result<(), String> {
         std::thread::sleep(Duration::from_secs(cfg.disk_check_every_seconds));
         let free = free_now(cfg);
         if pause::below_floor(free, cfg.floor_bytes()) {
-            println!("[{}] free space {} below floor, running cleanup", pause::now_string(), pause::gb(free));
+            println!(
+                "[{}] free space {} below floor, running cleanup",
+                pause::now_string(),
+                pause::gb(free)
+            );
             run_cleanup(cfg);
             last = Instant::now();
         } else if last.elapsed() >= every {
@@ -99,7 +108,12 @@ pub(super) fn cmd_resume(cfg: &Config, force: bool) -> Result<ExitCode, String> 
 
 /// Run a job after the automatic recovery step. A job is refused (exit 3) while an interrupted `run` job
 /// in the same source folder still waits for `broadsword recover`, because it may have left files half changed.
-pub(super) fn guarded(cfg: &Config, project: &str, task: Option<&str>, job: impl FnOnce() -> ExitCode) -> ExitCode {
+pub(super) fn guarded(
+    cfg: &Config,
+    project: &str,
+    task: Option<&str>,
+    job: impl FnOnce() -> ExitCode,
+) -> ExitCode {
     match guard_refusal(cfg, project, task) {
         Some(code) => ExitCode::from(code),
         None => job(),
@@ -121,12 +135,17 @@ pub fn guard_refusal(cfg: &Config, project: &str, task: Option<&str>) -> Option<
 
 pub(super) fn job_tool(cfg: &Config, kind: &str, i: &Inputs) -> Result<ExitCode, String> {
     let project = i.require("project")?;
-    Ok(guarded(cfg, project, i.str("task"), || job::cmd_job(cfg, kind, project, i.str("task"))))
+    Ok(guarded(cfg, project, i.str("task"), || {
+        job::cmd_job(cfg, kind, project, i.str("task"))
+    }))
 }
 
 /// The command line of a build, test or check call: `<kind> <project> [--task <id>]`.
 pub(super) fn job_args(kind: &str, i: &Inputs) -> Vec<String> {
-    let mut v = vec![kind.to_string(), i.str("project").unwrap_or_default().into()];
+    let mut v = vec![
+        kind.to_string(),
+        i.str("project").unwrap_or_default().into(),
+    ];
     if let Some(t) = i.str("task") {
         v.push("--task".into());
         v.push(t.into());
@@ -146,7 +165,10 @@ pub(super) fn cmd_tools(name: Option<&str>, as_json: bool) -> ExitCode {
                 ExitCode::SUCCESS
             }
             None => {
-                eprintln!("broadsword: unknown tool `{n}`; known tools: {}", TOOLS.iter().map(|t| t.name).collect::<Vec<_>>().join(", "));
+                eprintln!(
+                    "broadsword: unknown tool `{n}`; known tools: {}",
+                    TOOLS.iter().map(|t| t.name).collect::<Vec<_>>().join(", ")
+                );
                 ExitCode::from(job::EXIT_UNKNOWN_PROJECT) // exit 2 is "unknown name" everywhere
             }
         },
@@ -160,4 +182,3 @@ pub(super) fn cmd_tools(name: Option<&str>, as_json: bool) -> ExitCode {
         }
     }
 }
-

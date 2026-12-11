@@ -1,16 +1,19 @@
+use super::check::{PassInfo, TrainCheck};
+use super::entry::{half_merged, load_entries, resume_first};
+use super::locks::{entries_lock, Lane};
+use super::merge::{merge_members, trunk_checkout, trunk_name};
+use super::rebase::{chain_bases_of, chained_base, left_train_text};
+use super::view::{short, some};
+use super::{
+    badness, code_num, row_for, Row, Run, APPROVED, BLOCKED, CHECK_FAILED, CONFLICT, EXIT_ERROR,
+    EXIT_MERGED_BAD, EXIT_REJECTED, EXIT_RETRY, PERF_FAILED, QUEUED, R, RUNNING, STALE,
+};
 use crate::config::Config;
 use crate::job;
 use crate::record::Record;
 use crate::task::{self, fail, now_secs};
 use crate::{sys, wtgit};
 use std::process::ExitCode;
-use super::check::{PassInfo, TrainCheck};
-use super::entry::{half_merged, load_entries, resume_first};
-use super::locks::{entries_lock, Lane};
-use super::merge::{merge_members, trunk_checkout, trunk_name};
-use super::{APPROVED, badness, BLOCKED, CHECK_FAILED, code_num, CONFLICT, EXIT_ERROR, EXIT_MERGED_BAD, EXIT_REJECTED, EXIT_RETRY, PERF_FAILED, QUEUED, R, Row, row_for, Run, RUNNING, STALE};
-use super::rebase::{chain_bases_of, chained_base, left_train_text};
-use super::view::{short, some};
 
 mod lanes;
 
@@ -33,8 +36,14 @@ impl<'a> Run<'a> {
         self.e.set("status", APPROVED);
         // when it started to wait: the merge_train_wait_minutes rule (`short_train_why`) measures from here
         self.e.set("approved_at", now_secs().to_string());
-        self.e.set("reason", "the review PASSed; it waits for a merge train (nothing is merged yet)");
-        println!("queue entry {}: approved (the review PASSed); it waits for a merge train", self.e.id());
+        self.e.set(
+            "reason",
+            "the review PASSed; it waits for a merge train (nothing is merged yet)",
+        );
+        println!(
+            "queue entry {}: approved (the review PASSed); it waits for a merge train",
+            self.e.id()
+        );
         self.log("review", "approved: the entry joins the next merge train of its project (claims that do not overlap, at most merge_train_max entries)")?;
         Ok(ExitCode::SUCCESS)
     }
@@ -56,11 +65,16 @@ impl<'a> Run<'a> {
         match self.g(wtgit::current_branch(&wt))? {
             Some(b) if b == branch => {}
             other => {
-                let on = other.map(|b| format!("`{b}`")).unwrap_or_else(|| "a detached HEAD".into());
+                let on = other
+                    .map(|b| format!("`{b}`"))
+                    .unwrap_or_else(|| "a detached HEAD".into());
                 return Err(self.leave_train(BLOCKED, &format!("the task's worktree is on {on}, not `{branch}`; it cannot join a merge train (its chain rebase would move what is checked out there); nothing merged. Check out `{branch}` again, then run the entry"), EXIT_RETRY));
             }
         }
-        let (reviewed, checked) = (self.e.get("reviewed_tip").to_string(), self.e.get("checked_tip").to_string());
+        let (reviewed, checked) = (
+            self.e.get("reviewed_tip").to_string(),
+            self.e.get("checked_tip").to_string(),
+        );
         if self.e.get("verdict") != "PASS" || reviewed.is_empty() || reviewed != checked {
             return Err(self.leave_train(STALE, &format!("an approved entry without a recorded PASS for its checked commit (reviewed `{}`, checked `{}`) cannot join a merge train. Run `queue run --entry {}` to check and review it again", short(&reviewed), short(&checked), self.e.id()), EXIT_RETRY));
         }
@@ -101,8 +115,16 @@ impl<'a> Run<'a> {
     fn train_link(&mut self, onto: &str, train_id: &str) -> R<Option<String>> {
         let (dir, wt, branch) = (self.dir.clone(), self.wt.clone(), self.branch());
         let tip = self.g(wtgit::branch_tip(&dir, &branch))?;
-        let up = if self.e.get("train_up").is_empty() { self.e.get("base_head").to_string() } else { self.e.get("train_up").to_string() };
-        let orig = if self.e.get("reviewed_orig_tip").is_empty() { self.e.get("reviewed_tip").to_string() } else { self.e.get("reviewed_orig_tip").to_string() };
+        let up = if self.e.get("train_up").is_empty() {
+            self.e.get("base_head").to_string()
+        } else {
+            self.e.get("train_up").to_string()
+        };
+        let orig = if self.e.get("reviewed_orig_tip").is_empty() {
+            self.e.get("reviewed_tip").to_string()
+        } else {
+            self.e.get("reviewed_orig_tip").to_string()
+        };
         let base = self.e.get("base_head").to_string();
         let reviewed_ids = self.g(wtgit::patch_ids(&dir, &format!("{base}..{orig}")))?;
         self.e.set("train", train_id);
@@ -122,13 +144,13 @@ impl<'a> Run<'a> {
                 }
                 if self.g(wtgit::rev_count(&dir, &format!("{onto}..{now}")))? == 0 {
                     self.e.set("train_up", onto);
-                self.e.set("train_onto", "");
+                    self.e.set("train_onto", "");
                     return Err(self.leave_train(BLOCKED, &format!("after chaining onto the train `{branch}` has no commit left (its changes are already in the train); the old tip {} is saved in {r}", short(&tip)), EXIT_RETRY));
                 }
                 let now_ids = self.g(wtgit::patch_ids(&dir, &format!("{onto}..{now}")))?;
                 if now_ids != reviewed_ids {
                     self.e.set("train_up", onto);
-                self.e.set("train_onto", "");
+                    self.e.set("train_onto", "");
                     self.e.set("rebased_tip", now.clone());
                     self.requeue(&format!("patch changed by the train rebase: merge train {train_id} chained `{branch}` onto the entries before it, and its rebased commits {} are not the same patches (git patch-id --stable) as the reviewed commits {}..{}; the old verdict does not cover them, so the entry goes back to `queued` and is reviewed again (the pre-train tip is saved in {r})", short(&now), short(&base), short(&orig)));
                     return Ok(None);
@@ -159,7 +181,11 @@ impl<'a> Run<'a> {
             wtgit::Rebase::Failed(m) => {
                 let now = self.g(wtgit::branch_tip(&dir, &branch))?;
                 if now != tip {
-                    return Err(self.internal(&format!("{m}; and `{branch}` is at {} instead of {}: the old tip is saved in {r}", short(&now), short(&tip))));
+                    return Err(self.internal(&format!(
+                        "{m}; and `{branch}` is at {} instead of {}: the old tip is saved in {r}",
+                        short(&now),
+                        short(&tip)
+                    )));
                 }
                 self.e.set("train_onto", "");
                 self.requeue(&format!("merge train {train_id}: `{branch}` could not be chained onto the entries before it: {m}. The branch is unchanged; the entry goes back to `queued`"));
@@ -186,7 +212,12 @@ impl<'a> Run<'a> {
         let base = match chained_base(&dir, &branch, &self.e) {
             Ok(b) => b,
             // a git error counts as chained, on the first recorded base (an error needs one: no base is never chained)
-            Err(_) => Some(chain_bases_of(&self.e).into_iter().next().unwrap_or_default()),
+            Err(_) => Some(
+                chain_bases_of(&self.e)
+                    .into_iter()
+                    .next()
+                    .unwrap_or_default(),
+            ),
         };
         let Some(base) = base else {
             if status == QUEUED {
@@ -194,15 +225,24 @@ impl<'a> Run<'a> {
                 self.e.set("status", QUEUED);
                 self.e.set("reason", reason.clone());
                 let _ = self.log("train", &format!("back to queued: {reason}"));
-                eprintln!("broadsword: queue entry {} goes back to `queued`: {reason}", self.e.id());
+                eprintln!(
+                    "broadsword: queue entry {} goes back to `queued`: {reason}",
+                    self.e.id()
+                );
                 return ExitCode::from(EXIT_RETRY);
             }
             return self.end(status, reason, code);
         };
-        let main = if self.e.get("main_branch").is_empty() { trunk_name(&dir) } else { self.e.get("main_branch").to_string() };
+        let main = if self.e.get("main_branch").is_empty() {
+            trunk_name(&dir)
+        } else {
+            self.e.get("main_branch").to_string()
+        };
         self.e.set("left_train_base", base.clone());
         let text = left_train_text(&main, &branch, &base);
-        self.blocked(&format!("{text}. Why it left (it would have been `{status}`): {reason}"))
+        self.blocked(&format!(
+            "{text}. Why it left (it would have been `{status}`): {reason}"
+        ))
     }
 }
 
@@ -229,7 +269,11 @@ fn pick_train(items: &[(String, Vec<String>)], max: usize, flush: bool) -> Vec<u
 /// `pick_train` with readiness per project: a project's train is ready when it is full, or when `ready(project)` and it holds at
 /// least one entry (the flush train of the drain's end is `ready` for every project; `short_train_projects` says which projects get
 /// a short train before the end). Projects are tried in queue order of their oldest approved entry.
-fn pick_train_when(items: &[(String, Vec<String>)], max: usize, ready: &dyn Fn(&str) -> bool) -> Vec<usize> {
+fn pick_train_when(
+    items: &[(String, Vec<String>)],
+    max: usize,
+    ready: &dyn Fn(&str) -> bool,
+) -> Vec<usize> {
     let mut seen: Vec<&str> = Vec::new();
     for (first, (project, _)) in items.iter().enumerate() {
         if seen.contains(&project.as_str()) {
@@ -241,7 +285,12 @@ fn pick_train_when(items: &[(String, Vec<String>)], max: usize, ready: &dyn Fn(&
             if p != project || group.len() >= max {
                 continue;
             }
-            let clash = group.iter().any(|g| items[*g].1.iter().any(|a| claims.iter().any(|b| task::overlaps(a, b))));
+            let clash = group.iter().any(|g| {
+                items[*g]
+                    .1
+                    .iter()
+                    .any(|a| claims.iter().any(|b| task::overlaps(a, b)))
+            });
             if !clash {
                 group.push(i);
             }
@@ -254,8 +303,15 @@ fn pick_train_when(items: &[(String, Vec<String>)], max: usize, ready: &dyn Fn(&
 }
 
 /// Take the next train out of `approved` (see `pick_train_when`), in queue order; the others stay.
-fn take_group<'a>(approved: &mut Vec<(Run<'a>, std::time::Instant)>, max: usize, ready: &dyn Fn(&str) -> bool) -> Option<Vec<(Run<'a>, std::time::Instant)>> {
-    let items: Vec<(String, Vec<String>)> = approved.iter().map(|(r, _)| (r.e.get("project").to_string(), r.claims.clone())).collect();
+fn take_group<'a>(
+    approved: &mut Vec<(Run<'a>, std::time::Instant)>,
+    max: usize,
+    ready: &dyn Fn(&str) -> bool,
+) -> Option<Vec<(Run<'a>, std::time::Instant)>> {
+    let items: Vec<(String, Vec<String>)> = approved
+        .iter()
+        .map(|(r, _)| (r.e.get("project").to_string(), r.claims.clone()))
+        .collect();
     let idx = pick_train_when(&items, max, ready);
     if idx.is_empty() {
         return None;
@@ -272,14 +328,31 @@ fn take_group<'a>(approved: &mut Vec<(Run<'a>, std::time::Instant)>, max: usize,
 /// first. Under entries.lock; their status stays `approved`.
 pub(super) fn claim_approved(cfg: &Config, lane: &Lane) -> Result<Vec<Record>, ExitCode> {
     let _l = entries_lock(cfg)?;
-    let all: Vec<Record> = load_entries(cfg).map_err(|m| fail(EXIT_ERROR, m))?.into_iter().filter(|x| lane.holds(x)).collect();
+    let all: Vec<Record> = load_entries(cfg)
+        .map_err(|m| fail(EXIT_ERROR, m))?
+        .into_iter()
+        .filter(|x| lane.holds(x))
+        .collect();
     let me = std::process::id();
     let mut out = Vec::new();
     // a half-finished merge is not a train candidate: the drain resumes it on its own first (`resume_first`)
-    for mut e in all.into_iter().filter(|x| x.status() == APPROVED && !half_merged(x)) {
+    for mut e in all
+        .into_iter()
+        .filter(|x| x.status() == APPROVED && !half_merged(x))
+    {
         e.set("pid", me.to_string());
-        e.set("pid_start", sys::start_time(me).map(|t| t.to_string()).unwrap_or_default());
-        e.save().map_err(|err| fail(EXIT_ERROR, format!("cannot write the queue entry {}: {err}", e.path.display())))?;
+        e.set(
+            "pid_start",
+            sys::start_time(me)
+                .map(|t| t.to_string())
+                .unwrap_or_default(),
+        );
+        e.save().map_err(|err| {
+            fail(
+                EXIT_ERROR,
+                format!("cannot write the queue entry {}: {err}", e.path.display()),
+            )
+        })?;
         out.push(e);
     }
     Ok(out)
@@ -294,7 +367,14 @@ pub(super) fn train_stop_note(code: u8) -> String {
 }
 
 /// One entry of a train is finished (merged, rejected, back to queued, ...): its summary row, and the train's worst outcome so far.
-pub(super) fn finish_member(cfg: &Config, r: Run<'_>, code: u8, t: std::time::Instant, rows: &mut Vec<Row>, worst: &mut u8) {
+pub(super) fn finish_member(
+    cfg: &Config,
+    r: Run<'_>,
+    code: u8,
+    t: std::time::Instant,
+    rows: &mut Vec<Row>,
+    worst: &mut u8,
+) {
     let id = r.e.id().to_string();
     rows.push(row_for(cfg, &id, code, t));
     if badness(code) > badness(*worst) {
@@ -303,7 +383,13 @@ pub(super) fn finish_member(cfg: &Config, r: Run<'_>, code: u8, t: std::time::In
 }
 
 /// The entries stay `approved` (the reason says why), and the next drain takes them again.
-fn leave_approved(cfg: &Config, members: Vec<(Run<'_>, std::time::Instant)>, why: &str, rows: &mut Vec<Row>, worst: &mut u8) {
+fn leave_approved(
+    cfg: &Config,
+    members: Vec<(Run<'_>, std::time::Instant)>,
+    why: &str,
+    rows: &mut Vec<Row>,
+    worst: &mut u8,
+) {
     for (mut r, t) in members {
         r.e.set("reason", format!("approved, not merged: {why}"));
         let _ = r.log("train", why);
@@ -314,7 +400,15 @@ fn leave_approved(cfg: &Config, members: Vec<(Run<'_>, std::time::Instant)>, why
 /// A train check gave no verdict because of ONE entry's worktree (`TrainCheck::EntryBlocked`): that entry leaves the train and ends
 /// `blocked` with the reason (the left-train rule decides the exact text, `leave_train`), as the single-entry path blocks only its own
 /// entry. The `others` merged nothing and stay `approved`: the next drain takes them again without it. The drain is NOT stopped.
-fn entry_leaves_blocked(cfg: &Config, train_id: &str, member: (Run<'_>, std::time::Instant), msg: &str, others: Vec<(Run<'_>, std::time::Instant)>, rows: &mut Vec<Row>, worst: &mut u8) {
+fn entry_leaves_blocked(
+    cfg: &Config,
+    train_id: &str,
+    member: (Run<'_>, std::time::Instant),
+    msg: &str,
+    others: Vec<(Run<'_>, std::time::Instant)>,
+    rows: &mut Vec<Row>,
+    worst: &mut u8,
+) {
     let (mut r, t) = member;
     let id = r.e.id().to_string();
     println!("merge train {train_id}: entry {id} cannot be checked ({msg}); it leaves the train `blocked`, the other {} entr{} stay approved for the next drain", others.len(), if others.len() == 1 { "y" } else { "ies" });
@@ -324,7 +418,13 @@ fn entry_leaves_blocked(cfg: &Config, train_id: &str, member: (Run<'_>, std::tim
 }
 
 /// An internal error that hits every member (git or the record could not be used): each stays as it is, with the message.
-pub(super) fn fail_members(cfg: &Config, members: Vec<(Run<'_>, std::time::Instant)>, msg: &str, rows: &mut Vec<Row>, worst: &mut u8) -> u8 {
+pub(super) fn fail_members(
+    cfg: &Config,
+    members: Vec<(Run<'_>, std::time::Instant)>,
+    msg: &str,
+    rows: &mut Vec<Row>,
+    worst: &mut u8,
+) -> u8 {
     for (mut r, t) in members {
         let c = r.internal(msg);
         finish_member(cfg, r, code_num(c), t, rows, worst);
@@ -333,7 +433,11 @@ pub(super) fn fail_members(cfg: &Config, members: Vec<(Run<'_>, std::time::Insta
 }
 
 /// Entries still `approved` when the drain ends early (it stopped) or no train took them: a row each; the next drain takes them.
-pub(super) fn settle_approved(cfg: &Config, approved: &mut Vec<(Run<'_>, std::time::Instant)>, rows: &mut Vec<Row>) {
+pub(super) fn settle_approved(
+    cfg: &Config,
+    approved: &mut Vec<(Run<'_>, std::time::Instant)>,
+    rows: &mut Vec<Row>,
+) {
     for (r, t) in approved.drain(..) {
         let id = r.e.id().to_string();
         rows.push(row_for(cfg, &id, 0, t));
@@ -344,7 +448,8 @@ pub(super) fn settle_approved(cfg: &Config, approved: &mut Vec<(Run<'_>, std::ti
 /// drain yet (`taken`; a taken entry is never run again in the same drain, so waiting for it would be waiting for the end), and
 /// queued, running or stale, or a half-finished train merge (`resume_first`): what `next_for_all` can still pick.
 fn still_to_run(x: &Record, taken: &[String]) -> bool {
-    !taken.iter().any(|t| t == x.id()) && (resume_first(x) || matches!(x.status(), QUEUED | RUNNING | STALE))
+    !taken.iter().any(|t| t == x.id())
+        && (resume_first(x) || matches!(x.status(), QUEUED | RUNNING | STALE))
 }
 
 /// STARVATION RULE, for one project with approved entries waiting: why it gets a train now although the train is not full and the
@@ -355,7 +460,12 @@ fn still_to_run(x: &Record, taken: &[String]) -> bool {
 /// An entry with no readable approval time (approved before this rule recorded one) counts as having waited long enough: a short
 /// train only merges earlier, through the same chain, check, merge and main check as the flush train of the drain's end. A clock
 /// that went back counts as no wait.
-fn short_train_why(pending: bool, approved_at: &[Option<u64>], now: u64, wait_minutes: u64) -> Option<String> {
+fn short_train_why(
+    pending: bool,
+    approved_at: &[Option<u64>],
+    now: u64,
+    wait_minutes: u64,
+) -> Option<String> {
     if approved_at.is_empty() {
         return None;
     }
@@ -367,19 +477,36 @@ fn short_train_why(pending: bool, approved_at: &[Option<u64>], now: u64, wait_mi
     }
     let oldest = approved_at.iter().flatten().min().copied().unwrap_or(now);
     let waited = now.saturating_sub(oldest);
-    (waited >= wait_minutes.saturating_mul(60)).then(|| format!("its oldest approved entry has waited {} s (merge_train_wait_minutes = {wait_minutes})", waited))
+    (waited >= wait_minutes.saturating_mul(60)).then(|| {
+        format!(
+            "its oldest approved entry has waited {} s (merge_train_wait_minutes = {wait_minutes})",
+            waited
+        )
+    })
 }
 
 /// The projects that get a short train now (`short_train_why`), each with the reason, in the order of `approved` (project, approval
 /// time). `all` is every queue entry (to see what is still to run), `taken` the entries this drain took.
-fn short_train_projects_in(all: &[Record], approved: &[(String, Option<u64>)], taken: &[String], now: u64, wait_minutes: u64) -> Vec<(String, String)> {
+fn short_train_projects_in(
+    all: &[Record],
+    approved: &[(String, Option<u64>)],
+    taken: &[String],
+    now: u64,
+    wait_minutes: u64,
+) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     for (project, _) in approved {
         if out.iter().any(|(p, _)| p == project) {
             continue;
         }
-        let times: Vec<Option<u64>> = approved.iter().filter(|(p, _)| p == project).map(|(_, a)| *a).collect();
-        let pending = all.iter().any(|x| x.get("project") == project && still_to_run(x, taken));
+        let times: Vec<Option<u64>> = approved
+            .iter()
+            .filter(|(p, _)| p == project)
+            .map(|(_, a)| *a)
+            .collect();
+        let pending = all
+            .iter()
+            .any(|x| x.get("project") == project && still_to_run(x, taken));
         if let Some(why) = short_train_why(pending, &times, now, wait_minutes) {
             out.push((project.clone(), why));
         }
@@ -388,20 +515,44 @@ fn short_train_projects_in(all: &[Record], approved: &[(String, Option<u64>)], t
 }
 
 /// `short_train_projects_in` on the queue as it is now (read under entries.lock) and the clock.
-fn short_train_projects(cfg: &Config, approved: &[(Run<'_>, std::time::Instant)], taken: &[String]) -> Result<Vec<(String, String)>, String> {
+fn short_train_projects(
+    cfg: &Config,
+    approved: &[(Run<'_>, std::time::Instant)],
+    taken: &[String],
+) -> Result<Vec<(String, String)>, String> {
     let all = {
-        let _l = entries_lock(cfg).map_err(|c| format!("the queue's entries lock could not be taken (exit {})", code_num(c)))?;
+        let _l = entries_lock(cfg).map_err(|c| {
+            format!(
+                "the queue's entries lock could not be taken (exit {})",
+                code_num(c)
+            )
+        })?;
         load_entries(cfg)?
     };
-    let items: Vec<(String, Option<u64>)> = approved.iter().map(|(r, _)| (r.e.get("project").to_string(), r.e.get_num("approved_at"))).collect();
-    Ok(short_train_projects_in(&all, &items, taken, now_secs(), cfg.merge_train_wait_minutes))
+    let items: Vec<(String, Option<u64>)> = approved
+        .iter()
+        .map(|(r, _)| (r.e.get("project").to_string(), r.e.get_num("approved_at")))
+        .collect();
+    Ok(short_train_projects_in(
+        &all,
+        &items,
+        taken,
+        now_secs(),
+        cfg.merge_train_wait_minutes,
+    ))
 }
 
 /// Run trains while `approved` holds a ready one. `flush` (the drain's end): every project is ready. Otherwise a project's train is
 /// ready when it is full, or when the starvation rule says so (`short_train_projects`: none of its entries is left to run, or its
 /// oldest approved entry waited merge_train_wait_minutes). A short train is exactly a flush train of that project. `taken`: the
 /// entries this drain took. Returns 0, or EXIT_ERROR / EXIT_MERGED_BAD when the drain must stop.
-pub(super) fn run_trains<'a>(cfg: &'a Config, approved: &mut Vec<(Run<'a>, std::time::Instant)>, flush: bool, taken: &[String], rows: &mut Vec<Row>) -> u8 {
+pub(super) fn run_trains<'a>(
+    cfg: &'a Config,
+    approved: &mut Vec<(Run<'a>, std::time::Instant)>,
+    flush: bool,
+    taken: &[String],
+    rows: &mut Vec<Row>,
+) -> u8 {
     let max = cfg.merge_train_max as usize;
     let mut hard = 0u8;
     while hard == 0 {
@@ -412,7 +563,9 @@ pub(super) fn run_trains<'a>(cfg: &'a Config, approved: &mut Vec<(Run<'a>, std::
                 Ok(s) => s,
                 Err(m) => {
                     // fail closed: no train is started on a queue that could not be read; the entries stay approved
-                    eprintln!("broadsword: queue run --all: cannot tell which merge trains are due: {m}");
+                    eprintln!(
+                        "broadsword: queue run --all: cannot tell which merge trains are due: {m}"
+                    );
                     return EXIT_ERROR;
                 }
             }
@@ -423,10 +576,16 @@ pub(super) fn run_trains<'a>(cfg: &'a Config, approved: &mut Vec<(Run<'a>, std::
         } else {
             Vec::new()
         };
-        let Some(group) = take_group(approved, max, &ready) else { break };
+        let Some(group) = take_group(approved, max, &ready) else {
+            break;
+        };
         if !flush && group.len() < max {
             let project = group[0].0.e.get("project").to_string();
-            let why = short.iter().find(|(s, _)| *s == project).map(|(_, w)| w.as_str()).unwrap_or("-");
+            let why = short
+                .iter()
+                .find(|(s, _)| *s == project)
+                .map(|(_, w)| w.as_str())
+                .unwrap_or("-");
             println!("merge train for project {project}: {} of at most {max} entries, not waiting for more: {why}", group.len());
         }
         let count = lanes::lane_count(cfg, group[0].0.e.get("project"));
@@ -476,12 +635,24 @@ fn chain_tip(chain: &[(Run<'_>, std::time::Instant)], i: usize) -> String {
 ///    next drain, and this drain goes on.
 ///
 /// Returns 0, EXIT_ERROR or EXIT_MERGED_BAD (the drain stops on the last two).
-fn run_train<'a>(cfg: &'a Config, group: Vec<(Run<'a>, std::time::Instant)>, rows: &mut Vec<Row>) -> u8 {
+fn run_train<'a>(
+    cfg: &'a Config,
+    group: Vec<(Run<'a>, std::time::Instant)>,
+    rows: &mut Vec<Row>,
+) -> u8 {
     static TRAIN_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
-    let train_id = format!("tr-{}-{}", job::file_stamp(now_secs()), TRAIN_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
+    let train_id = format!(
+        "tr-{}-{}",
+        job::file_stamp(now_secs()),
+        TRAIN_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    );
     let started = std::time::Instant::now();
     let size = group.len();
-    println!("merge train {train_id}: {size} approved entr{} (merge_train_max = {})", if size == 1 { "y" } else { "ies" }, cfg.merge_train_max);
+    println!(
+        "merge train {train_id}: {size} approved entr{} (merge_train_max = {})",
+        if size == 1 { "y" } else { "ies" },
+        cfg.merge_train_max
+    );
     let mut worst = 0u8;
     let mut hard = 0u8;
     let mut checks = 0u32;
@@ -513,7 +684,8 @@ fn run_train<'a>(cfg: &'a Config, group: Vec<(Run<'a>, std::time::Instant)>, row
         // ---- chain
         let mut chain: Vec<(Run<'a>, std::time::Instant)> = Vec::new();
         let mut prev = head.clone();
-        let mut pending: std::collections::VecDeque<(Run<'a>, std::time::Instant)> = std::mem::take(&mut todo).into();
+        let mut pending: std::collections::VecDeque<(Run<'a>, std::time::Instant)> =
+            std::mem::take(&mut todo).into();
         while let Some((mut r, t)) = pending.pop_front() {
             match r.train_link(&prev, &train_id) {
                 Ok(Some(tip)) => {
@@ -532,8 +704,15 @@ fn run_train<'a>(cfg: &'a Config, group: Vec<(Run<'a>, std::time::Instant)>, row
             }
         }
         if hard != 0 {
-            let rest: Vec<(Run<'a>, std::time::Instant)> = chain.into_iter().chain(pending).collect();
-            leave_approved(cfg, rest, "the merge train stopped on an internal error of an earlier entry", rows, &mut worst);
+            let rest: Vec<(Run<'a>, std::time::Instant)> =
+                chain.into_iter().chain(pending).collect();
+            leave_approved(
+                cfg,
+                rest,
+                "the merge train stopped on an internal error of an earlier entry",
+                rows,
+                &mut worst,
+            );
             break;
         }
         if chain.is_empty() {
@@ -556,14 +735,34 @@ fn run_train<'a>(cfg: &'a Config, group: Vec<(Run<'a>, std::time::Instant)>, row
         let mut bisect_checks = 0u32;
         let mut bisect_secs = 0f64;
         let tip = chain_tip(&chain, m);
-        let first = chain[m - 1].0.check_commit(&tip, &format!("merge train {train_id}: all {m} entries combined"));
+        let first = chain[m - 1].0.check_commit(
+            &tip,
+            &format!("merge train {train_id}: all {m} entries combined"),
+        );
         checks += 1;
         match first {
             TrainCheck::Pass { job, summary, tail } => {
                 lo = m;
-                good = PassInfo { job, summary, tail, perf: String::new() };
+                good = PassInfo {
+                    job,
+                    summary,
+                    tail,
+                    perf: String::new(),
+                };
             }
-            TrainCheck::Fail { job, summary, tail, perf } => bad = PassInfo { job, summary, tail, perf },
+            TrainCheck::Fail {
+                job,
+                summary,
+                tail,
+                perf,
+            } => {
+                bad = PassInfo {
+                    job,
+                    summary,
+                    tail,
+                    perf,
+                }
+            }
             TrainCheck::Blocked(msg) => blocked = Some(msg),
             TrainCheck::EntryBlocked(msg) => entry_blocked = Some((m, msg)),
         }
@@ -571,18 +770,36 @@ fn run_train<'a>(cfg: &'a Config, group: Vec<(Run<'a>, std::time::Instant)>, row
             let mid = (lo + hi) / 2;
             let tip_mid = chain_tip(&chain, mid);
             let tb = std::time::Instant::now();
-            let res = chain[mid - 1].0.check_commit(&tip_mid, &format!("bisect of merge train {train_id}: the first {mid} entries"));
+            let res = chain[mid - 1].0.check_commit(
+                &tip_mid,
+                &format!("bisect of merge train {train_id}: the first {mid} entries"),
+            );
             bisect_checks += 1;
             checks += 1;
             bisect_secs += tb.elapsed().as_secs_f64();
             match res {
                 TrainCheck::Pass { job, summary, tail } => {
                     lo = mid;
-                    good = PassInfo { job, summary, tail, perf: String::new() };
+                    good = PassInfo {
+                        job,
+                        summary,
+                        tail,
+                        perf: String::new(),
+                    };
                 }
-                TrainCheck::Fail { job, summary, tail, perf } => {
+                TrainCheck::Fail {
+                    job,
+                    summary,
+                    tail,
+                    perf,
+                } => {
                     hi = mid;
-                    bad = PassInfo { job, summary, tail, perf };
+                    bad = PassInfo {
+                        job,
+                        summary,
+                        tail,
+                        perf,
+                    };
                 }
                 TrainCheck::Blocked(msg) => blocked = Some(msg),
                 TrainCheck::EntryBlocked(msg) => entry_blocked = Some((mid, msg)),
@@ -597,7 +814,13 @@ fn run_train<'a>(cfg: &'a Config, group: Vec<(Run<'a>, std::time::Instant)>, row
         }
         if let Some(msg) = blocked {
             println!("merge train {train_id}: the check could not give a verdict ({msg}); the {m} entries stay approved");
-            leave_approved(cfg, chain, &format!("the merge train's check could not run to a verdict: {msg}"), rows, &mut worst);
+            leave_approved(
+                cfg,
+                chain,
+                &format!("the merge train's check could not run to a verdict: {msg}"),
+                rows,
+                &mut worst,
+            );
             hard = EXIT_ERROR;
             break;
         }
@@ -627,7 +850,17 @@ fn run_train<'a>(cfg: &'a Config, group: Vec<(Run<'a>, std::time::Instant)>, row
         } else {
             checks += 1;
             match culprit.check_alone() {
-                TrainCheck::Fail { job, summary, tail, perf } => Alone::Bad(PassInfo { job, summary, tail, perf }),
+                TrainCheck::Fail {
+                    job,
+                    summary,
+                    tail,
+                    perf,
+                } => Alone::Bad(PassInfo {
+                    job,
+                    summary,
+                    tail,
+                    perf,
+                }),
                 TrainCheck::Pass { job, summary, .. } => {
                     let _ = culprit.log("train", &format!("checked on its own commit: passes (job {job}: {summary}); so the failure only shows when it is combined with the entries before it"));
                     Alone::Fine
@@ -654,31 +887,52 @@ fn run_train<'a>(cfg: &'a Config, group: Vec<(Run<'a>, std::time::Instant)>, row
                 break;
             }
             Alone::Bad(info) => {
-                let failed = if info.perf.is_empty() { CHECK_FAILED } else { PERF_FAILED };
+                let failed = if info.perf.is_empty() {
+                    CHECK_FAILED
+                } else {
+                    PERF_FAILED
+                };
                 println!("merge train {train_id}: entry {culprit_id} fails on its own (job {}): {failed}; the {} entr{} before it merge", info.job, lo, if lo == 1 { "y" } else { "ies" });
                 culprit.e.set("check_job", info.job.clone());
-                culprit.e.set("check_exit", if info.perf.is_empty() { "1" } else { "0" });
+                culprit
+                    .e
+                    .set("check_exit", if info.perf.is_empty() { "1" } else { "0" });
                 culprit.e.set("check_summary", info.summary.clone());
                 culprit.e.set("check_tail", info.tail.clone());
                 // the proven-good entries before it merge FIRST: then a culprit chained only on them sits on main and ends a plain
                 // `check_failed`; if they could not merge, its branch still carries them and it ends `blocked` (`leave_train`)
                 if lo > 0 {
                     let tip_good = chain_tip(&chain, lo);
-                    let c = merge_members(cfg, &train_id, chain, &tip_good, &head, &good, rows, &mut worst);
+                    let c = merge_members(
+                        cfg, &train_id, chain, &tip_good, &head, &good, rows, &mut worst,
+                    );
                     if c != 0 {
                         hard = c;
                     }
                 }
-                let job_shown = if info.job.is_empty() { "?" } else { info.job.as_str() };
+                let job_shown = if info.job.is_empty() {
+                    "?"
+                } else {
+                    info.job.as_str()
+                };
                 let why = if info.perf.is_empty() {
-                    format!("build or tests failed on this entry on its own (job {job_shown}): {}", info.summary.replace('\n', "; "))
+                    format!(
+                        "build or tests failed on this entry on its own (job {job_shown}): {}",
+                        info.summary.replace('\n', "; ")
+                    )
                 } else {
                     format!("the build and tests passed on this entry on its own (job {job_shown}) but the perf gate failed: {}", info.perf)
                 };
                 let c = culprit.leave_train(failed, &format!("{why}. Found by the bisect of merge train {train_id}; nothing of it was merged. Fix it, commit, and queue the task again with `queue add`"), EXIT_REJECTED);
                 finish_member(cfg, culprit, code_num(c), ct, rows, &mut worst);
                 if hard != 0 {
-                    leave_approved(cfg, after, "the merge train stopped before this entry's turn", rows, &mut worst);
+                    leave_approved(
+                        cfg,
+                        after,
+                        "the merge train stopped before this entry's turn",
+                        rows,
+                        &mut worst,
+                    );
                     break;
                 }
                 todo = after;
@@ -694,7 +948,11 @@ fn run_train<'a>(cfg: &'a Config, group: Vec<(Run<'a>, std::time::Instant)>, row
                     r.e.set("check_exit", "1");
                     r.e.set("check_summary", bad.summary.clone());
                     r.e.set("check_tail", bad.tail.clone());
-                    let perf_note = if bad.perf.is_empty() { String::new() } else { format!(" (it was the perf gate that failed: {})", bad.perf) };
+                    let perf_note = if bad.perf.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (it was the perf gate that failed: {})", bad.perf)
+                    };
                     let reason = format!("the combined check of merge train {train_id} failed (job {}){perf_note} although each of these entries passes on its own: {}. They only fail together, so none of them was merged (main is unchanged). The entry's check summary and tail are the combined failure's. Rebase or fix them yourself, commit, and queue them again with `queue add`", if bad.job.is_empty() { "?" } else { bad.job.as_str() }, ids.join(", "));
                     let c = r.leave_train(CONFLICT, &reason, EXIT_RETRY);
                     finish_member(cfg, r, code_num(c), t, rows, &mut worst);
@@ -709,21 +967,42 @@ fn run_train<'a>(cfg: &'a Config, group: Vec<(Run<'a>, std::time::Instant)>, row
 
 #[cfg(test)]
 mod tests {
+    use super::super::{MERGED, REJECTED};
     use super::*;
     use std::path::Path;
-    use super::super::{MERGED, REJECTED};
 
     fn item(project: &str, claims: &[&str]) -> (String, Vec<String>) {
-        (project.to_string(), claims.iter().map(|c| c.to_string()).collect())
+        (
+            project.to_string(),
+            claims.iter().map(|c| c.to_string()).collect(),
+        )
     }
 
     #[test]
     fn a_train_takes_only_entries_with_claims_that_do_not_overlap_and_only_from_one_project() {
-        let items = vec![item("p", &["src/a.rs"]), item("p", &["src"]), item("q", &["src/a.rs"]), item("p", &["docs"]), item("p", &["src/b.rs"])];
+        let items = vec![
+            item("p", &["src/a.rs"]),
+            item("p", &["src"]),
+            item("q", &["src/a.rs"]),
+            item("p", &["docs"]),
+            item("p", &["src/b.rs"]),
+        ];
         // `src` overlaps `src/a.rs` (and `src/b.rs`), so the second entry is left out; the other project's entry never joins
-        assert_eq!(pick_train(&items, 3, false), vec![0, 3, 4], "full train: a, docs, b");
-        assert_eq!(pick_train(&items, 4, false), Vec::<usize>::new(), "only 3 compatible entries: not full, so not ready without flush");
-        assert_eq!(pick_train(&items, 4, true), vec![0, 3, 4], "flush takes what there is");
+        assert_eq!(
+            pick_train(&items, 3, false),
+            vec![0, 3, 4],
+            "full train: a, docs, b"
+        );
+        assert_eq!(
+            pick_train(&items, 4, false),
+            Vec::<usize>::new(),
+            "only 3 compatible entries: not full, so not ready without flush"
+        );
+        assert_eq!(
+            pick_train(&items, 4, true),
+            vec![0, 3, 4],
+            "flush takes what there is"
+        );
         // a task that could not be read claims everything and rides alone
         let items = vec![item("p", &["*"]), item("p", &["src/a.rs"])];
         assert_eq!(pick_train(&items, 2, false), Vec::<usize>::new());
@@ -739,11 +1018,33 @@ mod tests {
         for file in ["broadsword.toml", "crates/broadsword/src/config.rs"] {
             let alpha = format!("{file}#alpha");
             let beta = format!("{file}#beta");
-            let items = vec![item("p", &[&alpha]), item("p", &[&beta]), item("p", &[&alpha]), item("p", &[file]), item("p", &["*"])];
-            assert_eq!(pick_train(&items, 2, false), vec![0, 1], "different keys share a full train");
-            assert_eq!(pick_train(&items, 3, true), vec![0, 1], "same key, whole file and wildcard stay out");
-            let whole_first = vec![item("p", &[file]), item("p", &[&alpha]), item("p", &[&beta])];
-            assert_eq!(pick_train(&whole_first, 3, true), vec![0], "a whole-file claim rides alone");
+            let items = vec![
+                item("p", &[&alpha]),
+                item("p", &[&beta]),
+                item("p", &[&alpha]),
+                item("p", &[file]),
+                item("p", &["*"]),
+            ];
+            assert_eq!(
+                pick_train(&items, 2, false),
+                vec![0, 1],
+                "different keys share a full train"
+            );
+            assert_eq!(
+                pick_train(&items, 3, true),
+                vec![0, 1],
+                "same key, whole file and wildcard stay out"
+            );
+            let whole_first = vec![
+                item("p", &[file]),
+                item("p", &[&alpha]),
+                item("p", &[&beta]),
+            ];
+            assert_eq!(
+                pick_train(&whole_first, 3, true),
+                vec![0],
+                "a whole-file claim rides alone"
+            );
         }
     }
 
@@ -756,39 +1057,109 @@ mod tests {
             })
             .collect();
         assert_eq!(pick_train(&items, 4, false), vec![0, 1, 2, 3]);
-        assert_eq!(pick_train(&items, 1, false), vec![0], "1 = every entry on its own");
+        assert_eq!(
+            pick_train(&items, 1, false),
+            vec![0],
+            "1 = every entry on its own"
+        );
     }
 
     fn entry(id: &str, project: &str, status: &str) -> Record {
-        Record::parse(Path::new(&format!("{id}.entry")), &format!("id = {id}\nproject = {project}\nstatus = {status}\n"))
+        Record::parse(
+            Path::new(&format!("{id}.entry")),
+            &format!("id = {id}\nproject = {project}\nstatus = {status}\n"),
+        )
     }
 
     #[test]
-    fn a_project_with_no_entry_left_to_run_gets_a_short_train_while_another_project_still_has_queued_entries() {
+    fn a_project_with_no_entry_left_to_run_gets_a_short_train_while_another_project_still_has_queued_entries(
+    ) {
         // crash-sim has 2 approved entries and nothing left to run; broadsword has 1 approved and more queued (the 2026-11-20 case)
-        let all = vec![entry("q-c1", "crash-sim", APPROVED), entry("q-c2", "crash-sim", APPROVED), entry("q-b1", "broadsword", APPROVED), entry("q-b2", "broadsword", QUEUED)];
-        let approved = vec![("crash-sim".to_string(), Some(1000)), ("crash-sim".to_string(), Some(1010)), ("broadsword".to_string(), Some(1020))];
-        let taken: Vec<String> = ["q-c1", "q-c2", "q-b1"].iter().map(|s| s.to_string()).collect();
+        let all = vec![
+            entry("q-c1", "crash-sim", APPROVED),
+            entry("q-c2", "crash-sim", APPROVED),
+            entry("q-b1", "broadsword", APPROVED),
+            entry("q-b2", "broadsword", QUEUED),
+        ];
+        let approved = vec![
+            ("crash-sim".to_string(), Some(1000)),
+            ("crash-sim".to_string(), Some(1010)),
+            ("broadsword".to_string(), Some(1020)),
+        ];
+        let taken: Vec<String> = ["q-c1", "q-c2", "q-b1"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         let short = short_train_projects_in(&all, &approved, &taken, 1030, 20);
-        assert_eq!(short.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), ["crash-sim"], "{short:?}");
+        assert_eq!(
+            short.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(),
+            ["crash-sim"],
+            "{short:?}"
+        );
         assert!(short[0].1.contains("no other entry"), "{short:?}");
         // the train that forms is BOTH crash-sim entries (a train of 2 of at most 4), not one, and broadsword's waits
-        let items = vec![item("crash-sim", &["a"]), item("crash-sim", &["b"]), item("broadsword", &["c"])];
+        let items = vec![
+            item("crash-sim", &["a"]),
+            item("crash-sim", &["b"]),
+            item("broadsword", &["c"]),
+        ];
         let ready = |p: &str| short.iter().any(|(s, _)| s == p);
         assert_eq!(pick_train_when(&items, 4, &ready), vec![0, 1]);
         // what still counts as left to run: queued, stale, running (interrupted) and a half-finished train merge, never a taken entry
-        for (status, left) in [(QUEUED, true), (STALE, true), (RUNNING, true), (BLOCKED, false), (REJECTED, false), (MERGED, false), (APPROVED, false)] {
-            let all = vec![entry("q-c1", "crash-sim", APPROVED), entry("q-c3", "crash-sim", status)];
-            let got = short_train_projects_in(&all, &approved[..1], &["q-c1".to_string()], 1030, 20);
+        for (status, left) in [
+            (QUEUED, true),
+            (STALE, true),
+            (RUNNING, true),
+            (BLOCKED, false),
+            (REJECTED, false),
+            (MERGED, false),
+            (APPROVED, false),
+        ] {
+            let all = vec![
+                entry("q-c1", "crash-sim", APPROVED),
+                entry("q-c3", "crash-sim", status),
+            ];
+            let got =
+                short_train_projects_in(&all, &approved[..1], &["q-c1".to_string()], 1030, 20);
             assert_eq!(got.is_empty(), left, "{status}: {got:?}");
-            let got = short_train_projects_in(&all, &approved[..1], &["q-c1".to_string(), "q-c3".to_string()], 1030, 20);
-            assert_eq!(got.len(), 1, "{status} but already taken by this drain: not waited for: {got:?}");
+            let got = short_train_projects_in(
+                &all,
+                &approved[..1],
+                &["q-c1".to_string(), "q-c3".to_string()],
+                1030,
+                20,
+            );
+            assert_eq!(
+                got.len(),
+                1,
+                "{status} but already taken by this drain: not waited for: {got:?}"
+            );
         }
         let mut half = entry("q-c3", "crash-sim", APPROVED);
         half.set("step", "main_check");
-        assert!(short_train_projects_in(&[entry("q-c1", "crash-sim", APPROVED), half], &approved[..1], &["q-c1".to_string()], 1030, 20).is_empty(), "a half-finished train merge is still to run");
+        assert!(
+            short_train_projects_in(
+                &[entry("q-c1", "crash-sim", APPROVED), half],
+                &approved[..1],
+                &["q-c1".to_string()],
+                1030,
+                20
+            )
+            .is_empty(),
+            "a half-finished train merge is still to run"
+        );
         // another project's queued entry never holds a project back
-        assert_eq!(short_train_projects_in(&[entry("q-x", "other", QUEUED)], &approved[..1], &[], 1030, 20).len(), 1);
+        assert_eq!(
+            short_train_projects_in(
+                &[entry("q-x", "other", QUEUED)],
+                &approved[..1],
+                &[],
+                1030,
+                20
+            )
+            .len(),
+            1
+        );
         // no approved entry: no train
         assert!(short_train_projects_in(&all, &[], &taken, 1030, 20).is_empty());
     }
@@ -797,17 +1168,45 @@ mod tests {
     fn the_wait_rule_fires_once_the_oldest_approved_entry_has_waited_merge_train_wait_minutes() {
         // entries of the project are still queued, so only the wait rule can start its train; `now` is the injected clock
         let at = [Some(10_000u64), Some(10_500)];
-        assert_eq!(short_train_why(true, &at, 10_000 + 20 * 60 - 1, 20), None, "one second short of 20 minutes");
-        let why = short_train_why(true, &at, 10_000 + 20 * 60, 20).expect("20 minutes after the OLDEST approval");
-        assert!(why.contains("1200 s") && why.contains("merge_train_wait_minutes = 20"), "{why}");
-        assert!(short_train_why(true, &at, 10_000 + 5 * 60, 5).is_some(), "the setting is read, not a constant");
+        assert_eq!(
+            short_train_why(true, &at, 10_000 + 20 * 60 - 1, 20),
+            None,
+            "one second short of 20 minutes"
+        );
+        let why = short_train_why(true, &at, 10_000 + 20 * 60, 20)
+            .expect("20 minutes after the OLDEST approval");
+        assert!(
+            why.contains("1200 s") && why.contains("merge_train_wait_minutes = 20"),
+            "{why}"
+        );
+        assert!(
+            short_train_why(true, &at, 10_000 + 5 * 60, 5).is_some(),
+            "the setting is read, not a constant"
+        );
         assert!(short_train_why(true, &at, 10_000 + 5 * 60 - 1, 5).is_none());
-        assert_eq!(short_train_why(true, &[Some(10_000)], 9_000, 20), None, "a clock that went back is no wait");
-        assert!(short_train_why(true, &[Some(10_000), None], 10_001, 20).is_some(), "no readable approval time: counts as waited");
-        assert_eq!(short_train_why(true, &[], u64::MAX, 20), None, "nothing approved");
-        assert!(short_train_why(true, &[Some(0)], u64::MAX - 1, u64::MAX).is_none(), "a huge setting saturates instead of overflowing");
+        assert_eq!(
+            short_train_why(true, &[Some(10_000)], 9_000, 20),
+            None,
+            "a clock that went back is no wait"
+        );
+        assert!(
+            short_train_why(true, &[Some(10_000), None], 10_001, 20).is_some(),
+            "no readable approval time: counts as waited"
+        );
+        assert_eq!(
+            short_train_why(true, &[], u64::MAX, 20),
+            None,
+            "nothing approved"
+        );
+        assert!(
+            short_train_why(true, &[Some(0)], u64::MAX - 1, u64::MAX).is_none(),
+            "a huge setting saturates instead of overflowing"
+        );
         // through the projects function and the real decision: queued work of the same project, the wait elapsed
-        let all = vec![entry("q-c1", "crash-sim", APPROVED), entry("q-c2", "crash-sim", QUEUED)];
+        let all = vec![
+            entry("q-c1", "crash-sim", APPROVED),
+            entry("q-c2", "crash-sim", QUEUED),
+        ];
         let approved = vec![("crash-sim".to_string(), Some(10_000))];
         let taken = vec!["q-c1".to_string()];
         assert!(short_train_projects_in(&all, &approved, &taken, 10_000 + 19 * 60, 20).is_empty());

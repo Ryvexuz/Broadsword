@@ -128,7 +128,9 @@ fn classify_rerun(code: u8, summary: &[String], log: &str, n_args: usize) -> Rer
             }
         }
         if n_args == 0 || count != n_args {
-            return Err(format!("re-run reported {count} test results for {n_args} selectors"));
+            return Err(format!(
+                "re-run reported {count} test results for {n_args} selectors"
+            ));
         }
         match code {
             0 if first.starts_with("run: ok") && !failed => Ok(Rerun::Pass),
@@ -174,7 +176,8 @@ fn read_text(path: &Path, limit: u64) -> Result<String, String> {
             return Err(std::io::Error::other("over the size limit"));
         }
         let mut text = String::new();
-        file.take(limit.saturating_add(1)).read_to_string(&mut text)?;
+        file.take(limit.saturating_add(1))
+            .read_to_string(&mut text)?;
         if text.len() as u64 > limit {
             return Err(std::io::Error::other("over the size limit"));
         }
@@ -231,7 +234,9 @@ fn excused_by_rerun<'a>(log: &'a str, args: &[&str]) -> Result<BTreeSet<&'a str>
             continue;
         };
         let (arg, detail) = rerun_line(line)?;
-        let src = detail.strip_prefix("exit 101, ").ok_or("invalid rerun source")?;
+        let src = detail
+            .strip_prefix("exit 101, ")
+            .ok_or("invalid rerun source")?;
         valid &= !src.is_empty() && title.starts_with(&format!("{src} ("));
         valid &= selectors.contains(arg) && !names.is_empty();
         // Consume the rerun block without letting its output count as first-run failures.
@@ -325,7 +330,10 @@ impl Bisect {
                 || m.tip == up
                 || !wtgit::is_ancestor(&run.dir, up, &m.tip)?
             {
-                return Err(format!("invalid or non-contiguous boundary for entry {}", m.entry));
+                return Err(format!(
+                    "invalid or non-contiguous boundary for entry {}",
+                    m.entry
+                ));
             }
             up = &m.tip;
         }
@@ -494,7 +502,9 @@ fn rerun(run: &Run<'_>, member: &Boundary, args: &[&str]) -> (Rerun, String) {
     let mut run_job = || -> Result<Rerun, String> {
         let (cfg, project, task) = (run.cfg, run.e.get("project"), member.task.as_str());
         if let Some(code) = tools::guard_refusal(cfg, project, Some(task)) {
-            return Err(format!("re-run was refused before it started (exit {code})"));
+            return Err(format!(
+                "re-run was refused before it started (exit {code})"
+            ));
         }
         let folder = || job::job_folder(cfg, project, Some(task)).map_err(|(_, why)| why);
         let dir = folder()?;
@@ -561,7 +571,11 @@ fn full_check_at(run: &Run<'_>, commit: &str, info: &mut JobInfo) -> Result<Stri
     Ok(job)
 }
 
-pub(super) fn record_planned_green(run: &Run<'_>, commit: &str, info: &JobInfo) -> Result<(), String> {
+pub(super) fn record_planned_green(
+    run: &Run<'_>,
+    commit: &str,
+    info: &JobInfo,
+) -> Result<(), String> {
     let project = run.e.get("project");
     match verified_full_pass(run, commit, info) {
         Ok(()) => record_green(run.cfg, project, commit),
@@ -644,7 +658,11 @@ fn failing_names<'a>(info: &JobInfo, log: &'a str) -> Result<Failures<'a>, Strin
             if !std::mem::take(&mut failed) {
                 return Err("test selector has no matching failed result".into());
             }
-            all.extend(std::mem::take(&mut names).into_iter().map(|name| (arg, name)));
+            all.extend(
+                std::mem::take(&mut names)
+                    .into_iter()
+                    .map(|name| (arg, name)),
+            );
         }
     }
     if failed || !names.is_empty() || all.is_empty() {
@@ -655,7 +673,13 @@ fn failing_names<'a>(info: &JobInfo, log: &'a str) -> Result<Failures<'a>, Strin
 
 /// One line in the allow-list format of `flake::parse_list` (that module is test-only in the binary, so the
 /// shape is checked here and the unit test below proves `parse_list` accepts it).
-fn candidate_line(project: &str, arg: &str, name: &str, id: &str, utc: &str) -> Result<String, String> {
+fn candidate_line(
+    project: &str,
+    arg: &str,
+    name: &str,
+    id: &str,
+    utc: &str,
+) -> Result<String, String> {
     let line = format!("{project} {arg} {name} # candidate from {id} {utc}\n");
     let words = if arg == "--lib" { 3 } else { 4 };
     let body = line.split_once(" # ").map(|(body, _)| body).unwrap_or("");
@@ -752,7 +776,9 @@ pub(super) fn check_revert(
                 "revert_check",
                 format!("passed (green tree {})", super::view::short(&green)),
             );
-            let text = format!("failed on a tree that passed a full check ({green}); flake {names}; lane NOT held");
+            let text = format!(
+                "failed on a tree that passed a full check ({green}); flake {names}; lane NOT held"
+            );
             run.e.set("flake", names);
             return Ok(text);
         }
@@ -806,7 +832,8 @@ mod tests {
         "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n";
     const FAILED: &str =
         "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n";
-    const SELECTOR: &str = "error: test failed, to rerun pass `--test full` (exit 101, tests/full.rs)\n";
+    const SELECTOR: &str =
+        "error: test failed, to rerun pass `--test full` (exit 101, tests/full.rs)\n";
     const TRUNCATED: &str = "broadsword: TRUNCATED: this command exited, but a process it started still held its output open 2 s later (test_output_wait_seconds); its output above is as far as it got\n";
 
     #[test]
@@ -856,15 +883,23 @@ mod tests {
             "--test C:x",
             r"--bin x\y",
         ] {
-            let line = format!("error: test failed, to rerun pass `{arg}` (exit 101, src/lib.rs)\n");
+            let line =
+                format!("error: test failed, to rerun pass `{arg}` (exit 101, src/lib.rs)\n");
             assert!(failing_args(&line).is_err(), "{arg:?}");
         }
         for (arg, words) in [("--test full", 4), ("--lib", 3), ("--bin b", 4)] {
-            let line = candidate_line("p", arg, "module::fails", "q-1", "2026-11-27 05:00:00 UTC").unwrap();
+            let line = candidate_line("p", arg, "module::fails", "q-1", "2026-11-27 05:00:00 UTC")
+                .unwrap();
             let parsed = crate::flake::parse_list(&line).unwrap();
             assert_eq!(parsed.len(), 1, "{line}");
-            assert_eq!((parsed[0].target.as_str(), parsed[0].name.as_str()), (arg, "module::fails"));
-            assert_eq!(line.split(" # ").next().unwrap().split_whitespace().count(), words);
+            assert_eq!(
+                (parsed[0].target.as_str(), parsed[0].name.as_str()),
+                (arg, "module::fails")
+            );
+            assert_eq!(
+                line.split(" # ").next().unwrap().split_whitespace().count(),
+                words
+            );
         }
         assert!(candidate_line("p", "--test full", "a b", "q-1", "t").is_err());
         let root = crate::scrub::planted::config_root("bisect-evidence-size");
@@ -899,7 +934,9 @@ mod tests {
     }
     #[test]
     fn a_binary_whose_rerun_failed_is_still_blamed() {
-        let log = a_log(&format!("{A_PASS}flaky rerun: failed (exit 101) — --test a t1\n"));
+        let log = a_log(&format!(
+            "{A_PASS}flaky rerun: failed (exit 101) — --test a t1\n"
+        ));
         assert_eq!(filtered(&log).unwrap(), ["--test a"]);
     }
     #[test]
@@ -911,7 +948,11 @@ mod tests {
     }
     #[test]
     fn a_passed_line_for_another_binary_or_name_excuses_nothing() {
-        for rerun in [A_PASS.replace(" a ", " b "), A_PASS.replace("t1", "t9"), A_PASS.repeat(2)] {
+        for rerun in [
+            A_PASS.replace(" a ", " b "),
+            A_PASS.replace("t1", "t9"),
+            A_PASS.repeat(2),
+        ] {
             assert_eq!(filtered(&a_log(&rerun)).unwrap(), ["--test a"], "{rerun:?}");
         }
     }
@@ -953,16 +994,34 @@ mod tests {
             (101, &failure, FAILED, 2),
             (101, &failure, &mixed, 1),
             (0, &success, "no test results\n", 0),
-            (101, &failure, &format!("{mixed}error: could not compile `p`\n"), 2),
-            (101, &failure, &format!("error[E0425]: missing name\n{mixed}"), 2),
+            (
+                101,
+                &failure,
+                &format!("{mixed}error: could not compile `p`\n"),
+                2,
+            ),
+            (
+                101,
+                &failure,
+                &format!("error[E0425]: missing name\n{mixed}"),
+                2,
+            ),
             (101, &failure, &format!("{mixed}{TRUNCATED}"), 2),
             (0, &success, &format!("{passing}{TRUNCATED}"), 2),
             (0, &success, &passing.replace("1 passed", "+1 passed"), 2),
-            (0, &success, &passing.replace("1 passed", "18446744073709551616 passed"), 2),
+            (
+                0,
+                &success,
+                &passing.replace("1 passed", "18446744073709551616 passed"),
+                2,
+            ),
         ];
         for &(code, summary, log, count) in cases {
             assert!(
-                matches!(classify_rerun(code, summary, log, count), Rerun::NoVerdict(_)),
+                matches!(
+                    classify_rerun(code, summary, log, count),
+                    Rerun::NoVerdict(_)
+                ),
                 "exit={code} summary={summary:?} selectors={count} log={log:?}"
             );
         }

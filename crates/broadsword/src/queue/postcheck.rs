@@ -555,9 +555,11 @@ fn finish(
             };
             // merge_phase at the final pipeline step calls s_done only: it cannot re-merge or
             // start a second main check. Keep task/worktree completion on that existing path.
-            code_num(match covered.and_then(|()| r.merge_phase(super::STEPS.len() - 1)) {
-                Ok(c) | Err(c) => c,
-            })
+            code_num(
+                match covered.and_then(|()| r.merge_phase(super::STEPS.len() - 1)) {
+                    Ok(c) | Err(c) => c,
+                },
+            )
         };
         if matches!(code, EXIT_ERROR | EXIT_MERGED_BAD) && badness(code) > badness(hard) {
             hard = code;
@@ -689,10 +691,7 @@ mod tests {
             );
         }
         let huge = format!("{}\ncheck: full\ncheck: REFUSED", "log\n".repeat(100_000));
-        assert!(matches!(
-            plan(&cfg, &huge, Some(0), 1),
-            MainPlan::Full(_)
-        ));
+        assert!(matches!(plan(&cfg, &huge, Some(0), 1), MainPlan::Full(_)));
     }
 
     #[test]
@@ -762,7 +761,11 @@ mod tests {
             assert_eq!(last_full_pass(&cfg, "other"), None);
             assert!(std::fs::read_dir(path.parent().unwrap())
                 .unwrap()
-                .all(|entry| !entry.unwrap().file_name().to_string_lossy().contains(".tmp-")));
+                .all(|entry| !entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .contains(".tmp-")));
         }
         for garbage in [
             "",
@@ -781,7 +784,9 @@ mod tests {
         }
         std::fs::write(&path, "9".repeat(100_000)).unwrap();
         assert_eq!(last_full_pass(&cfg, "p"), None);
-        for project in ["", ".", "p.", "../p", "p..q", "a/b", "a\\b", "C:p", "p\r", "p\n"] {
+        for project in [
+            "", ".", "p.", "../p", "p..q", "a/b", "a\\b", "C:p", "p\r", "p\n",
+        ] {
             assert!(record_full_pass(&cfg, project, 1).is_err(), "{project:?}");
             assert_eq!(last_full_pass(&cfg, project), None);
             assert!(matches!(
@@ -799,7 +804,11 @@ mod tests {
         );
         assert!(std::fs::read_dir(path.parent().unwrap())
             .unwrap()
-            .all(|entry| !entry.unwrap().file_name().to_string_lossy().contains(".tmp-")));
+            .all(|entry| !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains(".tmp-")));
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -973,7 +982,10 @@ mod tests {
             ),
             EXIT_ERROR
         );
-        assert!(slot.is_none(), "no worker may run after only a partial save");
+        assert!(
+            slot.is_none(),
+            "no worker may run after only a partial save"
+        );
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().all(|row| row.code == EXIT_ERROR));
         let e = load_entry(&cfg, &id).unwrap();

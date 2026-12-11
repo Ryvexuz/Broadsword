@@ -69,10 +69,7 @@ fn count_for_baseline(lanes: u64, probe: std::io::Result<bool>) -> usize {
 }
 
 pub(super) fn queue_order(approved: &[Member<'_>]) -> Vec<String> {
-    approved
-        .iter()
-        .map(|(r, _)| r.e.id().to_string())
-        .collect()
+    approved.iter().map(|(r, _)| r.e.id().to_string()).collect()
 }
 
 pub(super) fn take_more<'a>(
@@ -97,11 +94,7 @@ pub(super) fn take_more<'a>(
         .collect();
     let groups = indices
         .into_iter()
-        .map(|lane| {
-            lane.into_iter()
-                .filter_map(|i| slots[i].take())
-                .collect()
-        })
+        .map(|lane| lane.into_iter().filter_map(|i| slots[i].take()).collect())
         .collect();
     approved.extend(slots.into_iter().flatten());
     Batch { groups, order }
@@ -362,7 +355,10 @@ pub(super) fn run_lanes<'a>(
         Some(TrainCheck::Blocked(msg)) => {
             leave_approved(
                 cfg,
-                failed.into_iter().chain(rest.into_iter().flatten()).collect(),
+                failed
+                    .into_iter()
+                    .chain(rest.into_iter().flatten())
+                    .collect(),
                 &format!("a merge lane check could not run to a verdict: {msg}"),
                 rows,
                 &mut worst,
@@ -379,7 +375,10 @@ pub(super) fn run_lanes<'a>(
         }
         _ => fail_members(
             cfg,
-            failed.into_iter().chain(rest.into_iter().flatten()).collect(),
+            failed
+                .into_iter()
+                .chain(rest.into_iter().flatten())
+                .collect(),
             "a merge lane has no check verdict",
             rows,
             &mut worst,
@@ -393,7 +392,10 @@ mod tests {
     use std::path::Path;
 
     fn item(project: &str, claims: &[&str]) -> (String, Vec<String>) {
-        (project.into(), claims.iter().map(|s| s.to_string()).collect())
+        (
+            project.into(),
+            claims.iter().map(|s| s.to_string()).collect(),
+        )
     }
 
     #[test]
@@ -422,9 +424,7 @@ mod tests {
 
     #[test]
     fn a_lane_never_exceeds_merge_train_max() {
-        let items: Vec<_> = (0..11)
-            .map(|i| item("p", &[&format!("area{i}")]))
-            .collect();
+        let items: Vec<_> = (0..11).map(|i| item("p", &[&format!("area{i}")])).collect();
         assert_eq!(
             pick_lanes(&items, 2, 3, &[0, 1]),
             vec![vec![0, 1], vec![2, 3], vec![4, 5]]

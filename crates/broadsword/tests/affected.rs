@@ -1,14 +1,8 @@
 //! Tests for affected-package selection (src/affected.rs): `cargo metadata`-shaped JSON in, D / R(D) / reasons out. No
 //! cargo runs; every fixture is built here in cargo's `--format-version 1` shape (with `resolve`).
 
-// The binary crate has no lib target, so the module and the JSON parser it uses are included by path.
-#[path = "../src/affected.rs"]
-mod affected;
-#[path = "../src/json.rs"]
-mod json;
-
-use affected::{select, Picked, Selection};
-use json::J;
+use broadsword::affected::{select, Picked, Selection};
+use broadsword::json::{self, J};
 
 fn s(v: &str) -> J {
     J::Str(v.to_string())

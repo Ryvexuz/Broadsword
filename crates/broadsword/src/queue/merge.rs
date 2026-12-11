@@ -1,3 +1,13 @@
+use super::bisect::{self, Bisect, Boundary};
+use super::check::PassInfo;
+use super::entry::load_entry;
+use super::locks::{lane_hold, write_hold};
+use super::train::{fail_members, finish_member};
+use super::view::{short, some};
+use super::{
+    code_num, Row, Run, BLOCKED, EXIT_ERROR, EXIT_MERGED_BAD, EXIT_RETRY, MERGED,
+    MERGED_CHECK_FAILED, R, STALE, STEP_MERGE,
+};
 use crate::config::Config;
 use crate::job::JobInfo;
 use crate::record;
@@ -6,13 +16,6 @@ use crate::worktree;
 use crate::{tools, wtgit};
 use std::path::Path;
 use std::process::ExitCode;
-use super::bisect::{self, Bisect, Boundary};
-use super::check::PassInfo;
-use super::entry::load_entry;
-use super::locks::{lane_hold, write_hold};
-use super::{BLOCKED, code_num, EXIT_ERROR, EXIT_MERGED_BAD, EXIT_RETRY, MERGED, MERGED_CHECK_FAILED, R, Row, Run, STALE, STEP_MERGE};
-use super::train::{fail_members, finish_member};
-use super::view::{short, some};
 
 /// Did entry `id` end merged_check_failed with its automatic revert DONE and the check after it PASSED, its lane not held? Then
 /// main is green again and `queue run --all` goes on with the next entry; anything else (no revert, a failed one, a held lane, an
@@ -33,7 +36,10 @@ impl<'a> Run<'a> {
         if start <= STEP_MERGE {
             // a commit already on main (a train that died after its fast-forward) is not checked alone: it is merged, and the main
             // check below checks the main that holds it
-            if self.e.get("check_deferred") == "yes" && self.e.get("train_checked") != self.e.get("reviewed_tip") && !self.reviewed_on_main()? {
+            if self.e.get("check_deferred") == "yes"
+                && self.e.get("train_checked") != self.e.get("reviewed_tip")
+                && !self.reviewed_on_main()?
+            {
                 self.log("merge", "this entry's check was deferred to a merge train that has not checked this commit: it is checked on its own before it can merge")?;
                 self.s_check()?;
             }
@@ -89,7 +95,20 @@ impl<'a> Run<'a> {
             return Err(self.blocked(&why));
         }
         self.refuse_chained("merge")?;
-        println!("queue entry {}: merging after a {} review through reviewer CLI {}", self.e.id(), if self.e.get("test_hook") == "true" { "TEST HOOK" } else { "real" }, if cli_path.is_empty() { "(none recorded)" } else { &cli_path });
+        println!(
+            "queue entry {}: merging after a {} review through reviewer CLI {}",
+            self.e.id(),
+            if self.e.get("test_hook") == "true" {
+                "TEST HOOK"
+            } else {
+                "real"
+            },
+            if cli_path.is_empty() {
+                "(none recorded)"
+            } else {
+                &cli_path
+            }
+        );
         // the trunk (`refs/heads/<trunk>`), checked out in the main checkout, is what is fast-forwarded: never another branch
         let head = self.on_trunk()?;
         if head == reviewed || self.g(wtgit::is_ancestor(&dir, &reviewed, &head))? {
@@ -97,7 +116,13 @@ impl<'a> Run<'a> {
             // before recording it
             self.e.set("main_sha", reviewed.clone());
             if head == reviewed {
-                return self.log("merge", &format!("main's HEAD already is the reviewed commit {}: recorded as merged", short(&head)));
+                return self.log(
+                    "merge",
+                    &format!(
+                        "main's HEAD already is the reviewed commit {}: recorded as merged",
+                        short(&head)
+                    ),
+                );
             }
             return self.log("merge", &format!("the reviewed commit {} is already on main (HEAD {} contains it): recorded as merged", short(&reviewed), short(&head)));
         }
@@ -117,7 +142,10 @@ impl<'a> Run<'a> {
         }
         let wt_status = self.g(wtgit::status_porcelain_plain(&wt))?;
         if !wt_status.is_empty() {
-            return Err(self.blocked(&format!("the task's worktree got changes after the review ({}); nothing merged", some(&wt_status))));
+            return Err(self.blocked(&format!(
+                "the task's worktree got changes after the review ({}); nothing merged",
+                some(&wt_status)
+            )));
         }
         // the last look before the fast-forward: still the trunk checked out, still at `head`
         if self.on_trunk()? != head {
@@ -131,7 +159,9 @@ impl<'a> Run<'a> {
             if now != head {
                 return Err(self.end(STALE, &format!("main moved from {} to {} during the merge; nothing was merged by this run. Run `queue run --entry {}` to rebase again", short(&head), short(&now), self.e.id()), EXIT_RETRY));
             }
-            return Err(self.blocked(&format!("git refused the fast-forward: {m}. Main is unchanged")));
+            return Err(self.blocked(&format!(
+                "git refused the fast-forward: {m}. Main is unchanged"
+            )));
         }
         let mb = self.e.get("main_branch").to_string();
         let after = self.g(trunk_checkout(&dir, &mb).map(|(_, tip)| tip))?;
@@ -139,7 +169,18 @@ impl<'a> Run<'a> {
             return Err(self.internal(&format!("after `git merge --ff-only` the trunk `{mb}` is at {} but the reviewed commit is {}; it was {} before; look at the project", short(&after), short(&reviewed), short(&head))));
         }
         self.e.set("main_sha", after.clone());
-        let note = format!("fast-forwarded `{}` from {} to {}; reviewed through CLI {} (test_hook: {})", self.e.get("main_branch"), short(&head), short(&after), if cli_path.is_empty() { "(none recorded)" } else { &cli_path }, self.e.get("test_hook"));
+        let note = format!(
+            "fast-forwarded `{}` from {} to {}; reviewed through CLI {} (test_hook: {})",
+            self.e.get("main_branch"),
+            short(&head),
+            short(&after),
+            if cli_path.is_empty() {
+                "(none recorded)"
+            } else {
+                &cli_path
+            },
+            self.e.get("test_hook")
+        );
         self.log("merge", &note)
     }
 
@@ -175,17 +216,40 @@ impl<'a> Run<'a> {
         };
         // The main check runs in the main checkout, on its files: only while that checkout is the trunk and holds the merged
         // commit is it a check of the trunk. Otherwise it is refused, loudly (`trunk_checkout`); never run on another branch.
-        let on_trunk = trunk_checkout(&self.dir, &mb).and_then(|(trunk, tip)| match wtgit::is_ancestor(&self.dir, &sha, &tip)? {
-            true => Ok(()),
-            false => Err(format!("the trunk `{trunk}` (at {}) does not hold commit {}", short(&tip), short(&sha))),
+        let on_trunk = trunk_checkout(&self.dir, &mb).and_then(|(trunk, tip)| {
+            match wtgit::is_ancestor(&self.dir, &sha, &tip)? {
+                true => Ok(()),
+                false => Err(format!(
+                    "the trunk `{trunk}` (at {}) does not hold commit {}",
+                    short(&tip),
+                    short(&sha)
+                )),
+            }
         });
         if let Err(m) = on_trunk {
-            return Err(self.end(MERGED_CHECK_FAILED, &loud("the check was refused before it started".into(), &format!(": {m}")), EXIT_MERGED_BAD));
+            return Err(self.end(
+                MERGED_CHECK_FAILED,
+                &loud(
+                    "the check was refused before it started".into(),
+                    &format!(": {m}"),
+                ),
+                EXIT_MERGED_BAD,
+            ));
         }
         if let Some(code) = tools::guard_refusal(self.cfg, &project, None) {
-            return Err(self.end(MERGED_CHECK_FAILED, &loud(format!("the check was refused before it started, exit {code}"), ""), EXIT_MERGED_BAD));
+            return Err(self.end(
+                MERGED_CHECK_FAILED,
+                &loud(
+                    format!("the check was refused before it started, exit {code}"),
+                    "",
+                ),
+                EXIT_MERGED_BAD,
+            ));
         }
-        println!("queue entry {}: check {project} (the main checkout, on its trunk `{mb}`)", self.e.id());
+        println!(
+            "queue entry {}: check {project} (the main checkout, on its trunk `{mb}`)",
+            self.e.id()
+        );
         Ok(())
     }
 
@@ -196,15 +260,27 @@ impl<'a> Run<'a> {
         checked_sha: &str,
         bisect: &mut Bisect,
     ) -> R<()> {
-        let (project, sha, mb) = (self.e.get("project"), self.e.get("main_sha"), self.e.get("main_branch"));
+        let (project, sha, mb) = (
+            self.e.get("project"),
+            self.e.get("main_sha"),
+            self.e.get("main_branch"),
+        );
         let loud = |code: String, extra: &str| {
             format!("commit {sha} is ALREADY on `{mb}` of project `{project}`, and `check {project}` there did not pass ({code}){extra}. Main was NOT reset or reverted. A human decides: fix forward, or `git revert` the commit. The task was NOT marked done and its worktree is kept")
         };
         if code != 0 {
-            let extra = if info.summary.is_empty() { String::new() } else { format!(": {}", info.summary.join("; ")) };
+            let extra = if info.summary.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", info.summary.join("; "))
+            };
             let job_id = info.id.clone().unwrap_or_else(|| "none".into());
             if !self.cfg.queue_auto_revert {
-                return Err(self.end(MERGED_CHECK_FAILED, &loud(format!("exit {code}, job {job_id}"), &extra), EXIT_MERGED_BAD));
+                return Err(self.end(
+                    MERGED_CHECK_FAILED,
+                    &loud(format!("exit {code}, job {job_id}"), &extra),
+                    EXIT_MERGED_BAD,
+                ));
             }
             let failed = format!("commit {sha} is on `{mb}` of project `{project}`, and `check {project}` there did not pass (exit {code}, job {job_id}){extra}.");
             let plan = bisect.choose(self, checked_sha, info);
@@ -219,7 +295,10 @@ impl<'a> Run<'a> {
             bisect.record_revert(self, &plan, reverted);
             return Err(self.end(MERGED_CHECK_FAILED, &reason, EXIT_MERGED_BAD));
         }
-        self.log("main_check", &format!("check on main passed ({})", info.summary.join("; ")))
+        self.log(
+            "main_check",
+            &format!("check on main passed ({})", info.summary.join("; ")),
+        )
     }
 
     /// Commit one revert of the chosen suffix, then check the restored main. Returns the reason and whether Git committed the revert.
@@ -242,7 +321,10 @@ impl<'a> Run<'a> {
         match self.revert_merged(job_id, start) {
             Err(why) => (held(self.cfg, &id, &why), false),
             Ok((range, rsha)) => {
-                let _ = self.log("main_check", &format!("main check failed; reverted {range} as {rsha}; checking main again"));
+                let _ = self.log(
+                    "main_check",
+                    &format!("main check failed; reverted {range} as {rsha}; checking main again"),
+                );
                 println!("queue entry {id}: main check failed; reverted {range} as {rsha}; check {project} again");
                 let reason = match bisect::check_revert(self, &rsha, info) {
                     Ok(note) => format!("{failed} The merged commits {range} were reverted as {rsha} (one new commit; nothing was reset); main check after the revert {note}. The task was NOT marked done and its worktree is kept: fix it and queue it again"),
@@ -262,7 +344,8 @@ impl<'a> Run<'a> {
             // NEVER derived (from the base or anything else): only the queue's own merge step records what it merged
             return Err(format!("no pre-merge commit recorded; not reverting (pre_merge_sha `{pre}`, main_sha `{last}`: the queue's merge step did not record what this entry merged, e.g. main was fast-forwarded by hand)"));
         }
-        let (_, tip) = trunk_checkout(&dir, &mb).map_err(|m| format!("{m}; nothing was reverted"))?;
+        let (_, tip) =
+            trunk_checkout(&dir, &mb).map_err(|m| format!("{m}; nothing was reverted"))?;
         if tip != last {
             return Err(format!("the trunk `{mb}` moved since the merge: it was {last} after the merge, it is {tip} now (someone else committed); nothing was reverted"));
         }
@@ -281,26 +364,56 @@ impl<'a> Run<'a> {
         }
         let dirty = wtgit::status_porcelain_plain(&dir)?;
         if !dirty.is_empty() {
-            return Err(format!("the main checkout has uncommitted or untracked changes ({}); nothing was reverted", some(&dirty)));
+            return Err(format!(
+                "the main checkout has uncommitted or untracked changes ({}); nothing was reverted",
+                some(&dirty)
+            ));
         }
         let range = format!("{start}..{last}");
         let commits = wtgit::commit_subjects(&dir, &range)?;
         if commits.is_empty() {
-            return Err(format!("git lists no commit in {range}; nothing was reverted"));
+            return Err(format!(
+                "git lists no commit in {range}; nothing was reverted"
+            ));
         }
-        let mut msg: String = commits.iter().map(|(_, s)| format!("Revert \"{s}\"\n")).collect();
+        let mut msg: String = commits
+            .iter()
+            .map(|(_, s)| format!("Revert \"{s}\"\n"))
+            .collect();
         msg.push('\n');
-        msg.extend(commits.iter().map(|(c, _)| format!("This reverts commit {c}.\n")));
-        msg.push_str(&format!("\nReverted-by: broadsword queue {} (main check failed, job {job_id})\n", self.e.id()));
-        std::fs::create_dir_all(&self.cfg.scratch_dir).map_err(|e| format!("cannot create {}: {e}; nothing was reverted", self.cfg.scratch_dir.display()))?;
-        let msg_file = self.cfg.scratch_dir.join(format!("queue-revert-{}.msg", record::sanitize(self.e.id())));
-        std::fs::write(&msg_file, &msg).map_err(|e| format!("cannot write the revert message {}: {e}; nothing was reverted", msg_file.display()))?;
+        msg.extend(
+            commits
+                .iter()
+                .map(|(c, _)| format!("This reverts commit {c}.\n")),
+        );
+        msg.push_str(&format!(
+            "\nReverted-by: broadsword queue {} (main check failed, job {job_id})\n",
+            self.e.id()
+        ));
+        std::fs::create_dir_all(&self.cfg.scratch_dir).map_err(|e| {
+            format!(
+                "cannot create {}: {e}; nothing was reverted",
+                self.cfg.scratch_dir.display()
+            )
+        })?;
+        let msg_file = self.cfg.scratch_dir.join(format!(
+            "queue-revert-{}.msg",
+            record::sanitize(self.e.id())
+        ));
+        std::fs::write(&msg_file, &msg).map_err(|e| {
+            format!(
+                "cannot write the revert message {}: {e}; nothing was reverted",
+                msg_file.display()
+            )
+        })?;
         // the last look before the revert: still the trunk checked out, still at the merged commit
-        let (_, now) = trunk_checkout(&dir, &mb).map_err(|m| format!("{m}; nothing was reverted"))?;
+        let (_, now) =
+            trunk_checkout(&dir, &mb).map_err(|m| format!("{m}; nothing was reverted"))?;
         if now != last {
             return Err(format!("the trunk `{mb}` moved just before the revert: it was {last}, it is {now} now; nothing was reverted"));
         }
-        let done = wtgit::revert_no_commit(&dir, &range).and_then(|_| wtgit::commit_file(&dir, &msg_file));
+        let done =
+            wtgit::revert_no_commit(&dir, &range).and_then(|_| wtgit::commit_file(&dir, &msg_file));
         let _ = std::fs::remove_file(&msg_file);
         if let Err(m) = done {
             let aborted = match wtgit::revert_in_progress(&dir) {
@@ -311,12 +424,17 @@ impl<'a> Run<'a> {
                 Ok(false) => "no revert was left in progress".to_string(),
                 Err(e) => format!("whether a revert is left in progress could not be read: {e}; look at the main checkout"),
             };
-            return Err(format!("`git revert --no-commit {range}` and its commit failed: {m}; {aborted}"));
+            return Err(format!(
+                "`git revert --no-commit {range}` and its commit failed: {m}; {aborted}"
+            ));
         }
         // the revert commit must be exactly ONE new commit on the merged tip, on the trunk that is still checked out; anything else
         // (the trunk moved or was switched during the revert) holds the lane with both shas, and no further git action is taken
         let (_, after) = trunk_checkout(&dir, &mb).map_err(|m| format!("after the revert commit: {m}; expected the trunk at one new commit on {last}; look at the project"))?;
-        if after == last || !wtgit::is_ancestor(&dir, &last, &after)? || wtgit::rev_count(&dir, &format!("{last}..{after}"))? != 1 {
+        if after == last
+            || !wtgit::is_ancestor(&dir, &last, &after)?
+            || wtgit::rev_count(&dir, &format!("{last}..{after}"))? != 1
+        {
             return Err(format!("after the revert the trunk `{mb}` is at {after}, whose parent is not the merged tip {last} checked before the revert; look at the project"));
         }
         self.e.set("revert_sha", after.clone());
@@ -331,8 +449,13 @@ impl<'a> Run<'a> {
         let id = self.e.get("task").to_string();
         let t = self.g(task::load_task(self.cfg, &id))?;
         if t.status() == task::RUNNING {
-            let note = format!("merged by queue entry {} as {}", self.e.id(), short(self.e.get("main_sha")));
-            let _ = task::cmd_finish(self.cfg, &id, task::Action::Done, Some(&note)); // prints its own result; judged below from the record
+            let note = format!(
+                "merged by queue entry {} as {}",
+                self.e.id(),
+                short(self.e.get("main_sha"))
+            );
+            let _ = task::cmd_finish(self.cfg, &id, task::Action::Done, Some(&note));
+            // prints its own result; judged below from the record
         }
         let t = self.g(task::load_task(self.cfg, &id))?;
         if t.status() != task::DONE {
@@ -340,12 +463,25 @@ impl<'a> Run<'a> {
         }
         // Removal keeps a worktree that holds anything git would lose (ignored files included): the entry is still `merged`.
         let wt_note = if worktree::has_worktree(&t) {
-            let why = worktree::abs_path(self.cfg, t.get("worktree")).ok().and_then(|p| wtgit::status_porcelain(&p).ok()).filter(|s| !s.is_empty()).map(|s| format!(": it holds files removal will not delete ({})", some(&s))).unwrap_or_else(|| " (the reason is in the warning `task done` printed)".into());
+            let why = worktree::abs_path(self.cfg, t.get("worktree"))
+                .ok()
+                .and_then(|p| wtgit::status_porcelain(&p).ok())
+                .filter(|s| !s.is_empty())
+                .map(|s| format!(": it holds files removal will not delete ({})", some(&s)))
+                .unwrap_or_else(|| " (the reason is in the warning `task done` printed)".into());
             format!("its worktree and branch were KEPT{why}; nothing was lost")
         } else {
             "its worktree and branch are removed".to_string()
         };
-        Ok(self.end(MERGED, &format!("commit {} is on `{}`, check on main passed, task {id} is done; {wt_note}", short(self.e.get("main_sha")), self.e.get("main_branch")), 0))
+        Ok(self.end(
+            MERGED,
+            &format!(
+                "commit {} is on `{}`, check on main passed, task {id} is done; {wt_note}",
+                short(self.e.get("main_sha")),
+                self.e.get("main_branch")
+            ),
+            0,
+        ))
     }
 }
 
@@ -356,7 +492,9 @@ impl<'a> Run<'a> {
 fn trunk_tip(dir: &Path, recorded: &str) -> Result<(String, String), String> {
     let (trunk, tip) = wtgit::trunk_commit(dir)?;
     if !recorded.is_empty() && recorded != trunk {
-        return Err(format!("the project's trunk is `{trunk}` now, but this entry started on `{recorded}`"));
+        return Err(format!(
+            "the project's trunk is `{trunk}` now, but this entry started on `{recorded}`"
+        ));
     }
     Ok((trunk, tip))
 }
@@ -372,7 +510,9 @@ pub(super) fn trunk_checkout(dir: &Path, recorded: &str) -> Result<(String, Stri
     match wtgit::current_branch(dir)? {
         Some(b) if b == trunk => Ok((trunk, tip)),
         other => {
-            let on = other.map(|b| format!("`{b}`")).unwrap_or_else(|| "a detached HEAD".into());
+            let on = other
+                .map(|b| format!("`{b}`"))
+                .unwrap_or_else(|| "a detached HEAD".into());
             Err(format!("the project's main checkout ({}) has {on} checked out, not its trunk `{trunk}`. The merge queue merges only into the trunk, by fast-forwarding it in that checkout, and never moves or merges into any other branch; the checkout was not touched. Check out `{trunk}` there (`git switch {trunk}`), then run the entry again", dir.display()))
         }
     }
@@ -386,7 +526,16 @@ pub(super) fn trunk_name(dir: &Path) -> String {
 /// Fast-forward main to `tip` (the last of `members`, a chain whose tip passed its check), run ONE main check, mark every member
 /// merged. Returns 0, EXIT_ERROR (internal), or EXIT_MERGED_BAD (the main check failed after the fast-forward: loud, main not reset).
 #[allow(clippy::too_many_arguments)]
-pub(super) fn merge_members(cfg: &Config, train_id: &str, members: Vec<(Run<'_>, std::time::Instant)>, tip: &str, head: &str, pass: &PassInfo, rows: &mut Vec<Row>, worst: &mut u8) -> u8 {
+pub(super) fn merge_members(
+    cfg: &Config,
+    train_id: &str,
+    members: Vec<(Run<'_>, std::time::Instant)>,
+    tip: &str,
+    head: &str,
+    pass: &PassInfo,
+    rows: &mut Vec<Row>,
+    worst: &mut u8,
+) -> u8 {
     let settled = super::postcheck::settle(cfg, rows, worst);
     let n = members.len();
     if n == 0 {
@@ -399,7 +548,11 @@ pub(super) fn merge_members(cfg: &Config, train_id: &str, members: Vec<(Run<'_>,
         Ok((_, h)) => h,
         Err(m) => {
             for (mut r, t) in members {
-                let c = r.leave_train(BLOCKED, &format!("{m}; merge train {train_id} merged nothing"), EXIT_RETRY);
+                let c = r.leave_train(
+                    BLOCKED,
+                    &format!("{m}; merge train {train_id} merged nothing"),
+                    EXIT_RETRY,
+                );
                 finish_member(cfg, r, code_num(c), t, rows, worst);
             }
             return settled;
@@ -415,7 +568,16 @@ pub(super) fn merge_members(cfg: &Config, train_id: &str, members: Vec<(Run<'_>,
     }
     let dirty = match wtgit::status_porcelain_plain(&dir) {
         Ok(d) => d,
-        Err(m) => return super::postcheck::barrier_error(cfg, members, &m, rows, worst, settled),
+        Err(m) => {
+            return super::postcheck::barrier_error(
+                cfg,
+                members,
+                &m.to_string(),
+                rows,
+                worst,
+                settled,
+            )
+        }
     };
     if !dirty.is_empty() {
         for (mut r, t) in members {
@@ -453,7 +615,13 @@ pub(super) fn merge_members(cfg: &Config, train_id: &str, members: Vec<(Run<'_>,
             let c = if after != head {
                 r.leave_train(STALE, &format!("main moved from {} to {} during the merge of train {train_id}; nothing was merged by this run. Run `queue run --entry {id}` to rebase again", short(head), short(&after)), EXIT_RETRY)
             } else {
-                r.leave_train(BLOCKED, &format!("git refused the fast-forward of train {train_id}: {m}. Main is unchanged"), EXIT_RETRY)
+                r.leave_train(
+                    BLOCKED,
+                    &format!(
+                        "git refused the fast-forward of train {train_id}: {m}. Main is unchanged"
+                    ),
+                    EXIT_RETRY,
+                )
             };
             finish_member(cfg, r, code_num(c), t, rows, worst);
         }
@@ -505,12 +673,18 @@ pub(super) fn merge_members(cfg: &Config, train_id: &str, members: Vec<(Run<'_>,
             } else if code == EXIT_MERGED_BAD {
                 r.end(MERGED_CHECK_FAILED, &reason, EXIT_MERGED_BAD)
             } else {
-                r.internal(&format!("the main check of merge train {train_id} did not complete: {reason}"))
+                r.internal(&format!(
+                    "the main check of merge train {train_id} did not complete: {reason}"
+                ))
             };
             finish_member(cfg, r, code_num(c2), t, rows, worst);
         }
         // the members' rows keep their exit 6; only a revert that left main green lets the drain go on (`green_revert`)
-        return if code == EXIT_MERGED_BAD && green_revert(cfg, &last_id) { 0 } else { code };
+        return if code == EXIT_MERGED_BAD && green_revert(cfg, &last_id) {
+            0
+        } else {
+            code
+        };
     }
     let mut hard = 0u8;
     for (i, (mut r, t)) in members.into_iter().enumerate() {

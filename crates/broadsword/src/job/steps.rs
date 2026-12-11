@@ -14,7 +14,9 @@ pub struct TestCounts {
 pub fn parse_test_results(output: &str) -> Option<TestCounts> {
     let mut c = TestCounts::default();
     for line in output.lines() {
-        let Some(rest) = line.trim_start().strip_prefix("test result:") else { continue };
+        let Some(rest) = line.trim_start().strip_prefix("test result:") else {
+            continue;
+        };
         c.binaries += 1;
         for part in rest.split([';', '.']) {
             let mut words = part.split_whitespace();
@@ -35,11 +37,17 @@ pub fn parse_test_results(output: &str) -> Option<TestCounts> {
 
 pub fn file_stamp(secs: u64) -> String {
     // "YYYY-MM-DD HH:MM:SS UTC" -> "YYYYMMDD-HHMMSS"
-    pause::format_utc(secs).chars().take(19).filter(|c| c.is_ascii_digit() || *c == ' ').map(|c| if c == ' ' { '-' } else { c }).collect()
+    pause::format_utc(secs)
+        .chars()
+        .take(19)
+        .filter(|c| c.is_ascii_digit() || *c == ' ')
+        .map(|c| if c == ' ' { '-' } else { c })
+        .collect()
 }
 
 pub(super) fn exit_text(c: Option<i32>) -> String {
-    c.map(|c| format!("exit {c}")).unwrap_or_else(|| "terminated".into())
+    c.map(|c| format!("exit {c}"))
+        .unwrap_or_else(|| "terminated".into())
 }
 
 pub fn step_line_build(run: &StepRun) -> (String, bool) {
@@ -64,14 +72,28 @@ pub fn step_line_test(run: &StepRun) -> (String, bool) {
     let line = match (&run.outcome, counts) {
         (Outcome::DiskDropped(_), _) => "test: KILLED (disk below floor)".to_string(),
         (Outcome::Exited(c), Some(n)) if !code_ok || n.failed > 0 => {
-            format!("test: FAILED ({}) — {} passed, {} failed", exit_text(*c), n.passed, n.failed)
+            format!(
+                "test: FAILED ({}) — {} passed, {} failed",
+                exit_text(*c),
+                n.passed,
+                n.failed
+            )
         }
         (_, Some(n)) => {
-            let ign = if n.ignored > 0 { format!(", {} ignored", n.ignored) } else { String::new() };
+            let ign = if n.ignored > 0 {
+                format!(", {} ignored", n.ignored)
+            } else {
+                String::new()
+            };
             format!("test: ok — {} passed, {} failed{ign}", n.passed, n.failed)
         }
-        (Outcome::Exited(Some(0)), None) => "test: ok — no `test result:` lines found, so no counts".to_string(),
-        (Outcome::Exited(c), None) => format!("test: FAILED ({}) — no `test result:` lines found", exit_text(*c)),
+        (Outcome::Exited(Some(0)), None) => {
+            "test: ok — no `test result:` lines found, so no counts".to_string()
+        }
+        (Outcome::Exited(c), None) => format!(
+            "test: FAILED ({}) — no `test result:` lines found",
+            exit_text(*c)
+        ),
     };
     let ok = code_ok && counts.is_none_or(|n| n.failed == 0);
     (line, ok)
@@ -80,9 +102,17 @@ pub fn step_line_test(run: &StepRun) -> (String, bool) {
 /// Create `<base>.log`, or `<base>-2.log`, `-3`... if taken: an earlier log is never overwritten.
 pub fn create_log(dir: &Path, base: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
     for n in 1u32.. {
-        let file = if n == 1 { format!("{base}.log") } else { format!("{base}-{n}.log") };
+        let file = if n == 1 {
+            format!("{base}.log")
+        } else {
+            format!("{base}-{n}.log")
+        };
         let path = dir.join(file);
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
             Ok(f) => return Ok((path, f)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),

@@ -30,6 +30,7 @@
 //! Refs are only ever created (never overwritten or deleted), so no snapshot is ever lost.
 
 use crate::config::{Config, MB};
+use crate::error::{Error, Result};
 use std::cmp::Ordering as CmpOrdering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
@@ -93,7 +94,10 @@ impl Opts {
     pub fn for_project(cfg: &Config, dir: &Path) -> Opts {
         let allowlist = load_ignored_allowlist(cfg, dir);
         Opts {
-            excludes: [&cfg.build_dir, &cfg.scratch_dir, &cfg.state_dir].iter().filter_map(|p| p.strip_prefix(dir).ok().map(Path::to_path_buf)).collect(),
+            excludes: [&cfg.build_dir, &cfg.scratch_dir, &cfg.state_dir]
+                .iter()
+                .filter_map(|p| p.strip_prefix(dir).ok().map(Path::to_path_buf))
+                .collect(),
             ignored_max_bytes: cfg.checkpoint_ignored_max_mb * MB,
             capture_ignored: !allowlist.is_empty(),
             ignored_allowlist: allowlist,
@@ -177,7 +181,11 @@ fn looks_like_short_name(name: &str) -> bool {
         return false;
     }
     match stem.rsplit_once('~') {
-        Some((pre, num)) => (1..=6).contains(&pre.chars().count()) && !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()),
+        Some((pre, num)) => {
+            (1..=6).contains(&pre.chars().count())
+                && !num.is_empty()
+                && num.chars().all(|c| c.is_ascii_digit())
+        }
         None => false,
     }
 }
@@ -188,7 +196,11 @@ fn looks_like_short_name(name: &str) -> bool {
 #[cfg(windows)]
 fn verbatim_wide(p: &Path) -> Option<Vec<u16>> {
     use std::os::windows::ffi::OsStrExt;
-    let abs: Vec<u16> = std::path::absolute(p).ok()?.as_os_str().encode_wide().collect();
+    let abs: Vec<u16> = std::path::absolute(p)
+        .ok()?
+        .as_os_str()
+        .encode_wide()
+        .collect();
     let w = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
     let mut out = if abs.starts_with(&w(r"\\?\")) || abs.starts_with(&w(r"\\.\")) {
         abs
@@ -216,7 +228,8 @@ fn long_name(p: &Path) -> Option<String> {
     let mut buf = vec![0u16; 512];
     loop {
         // SAFETY: `wide` is NUL-terminated and `buf` holds `buf.len()` u16s; the call writes at most that many.
-        let n = unsafe { GetLongPathNameW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        let n =
+            unsafe { GetLongPathNameW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
         if n == 0 {
             return None; // missing, or cannot be resolved
         }
@@ -235,7 +248,10 @@ fn long_name(p: &Path) -> Option<String> {
 
 #[cfg(not(windows))]
 fn long_name(p: &Path) -> Option<String> {
-    std::fs::symlink_metadata(p).ok().and(p.file_name()).map(|n| n.to_string_lossy().into_owned())
+    std::fs::symlink_metadata(p)
+        .ok()
+        .and(p.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
 }
 
 /// THE one rule for what a secret file is: `path` (relative to `base`; `/` and a backslash separate folders) is a secret
@@ -271,12 +287,19 @@ enum Missing {
 }
 
 fn norm_piece_eq(seg: &str, expected: &str) -> bool {
-    seg.split(':').any(|piece| piece.trim_end_matches([' ', '.']).eq_ignore_ascii_case(expected))
+    seg.split(':').any(|piece| {
+        piece
+            .trim_end_matches([' ', '.'])
+            .eq_ignore_ascii_case(expected)
+    })
 }
 
 fn is_aws_credentials(base: &Path, path: &str) -> bool {
     let parts: Vec<&str> = path.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
-    if parts.windows(2).any(|w| norm_piece_eq(w[0], ".aws") && norm_piece_eq(w[1], "credentials")) {
+    if parts
+        .windows(2)
+        .any(|w| norm_piece_eq(w[0], ".aws") && norm_piece_eq(w[1], "credentials"))
+    {
         return true;
     }
     if parts.len() >= 2 && !base.as_os_str().is_empty() {
@@ -312,12 +335,19 @@ fn secret_check(base: &Path, path: &str, missing: Missing) -> bool {
     if file.is_empty() {
         return false;
     }
-    let on_disk = if parent.is_empty() { base.join(file) } else { base.join(parent).join(file) };
+    let on_disk = if parent.is_empty() {
+        base.join(file)
+    } else {
+        base.join(parent).join(file)
+    };
     match long_name(&on_disk) {
         Some(long) => is_secret_name(&long),
         // Cannot resolve: a file that exists is a secret (its real name is unknown); a missing one only if alias-shaped
         // and judged strictly.
-        None => std::fs::symlink_metadata(&on_disk).is_ok() || (missing == Missing::Strict && name.split(':').any(looks_like_short_name)),
+        None => {
+            std::fs::symlink_metadata(&on_disk).is_ok()
+                || (missing == Missing::Strict && name.split(':').any(looks_like_short_name))
+        }
     }
 }
 
@@ -326,52 +356,251 @@ pub fn is_secret_path(path: &str) -> bool {
     is_secret_in(Path::new(""), path)
 }
 
-
 /// A project is a Git repo of its own when it has its own `.git` (folder, or file for a linked worktree).
 pub fn is_repo(dir: &Path) -> bool {
     dir.join(".git").exists()
 }
 
-fn git(dir: &Path, args: &[&str], index: Option<&Path>, input: Option<&[u8]>) -> Result<Vec<u8>, String> {
-    let mut c = crate::scrub::command_in(dir, "git")?; // the scrubbed environment (scrub.rs); refuses when it cannot be known
-    c.args(args)
-        .current_dir(dir)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .env("GIT_AUTHOR_NAME", "Broadsword")
-        .env("GIT_AUTHOR_EMAIL", "broadsword@localhost")
-        .env("GIT_COMMITTER_NAME", "Broadsword")
-        .env("GIT_COMMITTER_EMAIL", "broadsword@localhost")
-        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if let Some(i) = index {
-        c.env("GIT_INDEX_FILE", i);
-    }
-    let mut child = c.spawn().map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            "git is not installed or not on PATH (Broadsword needs it for checkpoints and recovery)".to_string()
-        } else {
-            format!("cannot start git: {e}")
+pub struct GitOut {
+    pub code: i32,
+    pub stdout: Vec<u8>,
+    pub stderr: String,
+}
+
+/// Unified git command builder (replaces both `git.rs::git` and `wtgit.rs::run_with`).
+pub struct GitCmd<'a> {
+    dir: &'a Path,
+    cfg: Option<&'a Config>,
+    index: Option<&'a Path>,
+    input: Option<&'a [u8]>,
+    author_identity: bool,
+}
+
+impl<'a> GitCmd<'a> {
+    pub fn new(cfg: &'a Config, dir: &'a Path) -> Self {
+        Self {
+            dir,
+            cfg: Some(cfg),
+            index: None,
+            input: None,
+            author_identity: false,
         }
-    })?;
-    if let (Some(data), Some(mut stdin)) = (input, child.stdin.take()) {
-        let data = data.to_vec();
-        std::thread::spawn(move || {
-            let _ = stdin.write_all(&data);
-        });
     }
-    let out = child.wait_with_output().map_err(|e| format!("git {}: {e}", args.join(" ")))?;
-    if out.status.success() {
-        Ok(out.stdout)
-    } else {
-        Err(format!("git {} failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()))
+
+    pub fn in_dir(dir: &'a Path) -> Self {
+        Self {
+            dir,
+            cfg: None,
+            index: None,
+            input: None,
+            author_identity: false,
+        }
+    }
+
+    pub fn index(mut self, index: Option<&'a Path>) -> Self {
+        self.index = index;
+        self
+    }
+
+    pub fn input(mut self, input: Option<&'a [u8]>) -> Self {
+        self.input = input;
+        self
+    }
+
+    pub fn with_author_identity(mut self) -> Self {
+        self.author_identity = true;
+        self
+    }
+
+    pub fn run_status(self, args: &[&str]) -> Result<GitOut> {
+        let mut c = match self.cfg {
+            Some(cfg) => crate::scrub::command(cfg, "git"),
+            None => crate::scrub::command_in(self.dir, "git")?,
+        };
+        c.args(args)
+            .current_dir(self.dir)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .stdin(if self.input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if self.author_identity {
+            c.env("GIT_AUTHOR_NAME", "Broadsword")
+                .env("GIT_AUTHOR_EMAIL", "broadsword@localhost")
+                .env("GIT_COMMITTER_NAME", "Broadsword")
+                .env("GIT_COMMITTER_EMAIL", "broadsword@localhost");
+        }
+        if let Some(i) = self.index {
+            c.env("GIT_INDEX_FILE", i);
+        }
+        let mut child = c.spawn().map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                Error::Sys(
+                    "git is not installed or not on PATH (Broadsword needs it for checkpoints and recovery)".to_string(),
+                )
+            } else {
+                Error::io(self.dir.to_path_buf(), e)
+            }
+        })?;
+        let out = if let Some(data) = self.input {
+            let stdin = child.stdin.take();
+            std::thread::scope(|s| {
+                let writer = s.spawn(move || {
+                    if let Some(mut pipe) = stdin {
+                        let _ = pipe.write_all(data);
+                    }
+                });
+                let out = child.wait_with_output();
+                let _ = writer.join();
+                out
+            })
+        } else {
+            child.wait_with_output()
+        }
+        .map_err(|e| Error::io(self.dir.to_path_buf(), e))?;
+
+        Ok(GitOut {
+            code: out.status.code().unwrap_or(-1),
+            stdout: out.stdout,
+            stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        })
+    }
+
+    pub fn run(self, args: &[&str]) -> Result<Vec<u8>> {
+        let out = self.run_status(args)?;
+        if out.code == 0 {
+            Ok(out.stdout)
+        } else {
+            Err(Error::git(args, out.code, out.stderr))
+        }
+    }
+
+    pub fn run_text(self, args: &[&str]) -> Result<String> {
+        self.run(args)
+            .map(|b| String::from_utf8_lossy(&b).trim().to_string())
     }
 }
 
-fn git_text(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<String, String> {
-    git(dir, args, index, None).map(|b| String::from_utf8_lossy(&b).trim().to_string())
+/// Read multiple git objects in a single `git cat-file --batch` invocation.
+pub fn cat_file_batch(dir: &Path, specs: &[&str]) -> Result<Vec<Vec<u8>>> {
+    if specs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut stdin = String::new();
+    for s in specs {
+        if s.contains(['\n', '\r']) {
+            return Err(Error::Refused(format!(
+                "cat-file batch spec contains newline: {s:?}"
+            )));
+        }
+        stdin.push_str(s);
+        stdin.push('\n');
+    }
+    let raw = GitCmd::in_dir(dir)
+        .input(Some(stdin.as_bytes()))
+        .run(&["cat-file", "--batch"])?;
+    let mut out = Vec::with_capacity(specs.len());
+    let mut pos = 0usize;
+    for spec in specs {
+        let nl = raw[pos..].iter().position(|&b| b == b'\n').ok_or_else(|| {
+            Error::Protocol(format!("truncated cat-file --batch header for `{spec}`"))
+        })?;
+        let header = String::from_utf8_lossy(&raw[pos..pos + nl]);
+        pos += nl + 1;
+        if header.ends_with(" missing") {
+            return Err(Error::git(
+                &["cat-file", "--batch"],
+                1,
+                format!("object `{spec}` missing"),
+            ));
+        }
+        let (_, size_s) = header.rsplit_once(' ').ok_or_else(|| {
+            Error::Protocol(format!("malformed cat-file --batch header `{header}`"))
+        })?;
+        let size: usize = size_s
+            .trim()
+            .parse()
+            .map_err(|_| Error::Protocol(format!("invalid cat-file --batch size `{size_s}`")))?;
+        if pos + size > raw.len() {
+            return Err(Error::Protocol(format!(
+                "truncated cat-file --batch body for `{spec}`"
+            )));
+        }
+        out.push(raw[pos..pos + size].to_vec());
+        pos += size;
+        if raw.get(pos) == Some(&b'\n') {
+            pos += 1;
+        }
+    }
+    Ok(out)
+}
+
+/// Query multiple object sizes in a single `git cat-file --batch-check` invocation (`None` = missing).
+pub fn cat_file_sizes(dir: &Path, specs: &[&str]) -> Result<Vec<Option<u64>>> {
+    if specs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut stdin = String::new();
+    for s in specs {
+        if s.contains(['\n', '\r']) {
+            return Err(Error::Refused(format!(
+                "cat-file batch-check spec contains newline: {s:?}"
+            )));
+        }
+        stdin.push_str(s);
+        stdin.push('\n');
+    }
+    let raw = GitCmd::in_dir(dir)
+        .input(Some(stdin.as_bytes()))
+        .run(&["cat-file", "--batch-check=%(objecttype) %(objectsize)"])?;
+    let text = String::from_utf8_lossy(&raw);
+    let mut out = Vec::with_capacity(specs.len());
+    for (spec, line) in specs.iter().zip(text.lines()) {
+        let line = line.trim();
+        if line.ends_with(" missing") || line == "missing" {
+            out.push(None);
+            continue;
+        }
+        let Some((_, size_s)) = line.rsplit_once(' ') else {
+            return Err(Error::Protocol(format!(
+                "malformed cat-file --batch-check line `{line}` for `{spec}`"
+            )));
+        };
+        let size = size_s.parse::<u64>().map_err(|_| {
+            Error::Protocol(format!(
+                "invalid cat-file --batch-check size `{size_s}` for `{spec}`"
+            ))
+        })?;
+        out.push(Some(size));
+    }
+    if out.len() != specs.len() {
+        return Err(Error::Protocol(format!(
+            "cat-file --batch-check returned {} lines for {} specs",
+            out.len(),
+            specs.len()
+        )));
+    }
+    Ok(out)
+}
+
+fn git(dir: &Path, args: &[&str], index: Option<&Path>, input: Option<&[u8]>) -> Result<Vec<u8>> {
+    GitCmd::in_dir(dir)
+        .index(index)
+        .input(input)
+        .with_author_identity()
+        .run(args)
+}
+
+fn git_text(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<String> {
+    GitCmd::in_dir(dir)
+        .index(index)
+        .with_author_identity()
+        .run_text(args)
 }
 
 pub fn ref_exists(dir: &Path, name: &str) -> bool {
@@ -382,7 +611,7 @@ fn head(dir: &Path) -> Option<String> {
     git_text(dir, &["rev-parse", "--verify", "-q", "HEAD"], None).ok()
 }
 
-fn commit_tree(dir: &Path, tree: &str, parent: Option<&str>, msg: &str) -> Result<String, String> {
+fn commit_tree(dir: &Path, tree: &str, parent: Option<&str>, msg: &str) -> Result<String> {
     let mut args = vec!["commit-tree", tree];
     if let Some(p) = parent {
         args.extend(["-p", p]);
@@ -392,11 +621,13 @@ fn commit_tree(dir: &Path, tree: &str, parent: Option<&str>, msg: &str) -> Resul
 }
 
 /// Create a ref that must not exist yet, then check it reads back as `commit`.
-fn create_ref(dir: &Path, name: &str, commit: &str) -> Result<(), String> {
+fn create_ref(dir: &Path, name: &str, commit: &str) -> Result<()> {
     git_text(dir, &["update-ref", name, commit, ""], None)?;
     match git_text(dir, &["rev-parse", "--verify", name], None) {
         Ok(c) if c == commit => Ok(()),
-        other => Err(format!("ref {name} did not read back as {commit}: {other:?}")),
+        other => Err(Error::Protocol(format!(
+            "ref {name} did not read back as {commit}: {other:?}"
+        ))),
     }
 }
 
@@ -412,26 +643,41 @@ fn publish_snapshot(
     raw_tree: &str,
     parent: Option<&str>,
     title: &str,
-) -> Result<String, String> {
+) -> Result<String> {
     let raw_commit = commit_tree(dir, raw_tree, None, &format!("{title}, exact bytes"))?;
     create_ref(dir, raw_ref, &raw_commit)?;
-    let commit = commit_tree(dir, tree, parent, &format!("{title}\n\n{RAW_MARK}{raw_ref}"))?;
+    let commit = commit_tree(
+        dir,
+        tree,
+        parent,
+        &format!("{title}\n\n{RAW_MARK}{raw_ref}"),
+    )?;
     create_ref(dir, snapshot_ref, &commit)?;
     Ok(commit)
 }
 
 fn unique_index(state: &Path, tag: &str) -> PathBuf {
     static N: AtomicU64 = AtomicU64::new(0);
-    state.join(format!("tmp-index-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)))
+    state.join(format!(
+        "tmp-index-{tag}-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ))
 }
 
-fn list_files(dir: &Path, args: &[&str]) -> Result<Vec<String>, String> {
+fn list_files(dir: &Path, args: &[&str]) -> Result<Vec<String>> {
     let out = git(dir, args, None, None)?;
-    Ok(String::from_utf8_lossy(&out).split('\0').filter(|s| !s.is_empty()).map(str::to_string).collect())
+    Ok(String::from_utf8_lossy(&out)
+        .split('\0')
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect())
 }
 
 fn is_regular(dir: &Path, rel: &str) -> bool {
-    std::fs::symlink_metadata(dir.join(rel)).map(|m| m.is_file()).unwrap_or(false)
+    std::fs::symlink_metadata(dir.join(rel))
+        .map(|m| m.is_file())
+        .unwrap_or(false)
 }
 
 #[cfg(unix)]
@@ -449,17 +695,37 @@ fn disk_mode(_: &Path) -> &'static str {
 }
 
 /// Store these files raw and build a tree out of them in a temporary index.
-fn tree_of(dir: &Path, state: &Path, tag: &str, files: &[String], tracked_modes: &HashMap<String, String>) -> Result<String, String> {
+fn tree_of(
+    dir: &Path,
+    state: &Path,
+    tag: &str,
+    files: &[String],
+    tracked_modes: &HashMap<String, String>,
+) -> Result<String> {
     let idx = unique_index(state, tag);
     let result = (|| {
         if !files.is_empty() {
             if let Some(bad) = files.iter().find(|f| f.contains('\n')) {
-                return Err(format!("cannot snapshot a file name containing a newline: {bad:?}"));
+                return Err(Error::Refused(format!(
+                    "cannot snapshot a file name containing a newline: {bad:?}"
+                )));
             }
-            let shas = git(dir, &["hash-object", "-w", "--no-filters", "--stdin-paths"], None, Some(files.join("\n").as_bytes()))?;
-            let shas: Vec<String> = String::from_utf8_lossy(&shas).lines().map(str::to_string).collect();
+            let shas = git(
+                dir,
+                &["hash-object", "-w", "--no-filters", "--stdin-paths"],
+                None,
+                Some(files.join("\n").as_bytes()),
+            )?;
+            let shas: Vec<String> = String::from_utf8_lossy(&shas)
+                .lines()
+                .map(str::to_string)
+                .collect();
             if shas.len() != files.len() {
-                return Err(format!("hash-object returned {} hashes for {} files", shas.len(), files.len()));
+                return Err(Error::Protocol(format!(
+                    "hash-object returned {} hashes for {} files",
+                    shas.len(),
+                    files.len()
+                )));
             }
             let mut input = Vec::new();
             for (f, sha) in files.iter().zip(&shas) {
@@ -470,7 +736,12 @@ fn tree_of(dir: &Path, state: &Path, tag: &str, files: &[String], tracked_modes:
                 input.extend_from_slice(format!("{mode} {sha}\t{f}").as_bytes());
                 input.push(0);
             }
-            git(dir, &["update-index", "-z", "--index-info"], Some(&idx), Some(&input))?;
+            git(
+                dir,
+                &["update-index", "-z", "--index-info"],
+                Some(&idx),
+                Some(&input),
+            )?;
         }
         git_text(dir, &["write-tree"], Some(&idx))
     })();
@@ -493,25 +764,50 @@ fn nul_list<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<u8> {
 /// whose index blob already holds CRs keeps them; plain `hash-object` does not read the index and would convert it).
 /// Entries of the copy outside `files` (deleted files, secret paths) are removed by name: no file is read for them.
 /// `core.safecrlf=false` only silences git's line-ending warning or error; it changes no content.
-fn staged_tree_of(dir: &Path, state: &Path, tag: &str, files: &[String]) -> Result<String, String> {
+fn staged_tree_of(dir: &Path, state: &Path, tag: &str, files: &[String]) -> Result<String> {
     let idx = unique_index(state, tag);
     let result = (|| {
         let real = PathBuf::from(git_text(dir, &["rev-parse", "--git-path", "index"], None)?);
-        let real = if real.is_absolute() { real } else { dir.join(real) };
+        let real = if real.is_absolute() {
+            real
+        } else {
+            dir.join(real)
+        };
         match std::fs::copy(&real, &idx) {
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {} // no index yet: start from an empty one
-            Err(e) => return Err(format!("cannot copy the index {}: {e}", real.display())),
+            Err(e) => return Err(Error::io(real, e)),
         }
         let keep: HashSet<&str> = files.iter().map(String::as_str).collect();
-        let present = String::from_utf8_lossy(&git(dir, &["ls-files", "-z"], Some(&idx), None)?).into_owned();
-        let gone: Vec<&str> = present.split('\0').filter(|p| !p.is_empty() && !keep.contains(p)).collect();
+        let present =
+            String::from_utf8_lossy(&git(dir, &["ls-files", "-z"], Some(&idx), None)?).into_owned();
+        let gone: Vec<&str> = present
+            .split('\0')
+            .filter(|p| !p.is_empty() && !keep.contains(p))
+            .collect();
         if !gone.is_empty() {
-            git(dir, &["update-index", "--force-remove", "-z", "--stdin"], Some(&idx), Some(&nul_list(gone.into_iter())))?;
+            git(
+                dir,
+                &["update-index", "--force-remove", "-z", "--stdin"],
+                Some(&idx),
+                Some(&nul_list(gone.into_iter())),
+            )?;
         }
         if !files.is_empty() {
             let input = nul_list(files.iter().map(String::as_str));
-            git(dir, &["-c", "core.safecrlf=false", "update-index", "--add", "-z", "--stdin"], Some(&idx), Some(&input))?;
+            git(
+                dir,
+                &[
+                    "-c",
+                    "core.safecrlf=false",
+                    "update-index",
+                    "--add",
+                    "-z",
+                    "--stdin",
+                ],
+                Some(&idx),
+                Some(&input),
+            )?;
         }
         git_text(dir, &["write-tree"], Some(&idx))
     })();
@@ -521,12 +817,25 @@ fn staged_tree_of(dir: &Path, state: &Path, tag: &str, files: &[String]) -> Resu
 
 /// The tree that holds a snapshot commit's exact bytes: the tree of the raw ref its message names (`RAW_MARK`), which must
 /// exist then, or (a commit made before raw refs existed, which stored raw bytes itself) the commit's own tree.
-fn raw_tree_of(dir: &Path, commit_ref: &str) -> Result<String, String> {
+fn raw_tree_of(dir: &Path, commit_ref: &str) -> Result<String> {
     let msg = git_text(dir, &["log", "-1", "--format=%B", commit_ref, "--"], None)?;
     match msg.lines().find_map(|l| l.strip_prefix(RAW_MARK)) {
-        Some(raw) => git_text(dir, &["rev-parse", "--verify", &format!("{}^{{tree}}", raw.trim())], None)
-            .map_err(|e| format!("{commit_ref} names its exact bytes in {}, which cannot be read: {e}", raw.trim())),
-        None => git_text(dir, &["rev-parse", "--verify", &format!("{commit_ref}^{{tree}}")], None),
+        Some(raw) => git_text(
+            dir,
+            &["rev-parse", "--verify", &format!("{}^{{tree}}", raw.trim())],
+            None,
+        )
+        .map_err(|e| {
+            Error::Protocol(format!(
+                "{commit_ref} names its exact bytes in {}, which cannot be read: {e}",
+                raw.trim()
+            ))
+        }),
+        None => git_text(
+            dir,
+            &["rev-parse", "--verify", &format!("{commit_ref}^{{tree}}")],
+            None,
+        ),
     }
 }
 
@@ -536,7 +845,11 @@ fn entries(out: &[u8]) -> Vec<(&[u8], String)> {
     out.split(|b| *b == 0)
         .filter(|e| !e.is_empty())
         .map(|e| {
-            let path = e.iter().position(|b| *b == b'\t').map(|t| &e[t + 1..]).unwrap_or(b"");
+            let path = e
+                .iter()
+                .position(|b| *b == b'\t')
+                .map(|t| &e[t + 1..])
+                .unwrap_or(b"");
             (e, String::from_utf8_lossy(path).into_owned())
         })
         .collect()
@@ -545,24 +858,51 @@ fn entries(out: &[u8]) -> Vec<(&[u8], String)> {
 /// The ONE place an index tree is made fit to store or to restore: `tree` with every secret path (`is_secret_path`)
 /// left out, plus `extra` (raw `--index-info` records, kept as given), and the secret paths that were left out.
 /// When nothing is left out and nothing added, `tree` itself comes back and nothing is written.
-fn secret_free_tree(dir: &Path, state: &Path, tag: &str, tree: &str, extra: &[Vec<u8>]) -> Result<(String, Vec<String>), String> {
-    let out = git(dir, &["ls-tree", "-r", "-z", "--full-tree", tree], None, None)?;
+fn secret_free_tree(
+    dir: &Path,
+    state: &Path,
+    tag: &str,
+    tree: &str,
+    extra: &[Vec<u8>],
+) -> Result<(String, Vec<String>)> {
+    let out = git(
+        dir,
+        &["ls-tree", "-r", "-z", "--full-tree", tree],
+        None,
+        None,
+    )?;
     let all = entries(&out);
     let secret: Vec<bool> = all.iter().map(|(_, p)| is_secret_in(dir, p)).collect();
-    let dropped: Vec<String> = all.iter().zip(&secret).filter(|(_, s)| **s).map(|((_, p), _)| p.clone()).collect();
+    let dropped: Vec<String> = all
+        .iter()
+        .zip(&secret)
+        .filter(|(_, s)| **s)
+        .map(|((_, p), _)| p.clone())
+        .collect();
     if dropped.is_empty() && extra.is_empty() {
         return Ok((tree.to_string(), dropped));
     }
     let mut input = Vec::new();
-    for raw in all.iter().zip(&secret).filter(|(_, s)| !**s).map(|((r, _), _)| *r).chain(extra.iter().map(Vec::as_slice)) {
+    for raw in all
+        .iter()
+        .zip(&secret)
+        .filter(|(_, s)| !**s)
+        .map(|((r, _), _)| *r)
+        .chain(extra.iter().map(Vec::as_slice))
+    {
         input.extend_from_slice(raw); // `ls-tree` lines are a format `--index-info` reads as they are
         input.push(0);
     }
-    std::fs::create_dir_all(state).map_err(|e| format!("cannot create {}: {e}", state.display()))?;
+    std::fs::create_dir_all(state).map_err(|e| Error::io(state.to_path_buf(), e))?;
     let idx = unique_index(state, tag);
     let result = (|| {
         if !input.is_empty() {
-            git(dir, &["update-index", "-z", "--index-info"], Some(&idx), Some(&input))?;
+            git(
+                dir,
+                &["update-index", "-z", "--index-info"],
+                Some(&idx),
+                Some(&input),
+            )?;
         }
         git_text(dir, &["write-tree"], Some(&idx))
     })();
@@ -584,23 +924,27 @@ pub struct Captured {
 
 fn excluded(rel: &str, opts: &Opts) -> bool {
     let p = Path::new(rel);
-    p.components().any(|c| c.as_os_str() == "target") || opts.excludes.iter().any(|e| p.starts_with(e))
+    p.components().any(|c| c.as_os_str() == "target")
+        || opts.excludes.iter().any(|e| p.starts_with(e))
 }
 
 /// Read the working tree's raw bytes into Git objects. Touches nothing but the object store.
-pub fn capture(dir: &Path, state: &Path, tag: &str, opts: &Opts) -> Result<Captured, String> {
-    std::fs::create_dir_all(state).map_err(|e| format!("cannot create {}: {e}", state.display()))?;
+pub fn capture(dir: &Path, state: &Path, tag: &str, opts: &Opts) -> Result<Captured> {
+    std::fs::create_dir_all(state).map_err(|e| Error::io(state.to_path_buf(), e))?;
     let mut modes = HashMap::new();
     for entry in list_files(dir, &["ls-files", "-s", "-z"])? {
         if let Some((meta, path)) = entry.split_once('\t') {
-            modes.insert(path.to_string(), meta.split(' ').next().unwrap_or("").to_string());
+            modes.insert(
+                path.to_string(),
+                meta.split(' ').next().unwrap_or("").to_string(),
+            );
         }
     }
     let mut files = list_files(dir, &["ls-files", "-z", "-c", "-o", "--exclude-standard"])?;
     files.sort();
     files.dedup();
     files.retain(|p| is_regular(dir, p)); // tracked files deleted from disk are simply absent from the snapshot
-    // Secret files are dropped here, before any blob is written: nothing below ever sees their bytes.
+                                          // Secret files are dropped here, before any blob is written: nothing below ever sees their bytes.
     let mut secret_skipped: Vec<String> = Vec::new();
     files.retain(|p| {
         let secret = is_secret_in(dir, p);
@@ -628,7 +972,9 @@ pub fn capture(dir: &Path, state: &Path, tag: &str, opts: &Opts) -> Result<Captu
         if !opts.capture_ignored || !allowlist_matches(&p, &opts.ignored_allowlist) {
             continue;
         }
-        let len = std::fs::metadata(dir.join(&p)).map(|m| m.len()).unwrap_or(0);
+        let len = std::fs::metadata(dir.join(&p))
+            .map(|m| m.len())
+            .unwrap_or(0);
         if used.saturating_add(len) > opts.ignored_max_bytes {
             skipped.push((p, len));
         } else {
@@ -636,9 +982,25 @@ pub fn capture(dir: &Path, state: &Path, tag: &str, opts: &Opts) -> Result<Captu
             kept.push(p);
         }
     }
-    let ignored_tree = if kept.is_empty() { None } else { Some(tree_of(dir, state, &format!("{tag}-ign"), &kept, &HashMap::new())?) };
+    let ignored_tree = if kept.is_empty() {
+        None
+    } else {
+        Some(tree_of(
+            dir,
+            state,
+            &format!("{tag}-ign"),
+            &kept,
+            &HashMap::new(),
+        )?)
+    };
     secret_skipped.sort();
-    Ok(Captured { tree, raw_tree, ignored_tree, skipped, secret_skipped })
+    Ok(Captured {
+        tree,
+        raw_tree,
+        ignored_tree,
+        skipped,
+        secret_skipped,
+    })
 }
 
 pub struct Checkpoint {
@@ -652,12 +1014,17 @@ pub struct Checkpoint {
     pub index_tree: Option<String>,
 }
 
-pub fn checkpoint(dir: &Path, state: &Path, id: &str, opts: &Opts) -> Result<Checkpoint, String> {
+pub fn checkpoint(dir: &Path, state: &Path, id: &str, opts: &Opts) -> Result<Checkpoint> {
     let cap = capture(dir, state, id, opts)?;
     let parent = head(dir);
     let ignored_ref = match &cap.ignored_tree {
         Some(t) => {
-            let c = commit_tree(dir, t, None, &format!("broadsword checkpoint of ignored files {id}"))?;
+            let c = commit_tree(
+                dir,
+                t,
+                None,
+                &format!("broadsword checkpoint of ignored files {id}"),
+            )?;
             let r = format!("{CHECKPOINT_IGNORED_REFS}/{id}");
             create_ref(dir, &r, &c)?;
             Some(r)
@@ -668,23 +1035,46 @@ pub fn checkpoint(dir: &Path, state: &Path, id: &str, opts: &Opts) -> Result<Che
     let raw_ref = format!("{CHECKPOINT_RAW_REFS}/{id}");
     let ref_name = format!("{CHECKPOINT_REFS}/{id}");
     let title = format!("broadsword checkpoint {id}");
-    let commit = publish_snapshot(dir, &ref_name, &raw_ref, &cap.tree, &cap.raw_tree, parent.as_deref(), &title)?;
+    let commit = publish_snapshot(
+        dir,
+        &ref_name,
+        &raw_ref,
+        &cap.tree,
+        &cap.raw_tree,
+        parent.as_deref(),
+        &title,
+    )?;
     // `write-tree` only writes tree objects; it does not modify the index. It fails on unmerged entries: then none is kept.
     // A secret file someone staged is left out of the stored tree (and listed with the other secret files by name).
     let mut secret_skipped = cap.secret_skipped;
-    let index_tree = match git_text(dir, &["write-tree"], None).ok().filter(|t| !t.is_empty()) {
+    let index_tree = match git_text(dir, &["write-tree"], None)
+        .ok()
+        .filter(|t| !t.is_empty())
+    {
         Some(t) => {
             let (t, dropped) = secret_free_tree(dir, state, &format!("{id}-idx"), &t, &[])?;
             secret_skipped.extend(dropped);
             secret_skipped.sort();
             secret_skipped.dedup();
-            let c = commit_tree(dir, &t, parent.as_deref(), &format!("broadsword index at checkpoint {id}"))?;
+            let c = commit_tree(
+                dir,
+                &t,
+                parent.as_deref(),
+                &format!("broadsword index at checkpoint {id}"),
+            )?;
             create_ref(dir, &format!("{INDEX_REFS}/{id}"), &c)?;
             Some(t)
         }
         None => None,
     };
-    Ok(Checkpoint { ref_name, commit, ignored_ref, skipped: cap.skipped, secret_skipped, index_tree })
+    Ok(Checkpoint {
+        ref_name,
+        commit,
+        ignored_ref,
+        skipped: cap.skipped,
+        secret_skipped,
+        index_tree,
+    })
 }
 
 pub struct Rollback {
@@ -707,13 +1097,18 @@ pub struct Rollback {
     pub index_secrets: Vec<String>,
 }
 
-fn safe_rel(p: &str) -> Result<PathBuf, String> {
+fn safe_rel(p: &str) -> Result<PathBuf> {
     let path = Path::new(p);
     // A `:` would name an NTFS stream or a drive (`.env:s`, `C:x`): never a plain file inside the project.
-    if path.components().all(|c| matches!(c, Component::Normal(n) if !n.to_string_lossy().contains(':'))) {
+    if path
+        .components()
+        .all(|c| matches!(c, Component::Normal(n) if !n.to_string_lossy().contains(':')))
+    {
         Ok(path.to_path_buf())
     } else {
-        Err(format!("refusing unsafe path from git: {p}"))
+        Err(Error::Refused(format!(
+            "refusing unsafe path from git: {p}"
+        )))
     }
 }
 
@@ -728,18 +1123,34 @@ struct Change {
 
 /// A path that is (or now names) a secret is left out and added to `secret_skipped`: a delete (`D`: the path exists now)
 /// is judged by `is_secret_in`, a restore from the checkpoint tree by `is_secret_to_restore`.
-fn changes(dir: &Path, from: &str, to: &str, secret_skipped: &mut Vec<String>) -> Result<Vec<Change>, String> {
-    let out = git(dir, &["diff-tree", "-r", "--no-renames", "--raw", "-z", from, to], None, None)?;
+fn changes(
+    dir: &Path,
+    from: &str,
+    to: &str,
+    secret_skipped: &mut Vec<String>,
+) -> Result<Vec<Change>> {
+    let out = git(
+        dir,
+        &["diff-tree", "-r", "--no-renames", "--raw", "-z", from, to],
+        None,
+        None,
+    )?;
     let out = String::from_utf8_lossy(&out).into_owned();
     let mut toks = out.split('\0').filter(|t| !t.is_empty());
     let mut v = Vec::new();
     while let (Some(meta), Some(path)) = (toks.next(), toks.next()) {
         let f: Vec<&str> = meta.trim_start_matches(':').split(' ').collect();
         if f.len() < 5 {
-            return Err(format!("unexpected diff-tree line: {meta}"));
+            return Err(Error::Protocol(format!(
+                "unexpected diff-tree line: {meta}"
+            )));
         }
         let status = f[4].chars().next().unwrap_or('M');
-        let secret = if status == 'D' { is_secret_in(dir, path) } else { is_secret_to_restore(dir, path) };
+        let secret = if status == 'D' {
+            is_secret_in(dir, path)
+        } else {
+            is_secret_to_restore(dir, path)
+        };
         if secret {
             // never restored or deleted (a checkpoint made before this rule may hold one, or the name now resolves to one)
             if !secret_skipped.iter().any(|s| s == path) {
@@ -747,16 +1158,24 @@ fn changes(dir: &Path, from: &str, to: &str, secret_skipped: &mut Vec<String>) -
             }
             continue;
         }
-        v.push(Change { status, mode: f[1].to_string(), sha: f[3].to_string(), path: path.to_string() });
+        v.push(Change {
+            status,
+            mode: f[1].to_string(),
+            sha: f[3].to_string(),
+            path: path.to_string(),
+        });
     }
     Ok(v)
 }
 
 /// path -> blob id of every file in a tree.
-fn tree_blobs(dir: &Path, tree: &str) -> Result<HashMap<String, String>, String> {
+fn tree_blobs(dir: &Path, tree: &str) -> Result<HashMap<String, String>> {
     let out = git(dir, &["ls-tree", "-r", "-z", tree], None, None)?;
     let mut m = HashMap::new();
-    for entry in String::from_utf8_lossy(&out).split('\0').filter(|e| !e.is_empty()) {
+    for entry in String::from_utf8_lossy(&out)
+        .split('\0')
+        .filter(|e| !e.is_empty())
+    {
         if let Some((meta, path)) = entry.split_once('\t') {
             if let Some(sha) = meta.split(' ').nth(2) {
                 m.insert(path.to_string(), sha.to_string());
@@ -775,20 +1194,80 @@ fn tree_blobs(dir: &Path, tree: &str) -> Result<HashMap<String, String>, String>
 struct Guard<'a> {
     dir: &'a Path,
     snapshot: HashMap<String, String>,
+    disk_hashes: HashMap<String, String>,
+    prefetched_blobs: HashMap<String, Vec<u8>>,
     skipped: Vec<String>,
     /// Paths left alone because they are (or now name) a secret file.
     secret_skipped: Vec<String>,
 }
 
 impl Guard<'_> {
+    fn prefetch(&mut self, paths: &[&str], blob_shas: &[&str]) -> Result<()> {
+        let mut to_hash: Vec<&str> = Vec::new();
+        for &rel in paths {
+            if rel.contains(['\n', '\r']) || self.disk_hashes.contains_key(rel) {
+                continue;
+            }
+            if let Ok(rel_p) = safe_rel(rel) {
+                if std::fs::symlink_metadata(self.dir.join(rel_p)).is_ok_and(|m| m.is_file()) {
+                    to_hash.push(rel);
+                }
+            }
+        }
+        to_hash.sort_unstable();
+        to_hash.dedup();
+        if !to_hash.is_empty() {
+            let stdin = to_hash.join("\n");
+            let out = git(
+                self.dir,
+                &["hash-object", "--no-filters", "--stdin-paths"],
+                None,
+                Some(stdin.as_bytes()),
+            )?;
+            let shas: Vec<&str> = std::str::from_utf8(&out)
+                .map_err(|_| Error::Protocol("non-utf8 hash-object output".into()))?
+                .lines()
+                .collect();
+            if shas.len() != to_hash.len() {
+                return Err(Error::Protocol(format!(
+                    "hash-object returned {} hashes for {} files",
+                    shas.len(),
+                    to_hash.len()
+                )));
+            }
+            for (rel, sha) in to_hash.into_iter().zip(shas) {
+                self.disk_hashes
+                    .insert(rel.to_string(), sha.trim().to_string());
+            }
+        }
+
+        let mut unique_shas: Vec<&str> = blob_shas
+            .iter()
+            .copied()
+            .filter(|s| !s.is_empty() && !self.prefetched_blobs.contains_key(*s))
+            .collect();
+        unique_shas.sort_unstable();
+        unique_shas.dedup();
+        if !unique_shas.is_empty() {
+            let blobs = cat_file_batch(self.dir, &unique_shas)?;
+            for (sha, bytes) in unique_shas.into_iter().zip(blobs) {
+                self.prefetched_blobs.insert(sha.to_string(), bytes);
+            }
+        }
+        Ok(())
+    }
+
     /// May the path be changed? Err = could not tell (never treated as "yes").
-    fn may_change(&self, rel: &str) -> Result<bool, String> {
+    fn may_change(&self, rel: &str) -> Result<bool> {
         let full = self.dir.join(safe_rel(rel)?);
         match std::fs::symlink_metadata(&full) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
-            Err(e) => Err(format!("cannot inspect {}: {e}", full.display())),
+            Err(e) => Err(Error::io(full, e)),
             Ok(m) if m.is_file() => {
-                let now = git_text(self.dir, &["hash-object", "--no-filters", "--", rel], None)?;
+                let now = match self.disk_hashes.get(rel) {
+                    Some(h) => h.clone(),
+                    None => git_text(self.dir, &["hash-object", "--no-filters", "--", rel], None)?,
+                };
                 Ok(self.snapshot.get(rel) == Some(&now))
             }
             Ok(_) => Ok(false), // a folder or something else we never captured
@@ -808,7 +1287,7 @@ impl Guard<'_> {
     }
 
     /// Write the blob of `c` to its path. Ok(true) = written, Ok(false) = skipped.
-    fn write(&mut self, c: &Change) -> Result<bool, String> {
+    fn write(&mut self, c: &Change) -> Result<bool> {
         if is_secret_to_restore(self.dir, &c.path) {
             self.secret_skip(&c.path); // never written
             return Ok(false);
@@ -818,11 +1297,14 @@ impl Guard<'_> {
             return Ok(false);
         }
         let full = self.dir.join(safe_rel(&c.path)?);
-        let bytes = git(self.dir, &["cat-file", "blob", &c.sha], None, None)?;
+        let bytes = match self.prefetched_blobs.get(&c.sha) {
+            Some(b) => b.clone(),
+            None => git(self.dir, &["cat-file", "blob", &c.sha], None, None)?,
+        };
         if let Some(parent) = full.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+            std::fs::create_dir_all(parent).map_err(|e| Error::io(parent.to_path_buf(), e))?;
         }
-        std::fs::write(&full, bytes).map_err(|e| format!("cannot write {}: {e}", full.display()))?;
+        std::fs::write(&full, bytes).map_err(|e| Error::io(full.clone(), e))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -833,7 +1315,7 @@ impl Guard<'_> {
     }
 
     /// Delete a file the job added (its bytes are in the snapshot), then the folders that leaves empty.
-    fn remove(&mut self, rel: &str) -> Result<bool, String> {
+    fn remove(&mut self, rel: &str) -> Result<bool> {
         if is_secret_in(self.dir, rel) {
             self.secret_skip(rel); // never deleted
             return Ok(false);
@@ -846,7 +1328,7 @@ impl Guard<'_> {
             self.skip(rel);
             return Ok(false);
         }
-        std::fs::remove_file(&full).map_err(|e| format!("cannot remove {}: {e}", full.display()))?;
+        std::fs::remove_file(&full).map_err(|e| Error::io(full.clone(), e))?;
         let mut parent = full.parent();
         while let Some(d) = parent {
             if d == self.dir || !self.remove_empty_dir(d) {
@@ -859,7 +1341,10 @@ impl Guard<'_> {
 
     /// Remove a folder only if it is empty (never recursive).
     fn remove_empty_dir(&self, d: &Path) -> bool {
-        std::fs::read_dir(d).map(|mut e| e.next().is_none()).unwrap_or(false) && std::fs::remove_dir(d).is_ok()
+        std::fs::read_dir(d)
+            .map(|mut e| e.next().is_none())
+            .unwrap_or(false)
+            && std::fs::remove_dir(d).is_ok()
     }
 }
 
@@ -887,11 +1372,16 @@ pub fn rollback(
     checkpoint_skipped: &[(String, u64)],
     index_tree: Option<&str>,
     opts: &Opts,
-) -> Result<Rollback, String> {
+) -> Result<Rollback> {
     let cap = capture(dir, state, &format!("{id}-int"), opts)?;
     let parent = head(dir);
     let ignored_commit = match &cap.ignored_tree {
-        Some(t) => Some(commit_tree(dir, t, None, &format!("broadsword interrupted ignored files of {id}"))?),
+        Some(t) => Some(commit_tree(
+            dir,
+            t,
+            None,
+            &format!("broadsword interrupted ignored files of {id}"),
+        )?),
         None => None,
     };
     let title = format!("broadsword interrupted work of {id}");
@@ -901,7 +1391,15 @@ pub fn rollback(
         let r = format!("{INTERRUPTED_REFS}/{id}/{attempt}");
         let raw_ref = format!("{INTERRUPTED_RAW_REFS}/{id}/{attempt}");
         // raw ref first, then the snapshot ref (publish_snapshot), both before any file is touched
-        match publish_snapshot(dir, &r, &raw_ref, &cap.tree, &cap.raw_tree, parent.as_deref(), &title) {
+        match publish_snapshot(
+            dir,
+            &r,
+            &raw_ref,
+            &cap.tree,
+            &cap.raw_tree,
+            parent.as_deref(),
+            &title,
+        ) {
             Ok(_) => {
                 let ri = match &ignored_commit {
                     Some(c) => {
@@ -920,60 +1418,86 @@ pub fn rollback(
         }
     };
 
-    let apply = || -> Result<Rollback, String> {
-    // Rollback compares and restores EXACT bytes only: the checkpoint's raw tree against this attempt's raw tree.
-    let ckpt_tree = raw_tree_of(dir, checkpoint_ref)?;
-    // Every secret file in the folder right now (this attempt's capture lists them by name only, before any blob is made:
-    // tracked, untracked or ignored, the job's new ones included) is left exactly as it is, and named.
-    let mut secret_skipped = cap.secret_skipped.clone();
-    let main = changes(dir, &cap.raw_tree, &ckpt_tree, &mut secret_skipped)?;
-    let ignored = match (checkpoint_ignored_ref, &cap.ignored_tree) {
-        (Some(r), now) => {
-            let ckpt_ign = git_text(dir, &["rev-parse", "--verify", &format!("{r}^{{tree}}")], None)?;
-            let now = match now {
-                Some(t) => t.clone(),
-                None => git_text(dir, &["mktree"], None)?, // empty tree: everything in the checkpoint is "missing"
-            };
-            changes(dir, &now, &ckpt_ign, &mut secret_skipped)?
+    let apply = || -> Result<Rollback> {
+        // Rollback compares and restores EXACT bytes only: the checkpoint's raw tree against this attempt's raw tree.
+        let ckpt_tree = raw_tree_of(dir, checkpoint_ref)?;
+        // Every secret file in the folder right now (this attempt's capture lists them by name only, before any blob is made:
+        // tracked, untracked or ignored, the job's new ones included) is left exactly as it is, and named.
+        let mut secret_skipped = cap.secret_skipped.clone();
+        let main = changes(dir, &cap.raw_tree, &ckpt_tree, &mut secret_skipped)?;
+        let ignored = match (checkpoint_ignored_ref, &cap.ignored_tree) {
+            (Some(r), now) => {
+                let ckpt_ign = git_text(
+                    dir,
+                    &["rev-parse", "--verify", &format!("{r}^{{tree}}")],
+                    None,
+                )?;
+                let now = match now {
+                    Some(t) => t.clone(),
+                    None => git_text(dir, &["mktree"], None)?, // empty tree: everything in the checkpoint is "missing"
+                };
+                changes(dir, &now, &ckpt_ign, &mut secret_skipped)?
+            }
+            (None, _) => Vec::new(),
+        };
+        for c in main.iter().chain(&ignored) {
+            safe_rel(&c.path)?; // validate everything before touching a single file
         }
-        (None, _) => Vec::new(),
-    };
-    for c in main.iter().chain(&ignored) {
-        safe_rel(&c.path)?; // validate everything before touching a single file
-    }
 
-    // Every change goes through the Guard; see its documentation.
-    let mut snapshot = tree_blobs(dir, &cap.raw_tree)?;
-    if let Some(t) = &cap.ignored_tree {
-        snapshot.extend(tree_blobs(dir, t)?);
-    }
-    let mut guard = Guard { dir, snapshot, skipped: Vec::new(), secret_skipped };
-    let (mut removed, mut restored, mut ignored_restored) = (0, 0, 0);
-    for c in main.iter().filter(|c| c.status == 'D') {
-        removed += usize::from(guard.remove(&c.path)?);
-    }
-    for c in main.iter().filter(|c| c.status != 'D') {
-        restored += usize::from(guard.write(c)?);
-    }
-    for c in ignored.iter().filter(|c| c.status != 'D') {
-        ignored_restored += usize::from(guard.write(c)?);
-    }
-    let not_restored = std::mem::take(&mut guard.skipped);
-    let mut not_protected = Vec::new();
-    for (p, len) in checkpoint_skipped {
-        match std::fs::metadata(dir.join(p)) {
-            Err(_) => not_protected.push(format!("{p} (missing now)")),
-            Ok(m) if m.len() != *len => not_protected.push(format!("{p} (size changed from {len} to {} bytes)", m.len())),
-            Ok(_) => {}
+        // Every change goes through the Guard; see its documentation.
+        let mut snapshot = tree_blobs(dir, &cap.raw_tree)?;
+        if let Some(t) = &cap.ignored_tree {
+            snapshot.extend(tree_blobs(dir, t)?);
         }
-    }
-    // The real index follows the same rule as the Guard: it is only replaced after its current content
-    // is saved. Staged content from after the kill goes to `interrupted-index/<id>/<attempt>` first; an
-    // index with unmerged entries cannot be saved, so it is left completely alone and reported.
-    let mut not_restored = not_restored;
-    let mut interrupted_index_ref = None;
-    let mut index_secrets: Vec<String> = Vec::new();
-    match git_text(dir, &["write-tree"], None) {
+        let mut guard = Guard {
+            dir,
+            snapshot,
+            disk_hashes: HashMap::new(),
+            prefetched_blobs: HashMap::new(),
+            skipped: Vec::new(),
+            secret_skipped,
+        };
+        let check_paths: Vec<&str> = main
+            .iter()
+            .chain(&ignored)
+            .map(|c| c.path.as_str())
+            .collect();
+        let fetch_shas: Vec<&str> = main
+            .iter()
+            .chain(&ignored)
+            .filter(|c| c.status != 'D' && !is_secret_to_restore(dir, &c.path))
+            .map(|c| c.sha.as_str())
+            .collect();
+        guard.prefetch(&check_paths, &fetch_shas)?;
+        let (mut removed, mut restored, mut ignored_restored) = (0, 0, 0);
+        for c in main.iter().filter(|c| c.status == 'D') {
+            removed += usize::from(guard.remove(&c.path)?);
+        }
+        for c in main.iter().filter(|c| c.status != 'D') {
+            restored += usize::from(guard.write(c)?);
+        }
+        for c in ignored.iter().filter(|c| c.status != 'D') {
+            ignored_restored += usize::from(guard.write(c)?);
+        }
+        let not_restored = std::mem::take(&mut guard.skipped);
+        let mut not_protected = Vec::new();
+        for (p, len) in checkpoint_skipped {
+            match std::fs::metadata(dir.join(p)) {
+                Err(_) => not_protected.push(format!("{p} (missing now)")),
+                Ok(m) if m.len() != *len => not_protected.push(format!(
+                    "{p} (size changed from {len} to {} bytes)",
+                    m.len()
+                )),
+                Ok(_) => {}
+            }
+        }
+        // The real index follows the same rule as the Guard: it is only replaced after its current content
+        // is saved. Staged content from after the kill goes to `interrupted-index/<id>/<attempt>` first; an
+        // index with unmerged entries cannot be saved, so it is left completely alone and reported.
+        let mut not_restored = not_restored;
+        let mut interrupted_index_ref = None;
+        let mut index_secrets: Vec<String> = Vec::new();
+        match git_text(dir, &["write-tree"], None) {
         Ok(tree) => {
             let (tree, _) = secret_free_tree(dir, state, &format!("{id}-int-idx"), &tree, &[])?;
             let c = commit_tree(dir, &tree, parent.as_deref(), &format!("broadsword interrupted index of {id}"))?;
@@ -1002,21 +1526,21 @@ pub fn rollback(
         }
         Err(e) => not_restored.push(format!("(the git index: it has unmerged entries and cannot be saved, so it was left untouched: {e})")),
     }
-    Ok(Rollback {
-        interrupted_ref: interrupted_ref.clone(),
-        interrupted_ignored_ref: interrupted_ignored_ref.clone(),
-        interrupted_index_ref,
-        restored,
-        removed,
-        ignored_restored,
-        not_restored,
-        not_protected,
-        secret_skipped: std::mem::take(&mut guard.secret_skipped),
-        index_secrets,
-    })
+        Ok(Rollback {
+            interrupted_ref: interrupted_ref.clone(),
+            interrupted_ignored_ref: interrupted_ignored_ref.clone(),
+            interrupted_index_ref,
+            restored,
+            removed,
+            ignored_restored,
+            not_restored,
+            not_protected,
+            secret_skipped: std::mem::take(&mut guard.secret_skipped),
+            index_secrets,
+        })
     };
     apply().map_err(|e| {
-        format!("{e}. The work as it was before this attempt is saved in {interrupted_ref}; steps before the failure may already have been applied")
+        Error::Protocol(format!("{e}. The work as it was before this attempt is saved in {interrupted_ref}; steps before the failure may already have been applied"))
     })
 }
 
@@ -1038,7 +1562,10 @@ const COMPLETED_CHECKPOINT_PREFIXES: [&str; 4] = [
 
 fn completed_family_id(refname: &str) -> Option<&str> {
     for prefix in COMPLETED_CHECKPOINT_PREFIXES {
-        if let Some(rest) = refname.strip_prefix(prefix).and_then(|s| s.strip_prefix('/')) {
+        if let Some(rest) = refname
+            .strip_prefix(prefix)
+            .and_then(|s| s.strip_prefix('/'))
+        {
             if !rest.is_empty() {
                 return Some(rest);
             }
@@ -1062,7 +1589,9 @@ fn cmp_natural(a: &str, b: &str) -> CmpOrdering {
             }
             let az = ab[si..i].iter().position(|&c| c != b'0').unwrap_or(i - si);
             let bz = bb[sj..j].iter().position(|&c| c != b'0').unwrap_or(j - sj);
-            let ord = (i - si - az).cmp(&(j - sj - bz)).then_with(|| ab[si + az..i].cmp(&bb[sj + bz..j]));
+            let ord = (i - si - az)
+                .cmp(&(j - sj - bz))
+                .then_with(|| ab[si + az..i].cmp(&bb[sj + bz..j]));
             if ord != CmpOrdering::Equal {
                 return ord;
             }
@@ -1081,7 +1610,11 @@ fn cmp_natural(a: &str, b: &str) -> CmpOrdering {
 
 /// Prune completed `refs/broadsword/{checkpoints,checkpoints-raw,checkpoints-ignored,index}/<id>` families beyond `keep_last`.
 /// NEVER touches `interrupted*`, `kept`, `queue`, or any family whose `<id>` is in `active_ids`.
-pub fn prune_checkpoints(dir: &Path, active_ids: &HashSet<String>, keep_last: usize) -> Result<PruneReport, String> {
+pub fn prune_checkpoints(
+    dir: &Path,
+    active_ids: &HashSet<String>,
+    keep_last: usize,
+) -> Result<PruneReport> {
     if !is_repo(dir) {
         return Ok(PruneReport::default());
     }
@@ -1137,11 +1670,22 @@ pub fn prune_checkpoints(dir: &Path, active_ids: &HashSet<String>, keep_last: us
         }
     }
 
-    completed.sort_by(|a, b| b.max_ts.cmp(&a.max_ts).then_with(|| cmp_natural(&b.id, &a.id)));
+    completed.sort_by(|a, b| {
+        b.max_ts
+            .cmp(&a.max_ts)
+            .then_with(|| cmp_natural(&b.id, &a.id))
+    });
     let kept_completed = completed.len().min(keep_last);
-    let stale = if completed.len() > keep_last { &completed[keep_last..] } else { &[][..] };
+    let stale = if completed.len() > keep_last {
+        &completed[keep_last..]
+    } else {
+        &[][..]
+    };
     let pruned_families = stale.len();
-    let mut to_delete: Vec<&str> = stale.iter().flat_map(|f| f.refs.iter().map(String::as_str)).collect();
+    let mut to_delete: Vec<&str> = stale
+        .iter()
+        .flat_map(|f| f.refs.iter().map(String::as_str))
+        .collect();
     to_delete.sort_unstable();
     let deleted_refs = to_delete.len();
 
@@ -1155,7 +1699,12 @@ pub fn prune_checkpoints(dir: &Path, active_ids: &HashSet<String>, keep_last: us
         git(dir, &["update-ref", "--stdin", "-z"], None, Some(&stdin))?;
     }
 
-    Ok(PruneReport { kept_active, kept_completed, pruned_families, deleted_refs })
+    Ok(PruneReport {
+        kept_active,
+        kept_completed,
+        pruned_families,
+        deleted_refs,
+    })
 }
 
 #[cfg(test)]
@@ -1164,7 +1713,12 @@ mod tests {
     use std::fs;
 
     pub fn opts() -> Opts {
-        Opts { excludes: vec![PathBuf::from("state")], ignored_max_bytes: 50 * MB, capture_ignored: true, ignored_allowlist: Vec::new() }
+        Opts {
+            excludes: vec![PathBuf::from("state")],
+            ignored_max_bytes: 50 * MB,
+            capture_ignored: true,
+            ignored_allowlist: Vec::new(),
+        }
     }
 
     /// A throwaway repo under the repo's scratch folder with one commit: tracked.txt = "one". It is `repo/` inside a
@@ -1173,7 +1727,12 @@ mod tests {
     pub fn temp_repo(tag: &str) -> PathBuf {
         let d = crate::scrub::planted::config_root(&format!("git-{tag}")).join("repo");
         fs::create_dir_all(&d).unwrap();
-        for a in [&["init", "-q"][..], &["config", "user.email", "t@t"], &["config", "user.name", "t"], &["config", "core.autocrlf", "false"]] {
+        for a in [
+            &["init", "-q"][..],
+            &["config", "user.email", "t@t"],
+            &["config", "user.name", "t"],
+            &["config", "core.autocrlf", "false"],
+        ] {
             git_text(&d, a, None).unwrap();
         }
         fs::write(d.join("tracked.txt"), "one").unwrap();
@@ -1222,15 +1781,30 @@ mod tests {
         assert_eq!(c.ref_name, "refs/broadsword/checkpoints/job1");
         assert_eq!(head(&d), head_before);
         assert_eq!(status(&d), status_before);
-        assert_eq!(fs::read_to_string(d.join("tracked.txt")).unwrap(), "modified");
-        assert!(fs::read_dir(&state).unwrap().next().is_none(), "temp indexes removed");
+        assert_eq!(
+            fs::read_to_string(d.join("tracked.txt")).unwrap(),
+            "modified"
+        );
+        assert!(
+            fs::read_dir(&state).unwrap().next().is_none(),
+            "temp indexes removed"
+        );
         assert_eq!(show(&d, &c.ref_name, "tracked.txt"), "modified");
         assert_eq!(show(&d, &c.ref_name, "new.txt"), "untracked");
-        assert!(show(&d, &c.ref_name, "ignored.txt").starts_with('<'), "ignored files are not in the main snapshot");
+        assert!(
+            show(&d, &c.ref_name, "ignored.txt").starts_with('<'),
+            "ignored files are not in the main snapshot"
+        );
         let ir = c.ignored_ref.unwrap();
         assert_eq!(show(&d, &ir, "ignored.txt"), "ignored");
-        assert!(show(&d, &ir, "target/big.o").starts_with('<'), "target folders are never captured");
-        assert_eq!(git_text(&d, &["rev-parse", &format!("{}^", c.ref_name)], None).ok(), head_before);
+        assert!(
+            show(&d, &ir, "target/big.o").starts_with('<'),
+            "target folders are never captured"
+        );
+        assert_eq!(
+            git_text(&d, &["rev-parse", &format!("{}^", c.ref_name)], None).ok(),
+            head_before
+        );
         // a ref that exists is never overwritten
         assert!(checkpoint(&d, &state, "job1", &opts()).is_err());
         let _ = fs::remove_dir_all(&state);
@@ -1243,7 +1817,12 @@ mod tests {
         fs::write(d.join("a.log"), vec![b'a'; 600]).unwrap();
         fs::write(d.join("b.log"), vec![b'b'; 600]).unwrap();
         let state = state_for("cap");
-        let o = Opts { excludes: vec![], ignored_max_bytes: 1000, capture_ignored: true, ignored_allowlist: Vec::new() };
+        let o = Opts {
+            excludes: vec![],
+            ignored_max_bytes: 1000,
+            capture_ignored: true,
+            ignored_allowlist: Vec::new(),
+        };
         let c = checkpoint(&d, &state, "j", &o).unwrap();
         assert_eq!(c.skipped, [("b.log".to_string(), 600)]);
         assert_eq!(show(&d, &c.ignored_ref.unwrap(), "a.log").len(), 600);
@@ -1274,21 +1853,54 @@ mod tests {
         fs::write(d.join("sub").join("made.txt"), "made").unwrap();
         fs::write(d.join("ignored.txt"), "created by job").unwrap();
         let head_before = head(&d);
-        let r = rollback(&d, &state, "j", &c.ref_name, c.ignored_ref.as_deref(), &c.skipped, c.index_tree.as_deref(), &opts()).unwrap();
-        assert_eq!(fs::read_to_string(d.join("tracked.txt")).unwrap(), "before-job");
+        let r = rollback(
+            &d,
+            &state,
+            "j",
+            &c.ref_name,
+            c.ignored_ref.as_deref(),
+            &c.skipped,
+            c.index_tree.as_deref(),
+            &opts(),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(d.join("tracked.txt")).unwrap(),
+            "before-job"
+        );
         assert!(!d.join("sub").join("made.txt").exists());
-        assert_eq!(fs::read_to_string(d.join("ignored.txt")).unwrap(), "created by job", "ignored files the job created stay");
+        assert_eq!(
+            fs::read_to_string(d.join("ignored.txt")).unwrap(),
+            "created by job",
+            "ignored files the job created stay"
+        );
         assert_eq!(head(&d), head_before);
         assert_eq!((r.restored, r.removed), (1, 1));
         assert_eq!(r.interrupted_ref, "refs/broadsword/interrupted/j/1");
         assert_eq!(show(&d, &r.interrupted_ref, "tracked.txt"), "during-job");
         assert_eq!(show(&d, &r.interrupted_ref, "sub/made.txt"), "made");
-        assert_eq!(show(&d, &r.interrupted_ignored_ref.unwrap(), "ignored.txt"), "created by job");
+        assert_eq!(
+            show(&d, &r.interrupted_ignored_ref.unwrap(), "ignored.txt"),
+            "created by job"
+        );
         assert_eq!(status(&d), "M tracked.txt"); // index matches HEAD again: only the unstaged change shows
-        // a second rollback is a new attempt with its own ref
-        let r2 = rollback(&d, &state, "j", &c.ref_name, c.ignored_ref.as_deref(), &c.skipped, c.index_tree.as_deref(), &opts()).unwrap();
+                                                 // a second rollback is a new attempt with its own ref
+        let r2 = rollback(
+            &d,
+            &state,
+            "j",
+            &c.ref_name,
+            c.ignored_ref.as_deref(),
+            &c.skipped,
+            c.index_tree.as_deref(),
+            &opts(),
+        )
+        .unwrap();
         assert_eq!(r2.interrupted_ref, "refs/broadsword/interrupted/j/2");
-        assert_eq!(show(&d, "refs/broadsword/interrupted/j/1", "sub/made.txt"), "made");
+        assert_eq!(
+            show(&d, "refs/broadsword/interrupted/j/1", "sub/made.txt"),
+            "made"
+        );
         let _ = fs::remove_dir_all(&state);
         fs::remove_dir_all(&d).unwrap();
     }
@@ -1304,17 +1916,50 @@ mod tests {
         fs::write(d.join("tracked.txt"), "during-job").unwrap();
         fs::write(d.join("made.txt"), "made").unwrap();
         // lock the file the job added: it can be read but not deleted
-        let lock = fs::OpenOptions::new().read(true).share_mode(1).open(d.join("made.txt")).unwrap();
-        let first = rollback(&d, &state, "j", &c.ref_name, c.ignored_ref.as_deref(), &c.skipped, c.index_tree.as_deref(), &opts());
-        assert!(first.is_err(), "rollback must fail while the file is locked");
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(d.join("made.txt"))
+            .unwrap();
+        let first = rollback(
+            &d,
+            &state,
+            "j",
+            &c.ref_name,
+            c.ignored_ref.as_deref(),
+            &c.skipped,
+            c.index_tree.as_deref(),
+            &opts(),
+        );
+        assert!(
+            first.is_err(),
+            "rollback must fail while the file is locked"
+        );
         // the user edits a file after the failed attempt, then the lock goes away
         fs::write(d.join("tracked.txt"), "user edit after failure").unwrap();
         drop(lock);
-        let second = rollback(&d, &state, "j", &c.ref_name, c.ignored_ref.as_deref(), &c.skipped, c.index_tree.as_deref(), &opts()).unwrap();
+        let second = rollback(
+            &d,
+            &state,
+            "j",
+            &c.ref_name,
+            c.ignored_ref.as_deref(),
+            &c.skipped,
+            c.index_tree.as_deref(),
+            &opts(),
+        )
+        .unwrap();
         assert_eq!(fs::read_to_string(d.join("tracked.txt")).unwrap(), "one");
-        assert_eq!(show(&d, &second.interrupted_ref, "tracked.txt"), "user edit after failure", "the edit is saved in this attempt's snapshot");
+        assert_eq!(
+            show(&d, &second.interrupted_ref, "tracked.txt"),
+            "user edit after failure",
+            "the edit is saved in this attempt's snapshot"
+        );
         assert_ne!(second.interrupted_ref, "refs/broadsword/interrupted/j/1");
-        assert_eq!(show(&d, "refs/broadsword/interrupted/j/1", "tracked.txt"), "during-job");
+        assert_eq!(
+            show(&d, "refs/broadsword/interrupted/j/1", "tracked.txt"),
+            "during-job"
+        );
         let _ = fs::remove_dir_all(&state);
         fs::remove_dir_all(&d).unwrap();
     }
@@ -1325,7 +1970,12 @@ mod tests {
         let d = temp_repo("crlf");
         git_text(&d, &["config", "core.autocrlf", "true"], None).unwrap();
         fs::write(d.join(".gitattributes"), "* text=auto\n").unwrap();
-        let originals: [(&str, &[u8]); 4] = [("lf.txt", b"a\nb\nc\n"), ("crlf.txt", b"a\r\nb\r\nc\r\n"), ("mixed.txt", b"a\nb\r\nc\n\r\nd"), ("bin.dat", b"\x00\r\n\x01\n\xff")];
+        let originals: [(&str, &[u8]); 4] = [
+            ("lf.txt", b"a\nb\nc\n"),
+            ("crlf.txt", b"a\r\nb\r\nc\r\n"),
+            ("mixed.txt", b"a\nb\r\nc\n\r\nd"),
+            ("bin.dat", b"\x00\r\n\x01\n\xff"),
+        ];
         for (n, b) in originals {
             fs::write(d.join(n), b).unwrap();
         }
@@ -1342,7 +1992,17 @@ mod tests {
             fs::write(d.join(n), b"job changed this\n").unwrap();
         }
         fs::write(d.join("untracked-lf.txt"), b"changed\r\n").unwrap();
-        rollback(&d, &state, "j", &c.ref_name, c.ignored_ref.as_deref(), &c.skipped, c.index_tree.as_deref(), &opts()).unwrap();
+        rollback(
+            &d,
+            &state,
+            "j",
+            &c.ref_name,
+            c.ignored_ref.as_deref(),
+            &c.skipped,
+            c.index_tree.as_deref(),
+            &opts(),
+        )
+        .unwrap();
         for (n, b) in originals {
             assert_eq!(fs::read(d.join(n)).unwrap(), b, "{n}");
         }
@@ -1397,9 +2057,21 @@ mod tests {
         let c = checkpoint(&d, &state, "j", &opts()).unwrap();
         assert_eq!(status(&d), status_before, "the real index is not changed");
         let expected = add_all_tree(&d, &state);
-        assert_eq!(tree(&d, &c.ref_name), expected, "checkpoint tree == tree of git add -A");
-        assert_eq!(blob(&d, &c.ref_name, "lf.txt"), b"x\ny\nz\n", "converted like git add");
-        assert_eq!(blob(&d, &c.ref_name, "crlfblob.txt"), b"a\r\nb\r\nc\r\n", "a CRLF index blob keeps its CRs, like git add");
+        assert_eq!(
+            tree(&d, &c.ref_name),
+            expected,
+            "checkpoint tree == tree of git add -A"
+        );
+        assert_eq!(
+            blob(&d, &c.ref_name, "lf.txt"),
+            b"x\ny\nz\n",
+            "converted like git add"
+        );
+        assert_eq!(
+            blob(&d, &c.ref_name, "crlfblob.txt"),
+            b"a\r\nb\r\nc\r\n",
+            "a CRLF index blob keeps its CRs, like git add"
+        );
         // the exact bytes are kept beside it
         let raw = format!("{CHECKPOINT_RAW_REFS}/j");
         assert_eq!(blob(&d, &raw, "lf.txt"), b"x\r\ny\r\nz\r\n");
@@ -1414,7 +2086,13 @@ mod tests {
     fn rollback_restores_exact_bytes_from_a_filtered_checkpoint() {
         let d = crlf_working_tree("rbadd");
         let state = state_for("rbadd");
-        let files = ["tracked.txt", "lf.txt", "crlfblob.txt", "new.txt", "mixed.txt"];
+        let files = [
+            "tracked.txt",
+            "lf.txt",
+            "crlfblob.txt",
+            "new.txt",
+            "mixed.txt",
+        ];
         let before: Vec<Vec<u8>> = files.iter().map(|f| fs::read(d.join(f)).unwrap()).collect();
         let c = checkpoint(&d, &state, "j", &opts()).unwrap();
         for f in files {
@@ -1422,12 +2100,30 @@ mod tests {
         }
         fs::write(d.join("made.txt"), b"made\r\n").unwrap();
         let expected_int = add_all_tree(&d, &state);
-        let r = rollback(&d, &state, "j", &c.ref_name, c.ignored_ref.as_deref(), &c.skipped, c.index_tree.as_deref(), &opts()).unwrap();
+        let r = rollback(
+            &d,
+            &state,
+            "j",
+            &c.ref_name,
+            c.ignored_ref.as_deref(),
+            &c.skipped,
+            c.index_tree.as_deref(),
+            &opts(),
+        )
+        .unwrap();
         for (f, b) in files.iter().zip(&before) {
-            assert_eq!(&fs::read(d.join(f)).unwrap(), b, "{f} restored byte for byte");
+            assert_eq!(
+                &fs::read(d.join(f)).unwrap(),
+                b,
+                "{f} restored byte for byte"
+            );
         }
         assert!(!d.join("made.txt").exists());
-        assert_eq!(tree(&d, &r.interrupted_ref), expected_int, "interrupted tree == tree of git add -A");
+        assert_eq!(
+            tree(&d, &r.interrupted_ref),
+            expected_int,
+            "interrupted tree == tree of git add -A"
+        );
         let raw = format!("{INTERRUPTED_RAW_REFS}/j/1");
         assert_eq!(blob(&d, &raw, "lf.txt"), b"job\r\nchanged\n");
         assert_eq!(blob(&d, &raw, "made.txt"), b"made\r\n");
@@ -1443,20 +2139,57 @@ mod tests {
         let d = crlf_working_tree("rbrawfirst");
         let state = state_for("rbrawfirst");
         let c = checkpoint(&d, &state, "j", &opts()).unwrap();
-        assert!(ref_exists(&d, &format!("{CHECKPOINT_RAW_REFS}/j")), "the checkpoint has its raw ref");
+        assert!(
+            ref_exists(&d, &format!("{CHECKPOINT_RAW_REFS}/j")),
+            "the checkpoint has its raw ref"
+        );
         fs::write(d.join("lf.txt"), b"job\r\n").unwrap();
         let blocker = format!("{INTERRUPTED_RAW_REFS}/j");
         create_ref(&d, &blocker, &c.commit).unwrap();
-        let e = rollback(&d, &state, "j", &c.ref_name, c.ignored_ref.as_deref(), &c.skipped, c.index_tree.as_deref(), &opts()).err().expect("refused");
-        assert!(!ref_exists(&d, &format!("{INTERRUPTED_REFS}/j/1")), "no interrupted snapshot without its raw ref: {e}");
-        assert_eq!(fs::read(d.join("lf.txt")).unwrap(), b"job\r\n", "nothing restored");
+        let e = rollback(
+            &d,
+            &state,
+            "j",
+            &c.ref_name,
+            c.ignored_ref.as_deref(),
+            &c.skipped,
+            c.index_tree.as_deref(),
+            &opts(),
+        )
+        .err()
+        .expect("refused");
+        assert!(
+            !ref_exists(&d, &format!("{INTERRUPTED_REFS}/j/1")),
+            "no interrupted snapshot without its raw ref: {e}"
+        );
+        assert_eq!(
+            fs::read(d.join("lf.txt")).unwrap(),
+            b"job\r\n",
+            "nothing restored"
+        );
         // and a stale raw ref left by an earlier attempt only moves this attempt to the next number
         git_text(&d, &["update-ref", "-d", &blocker], None).unwrap();
         create_ref(&d, &format!("{INTERRUPTED_RAW_REFS}/j/1"), &c.commit).unwrap();
-        let r = rollback(&d, &state, "j", &c.ref_name, c.ignored_ref.as_deref(), &c.skipped, c.index_tree.as_deref(), &opts()).unwrap();
+        let r = rollback(
+            &d,
+            &state,
+            "j",
+            &c.ref_name,
+            c.ignored_ref.as_deref(),
+            &c.skipped,
+            c.index_tree.as_deref(),
+            &opts(),
+        )
+        .unwrap();
         assert_eq!(r.interrupted_ref, format!("{INTERRUPTED_REFS}/j/2"));
-        assert_eq!(blob(&d, &format!("{INTERRUPTED_RAW_REFS}/j/2"), "lf.txt"), b"job\r\n");
-        assert_eq!(raw_tree_of(&d, &r.interrupted_ref).unwrap(), tree(&d, &format!("{INTERRUPTED_RAW_REFS}/j/2")));
+        assert_eq!(
+            blob(&d, &format!("{INTERRUPTED_RAW_REFS}/j/2"), "lf.txt"),
+            b"job\r\n"
+        );
+        assert_eq!(
+            raw_tree_of(&d, &r.interrupted_ref).unwrap(),
+            tree(&d, &format!("{INTERRUPTED_RAW_REFS}/j/2"))
+        );
         let _ = fs::remove_dir_all(&state);
         fs::remove_dir_all(&d).unwrap();
     }
@@ -1471,9 +2204,25 @@ mod tests {
         let commit = commit_tree(&d, &cap.tree, head(&d).as_deref(), &msg).unwrap();
         create_ref(&d, &format!("{CHECKPOINT_REFS}/x"), &commit).unwrap();
         fs::write(d.join("lf.txt"), b"job\n").unwrap();
-        let e = rollback(&d, &state, "x", &format!("{CHECKPOINT_REFS}/x"), None, &[], None, &opts()).err().expect("refused");
+        let e = rollback(
+            &d,
+            &state,
+            "x",
+            &format!("{CHECKPOINT_REFS}/x"),
+            None,
+            &[],
+            None,
+            &opts(),
+        )
+        .err()
+        .expect("refused")
+        .to_string();
         assert!(e.contains("cannot be read"), "{e}");
-        assert_eq!(fs::read(d.join("lf.txt")).unwrap(), b"job\n", "nothing restored");
+        assert_eq!(
+            fs::read(d.join("lf.txt")).unwrap(),
+            b"job\n",
+            "nothing restored"
+        );
         let _ = fs::remove_dir_all(&state);
         fs::remove_dir_all(&d).unwrap();
     }
@@ -1484,7 +2233,12 @@ mod tests {
         let d = temp_repo("capover");
         fs::write(d.join("keep.log"), "original").unwrap();
         fs::write(d.join("big.log"), vec![b'x'; 500]).unwrap(); // 508 bytes in total: fits the checkpoint's cap
-        let o = Opts { excludes: vec![], ignored_max_bytes: 1000, capture_ignored: true, ignored_allowlist: Vec::new() };
+        let o = Opts {
+            excludes: vec![],
+            ignored_max_bytes: 1000,
+            capture_ignored: true,
+            ignored_allowlist: Vec::new(),
+        };
         let state = state_for("capover");
         let c = checkpoint(&d, &state, "j", &o).unwrap();
         assert!(c.skipped.is_empty());
@@ -1493,10 +2247,32 @@ mod tests {
         fs::write(d.join("keep.log"), "changed by job").unwrap();
         // the interrupted snapshot now cannot hold keep.log; the user edits it after the kill
         fs::write(d.join("keep.log"), "USER EDIT, in no snapshot").unwrap();
-        let r = rollback(&d, &state, "j", &c.ref_name, c.ignored_ref.as_deref(), &c.skipped, c.index_tree.as_deref(), &o).unwrap();
-        assert_eq!(fs::read_to_string(d.join("keep.log")).unwrap(), "USER EDIT, in no snapshot", "uncaptured bytes must never be overwritten");
-        assert!(r.not_restored.contains(&"keep.log".to_string()), "{:?}", r.not_restored);
-        assert_eq!(fs::read(d.join(".aaa.log")).unwrap().len(), 990, "ignored files the job created stay");
+        let r = rollback(
+            &d,
+            &state,
+            "j",
+            &c.ref_name,
+            c.ignored_ref.as_deref(),
+            &c.skipped,
+            c.index_tree.as_deref(),
+            &o,
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(d.join("keep.log")).unwrap(),
+            "USER EDIT, in no snapshot",
+            "uncaptured bytes must never be overwritten"
+        );
+        assert!(
+            r.not_restored.contains(&"keep.log".to_string()),
+            "{:?}",
+            r.not_restored
+        );
+        assert_eq!(
+            fs::read(d.join(".aaa.log")).unwrap().len(),
+            990,
+            "ignored files the job created stay"
+        );
         let _ = fs::remove_dir_all(&state);
         fs::remove_dir_all(&d).unwrap();
     }
@@ -1508,12 +2284,27 @@ mod tests {
         fs::write(d.join("a.log"), vec![b'a'; 600]).unwrap();
         fs::write(d.join("b.log"), vec![b'b'; 600]).unwrap();
         fs::write(d.join("c.log"), vec![b'c'; 10]).unwrap();
-        let o = Opts { excludes: vec![], ignored_max_bytes: 1000, capture_ignored: true, ignored_allowlist: Vec::new() };
+        let o = Opts {
+            excludes: vec![],
+            ignored_max_bytes: 1000,
+            capture_ignored: true,
+            ignored_allowlist: Vec::new(),
+        };
         let state = state_for("unprot");
         let c = checkpoint(&d, &state, "j", &o).unwrap();
         assert_eq!(c.skipped.len(), 1); // b.log
         fs::remove_file(d.join("b.log")).unwrap();
-        let r = rollback(&d, &state, "j", &c.ref_name, c.ignored_ref.as_deref(), &c.skipped, c.index_tree.as_deref(), &o).unwrap();
+        let r = rollback(
+            &d,
+            &state,
+            "j",
+            &c.ref_name,
+            c.ignored_ref.as_deref(),
+            &c.skipped,
+            c.index_tree.as_deref(),
+            &o,
+        )
+        .unwrap();
         assert_eq!(r.not_protected, ["b.log (missing now)"]);
         let _ = fs::remove_dir_all(&state);
         fs::remove_dir_all(&d).unwrap();
@@ -1531,9 +2322,22 @@ mod tests {
         fs::write(d.join("st.txt").join("inner.txt"), "inner").unwrap();
         fs::create_dir_all(d.join("deep").join("er")).unwrap();
         fs::write(d.join("deep").join("er").join("x.txt"), "x").unwrap();
-        let r = rollback(&d, &state, "j", &c.ref_name, c.ignored_ref.as_deref(), &c.skipped, c.index_tree.as_deref(), &opts()).unwrap();
+        let r = rollback(
+            &d,
+            &state,
+            "j",
+            &c.ref_name,
+            c.ignored_ref.as_deref(),
+            &c.skipped,
+            c.index_tree.as_deref(),
+            &opts(),
+        )
+        .unwrap();
         assert_eq!(fs::read_to_string(d.join("st.txt")).unwrap(), "file");
-        assert!(!d.join("deep").exists(), "folders emptied by the rollback are removed");
+        assert!(
+            !d.join("deep").exists(),
+            "folders emptied by the rollback are removed"
+        );
         assert_eq!(show(&d, &r.interrupted_ref, "st.txt/inner.txt"), "inner");
         let _ = fs::remove_dir_all(&state);
         fs::remove_dir_all(&d).unwrap();
@@ -1545,7 +2349,12 @@ mod tests {
     fn untracked_file_made_ignored_by_the_job_is_not_overwritten() {
         let d = temp_repo("notes");
         fs::write(d.join("notes.txt"), "orig notes").unwrap(); // untracked, in the checkpoint's main tree
-        let o = Opts { excludes: vec![], ignored_max_bytes: MB, capture_ignored: true, ignored_allowlist: Vec::new() };
+        let o = Opts {
+            excludes: vec![],
+            ignored_max_bytes: MB,
+            capture_ignored: true,
+            ignored_allowlist: Vec::new(),
+        };
         let state = state_for("notes");
         let c = checkpoint(&d, &state, "j", &o).unwrap();
         // the job ignores notes.txt and writes a ~1 MB ignored file that sorts before it
@@ -1553,10 +2362,28 @@ mod tests {
         fs::write(d.join(".gitignore"), format!("{gi}notes.txt\n")).unwrap();
         fs::write(d.join("-dump.log"), vec![b'd'; 1_048_570]).unwrap();
         fs::write(d.join("notes.txt"), "USER EDIT after the kill").unwrap();
-        let r = rollback(&d, &state, "j", &c.ref_name, c.ignored_ref.as_deref(), &c.skipped, c.index_tree.as_deref(), &o).unwrap();
-        assert_eq!(fs::read_to_string(d.join("notes.txt")).unwrap(), "USER EDIT after the kill", "bytes in no ref are never overwritten");
+        let r = rollback(
+            &d,
+            &state,
+            "j",
+            &c.ref_name,
+            c.ignored_ref.as_deref(),
+            &c.skipped,
+            c.index_tree.as_deref(),
+            &o,
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(d.join("notes.txt")).unwrap(),
+            "USER EDIT after the kill",
+            "bytes in no ref are never overwritten"
+        );
         assert_eq!(r.not_restored, ["notes.txt"]);
-        assert_eq!(fs::read_to_string(d.join(".gitignore")).unwrap(), gi, "captured files are still restored");
+        assert_eq!(
+            fs::read_to_string(d.join(".gitignore")).unwrap(),
+            gi,
+            "captured files are still restored"
+        );
         let _ = fs::remove_dir_all(&state);
         fs::remove_dir_all(&d).unwrap();
     }
@@ -1565,8 +2392,25 @@ mod tests {
     #[test]
     fn guard_allows_only_missing_or_snapshotted_paths() {
         let d = temp_repo("guard");
-        let blob = |bytes: &[u8]| String::from_utf8_lossy(&git(&d, &["hash-object", "-w", "--no-filters", "--stdin"], None, Some(bytes)).unwrap()).trim().to_string();
-        let change = |p: &str, sha: &str| Change { status: 'M', mode: "100644".into(), sha: sha.into(), path: p.into() };
+        let blob = |bytes: &[u8]| {
+            String::from_utf8_lossy(
+                &git(
+                    &d,
+                    &["hash-object", "-w", "--no-filters", "--stdin"],
+                    None,
+                    Some(bytes),
+                )
+                .unwrap(),
+            )
+            .trim()
+            .to_string()
+        };
+        let change = |p: &str, sha: &str| Change {
+            status: 'M',
+            mode: "100644".into(),
+            sha: sha.into(),
+            path: p.into(),
+        };
         let target = blob(b"checkpoint bytes");
         fs::write(d.join("uncaptured.txt"), "in no snapshot").unwrap();
         fs::write(d.join("captured.txt"), "as snapshotted").unwrap();
@@ -1575,22 +2419,44 @@ mod tests {
         fs::write(d.join("dir").join("f.txt"), "x").unwrap();
         let mut snapshot = HashMap::new();
         snapshot.insert("captured.txt".to_string(), blob(b"as snapshotted"));
-        snapshot.insert("changed.txt".to_string(), blob(b"as it was at snapshot time"));
-        let mut g = Guard { dir: &d, snapshot, skipped: Vec::new(), secret_skipped: Vec::new() };
+        snapshot.insert(
+            "changed.txt".to_string(),
+            blob(b"as it was at snapshot time"),
+        );
+        let mut g = Guard {
+            dir: &d,
+            snapshot,
+            disk_hashes: HashMap::new(),
+            prefetched_blobs: HashMap::new(),
+            skipped: Vec::new(),
+            secret_skipped: Vec::new(),
+        };
         // refuses an existing path that is not in the snapshot
         assert!(!g.write(&change("uncaptured.txt", &target)).unwrap());
         assert!(!g.remove("uncaptured.txt").unwrap());
-        assert_eq!(fs::read_to_string(d.join("uncaptured.txt")).unwrap(), "in no snapshot");
+        assert_eq!(
+            fs::read_to_string(d.join("uncaptured.txt")).unwrap(),
+            "in no snapshot"
+        );
         // allows a path that does not exist
         assert!(g.write(&change("missing/new.txt", &target)).unwrap());
-        assert_eq!(fs::read_to_string(d.join("missing").join("new.txt")).unwrap(), "checkpoint bytes");
+        assert_eq!(
+            fs::read_to_string(d.join("missing").join("new.txt")).unwrap(),
+            "checkpoint bytes"
+        );
         // allows a snapshotted path whose bytes still match
         assert!(g.write(&change("captured.txt", &target)).unwrap());
-        assert_eq!(fs::read_to_string(d.join("captured.txt")).unwrap(), "checkpoint bytes");
+        assert_eq!(
+            fs::read_to_string(d.join("captured.txt")).unwrap(),
+            "checkpoint bytes"
+        );
         // refuses a snapshotted path whose bytes changed since the snapshot (edit between snapshot and restore)
         assert!(!g.write(&change("changed.txt", &target)).unwrap());
         assert!(!g.remove("changed.txt").unwrap());
-        assert_eq!(fs::read_to_string(d.join("changed.txt")).unwrap(), "edited after the snapshot");
+        assert_eq!(
+            fs::read_to_string(d.join("changed.txt")).unwrap(),
+            "edited after the snapshot"
+        );
         // never writes onto a folder, and only removes empty folders
         assert!(!g.write(&change("dir", &target)).unwrap());
         assert!(!g.remove_empty_dir(&d.join("dir")), "non-empty folder");
@@ -1608,11 +2474,30 @@ mod tests {
         let c = checkpoint(&d, &state, "j", &opts()).unwrap();
         fs::write(d.join("m.rs"), "fn staged_after_the_kill() {}").unwrap();
         git_text(&d, &["add", "m.rs"], None).unwrap();
-        let r = rollback(&d, &state, "j", &c.ref_name, c.ignored_ref.as_deref(), &c.skipped, c.index_tree.as_deref(), &opts()).unwrap();
+        let r = rollback(
+            &d,
+            &state,
+            "j",
+            &c.ref_name,
+            c.ignored_ref.as_deref(),
+            &c.skipped,
+            c.index_tree.as_deref(),
+            &opts(),
+        )
+        .unwrap();
         let ir = r.interrupted_index_ref.expect("index ref");
         assert_eq!(ir, "refs/broadsword/interrupted-index/j/1");
-        assert_eq!(show(&d, &ir, "m.rs"), "fn staged_after_the_kill() {}", "the staged blob is reachable");
-        assert!(!git_text(&d, &["ls-files", "--stage"], None).unwrap().contains("m.rs"), "index restored to the checkpoint state");
+        assert_eq!(
+            show(&d, &ir, "m.rs"),
+            "fn staged_after_the_kill() {}",
+            "the staged blob is reachable"
+        );
+        assert!(
+            !git_text(&d, &["ls-files", "--stage"], None)
+                .unwrap()
+                .contains("m.rs"),
+            "index restored to the checkpoint state"
+        );
         assert!(r.not_restored.is_empty());
         let _ = fs::remove_dir_all(&state);
         fs::remove_dir_all(&d).unwrap();
@@ -1624,16 +2509,52 @@ mod tests {
         let d = temp_repo("unmerged");
         let state = state_for("unmerged");
         let c = checkpoint(&d, &state, "j", &opts()).unwrap();
-        let blob = |b: &[u8]| String::from_utf8_lossy(&git(&d, &["hash-object", "-w", "--stdin"], None, Some(b)).unwrap()).trim().to_string();
+        let blob = |b: &[u8]| {
+            String::from_utf8_lossy(
+                &git(&d, &["hash-object", "-w", "--stdin"], None, Some(b)).unwrap(),
+            )
+            .trim()
+            .to_string()
+        };
         let (a, b) = (blob(b"ours"), blob(b"theirs"));
-        let entries = format!("0 {z}\ttracked.txt\n100644 {a} 2\ttracked.txt\n100644 {b} 3\ttracked.txt\n", z = "0".repeat(40));
-        git(&d, &["update-index", "--index-info"], None, Some(entries.as_bytes())).unwrap();
-        assert!(git_text(&d, &["write-tree"], None).is_err(), "the index really is unmerged");
+        let entries = format!(
+            "0 {z}\ttracked.txt\n100644 {a} 2\ttracked.txt\n100644 {b} 3\ttracked.txt\n",
+            z = "0".repeat(40)
+        );
+        git(
+            &d,
+            &["update-index", "--index-info"],
+            None,
+            Some(entries.as_bytes()),
+        )
+        .unwrap();
+        assert!(
+            git_text(&d, &["write-tree"], None).is_err(),
+            "the index really is unmerged"
+        );
         let before = git_text(&d, &["ls-files", "--stage"], None).unwrap();
-        let r = rollback(&d, &state, "j", &c.ref_name, c.ignored_ref.as_deref(), &c.skipped, c.index_tree.as_deref(), &opts()).unwrap();
-        assert_eq!(git_text(&d, &["ls-files", "--stage"], None).unwrap(), before, "index untouched");
+        let r = rollback(
+            &d,
+            &state,
+            "j",
+            &c.ref_name,
+            c.ignored_ref.as_deref(),
+            &c.skipped,
+            c.index_tree.as_deref(),
+            &opts(),
+        )
+        .unwrap();
+        assert_eq!(
+            git_text(&d, &["ls-files", "--stage"], None).unwrap(),
+            before,
+            "index untouched"
+        );
         assert!(r.interrupted_index_ref.is_none());
-        assert!(r.not_restored.iter().any(|p| p.contains("git index")), "{:?}", r.not_restored);
+        assert!(
+            r.not_restored.iter().any(|p| p.contains("git index")),
+            "{:?}",
+            r.not_restored
+        );
         let _ = fs::remove_dir_all(&state);
         fs::remove_dir_all(&d).unwrap();
     }
@@ -1649,12 +2570,29 @@ mod tests {
         fs::write(d.join("a.log"), "changed").unwrap();
         fs::remove_file(d.join("ignored.txt")).unwrap();
         fs::write(d.join("made.log"), "log made by job").unwrap();
-        let r = rollback(&d, &state, "j", &c.ref_name, c.ignored_ref.as_deref(), &c.skipped, c.index_tree.as_deref(), &opts()).unwrap();
+        let r = rollback(
+            &d,
+            &state,
+            "j",
+            &c.ref_name,
+            c.ignored_ref.as_deref(),
+            &c.skipped,
+            c.index_tree.as_deref(),
+            &opts(),
+        )
+        .unwrap();
         assert_eq!(fs::read(d.join("a.log")).unwrap(), b"A=1\r\nB=2\n");
         assert_eq!(fs::read(d.join("ignored.txt")).unwrap(), b"OTHER=1");
-        assert_eq!(fs::read_to_string(d.join("made.log")).unwrap(), "log made by job", "ignored files the job created are never deleted");
+        assert_eq!(
+            fs::read_to_string(d.join("made.log")).unwrap(),
+            "log made by job",
+            "ignored files the job created are never deleted"
+        );
         assert_eq!(r.ignored_restored, 2);
-        assert_eq!(show(&d, &r.interrupted_ignored_ref.unwrap(), "a.log"), "changed");
+        assert_eq!(
+            show(&d, &r.interrupted_ignored_ref.unwrap(), "a.log"),
+            "changed"
+        );
         let _ = fs::remove_dir_all(&state);
         fs::remove_dir_all(&d).unwrap();
     }
@@ -1662,29 +2600,82 @@ mod tests {
     #[test]
     fn the_secret_file_rule() {
         for yes in [
-            ".env", ".env.local", "sub/.env", "a\\b\\.ENV", ".Env.production", "x/y/.env.example", ".ENV.Local", ".env.", ".env ", "a/.env.x.y",
-            ".envrc", "sub/.ENVRC", ".envrc. ", ".env-prod", ".ENV-Staging", "a\\.env_local", ".env_x",
-            ".env-", ".env_", ".ENV-", "x/.env_. ",
+            ".env",
+            ".env.local",
+            "sub/.env",
+            "a\\b\\.ENV",
+            ".Env.production",
+            "x/y/.env.example",
+            ".ENV.Local",
+            ".env.",
+            ".env ",
+            "a/.env.x.y",
+            ".envrc",
+            "sub/.ENVRC",
+            ".envrc. ",
+            ".env-prod",
+            ".ENV-Staging",
+            "a\\.env_local",
+            ".env_x",
+            ".env-",
+            ".env_",
+            ".ENV-",
+            "x/.env_. ",
         ] {
             assert!(is_secret_path(yes), "{yes}");
         }
         for no in [
-            "env.txt", "my.env", "a.env/file.txt", "environment", "src/env.rs", "", ".envoy.yaml", ".environment", ".ENVIRONMENT", ".env/key.txt", ".env.d/x",
-            "x.env.local", ".envrc2", "envrc", ".env-/x",
+            "env.txt",
+            "my.env",
+            "a.env/file.txt",
+            "environment",
+            "src/env.rs",
+            "",
+            ".envoy.yaml",
+            ".environment",
+            ".ENVIRONMENT",
+            ".env/key.txt",
+            ".env.d/x",
+            "x.env.local",
+            ".envrc2",
+            "envrc",
+            ".env-/x",
         ] {
             assert!(!is_secret_path(no), "{no}");
         }
         // NTFS streams and drive-relative names: every `:` piece is judged
-        for yes in [".env:s", ".env::$DATA", ".ENV.local:x:$DATA", "C:.env", "sub/.envrc:s", "a.txt:.env"] {
+        for yes in [
+            ".env:s",
+            ".env::$DATA",
+            ".ENV.local:x:$DATA",
+            "C:.env",
+            "sub/.envrc:s",
+            "a.txt:.env",
+        ] {
             assert!(is_secret_path(yes), "{yes}");
         }
         assert!(!is_secret_path("tracked-nowhere.txt:s"));
         // 8.3-alias shapes that do not exist here: strict, they may stand for a secret
-        let missing = Path::new(env!("CARGO_MANIFEST_DIR")).join("no-such-folder-for-the-rule-test");
-        for yes in ["ENV~1", "ENV~1.LOC", "ENVOY~1.YAM", "sub/ABCDEF~12", "env~1:s", "ENV~1. "] {
+        let missing =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("no-such-folder-for-the-rule-test");
+        for yes in [
+            "ENV~1",
+            "ENV~1.LOC",
+            "ENVOY~1.YAM",
+            "sub/ABCDEF~12",
+            "env~1:s",
+            "ENV~1. ",
+        ] {
             assert!(is_secret_in(&missing, yes), "{yes}");
         }
-        for no in ["ENV~", "~1", "ABCDEFG~1", "ENV~1.LOCA", "ENV~X", "notes~old.txt"] {
+        for no in [
+            "ENV~",
+            "~1",
+            "ABCDEFG~1",
+            "ENV~1.LOCA",
+            "ENV~X",
+            "notes~old.txt",
+        ] {
             assert!(!looks_like_short_name(no), "{no}");
             assert!(!is_secret_in(&missing, no), "{no}");
         }
@@ -1696,7 +2687,10 @@ mod tests {
         // restoring from a checkpoint: a missing alias-shaped name was captured as ordinary, so it is restored; the name
         // rule still holds
         for p in ["report~1.txt", "sub/draft~2.doc", "ENV~1"] {
-            assert!(is_secret_in(&missing, p) && !is_secret_to_restore(&missing, p), "{p}");
+            assert!(
+                is_secret_in(&missing, p) && !is_secret_to_restore(&missing, p),
+                "{p}"
+            );
         }
         for p in [".env", "sub/.env.local", ".envrc:s"] {
             assert!(is_secret_to_restore(&missing, p), "{p}");
@@ -1717,7 +2711,11 @@ mod tests {
         fs::write(deep.join("ordinary.txt"), "x").unwrap();
         fs::write(deep.join(".env"), "SECRET=deep").unwrap();
         assert!(deep.join("ordinary.txt").display().to_string().len() > 300);
-        assert_eq!(long_name(&deep.join("ordinary.txt")).as_deref(), Some("ordinary.txt"), "resolved, not given up on");
+        assert_eq!(
+            long_name(&deep.join("ordinary.txt")).as_deref(),
+            Some("ordinary.txt"),
+            "resolved, not given up on"
+        );
         assert!(!is_secret_in(&base, &format!("{deep_rel}/ordinary.txt")));
         match long_name(&deep.join("ENV~1")) {
             Some(long) => assert_eq!(long, ".env"),
@@ -1726,13 +2724,20 @@ mod tests {
                 let _ = writeln!(std::io::stderr(), "SKIPPED long_names_resolve_past_max_path (alias part): the volume gives no 8.3 names");
             }
         }
-        assert!(is_secret_in(&base, &format!("{deep_rel}/ENV~1")), "an alias is a secret whether or not it resolves");
+        assert!(
+            is_secret_in(&base, &format!("{deep_rel}/ENV~1")),
+            "an alias is a secret whether or not it resolves"
+        );
         fs::remove_dir_all(&base).unwrap();
     }
 
     /// Paths in a tree, recursively.
     fn tree_paths(d: &Path, r: &str) -> Vec<String> {
-        git_text(d, &["ls-tree", "-r", "--name-only", "--full-tree", r], None).unwrap().lines().map(str::to_string).collect()
+        git_text(d, &["ls-tree", "-r", "--name-only", "--full-tree", r], None)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect()
     }
 
     /// A secret file someone staged is never stored in `refs/broadsword/index/<id>`; the real index is not changed.
@@ -1744,7 +2749,19 @@ mod tests {
         fs::write(d.join("sub").join(".env.local"), "SECRET=staged-bbb").unwrap();
         fs::write(d.join(".envoy.yaml"), "envoy: staged").unwrap();
         fs::write(d.join("staged.txt"), "ordinary staged").unwrap();
-        git_text(&d, &["add", "-f", ".env", "sub/.env.local", ".envoy.yaml", "staged.txt"], None).unwrap();
+        git_text(
+            &d,
+            &[
+                "add",
+                "-f",
+                ".env",
+                "sub/.env.local",
+                ".envoy.yaml",
+                "staged.txt",
+            ],
+            None,
+        )
+        .unwrap();
         let index_before = git_text(&d, &["ls-files", "--stage"], None).unwrap();
         let state = state_for("secret-idx");
         let c = checkpoint(&d, &state, "j", &opts()).unwrap();
@@ -1753,9 +2770,24 @@ mod tests {
         for p in [".envoy.yaml", "staged.txt", "tracked.txt"] {
             assert!(paths.contains(&p.to_string()), "{p} is kept: {paths:?}");
         }
-        assert_eq!(c.index_tree.as_deref(), Some(git_text(&d, &["rev-parse", "refs/broadsword/index/j^{tree}"], None).unwrap().as_str()));
-        assert_eq!(c.secret_skipped, [".env", "sub/.env.local"], "listed by name once each");
-        assert_eq!(git_text(&d, &["ls-files", "--stage"], None).unwrap(), index_before, "the real index is not changed");
+        assert_eq!(
+            c.index_tree.as_deref(),
+            Some(
+                git_text(&d, &["rev-parse", "refs/broadsword/index/j^{tree}"], None)
+                    .unwrap()
+                    .as_str()
+            )
+        );
+        assert_eq!(
+            c.secret_skipped,
+            [".env", "sub/.env.local"],
+            "listed by name once each"
+        );
+        assert_eq!(
+            git_text(&d, &["ls-files", "--stage"], None).unwrap(),
+            index_before,
+            "the real index is not changed"
+        );
         let _ = fs::remove_dir_all(&state);
         fs::remove_dir_all(&d).unwrap();
     }
@@ -1779,17 +2811,51 @@ mod tests {
         fs::write(d.join("job.txt"), "job").unwrap();
         git_text(&d, &["add", "-f", ".env.prod", "job.txt"], None).unwrap();
         let staged_by_job = git_text(&d, &["ls-files", "--stage", ".env.prod"], None).unwrap();
-        let r = rollback(&d, &state, "j", &c.ref_name, c.ignored_ref.as_deref(), &c.skipped, c.index_tree.as_deref(), &opts()).unwrap();
+        let r = rollback(
+            &d,
+            &state,
+            "j",
+            &c.ref_name,
+            c.ignored_ref.as_deref(),
+            &c.skipped,
+            c.index_tree.as_deref(),
+            &opts(),
+        )
+        .unwrap();
         assert_eq!(fs::read(d.join(".envoy.yaml")).unwrap(), b"envoy: original");
-        assert_eq!(fs::read(d.join(".environment")).unwrap(), b"ENVIRONMENT=original");
-        assert_eq!(fs::read(d.join(".env.prod")).unwrap(), b"SECRET=staged-by-job", "secret files are never touched");
+        assert_eq!(
+            fs::read(d.join(".environment")).unwrap(),
+            b"ENVIRONMENT=original"
+        );
+        assert_eq!(
+            fs::read(d.join(".env.prod")).unwrap(),
+            b"SECRET=staged-by-job",
+            "secret files are never touched"
+        );
         let int = tree_paths(&d, &r.interrupted_index_ref.expect("index saved"));
         assert!(int.contains(&"job.txt".to_string()), "{int:?}");
-        assert!(!int.iter().any(|p| is_secret_path(p)), "the saved index holds no secret path: {int:?}");
-        let staged: Vec<String> = git_text(&d, &["ls-files"], None).unwrap().lines().map(str::to_string).collect();
-        assert!(!staged.contains(&"job.txt".to_string()), "ordinary entries go back to the checkpoint: {staged:?}");
-        assert!(!staged.contains(&".env".to_string()), "a secret entry is not taken from the checkpoint: {staged:?}");
-        assert_eq!(git_text(&d, &["ls-files", "--stage", ".env.prod"], None).unwrap(), staged_by_job, "a staged secret entry stays as it is");
+        assert!(
+            !int.iter().any(|p| is_secret_path(p)),
+            "the saved index holds no secret path: {int:?}"
+        );
+        let staged: Vec<String> = git_text(&d, &["ls-files"], None)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert!(
+            !staged.contains(&"job.txt".to_string()),
+            "ordinary entries go back to the checkpoint: {staged:?}"
+        );
+        assert!(
+            !staged.contains(&".env".to_string()),
+            "a secret entry is not taken from the checkpoint: {staged:?}"
+        );
+        assert_eq!(
+            git_text(&d, &["ls-files", "--stage", ".env.prod"], None).unwrap(),
+            staged_by_job,
+            "a staged secret entry stays as it is"
+        );
         let _ = fs::remove_dir_all(&state);
         fs::remove_dir_all(&d).unwrap();
     }
@@ -1800,13 +2866,41 @@ mod tests {
         let d = temp_repo("secret-oldidx");
         let state = state_for("secret-oldidx");
         let c = checkpoint(&d, &state, "j", &opts()).unwrap();
-        let blob = String::from_utf8_lossy(&git(&d, &["hash-object", "-w", "--no-filters", "--stdin"], None, Some(b"SECRET=old-index")).unwrap()).trim().to_string();
-        let mut input = git(&d, &["ls-tree", "-z", c.index_tree.as_deref().unwrap()], None, None).unwrap();
+        let blob = String::from_utf8_lossy(
+            &git(
+                &d,
+                &["hash-object", "-w", "--no-filters", "--stdin"],
+                None,
+                Some(b"SECRET=old-index"),
+            )
+            .unwrap(),
+        )
+        .trim()
+        .to_string();
+        let mut input = git(
+            &d,
+            &["ls-tree", "-z", c.index_tree.as_deref().unwrap()],
+            None,
+            None,
+        )
+        .unwrap();
         input.extend_from_slice(format!("100644 blob {blob}\t.env.local").as_bytes());
         input.push(0);
-        let old = String::from_utf8_lossy(&git(&d, &["mktree", "-z"], None, Some(&input)).unwrap()).trim().to_string();
+        let old = String::from_utf8_lossy(&git(&d, &["mktree", "-z"], None, Some(&input)).unwrap())
+            .trim()
+            .to_string();
         assert!(tree_paths(&d, &old).contains(&".env.local".to_string()));
-        rollback(&d, &state, "j", &c.ref_name, c.ignored_ref.as_deref(), &c.skipped, Some(&old), &opts()).unwrap();
+        rollback(
+            &d,
+            &state,
+            "j",
+            &c.ref_name,
+            c.ignored_ref.as_deref(),
+            &c.skipped,
+            Some(&old),
+            &opts(),
+        )
+        .unwrap();
         let staged = git_text(&d, &["ls-files"], None).unwrap();
         assert!(!staged.lines().any(|p| p == ".env.local"), "{staged}");
         assert!(staged.lines().any(|p| p == "tracked.txt"), "{staged}");
@@ -1816,7 +2910,17 @@ mod tests {
 
     /// Does the object database hold a blob with exactly these bytes?
     fn has_object(d: &Path, bytes: &[u8]) -> bool {
-        let sha = String::from_utf8_lossy(&git(d, &["hash-object", "--no-filters", "--stdin"], None, Some(bytes)).unwrap()).trim().to_string();
+        let sha = String::from_utf8_lossy(
+            &git(
+                d,
+                &["hash-object", "--no-filters", "--stdin"],
+                None,
+                Some(bytes),
+            )
+            .unwrap(),
+        )
+        .trim()
+        .to_string();
         git_text(d, &["cat-file", "-e", &sha], None).is_ok()
     }
 
@@ -1832,12 +2936,20 @@ mod tests {
         fs::write(d.join("other.log"), "other ignored file").unwrap();
         let state = state_for("secret-cap");
         let c = checkpoint(&d, &state, "j", &opts()).unwrap();
-        for b in [&b"SECRET=never-in-git-aaa"[..], b"SECRET=never-in-git-bbb", b"SECRET=never-in-git-ccc"] {
+        for b in [
+            &b"SECRET=never-in-git-aaa"[..],
+            b"SECRET=never-in-git-bbb",
+            b"SECRET=never-in-git-ccc",
+        ] {
             assert!(!has_object(&d, b), "a blob was made from a secret file");
         }
         assert_eq!(c.secret_skipped, [".env", ".env.local", "sub/.env"]);
         assert_eq!(show(&d, &c.ref_name, "env.txt"), "not a secret name");
-        assert_eq!(show(&d, &c.ignored_ref.unwrap(), "other.log"), "other ignored file", "other ignored files are still captured");
+        assert_eq!(
+            show(&d, &c.ignored_ref.unwrap(), "other.log"),
+            "other ignored file",
+            "other ignored files are still captured"
+        );
         let _ = fs::remove_dir_all(&state);
         fs::remove_dir_all(&d).unwrap();
     }
@@ -1856,14 +2968,44 @@ mod tests {
         fs::write(d.join(".env.new"), "NEW=made by the job").unwrap();
         fs::write(d.join("other.log"), "other changed").unwrap();
         fs::write(d.join("tracked.txt"), "job edit").unwrap();
-        let r = rollback(&d, &state, "j", &c.ref_name, c.ignored_ref.as_deref(), &c.skipped, c.index_tree.as_deref(), &opts()).unwrap();
-        assert_eq!(fs::read(d.join(".env")).unwrap(), b"SECRET=written by the job", "never overwritten");
-        assert!(!d.join(".env.local").exists(), "a deleted secret file is not recreated");
-        assert_eq!(fs::read(d.join(".env.new")).unwrap(), b"NEW=made by the job", "never deleted as new");
+        let r = rollback(
+            &d,
+            &state,
+            "j",
+            &c.ref_name,
+            c.ignored_ref.as_deref(),
+            &c.skipped,
+            c.index_tree.as_deref(),
+            &opts(),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read(d.join(".env")).unwrap(),
+            b"SECRET=written by the job",
+            "never overwritten"
+        );
+        assert!(
+            !d.join(".env.local").exists(),
+            "a deleted secret file is not recreated"
+        );
+        assert_eq!(
+            fs::read(d.join(".env.new")).unwrap(),
+            b"NEW=made by the job",
+            "never deleted as new"
+        );
         assert_eq!(fs::read(d.join("other.log")).unwrap(), b"other original");
         assert_eq!(fs::read(d.join("tracked.txt")).unwrap(), b"one");
-        assert!(r.not_restored.is_empty(), "secrets are not even reported: {:?}", r.not_restored);
-        for b in [&b"SECRET=original"[..], b"SECRET=written by the job", b"LOCAL=original", b"NEW=made by the job"] {
+        assert!(
+            r.not_restored.is_empty(),
+            "secrets are not even reported: {:?}",
+            r.not_restored
+        );
+        for b in [
+            &b"SECRET=original"[..],
+            b"SECRET=written by the job",
+            b"LOCAL=original",
+            b"NEW=made by the job",
+        ] {
             assert!(!has_object(&d, b), "a blob was made from a secret file");
         }
         let _ = fs::remove_dir_all(&state);
@@ -1877,21 +3019,56 @@ mod tests {
         fs::write(d.join("a.log"), "a").unwrap();
         let state = state_for("secret-old");
         let c = checkpoint(&d, &state, "j", &opts()).unwrap();
-        let blob = String::from_utf8_lossy(&git(&d, &["hash-object", "-w", "--no-filters", "--stdin"], None, Some(b"SECRET=old")).unwrap()).trim().to_string();
-        let old_tree = git_text(&d, &["rev-parse", &format!("{}^{{tree}}", c.ignored_ref.as_ref().unwrap())], None).unwrap();
+        let blob = String::from_utf8_lossy(
+            &git(
+                &d,
+                &["hash-object", "-w", "--no-filters", "--stdin"],
+                None,
+                Some(b"SECRET=old"),
+            )
+            .unwrap(),
+        )
+        .trim()
+        .to_string();
+        let old_tree = git_text(
+            &d,
+            &[
+                "rev-parse",
+                &format!("{}^{{tree}}", c.ignored_ref.as_ref().unwrap()),
+            ],
+            None,
+        )
+        .unwrap();
         let mut input = git(&d, &["ls-tree", "-z", &old_tree], None, None).unwrap();
         input.extend_from_slice(format!("100644 blob {blob}\t.env").as_bytes());
         input.push(0);
-        let tree = String::from_utf8_lossy(&git(&d, &["mktree", "-z"], None, Some(&input)).unwrap()).trim().to_string();
+        let tree =
+            String::from_utf8_lossy(&git(&d, &["mktree", "-z"], None, Some(&input)).unwrap())
+                .trim()
+                .to_string();
         let commit = commit_tree(&d, &tree, None, "old style").unwrap();
         create_ref(&d, "refs/broadsword/checkpoints-ignored/old", &commit).unwrap();
         let main_commit = git_text(&d, &["rev-parse", &c.ref_name], None).unwrap();
         create_ref(&d, "refs/broadsword/checkpoints/old", &main_commit).unwrap();
         // .env is not on disk: the old checkpoint must not bring it back
-        let r = rollback(&d, &state, "old", "refs/broadsword/checkpoints/old", Some("refs/broadsword/checkpoints-ignored/old"), &[], c.index_tree.as_deref(), &opts()).unwrap();
+        let r = rollback(
+            &d,
+            &state,
+            "old",
+            "refs/broadsword/checkpoints/old",
+            Some("refs/broadsword/checkpoints-ignored/old"),
+            &[],
+            c.index_tree.as_deref(),
+            &opts(),
+        )
+        .unwrap();
         assert!(!d.join(".env").exists());
         assert!(r.not_restored.is_empty());
-        assert_eq!(r.secret_skipped, [".env"], "the skip is reported, never silent");
+        assert_eq!(
+            r.secret_skipped,
+            [".env"],
+            "the skip is reported, never silent"
+        );
         let _ = fs::remove_dir_all(&state);
         fs::remove_dir_all(&d).unwrap();
     }
@@ -1906,9 +3083,15 @@ mod tests {
             fs::write(d.join("other.log"), format!("ignored-{id}")).unwrap();
             let c = checkpoint(&d, &state, id, &opts()).unwrap();
             // Rewrite checkpoint & raw commits with explicit GIT_COMMITTER_DATE so age ordering is deterministic
-            let main_tree = git_text(&d, &["rev-parse", &format!("{}^{{tree}}", c.ref_name)], None).unwrap();
+            let main_tree = git_text(
+                &d,
+                &["rev-parse", &format!("{}^{{tree}}", c.ref_name)],
+                None,
+            )
+            .unwrap();
             let raw_ref = format!("{CHECKPOINT_RAW_REFS}/{id}");
-            let raw_tree = git_text(&d, &["rev-parse", &format!("{raw_ref}^{{tree}}")], None).unwrap();
+            let raw_tree =
+                git_text(&d, &["rev-parse", &format!("{raw_ref}^{{tree}}")], None).unwrap();
             let mut raw_cmd = crate::scrub::command_in(&d, "git").unwrap();
             raw_cmd
                 .current_dir(&d)
@@ -1916,18 +3099,37 @@ mod tests {
                 .env("GIT_COMMITTER_DATE", commit_time)
                 .env("GIT_AUTHOR_DATE", commit_time);
             let raw_out = raw_cmd.output().unwrap();
-            assert!(raw_out.status.success(), "commit-tree raw: {}", String::from_utf8_lossy(&raw_out.stderr));
-            let new_raw = String::from_utf8(raw_out.stdout).unwrap().trim().to_string();
+            assert!(
+                raw_out.status.success(),
+                "commit-tree raw: {}",
+                String::from_utf8_lossy(&raw_out.stderr)
+            );
+            let new_raw = String::from_utf8(raw_out.stdout)
+                .unwrap()
+                .trim()
+                .to_string();
             git_text(&d, &["update-ref", &raw_ref, &new_raw], None).unwrap();
             let mut main_cmd = crate::scrub::command_in(&d, "git").unwrap();
             main_cmd
                 .current_dir(&d)
-                .args(["commit-tree", &main_tree, "-m", &format!("ckpt {id}\n\n{RAW_MARK}{raw_ref}")])
+                .args([
+                    "commit-tree",
+                    &main_tree,
+                    "-m",
+                    &format!("ckpt {id}\n\n{RAW_MARK}{raw_ref}"),
+                ])
                 .env("GIT_COMMITTER_DATE", commit_time)
                 .env("GIT_AUTHOR_DATE", commit_time);
             let main_out = main_cmd.output().unwrap();
-            assert!(main_out.status.success(), "commit-tree main: {}", String::from_utf8_lossy(&main_out.stderr));
-            let new_main = String::from_utf8(main_out.stdout).unwrap().trim().to_string();
+            assert!(
+                main_out.status.success(),
+                "commit-tree main: {}",
+                String::from_utf8_lossy(&main_out.stderr)
+            );
+            let new_main = String::from_utf8(main_out.stdout)
+                .unwrap()
+                .trim()
+                .to_string();
             git_text(&d, &["update-ref", &c.ref_name, &new_main], None).unwrap();
             c
         };
@@ -1939,7 +3141,17 @@ mod tests {
         let _c_recent_10 = make_ckpt("job-10", "@1700000300 +0000"); // same timestamp, higher natural order than job-9
 
         // Create interrupted*, kept, and queue refs — none may ever be pruned
-        let rb = rollback(&d, &state, "job-1", &c_stale_1.ref_name, c_stale_1.ignored_ref.as_deref(), &c_stale_1.skipped, c_stale_1.index_tree.as_deref(), &opts()).unwrap();
+        let rb = rollback(
+            &d,
+            &state,
+            "job-1",
+            &c_stale_1.ref_name,
+            c_stale_1.ignored_ref.as_deref(),
+            &c_stale_1.skipped,
+            c_stale_1.index_tree.as_deref(),
+            &opts(),
+        )
+        .unwrap();
         let head_sha = head(&d).unwrap();
         create_ref(&d, "refs/broadsword/kept/t1/abc", &head_sha).unwrap();
         create_ref(&d, "refs/broadsword/queue/e1/pre-rebase", &head_sha).unwrap();
@@ -1949,26 +3161,41 @@ mod tests {
         assert_eq!(rep.kept_active, 1, "{rep:?}");
         assert_eq!(rep.kept_completed, 2, "{rep:?}");
         assert_eq!(rep.pruned_families, 2, "{rep:?}");
-        assert_eq!(rep.deleted_refs, 8, "each stale family has 4 refs (checkpoints, -raw, -ignored, index): {rep:?}");
+        assert_eq!(
+            rep.deleted_refs, 8,
+            "each stale family has 4 refs (checkpoints, -raw, -ignored, index): {rep:?}"
+        );
 
         // Active (even though oldest) and newest 2 completed (job-10, job-9) survive across all 4 ref families
         for keep_id in ["job-active-old", "job-9", "job-10"] {
             for prefix in COMPLETED_CHECKPOINT_PREFIXES {
-                assert!(ref_exists(&d, &format!("{prefix}/{keep_id}")), "expected {prefix}/{keep_id} to remain");
+                assert!(
+                    ref_exists(&d, &format!("{prefix}/{keep_id}")),
+                    "expected {prefix}/{keep_id} to remain"
+                );
             }
         }
         // Stale completed families (job-1, job-2) are deleted across all 4 ref families
         for stale_id in [&c_stale_1, &c_stale_2] {
             assert!(!ref_exists(&d, &stale_id.ref_name), "{}", stale_id.ref_name);
-            let id = stale_id.ref_name.strip_prefix("refs/broadsword/checkpoints/").unwrap();
+            let id = stale_id
+                .ref_name
+                .strip_prefix("refs/broadsword/checkpoints/")
+                .unwrap();
             for prefix in COMPLETED_CHECKPOINT_PREFIXES {
-                assert!(!ref_exists(&d, &format!("{prefix}/{id}")), "{prefix}/{id} must be pruned");
+                assert!(
+                    !ref_exists(&d, &format!("{prefix}/{id}")),
+                    "{prefix}/{id} must be pruned"
+                );
             }
         }
         // ALL interrupted*, kept, and queue refs remain intact
         assert!(ref_exists(&d, &rb.interrupted_ref));
         assert!(ref_exists(&d, "refs/broadsword/interrupted-raw/job-1/1"));
-        assert!(ref_exists(&d, rb.interrupted_ignored_ref.as_deref().unwrap()));
+        assert!(ref_exists(
+            &d,
+            rb.interrupted_ignored_ref.as_deref().unwrap()
+        ));
         assert!(ref_exists(&d, rb.interrupted_index_ref.as_deref().unwrap()));
         assert!(ref_exists(&d, "refs/broadsword/kept/t1/abc"));
         assert!(ref_exists(&d, "refs/broadsword/queue/e1/pre-rebase"));
@@ -1983,7 +3210,12 @@ mod tests {
         let cfg = Config::load_from(&root).unwrap();
         let d = root.join("projects/demo");
         fs::create_dir_all(d.join(".aws")).unwrap();
-        for a in [&["init", "-q"][..], &["config", "user.email", "t@t"], &["config", "user.name", "t"], &["config", "core.autocrlf", "false"]] {
+        for a in [
+            &["init", "-q"][..],
+            &["config", "user.email", "t@t"],
+            &["config", "user.name", "t"],
+            &["config", "core.autocrlf", "false"],
+        ] {
             git_text(&d, a, None).unwrap();
         }
         fs::write(d.join("tracked.txt"), "one").unwrap();
@@ -2015,7 +3247,10 @@ mod tests {
         ] {
             assert!(is_secret_in(&d, rel), "expected secret path: {rel}");
             assert!(is_secret_path(rel), "expected secret_path: {rel}");
-            assert!(is_secret_path(&rel.to_uppercase()), "case-insensitive: {rel}");
+            assert!(
+                is_secret_path(&rel.to_uppercase()),
+                "case-insensitive: {rel}"
+            );
             fs::write(d.join(rel), body).unwrap();
         }
         // NTFS ADS & trailing dot/space
@@ -2026,20 +3261,75 @@ mod tests {
         let default_opts = Opts::for_project(&cfg, &d);
         assert!(!default_opts.capture_ignored, "default-off ignored capture");
         let ck_off = checkpoint(&d, &cfg.state_dir, "off", &default_opts).unwrap();
-        assert!(ck_off.ignored_ref.is_none(), "no ignored snapshot by default");
+        assert!(
+            ck_off.ignored_ref.is_none(),
+            "no ignored snapshot by default"
+        );
 
         // Opt-in allow-list captures keep.log but NEVER secrets even with `*`
         fs::create_dir_all(cfg.state_dir.join("checkpoint-ignored")).unwrap();
-        fs::write(cfg.state_dir.join("checkpoint-ignored/demo.allow"), "*.log\nid_rsa\n.npmrc\n").unwrap();
+        fs::write(
+            cfg.state_dir.join("checkpoint-ignored/demo.allow"),
+            "*.log\nid_rsa\n.npmrc\n",
+        )
+        .unwrap();
         let on_opts = Opts::for_project(&cfg, &d);
         assert!(on_opts.capture_ignored);
         let ck_on = checkpoint(&d, &cfg.state_dir, "on", &on_opts).unwrap();
-        let iref = ck_on.ignored_ref.expect("allow-listed ignored file captured");
+        let iref = ck_on
+            .ignored_ref
+            .expect("allow-listed ignored file captured");
         assert_eq!(show(&d, &iref, "keep.log"), "keep-me");
-        for rel in ["id_rsa", "credentials.json", ".npmrc", ".aws/credentials", "secrets.toml"] {
-            assert!(ck_on.secret_skipped.iter().any(|s| s == rel), "missing from secret_skipped: {rel}");
-            assert!(show(&d, &iref, rel).starts_with('<'), "{rel} must not be in ignored ref");
+        for rel in [
+            "id_rsa",
+            "credentials.json",
+            ".npmrc",
+            ".aws/credentials",
+            "secrets.toml",
+        ] {
+            assert!(
+                ck_on.secret_skipped.iter().any(|s| s == rel),
+                "missing from secret_skipped: {rel}"
+            );
+            assert!(
+                show(&d, &iref, rel).starts_with('<'),
+                "{rel} must not be in ignored ref"
+            );
         }
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn batched_cat_file_and_sizes_match_individual_objects() {
+        let d = temp_repo("batch");
+        let s1 = String::from_utf8_lossy(
+            &git(
+                &d,
+                &["hash-object", "-w", "--no-filters", "--stdin"],
+                None,
+                Some(b"alpha\nbeta"),
+            )
+            .unwrap(),
+        )
+        .trim()
+        .to_string();
+        let s2 = String::from_utf8_lossy(
+            &git(
+                &d,
+                &["hash-object", "-w", "--no-filters", "--stdin"],
+                None,
+                Some(b"gamma"),
+            )
+            .unwrap(),
+        )
+        .trim()
+        .to_string();
+        let blobs = cat_file_batch(&d, &[&s1, &s2]).unwrap();
+        assert_eq!(blobs, vec![b"alpha\nbeta".to_vec(), b"gamma".to_vec()]);
+        let sizes =
+            cat_file_sizes(&d, &[&s1, "0000000000000000000000000000000000000000", &s2]).unwrap();
+        assert_eq!(sizes, vec![Some(10), None, Some(5)]);
+        assert!(cat_file_batch(&d, &["0000000000000000000000000000000000000000"]).is_err());
+        let _ = fs::remove_dir_all(d.parent().unwrap());
     }
 }

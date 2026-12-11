@@ -21,7 +21,10 @@ impl<'a> Run<'a> {
         let model = self.cfg.shadow_reviewer_model.clone();
         self.e.set("shadow_model", model.clone());
         if self.e.get("gate") == "gpt" {
-            return self.shadow_end("SKIPPED", "the gating review itself was GPT (no second GPT call for the same entry)");
+            return self.shadow_end(
+                "SKIPPED",
+                "the gating review itself was GPT (no second GPT call for the same entry)",
+            );
         }
         let coder = self.e.get("coder").to_string();
         if reviewer::shadow_family(&coder) == reviewer::shadow_family(&model) {
@@ -34,29 +37,55 @@ impl<'a> Run<'a> {
         self.log("shadow", &format!("calling the shadow reviewer `{model}` (recorded only, never gating; at most {} s); this spends money and uses the network", self.cfg.shadow_reviewer_timeout_seconds))?;
         let gpt = gpt_call_lock(); // PARALLEL REVIEW: one GPT call at a time (see `GPT_CALL`)
         let t0 = std::time::Instant::now();
-        let result = reviewer::call_shadow(self.cfg, &python, &script, &model, prompt, self.e.get("task"));
+        let result = reviewer::call_shadow(
+            self.cfg,
+            &python,
+            &script,
+            &model,
+            prompt,
+            self.e.get("task"),
+        );
         drop(gpt);
         let secs = t0.elapsed().as_secs_f64();
         self.e.set("shadow_secs", format!("{secs:.1}"));
         let review = match result {
             Ok(r) => r,
-            Err(CallError::Timeout(s)) => return self.shadow_end("ERROR", &format!("no answer within {s} s (shadow_reviewer_timeout_seconds); it was killed")),
+            Err(CallError::Timeout(s)) => {
+                return self.shadow_end(
+                    "ERROR",
+                    &format!(
+                        "no answer within {s} s (shadow_reviewer_timeout_seconds); it was killed"
+                    ),
+                )
+            }
             Err(CallError::Start(m) | CallError::Failed(m)) => return self.shadow_end("ERROR", &m),
         };
         let v = reviewer::judge(&review);
         let file = self.write_shadow_file(&model, &review, &v)?;
         self.e.set("shadow_file", file);
-        self.e.set("shadow_model_used", review.models_used.join(", "));
-        self.e.set("shadow_cost_usd", review.cost_usd.clone().unwrap_or_default());
-        self.e.set("shadow_tokens", match (review.input_tokens, review.output_tokens) {
-            (Some(i), Some(o)) => (i + o).to_string(),
-            _ => String::new(),
-        });
+        self.e
+            .set("shadow_model_used", review.models_used.join(", "));
+        self.e.set(
+            "shadow_cost_usd",
+            review.cost_usd.clone().unwrap_or_default(),
+        );
+        self.e.set(
+            "shadow_tokens",
+            match (review.input_tokens, review.output_tokens) {
+                (Some(i), Some(o)) => (i + o).to_string(),
+                _ => String::new(),
+            },
+        );
         if review.invalid.is_some() || !v.parsed {
             return self.shadow_end("ERROR", &v.note);
         }
-        self.e.set("shadow_blocking", v.blocking.join("
-"));
+        self.e.set(
+            "shadow_blocking",
+            v.blocking.join(
+                "
+",
+            ),
+        );
         self.shadow_end(if v.pass { "PASS" } else { "FAIL" }, "")
     }
 
@@ -64,13 +93,40 @@ impl<'a> Run<'a> {
         self.e.set("shadow_verdict", verdict);
         self.e.set("shadow_reason", reason);
         self.save()?;
-        println!("queue entry {}: shadow review {verdict}{} (recorded only; the gating review decides)", self.e.id(), if reason.is_empty() { String::new() } else { format!(": {reason}") });
-        self.log("shadow", &format!("{verdict}{}", if reason.is_empty() { String::new() } else { format!(": {reason}") }))
+        println!(
+            "queue entry {}: shadow review {verdict}{} (recorded only; the gating review decides)",
+            self.e.id(),
+            if reason.is_empty() {
+                String::new()
+            } else {
+                format!(": {reason}")
+            }
+        );
+        self.log(
+            "shadow",
+            &format!(
+                "{verdict}{}",
+                if reason.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {reason}")
+                }
+            ),
+        )
     }
 
-    fn write_shadow_file(&mut self, model: &str, r: &reviewer::Review, v: &reviewer::Verdict) -> R<String> {
+    fn write_shadow_file(
+        &mut self,
+        model: &str,
+        r: &reviewer::Review,
+        v: &reviewer::Verdict,
+    ) -> R<String> {
         let attempt = self.e.get_num("attempt").unwrap_or(1);
-        let name = if attempt <= 1 { format!("{}.shadow.review", self.e.id()) } else { format!("{}.{attempt}.shadow.review", self.e.id()) };
+        let name = if attempt <= 1 {
+            format!("{}.shadow.review", self.e.id())
+        } else {
+            format!("{}.{attempt}.shadow.review", self.e.id())
+        };
         let path = queue_dir(self.cfg).join(&name);
         let text = format!(
             "entry: {}
@@ -87,18 +143,44 @@ verdict: {} (answer followed the format: {})
             self.e.id(),
             r.models_used.join(", "),
             if v.pass { "PASS" } else { "FAIL" },
-            if v.parsed && r.invalid.is_none() { "yes" } else { "NO" },
-            if v.note.is_empty() { String::new() } else { format!("note: {}
-", v.note) },
-            v.blocking.iter().map(|b| format!("  {b}")).collect::<Vec<_>>().join("
-"),
+            if v.parsed && r.invalid.is_none() {
+                "yes"
+            } else {
+                "NO"
+            },
+            if v.note.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "note: {}
+",
+                    v.note
+                )
+            },
+            v.blocking
+                .iter()
+                .map(|b| format!("  {b}"))
+                .collect::<Vec<_>>()
+                .join(
+                    "
+"
+                ),
             r.raw
         );
         let text = self.secrets.redact(&text);
         let tmp = path.with_extension("review.tmp");
-        if let Err(e) = std::fs::write(&tmp, text.as_bytes()).and_then(|_| std::fs::rename(&tmp, &path)) {
-            return Err(self.internal(&format!("cannot write the shadow review file {}: {e}", path.display())));
+        if let Err(e) =
+            std::fs::write(&tmp, text.as_bytes()).and_then(|_| std::fs::rename(&tmp, &path))
+        {
+            return Err(self.internal(&format!(
+                "cannot write the shadow review file {}: {e}",
+                path.display()
+            )));
         }
-        Ok(path.strip_prefix(&self.cfg.root).unwrap_or(&path).to_string_lossy().replace('\\', "/"))
+        Ok(path
+            .strip_prefix(&self.cfg.root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/"))
     }
 }

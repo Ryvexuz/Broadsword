@@ -71,7 +71,9 @@ const MAX_ID_DIGITS: usize = 15;
 fn id_ok(id: &J) -> bool {
     match id {
         J::Str(_) => true,
-        J::Num(n) => !n.contains(['.', 'e', 'E']) && n.trim_start_matches('-').len() <= MAX_ID_DIGITS,
+        J::Num(n) => {
+            !n.contains(['.', 'e', 'E']) && n.trim_start_matches('-').len() <= MAX_ID_DIGITS
+        }
         _ => false,
     }
 }
@@ -90,7 +92,11 @@ impl Log {
         let file = cfg.and_then(|c| {
             let dir = c.scratch_dir.join("logs");
             fs::create_dir_all(&dir).ok()?;
-            OpenOptions::new().create(true).append(true).open(dir.join("mcp.log")).ok()
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("mcp.log"))
+                .ok()
         });
         Log(file, None)
     }
@@ -112,7 +118,10 @@ impl Log {
         };
         eprintln!("broadsword mcp: {msg}");
         if let Some(f) = &mut self.0 {
-            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            let t = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
             let _ = writeln!(f, "{t} {msg}");
         }
     }
@@ -126,12 +135,18 @@ pub struct Ctx {
 
 impl Ctx {
     pub fn new(cfg: Option<&Config>) -> Ctx {
-        Ctx { cfg: cfg.cloned(), exe: std::env::current_exe().ok() }
+        Ctx {
+            cfg: cfg.cloned(),
+            exe: std::env::current_exe().ok(),
+        }
     }
 
     #[cfg(test)]
     pub fn none() -> Ctx {
-        Ctx { cfg: None, exe: None }
+        Ctx {
+            cfg: None,
+            exe: None,
+        }
     }
 }
 
@@ -149,25 +164,63 @@ impl Session {
 }
 
 fn obj(members: Vec<(&str, J)>) -> J {
-    J::Obj(members.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+    J::Obj(
+        members
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect(),
+    )
 }
 
 fn error(id: &J, code: i64, message: &str) -> String {
-    obj(vec![("jsonrpc", J::Str("2.0".into())), ("id", id.clone()), ("error", obj(vec![("code", J::Num(code.to_string())), ("message", J::Str(message.into()))]))]).to_json()
+    obj(vec![
+        ("jsonrpc", J::Str("2.0".into())),
+        ("id", id.clone()),
+        (
+            "error",
+            obj(vec![
+                ("code", J::Num(code.to_string())),
+                ("message", J::Str(message.into())),
+            ]),
+        ),
+    ])
+    .to_json()
 }
 
 fn result(id: &J, result: J) -> String {
-    obj(vec![("jsonrpc", J::Str("2.0".into())), ("id", id.clone()), ("result", result)]).to_json()
+    obj(vec![
+        ("jsonrpc", J::Str("2.0".into())),
+        ("id", id.clone()),
+        ("result", result),
+    ])
+    .to_json()
 }
 
 /// The `initialize` result: echo the client's version if we support it, else offer our newest.
 fn initialize(params: Option<&J>) -> Result<J, String> {
-    let wanted = params.and_then(|p| p.get("protocolVersion")).and_then(J::str).ok_or("initialize needs params.protocolVersion (a string)")?;
-    let version = SUPPORTED_VERSIONS.iter().find(|v| **v == wanted).or(SUPPORTED_VERSIONS.last()).copied().unwrap_or(wanted);
+    let wanted = params
+        .and_then(|p| p.get("protocolVersion"))
+        .and_then(J::str)
+        .ok_or("initialize needs params.protocolVersion (a string)")?;
+    let version = SUPPORTED_VERSIONS
+        .iter()
+        .find(|v| **v == wanted)
+        .or(SUPPORTED_VERSIONS.last())
+        .copied()
+        .unwrap_or(wanted);
     Ok(obj(vec![
         ("protocolVersion", J::Str(version.into())),
-        ("capabilities", obj(vec![("tools", obj(vec![("listChanged", J::Bool(false))]))])),
-        ("serverInfo", obj(vec![("name", J::Str("broadsword".into())), ("version", J::Str(env!("CARGO_PKG_VERSION").into()))])),
+        (
+            "capabilities",
+            obj(vec![("tools", obj(vec![("listChanged", J::Bool(false))]))]),
+        ),
+        (
+            "serverInfo",
+            obj(vec![
+                ("name", J::Str("broadsword".into())),
+                ("version", J::Str(env!("CARGO_PKG_VERSION").into())),
+            ]),
+        ),
         ("instructions", J::Str(INSTRUCTIONS.into())),
     ]))
 }
@@ -176,7 +229,8 @@ fn initialize(params: Option<&J>) -> Result<J, String> {
 /// wrapped as `{"tools": [...]}`. Parsed and re-serialised so it fits on one line. For a protocol version older than
 /// `STRUCTURED_FROM` the `outputSchema` member is left out of every tool.
 fn tools_list(structured: bool) -> J {
-    let mut tools = json::parse(&tools::registry_json()).expect("registry_json is always valid JSON (tested)");
+    let mut tools =
+        json::parse(&tools::registry_json()).expect("registry_json is always valid JSON (tested)");
     if !structured {
         if let J::Arr(items) = &mut tools {
             for t in items {
@@ -226,10 +280,27 @@ fn kind(v: &J) -> &'static str {
 /// Check `arguments` against the tool's inputSchema (the registry's `Param`s: what tools/list publishes) and
 /// convert it to typed inputs. The message says what is wrong and what is accepted.
 pub fn validate_args(tool: &tools::Tool, members: &[(String, J)]) -> Result<Inputs, String> {
-    let accepted = || if tool.params.is_empty() { "it takes no arguments".to_string() } else { format!("it accepts: {}", tool.params.iter().map(|p| p.name).collect::<Vec<_>>().join(", ")) };
+    let accepted = || {
+        if tool.params.is_empty() {
+            "it takes no arguments".to_string()
+        } else {
+            format!(
+                "it accepts: {}",
+                tool.params
+                    .iter()
+                    .map(|p| p.name)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }
+    };
     for (i, (k, _)) in members.iter().enumerate() {
         if !tool.params.iter().any(|p| p.name == k) {
-            return Err(format!("unknown argument `{k}` for tool `{}`; {}", tool.name, accepted()));
+            return Err(format!(
+                "unknown argument `{k}` for tool `{}`; {}",
+                tool.name,
+                accepted()
+            ));
         }
         if members[..i].iter().any(|(k2, _)| k2 == k) {
             return Err(format!("argument `{k}` is given more than once"));
@@ -239,7 +310,12 @@ pub fn validate_args(tool: &tools::Tool, members: &[(String, J)]) -> Result<Inpu
     for p in tool.params {
         let Some((_, v)) = members.iter().find(|(k, _)| k == p.name) else {
             if p.required {
-                return Err(format!("missing required argument `{}` ({}) for tool `{}`", p.name, p.ty.name(), tool.name));
+                return Err(format!(
+                    "missing required argument `{}` ({}) for tool `{}`",
+                    p.name,
+                    p.ty.name(),
+                    tool.name
+                ));
             }
             continue;
         };
@@ -249,10 +325,13 @@ pub fn validate_args(tool: &tools::Tool, members: &[(String, J)]) -> Result<Inpu
             (Ty::String, _) => return Err(wrong("a string")),
             (Ty::Boolean, J::Bool(b)) => Val::Bool(*b),
             (Ty::Boolean, _) => return Err(wrong("a boolean")),
-            (Ty::Integer, J::Num(n)) => Val::Int(n.parse::<i64>().map_err(|_| wrong("an integer"))?),
+            (Ty::Integer, J::Num(n)) => {
+                Val::Int(n.parse::<i64>().map_err(|_| wrong("an integer"))?)
+            }
             (Ty::Integer, _) => return Err(wrong("an integer")),
             (Ty::StringArray, J::Arr(items)) => {
-                let strings: Option<Vec<String>> = items.iter().map(|x| x.str().map(String::from)).collect();
+                let strings: Option<Vec<String>> =
+                    items.iter().map(|x| x.str().map(String::from)).collect();
                 let strings = strings.ok_or_else(|| format!("argument `{}` must be an array of strings; at least one item is not a string", p.name))?;
                 if p.required && strings.is_empty() {
                     return Err(format!("argument `{}` must not be an empty array", p.name));
@@ -269,16 +348,25 @@ pub fn validate_args(tool: &tools::Tool, members: &[(String, J)]) -> Result<Inpu
 /// Everything about a `tools/call` that can be decided without running anything.
 pub fn prepare_call(params: Option<&J>) -> Result<Prepared, Reject> {
     let Some(name) = params.and_then(|p| p.get("name")).and_then(J::str) else {
-        return Err(Reject::Protocol("tools/call needs params.name (a string: the tool to call)".into()));
+        return Err(Reject::Protocol(
+            "tools/call needs params.name (a string: the tool to call)".into(),
+        ));
     };
     let Some(tool) = tools::find(name) else {
         let known: Vec<&str> = tools::TOOLS.iter().map(|t| t.name).collect();
-        return Err(Reject::Protocol(format!("Unknown tool: {name}; known tools: {}", known.join(", "))));
+        return Err(Reject::Protocol(format!(
+            "Unknown tool: {name}; known tools: {}",
+            known.join(", ")
+        )));
     };
     let members: &[(String, J)] = match params.and_then(|p| p.get("arguments")) {
         None | Some(J::Null) => &[],
         Some(J::Obj(m)) => m,
-        Some(_) => return Err(Reject::Protocol("params.arguments must be an object".into())),
+        Some(_) => {
+            return Err(Reject::Protocol(
+                "params.arguments must be an object".into(),
+            ))
+        }
     };
     if !tool.mcp_callable {
         return Err(Reject::Tool(format!(
@@ -308,7 +396,11 @@ struct Tail {
 
 impl Tail {
     fn new(cap: usize) -> Tail {
-        Tail { buf: Vec::new(), total: 0, cap }
+        Tail {
+            buf: Vec::new(),
+            total: 0,
+            cap,
+        }
     }
 
     fn push(&mut self, chunk: &[u8]) {
@@ -377,7 +469,9 @@ pub fn render_text(c: &Captured, cap_kb: u64) -> String {
     }
     for (cut, name) in [(c.stdout_cut, "stdout"), (c.stderr_cut, "stderr")] {
         if cut {
-            t.push_str(&format!("[{name} truncated: only its last {cap_kb} KB are shown]\n"));
+            t.push_str(&format!(
+                "[{name} truncated: only its last {cap_kb} KB are shown]\n"
+            ));
         }
     }
     t.push_str(&c.stdout);
@@ -399,22 +493,39 @@ pub fn render_text(c: &Captured, cap_kb: u64) -> String {
 }
 
 fn text_content(text: &str) -> J {
-    J::Arr(vec![obj(vec![("type", J::Str("text".into())), ("text", J::Str(text.into()))])])
+    J::Arr(vec![obj(vec![
+        ("type", J::Str("text".into())),
+        ("text", J::Str(text.into())),
+    ])])
 }
 
 /// A tool execution error that never ran the tool: no exit code, so no structuredContent.
 fn tool_error(message: &str) -> J {
-    obj(vec![("content", text_content(message)), ("isError", J::Bool(true))])
+    obj(vec![
+        ("content", text_content(message)),
+        ("isError", J::Bool(true)),
+    ])
 }
 
 /// The `tools/call` result. `structured` adds `structuredContent` (only for protocol versions that have it).
 pub fn call_result(c: &Captured, cap_kb: u64, structured: bool) -> J {
-    let mut members = vec![("content", text_content(&render_text(c, cap_kb))), ("isError", J::Bool(c.is_error()))];
+    let mut members = vec![
+        ("content", text_content(&render_text(c, cap_kb))),
+        ("isError", J::Bool(c.is_error())),
+    ];
     if structured {
         members.push((
             "structuredContent",
             obj(vec![
-                ("exit_code", J::Num(c.code.filter(|_| c.timed_out_after.is_none()).unwrap_or(-1).to_string())),
+                (
+                    "exit_code",
+                    J::Num(
+                        c.code
+                            .filter(|_| c.timed_out_after.is_none())
+                            .unwrap_or(-1)
+                            .to_string(),
+                    ),
+                ),
                 ("stdout", J::Str(c.stdout.clone())),
                 ("stderr", J::Str(c.stderr.clone())),
                 ("truncated", J::Bool(c.stdout_cut || c.stderr_cut)),
@@ -457,12 +568,20 @@ pub fn handle(line: &str, what: &mut String, sess: &mut Session) -> Handled {
         Ok(m) => m,
         Err(e) => {
             *what = format!("parse error: {e}");
-            return Handled::Reply(Some(error(&J::Null, PARSE_ERROR, &format!("Parse error: {e}"))));
+            return Handled::Reply(Some(error(
+                &J::Null,
+                PARSE_ERROR,
+                &format!("Parse error: {e}"),
+            )));
         }
     };
     if matches!(msg, J::Arr(_)) {
         *what = "batch refused".into();
-        return Handled::Reply(Some(error(&J::Null, INVALID_REQUEST, "Invalid Request: JSON-RPC batches are not supported; send one message per line")));
+        return Handled::Reply(Some(error(
+            &J::Null,
+            INVALID_REQUEST,
+            "Invalid Request: JSON-RPC batches are not supported; send one message per line",
+        )));
     }
     let id = msg.get("id");
     // An id must be a string or a number; anything else cannot be echoed meaningfully.
@@ -473,7 +592,11 @@ pub fn handle(line: &str, what: &mut String, sess: &mut Session) -> Handled {
     let method = msg.get("method").and_then(J::str);
     let versioned = msg.get("jsonrpc").and_then(J::str) == Some("2.0");
     // A message with an id, a result or error and no method is a JSON-RPC response (to a request we never send): ignore it.
-    if versioned && method.is_none() && id.is_some_and(id_ok) && (msg.get("result").is_some() || msg.get("error").is_some()) {
+    if versioned
+        && method.is_none()
+        && id.is_some_and(id_ok)
+        && (msg.get("result").is_some() || msg.get("error").is_some())
+    {
         *what = "response from client ignored".into();
         return Handled::Reply(None);
     }
@@ -481,14 +604,21 @@ pub fn handle(line: &str, what: &mut String, sess: &mut Session) -> Handled {
         *what = "invalid request".into();
         return Handled::Reply(Some(error(&reply_id, INVALID_REQUEST, "Invalid Request: need an object with jsonrpc \"2.0\", a string method, and a string id or an integer id of at most 15 digits (or no id for a notification)")));
     };
-    *what = format!("{method}{}", if id.is_none() { " (notification)" } else { "" });
+    *what = format!(
+        "{method}{}",
+        if id.is_none() { " (notification)" } else { "" }
+    );
     if id.is_none() {
         return Handled::Reply(None); // a notification (no id) never gets a response, known method or not
     }
     Handled::Reply(Some(match method {
         "initialize" => match initialize(msg.get("params")) {
             Ok(r) => {
-                let asked = msg.get("params").and_then(|p| p.get("protocolVersion")).and_then(J::str).unwrap_or("");
+                let asked = msg
+                    .get("params")
+                    .and_then(|p| p.get("protocolVersion"))
+                    .and_then(J::str)
+                    .unwrap_or("");
                 let chose = r.get("protocolVersion").and_then(J::str).unwrap_or("");
                 sess.version = SUPPORTED_VERSIONS.iter().find(|v| **v == chose).copied();
                 *what = format!("initialize: client asked {asked:?}, negotiated {chose}");
@@ -500,10 +630,24 @@ pub fn handle(line: &str, what: &mut String, sess: &mut Session) -> Handled {
         "tools/list" => result(&reply_id, tools_list(sess.structured())),
         "tools/call" => {
             let params = msg.get("params").cloned();
-            *what = format!("tools/call {}", params.as_ref().and_then(|p| p.get("name")).and_then(J::str).unwrap_or("?"));
-            return Handled::Call { id: reply_id, params };
+            *what = format!(
+                "tools/call {}",
+                params
+                    .as_ref()
+                    .and_then(|p| p.get("name"))
+                    .and_then(J::str)
+                    .unwrap_or("?")
+            );
+            return Handled::Call {
+                id: reply_id,
+                params,
+            };
         }
-        _ => error(&reply_id, METHOD_NOT_FOUND, &format!("Method not found: {method}")),
+        _ => error(
+            &reply_id,
+            METHOD_NOT_FOUND,
+            &format!("Method not found: {method}"),
+        ),
     }))
 }
 
@@ -526,7 +670,11 @@ fn read_line(r: &mut impl BufRead, buf: &mut Vec<u8>) -> io::Result<Result<Optio
         if buf.last() == Some(&b'\r') {
             buf.pop();
         }
-        return Ok(if buf.len() <= MAX_LINE_BYTES { Ok(Some(())) } else { Err(()) });
+        return Ok(if buf.len() <= MAX_LINE_BYTES {
+            Ok(Some(()))
+        } else {
+            Err(())
+        });
     }
     // Too long: discard through the next newline (or EOF) in bounded chunks.
     buf.clear();
@@ -588,7 +736,10 @@ struct Server<'a, W: Write> {
 impl<W: Write> Server<'_, W> {
     /// Write one response line. False means the client is gone.
     fn send(&mut self, line: &str) -> bool {
-        if writeln!(self.out, "{line}").and_then(|()| self.out.flush()).is_err() {
+        if writeln!(self.out, "{line}")
+            .and_then(|()| self.out.flush())
+            .is_err()
+        {
             self.log.line("stdout closed; exiting");
             return false;
         }
@@ -605,12 +756,20 @@ impl<W: Write> Server<'_, W> {
             Event::ReadError(e) => return Err(io::Error::other(e)),
             Event::TooLong => {
                 what = format!("line longer than {MAX_LINE_BYTES} bytes refused");
-                Handled::Reply(Some(error(&J::Null, PARSE_ERROR, &format!("Parse error: line longer than {MAX_LINE_BYTES} bytes"))))
+                Handled::Reply(Some(error(
+                    &J::Null,
+                    PARSE_ERROR,
+                    &format!("Parse error: line longer than {MAX_LINE_BYTES} bytes"),
+                )))
             }
             Event::Line(buf) => match std::str::from_utf8(&buf) {
                 Err(_) => {
                     what = "invalid UTF-8".into();
-                    Handled::Reply(Some(error(&J::Null, PARSE_ERROR, "Parse error: input is not valid UTF-8")))
+                    Handled::Reply(Some(error(
+                        &J::Null,
+                        PARSE_ERROR,
+                        "Parse error: input is not valid UTF-8",
+                    )))
                 }
                 Ok(text) => {
                     let text = text.trim_end_matches('\r');
@@ -623,7 +782,10 @@ impl<W: Write> Server<'_, W> {
         };
         match handled {
             Handled::Reply(reply) => {
-                self.log.line(&format!("{what}{}", if reply.is_some() { "" } else { " -> no reply" }));
+                self.log.line(&format!(
+                    "{what}{}",
+                    if reply.is_some() { "" } else { " -> no reply" }
+                ));
                 if let Some(r) = reply {
                     if !self.send(&r) {
                         return Ok(Flow::Stop);
@@ -653,15 +815,29 @@ impl<W: Write> Server<'_, W> {
                 let (Some(cfg), Some(exe)) = (&ctx.cfg, &ctx.exe) else {
                     let m = "cannot run tools: broadsword.toml could not be loaded when the server started (or the server's own binary could not be found); fix it and restart the MCP server";
                     self.log.line(m);
-                    return if self.send(&result(id, tool_error(m))) { Flow::Continue } else { Flow::Stop };
+                    return if self.send(&result(id, tool_error(m))) {
+                        Flow::Continue
+                    } else {
+                        Flow::Stop
+                    };
                 };
                 match self.run_child(id, &p, cfg, exe) {
                     Ok(Ran::Done(c)) => {
-                        self.log.line(&format!("tools/call {} -> {}", p.tool.name, c.code.map_or("killed".to_string(), |n| format!("exit {n}"))));
-                        result(id, call_result(&c, cfg.mcp_output_max_kb, self.sess.structured()))
+                        self.log.line(&format!(
+                            "tools/call {} -> {}",
+                            p.tool.name,
+                            c.code.map_or("killed".to_string(), |n| format!("exit {n}"))
+                        ));
+                        result(
+                            id,
+                            call_result(&c, cfg.mcp_output_max_kb, self.sess.structured()),
+                        )
                     }
                     Ok(Ran::Cancelled) => {
-                        self.log.line(&format!("tools/call {} cancelled by the client: child killed, no response sent", p.tool.name));
+                        self.log.line(&format!(
+                            "tools/call {} cancelled by the client: child killed, no response sent",
+                            p.tool.name
+                        ));
                         return Flow::Continue;
                     }
                     Ok(Ran::Gone) => return Flow::Stop,
@@ -680,9 +856,19 @@ impl<W: Write> Server<'_, W> {
     }
 
     /// Start the tool as a child process, collect its output and wait for it to end, time out or be cancelled.
-    fn run_child(&mut self, id: &J, p: &Prepared, cfg: &Config, exe: &std::path::Path) -> Result<Ran, String> {
+    fn run_child(
+        &mut self,
+        id: &J,
+        p: &Prepared,
+        cfg: &Config,
+        exe: &std::path::Path,
+    ) -> Result<Ran, String> {
         let mut cmd = Command::new(exe);
-        cmd.args(&p.args).current_dir(&cfg.root).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.args(&p.args)
+            .current_dir(&cfg.root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         scrub::apply(&mut cmd, cfg); // the tool child gets the scrubbed environment (scrub.rs), never the server's own
         #[cfg(windows)]
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -698,7 +884,10 @@ impl<W: Write> Server<'_, W> {
             ),
         )?;
         let cap = (cfg.mcp_output_max_kb as usize).saturating_mul(1024);
-        let (out_tail, err_tail) = (Arc::new(Mutex::new(Tail::new(cap))), Arc::new(Mutex::new(Tail::new(cap))));
+        let (out_tail, err_tail) = (
+            Arc::new(Mutex::new(Tail::new(cap))),
+            Arc::new(Mutex::new(Tail::new(cap))),
+        );
         let t_out = child.stdout.take().map(|s| {
             let t = Arc::clone(&out_tail);
             std::thread::spawn(move || pump(s, t))
@@ -707,7 +896,10 @@ impl<W: Write> Server<'_, W> {
             let t = Arc::clone(&err_tail);
             std::thread::spawn(move || pump(s, t))
         });
-        let readers_done = || t_out.as_ref().is_none_or(|t| t.is_finished()) && t_err.as_ref().is_none_or(|t| t.is_finished());
+        let readers_done = || {
+            t_out.as_ref().is_none_or(|t| t.is_finished())
+                && t_err.as_ref().is_none_or(|t| t.is_finished())
+        };
         let timeout = Duration::from_secs(cfg.mcp_call_timeout_seconds);
         let start = Instant::now();
         let mut exited: Option<(Option<i32>, Instant)> = None;
@@ -760,7 +952,11 @@ impl<W: Write> Server<'_, W> {
         let (stdout, stderr) = (secrets.redact(&stdout), secrets.redact(&stderr));
         self.log.set_secrets(secrets);
         Ok(Ran::Done(Captured {
-            code: if timed_out { None } else { exited.and_then(|(c, _)| c) },
+            code: if timed_out {
+                None
+            } else {
+                exited.and_then(|(c, _)| c)
+            },
             stdout,
             stderr,
             stdout_cut,
@@ -792,7 +988,9 @@ impl<W: Write> Server<'_, W> {
             }
             return Side::Nothing;
         };
-        let parsed = std::str::from_utf8(bytes).ok().and_then(|t| json::parse(t.trim()).ok());
+        let parsed = std::str::from_utf8(bytes)
+            .ok()
+            .and_then(|t| json::parse(t.trim()).ok());
         let Some(msg) = parsed else {
             self.pending.push_back(ev);
             return Side::Nothing;
@@ -808,7 +1006,9 @@ impl<W: Write> Server<'_, W> {
                 let queued = target.and_then(|t| {
                     self.pending.iter().position(|e| {
                         let Event::Line(b) = e else { return false };
-                        let m = std::str::from_utf8(b).ok().and_then(|t| json::parse(t.trim()).ok());
+                        let m = std::str::from_utf8(b)
+                            .ok()
+                            .and_then(|t| json::parse(t.trim()).ok());
                         m.is_some_and(|m| m.get("method").is_some() && m.get("id") == Some(t))
                     })
                 });
@@ -822,7 +1022,10 @@ impl<W: Write> Server<'_, W> {
             }
             (Some("ping"), Some(_)) => {
                 let mut what = String::new();
-                let line = std::str::from_utf8(bytes).unwrap_or_default().trim().to_string();
+                let line = std::str::from_utf8(bytes)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
                 match handle(&line, &mut what, &mut self.sess) {
                     Handled::Reply(Some(r)) => {
                         self.log.line("ping answered during a tool call");
@@ -844,8 +1047,21 @@ impl<W: Write> Server<'_, W> {
 }
 
 /// Serve until EOF. Returns Ok on EOF and on a closed output pipe; Err only for an unreadable input.
-pub fn serve(input: impl BufRead + Send + 'static, output: impl Write, log: &mut Log, ctx: &Ctx) -> io::Result<()> {
-    let mut s = Server { out: output, log, ctx, rx: spawn_reader(input), pending: VecDeque::new(), eof: false, sess: Session::default() };
+pub fn serve(
+    input: impl BufRead + Send + 'static,
+    output: impl Write,
+    log: &mut Log,
+    ctx: &Ctx,
+) -> io::Result<()> {
+    let mut s = Server {
+        out: output,
+        log,
+        ctx,
+        rx: spawn_reader(input),
+        pending: VecDeque::new(),
+        eof: false,
+        sess: Session::default(),
+    };
     loop {
         let ev = match s.pending.pop_front() {
             Some(e) => e,
@@ -864,13 +1080,22 @@ pub fn serve(input: impl BufRead + Send + 'static, output: impl Write, log: &mut
 /// Entry point for `broadsword mcp`. Exit code 0 on EOF or a closed stdout.
 pub fn run(cfg: Option<&Config>) -> std::process::ExitCode {
     let mut log = Log::open(cfg);
-    log.line(&format!("started, version {}, protocol versions {}", env!("CARGO_PKG_VERSION"), SUPPORTED_VERSIONS.join(" ")));
+    log.line(&format!(
+        "started, version {}, protocol versions {}",
+        env!("CARGO_PKG_VERSION"),
+        SUPPORTED_VERSIONS.join(" ")
+    ));
     let ctx = Ctx::new(cfg);
     match &ctx.exe {
         Some(e) => log.line(&format!("tools run as {}", e.display())),
         None => log.line("cannot find this program's own path: tools/call will report an error"),
     }
-    let code = match serve(io::BufReader::new(io::stdin()), io::stdout().lock(), &mut log, &ctx) {
+    let code = match serve(
+        io::BufReader::new(io::stdin()),
+        io::stdout().lock(),
+        &mut log,
+        &ctx,
+    ) {
         Ok(()) => 0,
         Err(e) => {
             log.line(&format!("stdin error: {e}"));
@@ -908,16 +1133,41 @@ mod tests {
     fn initialize_echoes_supported_versions_and_falls_back_to_newest() {
         for v in SUPPORTED_VERSIONS {
             let r = call(&format!(r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"{v}"}}}}"#)).unwrap();
-            assert_eq!(r.get("result").and_then(|x| x.get("protocolVersion")).and_then(J::str), Some(*v));
+            assert_eq!(
+                r.get("result")
+                    .and_then(|x| x.get("protocolVersion"))
+                    .and_then(J::str),
+                Some(*v)
+            );
         }
         let r = call(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"1999-01-01"}}"#).unwrap();
         let res = r.get("result").unwrap();
-        assert_eq!(res.get("protocolVersion").and_then(J::str), SUPPORTED_VERSIONS.last().copied());
-        assert_eq!(res.get("capabilities").unwrap().to_json(), r#"{"tools":{"listChanged":false}}"#);
-        assert_eq!(res.get("serverInfo").and_then(|s| s.get("name")).and_then(J::str), Some("broadsword"));
+        assert_eq!(
+            res.get("protocolVersion").and_then(J::str),
+            SUPPORTED_VERSIONS.last().copied()
+        );
+        assert_eq!(
+            res.get("capabilities").unwrap().to_json(),
+            r#"{"tools":{"listChanged":false}}"#
+        );
+        assert_eq!(
+            res.get("serverInfo")
+                .and_then(|s| s.get("name"))
+                .and_then(J::str),
+            Some("broadsword")
+        );
         let ins = res.get("instructions").and_then(J::str).unwrap();
-        assert!(ins.contains("one at a time") && ins.contains("`watch`") && ins.contains("structuredContent") && !ins.contains("not yet called"), "{ins}");
-        assert_eq!(err_code(&call(r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#).unwrap()), "-32602");
+        assert!(
+            ins.contains("one at a time")
+                && ins.contains("`watch`")
+                && ins.contains("structuredContent")
+                && !ins.contains("not yet called"),
+            "{ins}"
+        );
+        assert_eq!(
+            err_code(&call(r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#).unwrap()),
+            "-32602"
+        );
         assert_eq!(err_code(&call(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":5}}"#).unwrap()), "-32602");
     }
 
@@ -931,14 +1181,33 @@ mod tests {
 
     #[test]
     fn notifications_never_get_a_response() {
-        for m in ["notifications/initialized", "notifications/cancelled", "ping", "tools/list", "tools/call", "no/such/method", "initialize"] {
-            assert!(call(&format!(r#"{{"jsonrpc":"2.0","method":"{m}"}}"#)).is_none(), "{m} without id must not be answered");
+        for m in [
+            "notifications/initialized",
+            "notifications/cancelled",
+            "ping",
+            "tools/list",
+            "tools/call",
+            "no/such/method",
+            "initialize",
+        ] {
+            assert!(
+                call(&format!(r#"{{"jsonrpc":"2.0","method":"{m}"}}"#)).is_none(),
+                "{m} without id must not be answered"
+            );
         }
     }
 
     #[test]
     fn ping_and_ids_are_echoed_exactly() {
-        for id in ["1", "0", "-7", "123456789012345", r#""abc""#, r#""""#, r#""a\"bé😀""#] {
+        for id in [
+            "1",
+            "0",
+            "-7",
+            "123456789012345",
+            r#""abc""#,
+            r#""""#,
+            r#""a\"bé😀""#,
+        ] {
             let line = format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"ping"}}"#);
             let r = call(&line).unwrap();
             assert_eq!(r.get("id"), json::parse(id).ok().as_ref(), "id {id}");
@@ -954,32 +1223,55 @@ mod tests {
 
     #[test]
     fn tools_list_matches_the_registry_and_gates_output_schema_by_version() {
-        let list = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"cursor":"whatever"}}"#;
+        let list =
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"cursor":"whatever"}}"#;
         let full = json::parse(&tools::registry_json()).unwrap();
         for v in SUPPORTED_VERSIONS {
             let r = call_with(list, &mut init_session(v)).unwrap();
             let res = r.get("result").unwrap();
             assert_eq!(res.get("nextCursor"), None);
-            let J::Arr(items) = res.get("tools").unwrap() else { panic!() };
+            let J::Arr(items) = res.get("tools").unwrap() else {
+                panic!()
+            };
             assert_eq!(items.len(), tools::TOOLS.len());
             if *v >= STRUCTURED_FROM {
-                assert_eq!(res.get("tools"), Some(&full), "{v}: the same as `tools --json`");
+                assert_eq!(
+                    res.get("tools"),
+                    Some(&full),
+                    "{v}: the same as `tools --json`"
+                );
                 assert!(items.iter().all(|t| t.get("outputSchema").is_some()), "{v}");
             } else {
-                assert!(items.iter().all(|t| t.get("outputSchema").is_none()), "{v}: outputSchema does not exist yet");
-                assert!(items.iter().all(|t| t.get("inputSchema").is_some() && t.get("name").is_some()));
+                assert!(
+                    items.iter().all(|t| t.get("outputSchema").is_none()),
+                    "{v}: outputSchema does not exist yet"
+                );
+                assert!(items
+                    .iter()
+                    .all(|t| t.get("inputSchema").is_some() && t.get("name").is_some()));
             }
         }
         // before initialize nothing newer than the oldest version may be assumed
         let r = call(list).unwrap();
-        let J::Arr(items) = r.get("result").and_then(|r| r.get("tools")).unwrap().clone() else { panic!() };
+        let J::Arr(items) = r
+            .get("result")
+            .and_then(|r| r.get("tools"))
+            .unwrap()
+            .clone()
+        else {
+            panic!()
+        };
         assert!(items.iter().all(|t| t.get("outputSchema").is_none()));
     }
 
     #[test]
     fn tools_call_is_handed_to_the_server_not_answered_by_handle() {
         let mut what = String::new();
-        let h = handle(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"status"}}"#, &mut what, &mut Session::default());
+        let h = handle(
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"status"}}"#,
+            &mut what,
+            &mut Session::default(),
+        );
         assert!(matches!(h, Handled::Call { ref id, .. } if *id == J::Num("3".into())));
         assert_eq!(what, "tools/call status");
     }
@@ -997,12 +1289,23 @@ mod tests {
 
     #[test]
     fn unknown_tool_and_malformed_calls_are_protocol_errors() {
-        for bad in [r#"{"name":"nope"}"#, r#"{}"#, r#"{"name":5}"#, r#"{"name":"status","arguments":[]}"#, r#"{"name":"status","arguments":"x"}"#] {
+        for bad in [
+            r#"{"name":"nope"}"#,
+            r#"{}"#,
+            r#"{"name":5}"#,
+            r#"{"name":"status","arguments":[]}"#,
+            r#"{"name":"status","arguments":"x"}"#,
+        ] {
             assert!(matches!(prep(bad), Err(Reject::Protocol(_))), "{bad}");
         }
         assert!(prepare_call(None).is_err());
-        let Err(Reject::Protocol(m)) = prep(r#"{"name":"nope"}"#) else { panic!() };
-        assert!(m.contains("Unknown tool: nope") && m.contains("status") && m.contains("check"), "{m}");
+        let Err(Reject::Protocol(m)) = prep(r#"{"name":"nope"}"#) else {
+            panic!()
+        };
+        assert!(
+            m.contains("Unknown tool: nope") && m.contains("status") && m.contains("check"),
+            "{m}"
+        );
     }
 
     #[test]
@@ -1012,24 +1315,46 @@ mod tests {
         let m = tool_msg(prep(r#"{"name":"build"}"#));
         assert!(m.contains("missing required argument `project`"), "{m}");
         let m = tool_msg(prep(r#"{"name":"build","arguments":{"project":5}}"#));
-        assert!(m.contains("`project` must be a string, got a number"), "{m}");
-        let m = tool_msg(prep(r#"{"name":"build","arguments":{"project":"p","extra":1}}"#));
-        assert!(m.contains("unknown argument `extra`") && m.contains("it accepts: project"), "{m}");
+        assert!(
+            m.contains("`project` must be a string, got a number"),
+            "{m}"
+        );
+        let m = tool_msg(prep(
+            r#"{"name":"build","arguments":{"project":"p","extra":1}}"#,
+        ));
+        assert!(
+            m.contains("unknown argument `extra`") && m.contains("it accepts: project"),
+            "{m}"
+        );
         let m = tool_msg(prep(r#"{"name":"status","arguments":{"x":1}}"#));
-        assert!(m.contains("unknown argument `x`") && m.contains("takes no arguments"), "{m}");
+        assert!(
+            m.contains("unknown argument `x`") && m.contains("takes no arguments"),
+            "{m}"
+        );
         let m = tool_msg(prep(r#"{"name":"resume","arguments":{"force":"yes"}}"#));
         assert!(m.contains("`force` must be a boolean, got a string"), "{m}");
         let m = tool_msg(prep(r#"{"name":"resume","arguments":{"force":null}}"#));
         assert!(m.contains("got null"), "{m}");
-        let m = tool_msg(prep(r#"{"name":"run","arguments":{"project":"p","command":"cargo --version"}}"#));
-        assert!(m.contains("`command` must be an array of strings, got a string"), "{m}");
-        let m = tool_msg(prep(r#"{"name":"run","arguments":{"project":"p","command":["a",1]}}"#));
+        let m = tool_msg(prep(
+            r#"{"name":"run","arguments":{"project":"p","command":"cargo --version"}}"#,
+        ));
+        assert!(
+            m.contains("`command` must be an array of strings, got a string"),
+            "{m}"
+        );
+        let m = tool_msg(prep(
+            r#"{"name":"run","arguments":{"project":"p","command":["a",1]}}"#,
+        ));
         assert!(m.contains("at least one item is not a string"), "{m}");
-        let m = tool_msg(prep(r#"{"name":"run","arguments":{"project":"p","command":[]}}"#));
+        let m = tool_msg(prep(
+            r#"{"name":"run","arguments":{"project":"p","command":[]}}"#,
+        ));
         assert!(m.contains("must not be an empty array"), "{m}");
         let m = tool_msg(prep(r#"{"name":"run","arguments":{"project":"p"}}"#));
         assert!(m.contains("missing required argument `command`"), "{m}");
-        let m = tool_msg(prep(r#"{"name":"build","arguments":{"project":"a","project":"b"}}"#));
+        let m = tool_msg(prep(
+            r#"{"name":"build","arguments":{"project":"a","project":"b"}}"#,
+        ));
         assert!(m.contains("more than once"), "{m}");
         let m = tool_msg(prep(r#"{"name":"tools","arguments":{"name":"--json"}}"#));
         assert!(m.contains("argument `name` must not start with `-`"), "{m}");
@@ -1038,7 +1363,12 @@ mod tests {
     #[test]
     fn watch_is_refused_with_an_explanation() {
         let m = tool_msg(prep(r#"{"name":"watch","arguments":{}}"#));
-        assert!(m.contains("not available over MCP") && m.contains("background") && m.contains("mcp_callable"), "{m}");
+        assert!(
+            m.contains("not available over MCP")
+                && m.contains("background")
+                && m.contains("mcp_callable"),
+            "{m}"
+        );
         assert!(m.contains("watch"), "{m}");
     }
 
@@ -1047,22 +1377,46 @@ mod tests {
         let args = |p: &str| prep(p).unwrap().args;
         assert_eq!(args(r#"{"name":"status"}"#), ["status"]);
         assert_eq!(args(r#"{"name":"status","arguments":null}"#), ["status"]);
-        assert_eq!(args(r#"{"name":"check","arguments":{"project":"crash-sim"}}"#), ["check", "crash-sim"]);
-        assert_eq!(args(r#"{"name":"resume","arguments":{"force":true}}"#), ["resume", "--force"]);
-        assert_eq!(args(r#"{"name":"resume","arguments":{"force":false}}"#), ["resume"]);
-        assert_eq!(args(r#"{"name":"run","arguments":{"project":"p","command":["cargo","run","--release"]}}"#), ["run", "p", "--", "cargo", "run", "--release"]);
-        assert_eq!(args(r#"{"name":"abandon","arguments":{"id":"j1"}}"#), ["recover", "--abandon", "j1"]);
-        assert_eq!(args(r#"{"name":"tools","arguments":{"name":"check","json":true}}"#), ["tools", "check", "--json"]);
+        assert_eq!(
+            args(r#"{"name":"check","arguments":{"project":"crash-sim"}}"#),
+            ["check", "crash-sim"]
+        );
+        assert_eq!(
+            args(r#"{"name":"resume","arguments":{"force":true}}"#),
+            ["resume", "--force"]
+        );
+        assert_eq!(
+            args(r#"{"name":"resume","arguments":{"force":false}}"#),
+            ["resume"]
+        );
+        assert_eq!(
+            args(
+                r#"{"name":"run","arguments":{"project":"p","command":["cargo","run","--release"]}}"#
+            ),
+            ["run", "p", "--", "cargo", "run", "--release"]
+        );
+        assert_eq!(
+            args(r#"{"name":"abandon","arguments":{"id":"j1"}}"#),
+            ["recover", "--abandon", "j1"]
+        );
+        assert_eq!(
+            args(r#"{"name":"tools","arguments":{"name":"check","json":true}}"#),
+            ["tools", "check", "--json"]
+        );
     }
 
     /// For every tool, arguments built from its own published schema pass validation and come back as that tool: the
     /// schema (tools/list), the validator and `to_args`/`parse` cannot drift apart.
     #[test]
     fn arguments_built_from_each_schema_validate_and_resolve() {
-        let J::Arr(list) = json::parse(&tools::registry_json()).unwrap() else { panic!() };
+        let J::Arr(list) = json::parse(&tools::registry_json()).unwrap() else {
+            panic!()
+        };
         for j in &list {
             let name = j.get("name").and_then(J::str).unwrap();
-            let Some(J::Obj(props)) = j.get("inputSchema").and_then(|s| s.get("properties")) else { panic!() };
+            let Some(J::Obj(props)) = j.get("inputSchema").and_then(|s| s.get("properties")) else {
+                panic!()
+            };
             let sample: Vec<String> = props
                 .iter()
                 .map(|(k, v)| {
@@ -1076,7 +1430,10 @@ mod tests {
                     format!("\"{k}\":{val}")
                 })
                 .collect();
-            let p = format!(r#"{{"name":"{name}","arguments":{{{}}}}}"#, sample.join(","));
+            let p = format!(
+                r#"{{"name":"{name}","arguments":{{{}}}}}"#,
+                sample.join(",")
+            );
             let tool = tools::find(name).unwrap();
             if tool.mcp_callable {
                 let got = prep(&p).unwrap_or_else(|e| panic!("{p}: {e:?}"));
@@ -1088,20 +1445,51 @@ mod tests {
     }
 
     fn captured(code: Option<i32>, out: &str, err: &str) -> Captured {
-        Captured { code, stdout: out.into(), stderr: err.into(), ..Captured::default() }
+        Captured {
+            code,
+            stdout: out.into(),
+            stderr: err.into(),
+            ..Captured::default()
+        }
     }
 
     #[test]
     fn result_text_is_stdout_then_stderr_then_exit_code() {
-        assert_eq!(render_text(&captured(Some(0), "a\nb\n", ""), 1), "a\nb\nexit code: 0");
-        assert_eq!(render_text(&captured(Some(0), "no newline", ""), 1), "no newline\nexit code: 0");
-        assert_eq!(render_text(&captured(Some(1), "out\n", "bad\n"), 1), "out\nstderr:\nbad\nexit code: 1");
-        assert_eq!(render_text(&captured(Some(3), "", "refused"), 1), "stderr:\nrefused\nexit code: 3");
-        let cut = Captured { stdout_cut: true, ..captured(Some(0), "tail\n", "") };
-        assert_eq!(render_text(&cut, 7), "[stdout truncated: only its last 7 KB are shown]\ntail\nexit code: 0");
-        let to = Captured { timed_out_after: Some(5), ..captured(None, "partial\n", "") };
+        assert_eq!(
+            render_text(&captured(Some(0), "a\nb\n", ""), 1),
+            "a\nb\nexit code: 0"
+        );
+        assert_eq!(
+            render_text(&captured(Some(0), "no newline", ""), 1),
+            "no newline\nexit code: 0"
+        );
+        assert_eq!(
+            render_text(&captured(Some(1), "out\n", "bad\n"), 1),
+            "out\nstderr:\nbad\nexit code: 1"
+        );
+        assert_eq!(
+            render_text(&captured(Some(3), "", "refused"), 1),
+            "stderr:\nrefused\nexit code: 3"
+        );
+        let cut = Captured {
+            stdout_cut: true,
+            ..captured(Some(0), "tail\n", "")
+        };
+        assert_eq!(
+            render_text(&cut, 7),
+            "[stdout truncated: only its last 7 KB are shown]\ntail\nexit code: 0"
+        );
+        let to = Captured {
+            timed_out_after: Some(5),
+            ..captured(None, "partial\n", "")
+        };
         let t = render_text(&to, 1);
-        assert!(t.starts_with("timed out after 5 s") && t.contains("partial") && t.ends_with("exit code: none (killed)"), "{t}");
+        assert!(
+            t.starts_with("timed out after 5 s")
+                && t.contains("partial")
+                && t.ends_with("exit code: none (killed)"),
+            "{t}"
+        );
     }
 
     #[test]
@@ -1109,17 +1497,52 @@ mod tests {
         let ok = call_result(&captured(Some(0), "o", ""), 1, true);
         assert_eq!(ok.get("isError"), Some(&J::Bool(false)));
         let s = ok.get("structuredContent").unwrap();
-        assert_eq!(s.to_json(), r#"{"exit_code":0,"stdout":"o","stderr":"","truncated":false}"#);
-        let J::Arr(c) = ok.get("content").unwrap() else { panic!() };
+        assert_eq!(
+            s.to_json(),
+            r#"{"exit_code":0,"stdout":"o","stderr":"","truncated":false}"#
+        );
+        let J::Arr(c) = ok.get("content").unwrap() else {
+            panic!()
+        };
         assert_eq!(c[0].get("type").and_then(J::str), Some("text"));
-        assert!(call_result(&captured(Some(0), "o", ""), 1, false).get("structuredContent").is_none());
+        assert!(call_result(&captured(Some(0), "o", ""), 1, false)
+            .get("structuredContent")
+            .is_none());
         let bad = call_result(&captured(Some(1), "", "e"), 1, true);
         assert_eq!(bad.get("isError"), Some(&J::Bool(true)));
-        assert_eq!(bad.get("structuredContent").and_then(|s| s.get("exit_code")), Some(&J::Num("1".into())));
-        let to = call_result(&Captured { timed_out_after: Some(1), ..captured(None, "", "") }, 1, true);
-        assert_eq!((to.get("isError"), to.get("structuredContent").and_then(|s| s.get("exit_code"))), (Some(&J::Bool(true)), Some(&J::Num("-1".into()))));
-        let cut = call_result(&Captured { stderr_cut: true, ..captured(Some(0), "", "x") }, 1, true);
-        assert_eq!(cut.get("structuredContent").and_then(|s| s.get("truncated")), Some(&J::Bool(true)));
+        assert_eq!(
+            bad.get("structuredContent")
+                .and_then(|s| s.get("exit_code")),
+            Some(&J::Num("1".into()))
+        );
+        let to = call_result(
+            &Captured {
+                timed_out_after: Some(1),
+                ..captured(None, "", "")
+            },
+            1,
+            true,
+        );
+        assert_eq!(
+            (
+                to.get("isError"),
+                to.get("structuredContent").and_then(|s| s.get("exit_code"))
+            ),
+            (Some(&J::Bool(true)), Some(&J::Num("-1".into())))
+        );
+        let cut = call_result(
+            &Captured {
+                stderr_cut: true,
+                ..captured(Some(0), "", "x")
+            },
+            1,
+            true,
+        );
+        assert_eq!(
+            cut.get("structuredContent")
+                .and_then(|s| s.get("truncated")),
+            Some(&J::Bool(true))
+        );
         assert_eq!(tool_error("m").get("isError"), Some(&J::Bool(true)));
         assert!(tool_error("m").get("structuredContent").is_none());
     }
@@ -1142,7 +1565,10 @@ mod tests {
         }
         t.push(b"END");
         let (text, cut) = t.text();
-        assert!(cut && text.len() == 10 && text.ends_with("789END"), "{text}");
+        assert!(
+            cut && text.len() == 10 && text.ends_with("789END"),
+            "{text}"
+        );
         assert_eq!(t.total, 5 + 1000 + 3);
         let mut t = Tail::new(5);
         t.push("aé€😀".as_bytes()); // 1 + 2 + 3 + 4 bytes
@@ -1156,23 +1582,48 @@ mod tests {
     #[test]
     fn unknown_method() {
         let r = call(r#"{"jsonrpc":"2.0","id":"x","method":"resources/list"}"#).unwrap();
-        assert_eq!((err_code(&r).as_str(), r.get("id")), ("-32601", Some(&J::Str("x".into()))));
+        assert_eq!(
+            (err_code(&r).as_str(), r.get("id")),
+            ("-32601", Some(&J::Str("x".into())))
+        );
     }
 
     #[test]
     fn client_responses_are_ignored() {
-        for m in [r#"{"jsonrpc":"2.0","id":1,"result":{}}"#, r#"{"jsonrpc":"2.0","id":"a","error":{"code":-1,"message":"x"}}"#] {
+        for m in [
+            r#"{"jsonrpc":"2.0","id":1,"result":{}}"#,
+            r#"{"jsonrpc":"2.0","id":"a","error":{"code":-1,"message":"x"}}"#,
+        ] {
             let mut what = String::new();
-            assert!(matches!(handle(m, &mut what, &mut Session::default()), Handled::Reply(None)), "{m}");
+            assert!(
+                matches!(
+                    handle(m, &mut what, &mut Session::default()),
+                    Handled::Reply(None)
+                ),
+                "{m}"
+            );
             assert!(what.contains("ignored"));
         }
     }
 
     #[test]
     fn ids_must_be_strings_or_small_integers() {
-        for id in ["1.5", "1e3", "1E3", "1234567890123456", "-1234567890123456", "1.0", "true", "[]"] {
+        for id in [
+            "1.5",
+            "1e3",
+            "1E3",
+            "1234567890123456",
+            "-1234567890123456",
+            "1.0",
+            "true",
+            "[]",
+        ] {
             let r = call(&format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"ping"}}"#)).unwrap();
-            assert_eq!((err_code(&r).as_str(), r.get("id")), ("-32600", Some(&J::Null)), "id {id}");
+            assert_eq!(
+                (err_code(&r).as_str(), r.get("id")),
+                ("-32600", Some(&J::Null)),
+                "id {id}"
+            );
         }
     }
 
@@ -1181,25 +1632,51 @@ mod tests {
         let mut line = vec![b' '; MAX_LINE_BYTES - 2];
         line.extend_from_slice(b"{}\r\n");
         let out = run_lines(&line);
-        assert_eq!(err_code(&out[0]), "-32600", "an exactly-at-limit line with CRLF is read, not refused as too long");
+        assert_eq!(
+            err_code(&out[0]),
+            "-32600",
+            "an exactly-at-limit line with CRLF is read, not refused as too long"
+        );
         let mut over = vec![b' '; MAX_LINE_BYTES - 1];
         over.extend_from_slice(b"{}\r\n");
         let out = run_lines(&over);
-        assert!(out[0].get("error").unwrap().get("message").and_then(J::str).unwrap().contains("longer"));
+        assert!(out[0]
+            .get("error")
+            .unwrap()
+            .get("message")
+            .and_then(J::str)
+            .unwrap()
+            .contains("longer"));
     }
 
     #[test]
     fn initialize_logs_the_negotiated_version() {
         let mut what = String::new();
-        handle(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2099-01-01"}}"#, &mut what, &mut Session::default());
-        assert!(what.contains("2099-01-01") && what.contains("negotiated 2025-11-25"), "{what}");
+        handle(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2099-01-01"}}"#,
+            &mut what,
+            &mut Session::default(),
+        );
+        assert!(
+            what.contains("2099-01-01") && what.contains("negotiated 2025-11-25"),
+            "{what}"
+        );
     }
 
     #[test]
     fn bad_messages() {
-        for bad in ["{", "nope", r#"{"jsonrpc":"2.0","id":1,"method":"ping"} x"#, r#"{"jsonrpc":"2.0","id":1,"method":"pi\x"}"#] {
+        for bad in [
+            "{",
+            "nope",
+            r#"{"jsonrpc":"2.0","id":1,"method":"ping"} x"#,
+            r#"{"jsonrpc":"2.0","id":1,"method":"pi\x"}"#,
+        ] {
             let r = call(bad).unwrap();
-            assert_eq!((err_code(&r).as_str(), r.get("id")), ("-32700", Some(&J::Null)), "{bad}");
+            assert_eq!(
+                (err_code(&r).as_str(), r.get("id")),
+                ("-32700", Some(&J::Null)),
+                "{bad}"
+            );
         }
         for bad in [
             r#"[]"#,
@@ -1228,8 +1705,18 @@ mod tests {
 
     fn run_lines(input: &[u8]) -> Vec<J> {
         let mut out = Vec::new();
-        serve(Cursor::new(input.to_vec()), &mut out, &mut Log::none(), &Ctx::none()).unwrap();
-        String::from_utf8(out).unwrap().lines().map(|l| json::parse(l).unwrap()).collect()
+        serve(
+            Cursor::new(input.to_vec()),
+            &mut out,
+            &mut Log::none(),
+            &Ctx::none(),
+        )
+        .unwrap();
+        String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| json::parse(l).unwrap())
+            .collect()
     }
 
     #[test]
@@ -1237,14 +1724,27 @@ mod tests {
         let input = "{bad\n\n   \r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\r\n[1]\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}";
         let out = run_lines(input.as_bytes());
         let ids: Vec<Option<&J>> = out.iter().map(|r| r.get("id")).collect();
-        assert_eq!(ids, [Some(&J::Null), Some(&J::Num("1".into())), Some(&J::Null), Some(&J::Num("2".into()))]);
+        assert_eq!(
+            ids,
+            [
+                Some(&J::Null),
+                Some(&J::Num("1".into())),
+                Some(&J::Null),
+                Some(&J::Num("2".into()))
+            ]
+        );
     }
 
     #[test]
     fn tools_call_without_a_loadable_config_is_a_tool_error_not_a_crash() {
         let out = run_lines(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"status\"}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"nope\"}}\n");
-        assert_eq!(out[0].get("result").and_then(|r| r.get("isError")), Some(&J::Bool(true)));
-        assert!(out[0].to_json().contains("broadsword.toml could not be loaded"));
+        assert_eq!(
+            out[0].get("result").and_then(|r| r.get("isError")),
+            Some(&J::Bool(true))
+        );
+        assert!(out[0]
+            .to_json()
+            .contains("broadsword.toml could not be loaded"));
         assert_eq!(err_code(&out[1]), "-32602");
     }
 
@@ -1262,13 +1762,25 @@ mod tests {
         let out = run_lines(&input);
         assert_eq!(out.len(), 2);
         assert_eq!(err_code(&out[0]), "-32700");
-        assert!(out[0].get("error").unwrap().get("message").and_then(J::str).unwrap().contains("longer"));
+        assert!(out[0]
+            .get("error")
+            .unwrap()
+            .get("message")
+            .and_then(J::str)
+            .unwrap()
+            .contains("longer"));
         assert_eq!(out[1].get("id"), Some(&J::Num("5".into())));
         // a line of exactly the limit is accepted (and is just invalid JSON here)
         let mut exact = vec![b' '; MAX_LINE_BYTES - 1];
         exact.push(b'x');
         exact.push(b'\n');
-        assert!(run_lines(&exact)[0].get("error").unwrap().get("message").and_then(J::str).unwrap().contains("Parse error: unexpected input"));
+        assert!(run_lines(&exact)[0]
+            .get("error")
+            .unwrap()
+            .get("message")
+            .and_then(J::str)
+            .unwrap()
+            .contains("Parse error: unexpected input"));
         // an oversize line with no newline before EOF still ends cleanly
         assert_eq!(run_lines(&vec![b'a'; MAX_LINE_BYTES * 2]).len(), 1);
     }
@@ -1285,7 +1797,13 @@ mod tests {
             }
         }
         let input = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n";
-        assert!(serve(Cursor::new(input.to_vec()), Broken, &mut Log::none(), &Ctx::none()).is_ok());
+        assert!(serve(
+            Cursor::new(input.to_vec()),
+            Broken,
+            &mut Log::none(),
+            &Ctx::none()
+        )
+        .is_ok());
     }
 
     #[test]

@@ -11,10 +11,7 @@ use std::time::{Duration, Instant};
 mod support;
 use support::bin;
 
-// The product's own process-identity code, so the test cleanup applies the very same exact-match rule.
-#[allow(dead_code)]
-#[path = "../src/sys.rs"]
-mod sys;
+use broadsword::sys;
 
 /// Kill the process tree of a recorded child pid, but only if the live process is verifiably the recorded one:
 /// its creation time must equal the recorded `child_start` exactly (`sys::exact_match`). A record without a start
@@ -22,7 +19,9 @@ mod sys;
 fn kill_recorded_if_same(rec: &str) {
     let Some(p) = Proc::recorded(rec) else { return };
     if p.alive() {
-        let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &p.pid.to_string()]).output();
+        let _ = Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &p.pid.to_string()])
+            .output();
     }
 }
 
@@ -40,13 +39,19 @@ impl Proc {
     /// The child a job record names (`child_pid` + `child_start`); `None` when the record names no child.
     fn recorded(rec: &str) -> Option<Proc> {
         let pid = Root::field(rec, "child_pid").parse().ok()?;
-        Some(Proc { pid, start: Root::field(rec, "child_start").parse().ok() })
+        Some(Proc {
+            pid,
+            start: Root::field(rec, "child_start").parse().ok(),
+        })
     }
 
     /// The process that has `pid` right now (its creation time read now). Only for a pid this test keeps open (a
     /// `Child` it holds, so the pid cannot be reused) or one it has just learned; a pid already gone has no start.
     fn now(pid: u32) -> Proc {
-        Proc { pid, start: sys::start_time(pid) }
+        Proc {
+            pid,
+            start: sys::start_time(pid),
+        }
     }
 
     /// Is this exact process running? The product's strict identity rule (`sys::exact_match`): the live process with
@@ -71,7 +76,13 @@ fn text(b: &[u8]) -> String {
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git").args(args).current_dir(dir).env_remove("GIT_DIR").env_remove("GIT_INDEX_FILE").output().expect("git must be installed");
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_INDEX_FILE")
+        .output()
+        .expect("git must be installed");
     assert!(out.status.success(), "git {args:?}: {}", text(&out.stderr));
     text(&out.stdout).trim().to_string()
 }
@@ -87,7 +98,10 @@ fn sleepy_change() -> &'static str {
 
 fn kill_hard(pid: u32) {
     // No /T: only this process dies, like a crash. Its child is left running.
-    let st = Command::new("taskkill").args(["/PID", &pid.to_string(), "/F"]).output().expect("taskkill");
+    let st = Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/F"])
+        .output()
+        .expect("taskkill");
     assert!(st.status.success(), "taskkill: {}", text(&st.stderr));
 }
 
@@ -111,7 +125,10 @@ impl Root {
         fs::create_dir_all(dir.join("projects")).unwrap();
         let toml = support::config(&[]);
         fs::write(dir.join("broadsword.toml"), toml).unwrap();
-        Root { dir, children: Vec::new() }
+        Root {
+            dir,
+            children: Vec::new(),
+        }
     }
 
     fn project_dir(&self) -> PathBuf {
@@ -122,7 +139,11 @@ impl Root {
     fn project(&self, lib_rs: &str, as_git: bool) {
         let p = self.project_dir();
         fs::create_dir_all(p.join("src")).unwrap();
-        fs::write(p.join("Cargo.toml"), "[package]\nname = \"p\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n").unwrap();
+        fs::write(
+            p.join("Cargo.toml"),
+            "[package]\nname = \"p\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n",
+        )
+        .unwrap();
         fs::write(p.join("src/lib.rs"), lib_rs).unwrap();
         fs::write(p.join("tracked.txt"), "original\n").unwrap();
         fs::write(p.join(".gitignore"), ".env\n.env2\n*.log\n").unwrap();
@@ -148,7 +169,12 @@ impl Root {
 
     /// Start broadsword in the background (stdout/stderr discarded).
     fn spawn(&mut self, args: &[&str]) -> u32 {
-        let child = self.cmd(args).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let child = self
+            .cmd(args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
         let pid = child.id();
         self.children.push(child);
         pid
@@ -157,7 +183,17 @@ impl Root {
     fn records(&self) -> Vec<(String, String)> {
         let dir = self.dir.join("state/jobs");
         let mut v: Vec<(String, String)> = fs::read_dir(dir)
-            .map(|rd| rd.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "rec")).map(|e| (e.file_name().to_string_lossy().into_owned(), fs::read_to_string(e.path()).unwrap())).collect())
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| e.path().extension().is_some_and(|x| x == "rec"))
+                    .map(|e| {
+                        (
+                            e.file_name().to_string_lossy().into_owned(),
+                            fs::read_to_string(e.path()).unwrap(),
+                        )
+                    })
+                    .collect()
+            })
             .unwrap_or_default();
         v.sort_by_key(|(name, _)| name.trim_end_matches(".rec").to_string()); // id order, as `broadsword jobs` lists them
         v
@@ -165,7 +201,10 @@ impl Root {
 
     /// All records that contain the line `key = value`; each as its id.
     fn field(rec: &str, key: &str) -> String {
-        rec.lines().find_map(|l| l.strip_prefix(&format!("{key} = "))).unwrap_or("").to_string()
+        rec.lines()
+            .find_map(|l| l.strip_prefix(&format!("{key} = ")))
+            .unwrap_or("")
+            .to_string()
     }
 
     fn only_record(&self) -> String {
@@ -179,7 +218,9 @@ impl Drop for Root {
     fn drop(&mut self) {
         for c in &mut self.children {
             // kill the whole tree so no orphan keeps a folder open
-            let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &c.id().to_string()]).output();
+            let _ = Command::new("taskkill")
+                .args(["/T", "/F", "/PID", &c.id().to_string()])
+                .output();
             let _ = c.kill();
             let _ = c.wait();
         }
@@ -200,7 +241,11 @@ fn run_job_checkpoints_and_keeps_its_changes() {
     fs::write(p.join("tracked.txt"), "dirty before job\n").unwrap(); // uncommitted work must be captured too
     fs::write(p.join("untracked.txt"), "u\n").unwrap();
     let head = git(&p, &["rev-parse", "HEAD"]);
-    let line = if cfg!(windows) { "echo job> tracked.txt" } else { "echo job > tracked.txt" };
+    let line = if cfg!(windows) {
+        "echo job> tracked.txt"
+    } else {
+        "echo job > tracked.txt"
+    };
     let out = r.run(&["run", "p", "--", line]);
     let so = text(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{so}{}", text(&out.stderr));
@@ -208,14 +253,25 @@ fn run_job_checkpoints_and_keeps_its_changes() {
     assert_eq!(Root::field(&rec, "status"), "done", "{rec}");
     let ckpt = Root::field(&rec, "checkpoint");
     assert!(ckpt.starts_with("refs/broadsword/checkpoints/"), "{rec}");
-    assert_eq!(git(&p, &["show", &format!("{ckpt}:tracked.txt")]), "dirty before job");
+    assert_eq!(
+        git(&p, &["show", &format!("{ckpt}:tracked.txt")]),
+        "dirty before job"
+    );
     assert_eq!(git(&p, &["show", &format!("{ckpt}:untracked.txt")]), "u");
     assert_eq!(git(&p, &["rev-parse", "HEAD"]), head, "HEAD unchanged");
-    assert_eq!(fs::read_to_string(p.join("tracked.txt")).unwrap().trim(), "job", "a finished job keeps its changes");
+    assert_eq!(
+        fs::read_to_string(p.join("tracked.txt")).unwrap().trim(),
+        "job",
+        "a finished job keeps its changes"
+    );
     // the exit code of the command is the job's
     let out = r.run(&["run", "p", "--", "exit 7"]);
     assert_eq!(out.status.code(), Some(7));
-    let statuses: Vec<String> = r.records().iter().map(|(_, c)| Root::field(c, "status")).collect();
+    let statuses: Vec<String> = r
+        .records()
+        .iter()
+        .map(|(_, c)| Root::field(c, "status"))
+        .collect();
     assert_eq!(statuses, ["done", "failed"]);
     r.children.clear();
 }
@@ -226,14 +282,31 @@ fn run_in_a_folder_that_is_not_a_git_repo_is_refused_but_check_still_runs() {
     let r = Root::new("nogit");
     r.project("#[cfg(test)] mod t { #[test] fn a() {} }\n", false);
     let out = r.run(&["run", "p", "--", "echo hi"]);
-    assert_eq!(out.status.code(), Some(3), "{}{}", text(&out.stdout), text(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "{}{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
     assert!(text(&out.stderr).contains("not a Git repository"));
     assert_eq!(Root::field(&r.only_record(), "status"), "refused");
     let out = r.run(&["check", "p"]);
-    assert_eq!(out.status.code(), Some(0), "{}{}", text(&out.stdout), text(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
     let recs = r.records();
     assert_eq!(recs.len(), 2);
-    assert!(recs.iter().any(|(_, c)| Root::field(c, "kind") == "check" && Root::field(c, "checkpoint") == "none" && Root::field(c, "status") == "done"), "{recs:?}");
+    assert!(
+        recs.iter().any(|(_, c)| Root::field(c, "kind") == "check"
+            && Root::field(c, "checkpoint") == "none"
+            && Root::field(c, "status") == "done"),
+        "{recs:?}"
+    );
 }
 
 #[test]
@@ -245,7 +318,10 @@ fn kill_mid_run_job_then_recover_rolls_back_and_keeps_partial_work() {
     let bs_pid = r.spawn(&["run", "p", "--", sleepy_change()]);
     wait_until("running record with child and partial changes", 60, || {
         let recs = r.records();
-        recs.len() == 1 && !Root::field(&recs[0].1, "child_pid").is_empty() && p.join("new.txt").exists() && fs::read_to_string(p.join("tracked.txt")).unwrap().trim() == "changed"
+        recs.len() == 1
+            && !Root::field(&recs[0].1, "child_pid").is_empty()
+            && p.join("new.txt").exists()
+            && fs::read_to_string(p.join("tracked.txt")).unwrap().trim() == "changed"
     });
     let rec = r.only_record();
     assert_eq!(Root::field(&rec, "status"), "running");
@@ -254,18 +330,46 @@ fn kill_mid_run_job_then_recover_rolls_back_and_keeps_partial_work() {
 
     kill_hard(bs_pid);
     #[cfg(windows)]
-    wait_until("Windows Job Object to kill child tree immediately on crash", 10, || !child.alive());
+    wait_until(
+        "Windows Job Object to kill child tree immediately on crash",
+        10,
+        || !child.alive(),
+    );
     #[cfg(not(windows))]
-    assert!(child.alive(), "the orphaned command should still be running after the crash: {child:?}");
+    assert!(
+        child.alive(),
+        "the orphaned command should still be running after the crash: {child:?}"
+    );
 
     // plain `recover` only lists the interrupted run (and on non-Windows kills its verified orphan): no file changes, exit 1
     let listed = r.run(&["recover"]);
-    assert_eq!(listed.status.code(), Some(1), "{}{}", text(&listed.stdout), text(&listed.stderr));
-    assert!(text(&listed.stdout).contains(&format!("broadsword recover {id}")), "{}", text(&listed.stdout));
+    assert_eq!(
+        listed.status.code(),
+        Some(1),
+        "{}{}",
+        text(&listed.stdout),
+        text(&listed.stderr)
+    );
+    assert!(
+        text(&listed.stdout).contains(&format!("broadsword recover {id}")),
+        "{}",
+        text(&listed.stdout)
+    );
     #[cfg(not(windows))]
-    assert!(text(&listed.stdout).contains("killing orphaned process tree"), "{}", text(&listed.stdout));
-    assert_eq!(fs::read_to_string(p.join("tracked.txt")).unwrap().trim(), "changed", "plain recover must not roll back");
-    assert!(p.join("new.txt").exists(), "plain recover must not roll back");
+    assert!(
+        text(&listed.stdout).contains("killing orphaned process tree"),
+        "{}",
+        text(&listed.stdout)
+    );
+    assert_eq!(
+        fs::read_to_string(p.join("tracked.txt")).unwrap().trim(),
+        "changed",
+        "plain recover must not roll back"
+    );
+    assert!(
+        p.join("new.txt").exists(),
+        "plain recover must not roll back"
+    );
     assert_eq!(Root::field(&r.only_record(), "status"), "running");
     r.children.clear();
 
@@ -274,11 +378,17 @@ fn kill_mid_run_job_then_recover_rolls_back_and_keeps_partial_work() {
     println!("{so}{}", text(&out.stderr));
     assert_eq!(out.status.code(), Some(0), "{so}");
     assert!(so.contains("rolled back"), "{so}");
-    assert!(so.contains("git -C"), "tells how to see the partial work: {so}");
+    assert!(
+        so.contains("git -C"),
+        "tells how to see the partial work: {so}"
+    );
     wait_until("orphan to die", 10, || !child.alive()); // killed by the plain recover above
 
     // working tree is back at the checkpoint state; HEAD and the index are untouched
-    assert_eq!(fs::read_to_string(p.join("tracked.txt")).unwrap(), "original\n");
+    assert_eq!(
+        fs::read_to_string(p.join("tracked.txt")).unwrap(),
+        "original\n"
+    );
     assert!(!p.join("new.txt").exists());
     assert_eq!(git(&p, &["rev-parse", "HEAD"]), head);
     assert_eq!(git(&p, &["status", "--porcelain"]), "");
@@ -287,7 +397,10 @@ fn kill_mid_run_job_then_recover_rolls_back_and_keeps_partial_work() {
     assert_eq!(git(&p, &["show", &format!("{int}:tracked.txt")]), "changed");
     assert_eq!(git(&p, &["show", &format!("{int}:new.txt")]), "partial");
     let ckpt = format!("refs/broadsword/checkpoints/{id}");
-    assert_eq!(git(&p, &["show", &format!("{ckpt}:tracked.txt")]), "original");
+    assert_eq!(
+        git(&p, &["show", &format!("{ckpt}:tracked.txt")]),
+        "original"
+    );
     assert!(git(&p, &["diff", "--stat", &ckpt, &int]).contains("new.txt"));
     let rec = r.only_record();
     assert_eq!(Root::field(&rec, "status"), "rolled_back", "{rec}");
@@ -313,15 +426,24 @@ fn kill_mid_check_job_then_recover_resumes_and_completes() {
         recs.len() == 1
             && Root::field(&recs[0].1, "step") == "test"
             && !Root::field(&recs[0].1, "child_pid").is_empty()
-            && fs::read_to_string(Root::field(&recs[0].1, "log")).map(|l| l.contains("running 1 test")).unwrap_or(false)
+            && fs::read_to_string(Root::field(&recs[0].1, "log"))
+                .map(|l| l.contains("running 1 test"))
+                .unwrap_or(false)
     });
     let rec = r.only_record();
     let (old_id, child) = (Root::field(&rec, "id"), recorded_child(&rec));
     kill_hard(bs_pid);
     #[cfg(windows)]
-    wait_until("Windows Job Object to kill cargo test tree immediately on crash", 10, || !child.alive());
+    wait_until(
+        "Windows Job Object to kill cargo test tree immediately on crash",
+        10,
+        || !child.alive(),
+    );
     #[cfg(not(windows))]
-    assert!(child.alive(), "orphaned cargo test should still be running: {child:?}");
+    assert!(
+        child.alive(),
+        "orphaned cargo test should still be running: {child:?}"
+    );
     fs::remove_file(p.join("sleep.flag")).unwrap();
 
     let out = r.run(&["recover"]);
@@ -332,12 +454,21 @@ fn kill_mid_check_job_then_recover_resumes_and_completes() {
     assert!(so.contains("killing orphaned process tree"), "{so}");
     assert!(so.contains("resuming `check p` from step `test`"), "{so}");
     assert!(so.contains("test: ok"), "{so}");
-    assert!(!child.alive(), "recover must have killed the orphan: {child:?}");
+    assert!(
+        !child.alive(),
+        "recover must have killed the orphan: {child:?}"
+    );
 
     let recs = r.records();
     assert_eq!(recs.len(), 2, "{recs:?}");
-    let old = recs.iter().find(|(_, c)| Root::field(c, "id") == old_id).unwrap();
-    let new = recs.iter().find(|(_, c)| Root::field(c, "id") != old_id).unwrap();
+    let old = recs
+        .iter()
+        .find(|(_, c)| Root::field(c, "id") == old_id)
+        .unwrap();
+    let new = recs
+        .iter()
+        .find(|(_, c)| Root::field(c, "id") != old_id)
+        .unwrap();
     assert_eq!(Root::field(&old.1, "status"), "resumed");
     assert_eq!(Root::field(&old.1, "resumed_as"), Root::field(&new.1, "id"));
     assert_eq!(Root::field(&new.1, "resumed_from"), old_id);
@@ -351,12 +482,19 @@ fn recover_leaves_a_live_job_alone() {
     r.project("", true);
     let p = r.project_dir();
     let bs_pid = r.spawn(&["run", "p", "--", sleepy_change()]);
-    wait_until("running job", 60, || r.records().len() == 1 && !Root::field(&r.records()[0].1, "child_pid").is_empty() && p.join("new.txt").exists());
+    wait_until("running job", 60, || {
+        r.records().len() == 1
+            && !Root::field(&r.records()[0].1, "child_pid").is_empty()
+            && p.join("new.txt").exists()
+    });
     let before = r.only_record();
     let out = r.run(&["recover"]);
     let so = text(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{so}");
-    assert!(so.contains("still running") && so.contains("left alone"), "{so}");
+    assert!(
+        so.contains("still running") && so.contains("left alone"),
+        "{so}"
+    );
     assert_eq!(r.only_record(), before, "record untouched");
     assert!(p.join("new.txt").exists(), "working tree untouched");
     assert!(recorded_child(&before).alive());
@@ -385,14 +523,19 @@ impl Root {
         let dir = self.dir.join("state/jobs");
         fs::create_dir_all(&dir).unwrap();
         let mut body: String = fields.iter().map(|(k, v)| format!("{k} = {v}\n")).collect();
-        if fields.iter().any(|(k, _)| *k == "pid") && !fields.iter().any(|(k, _)| *k == "pid_start") {
+        if fields.iter().any(|(k, _)| *k == "pid") && !fields.iter().any(|(k, _)| *k == "pid_start")
+        {
             body.push_str("pid_start = 1\n");
         }
         fs::write(dir.join(format!("{id}.rec")), format!("id = {id}\n{body}")).unwrap();
     }
 
     fn sleeper(&mut self) -> u32 {
-        let c = Command::new("ping").args(["-n", "60", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap();
+        let c = Command::new("ping")
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
         let pid = c.id();
         self.children.push(c);
         pid
@@ -412,31 +555,75 @@ fn dead_pid() -> u32 {
 fn kill_mid_run_restores_ignored_files_but_never_touches_secret_files() {
     let mut r = Root::new("killenv");
     r.project("", true);
+    fs::create_dir_all(r.dir.join("state/checkpoint-ignored")).unwrap();
+    fs::write(r.dir.join("state/checkpoint-ignored/p.allow"), "*.log\n").unwrap();
     let p = r.project_dir();
     fs::write(p.join(".env"), "SECRET=1\r\n").unwrap();
     fs::write(p.join("data.log"), "OTHER=2\n").unwrap();
     let env_hash = git(&p, &["hash-object", "--no-filters", ".env"]);
-    let line = if cfg!(windows) { "echo changed> .env & del data.log & echo made> made.log & ping -n 30 127.0.0.1 >nul" } else { "echo changed > .env; rm data.log; echo made > made.log; sleep 30" };
+    let line = if cfg!(windows) {
+        "echo changed> .env & del data.log & echo made> made.log & ping -n 30 127.0.0.1 >nul"
+    } else {
+        "echo changed > .env; rm data.log; echo made > made.log; sleep 30"
+    };
     let bs_pid = r.spawn(&["run", "p", "--", line]);
     wait_until("the job to have changed the ignored files", 60, || {
-        r.records().len() == 1 && !Root::field(&r.records()[0].1, "child_pid").is_empty() && p.join("made.log").exists() && !p.join("data.log").exists()
+        r.records().len() == 1
+            && !Root::field(&r.records()[0].1, "child_pid").is_empty()
+            && p.join("made.log").exists()
+            && !p.join("data.log").exists()
     });
     let rec = r.only_record();
     let id = Root::field(&rec, "id");
-    assert_eq!(Root::field(&rec, "secret_skipped"), ".env", "the record lists the secret file by name: {rec}");
+    assert_eq!(
+        Root::field(&rec, "secret_skipped"),
+        ".env",
+        "the record lists the secret file by name: {rec}"
+    );
     kill_hard(bs_pid);
     let out = r.run(&["recover", &id]);
     let so = text(&out.stdout);
     println!("{so}");
     assert_eq!(out.status.code(), Some(0), "{so}{}", text(&out.stderr));
-    assert_eq!(fs::read_to_string(p.join(".env")).unwrap().trim(), "changed", "rollback leaves the secret file with the job's bytes");
-    assert_eq!(fs::read(p.join("data.log")).unwrap(), b"OTHER=2\n", "another ignored file is restored");
-    assert!(p.join("made.log").exists(), "ignored files the job created are never deleted");
+    assert_eq!(
+        fs::read_to_string(p.join(".env")).unwrap().trim(),
+        "changed",
+        "rollback leaves the secret file with the job's bytes"
+    );
+    assert_eq!(
+        fs::read(p.join("data.log")).unwrap(),
+        b"OTHER=2\n",
+        "another ignored file is restored"
+    );
+    assert!(
+        p.join("made.log").exists(),
+        "ignored files the job created are never deleted"
+    );
     assert!(!so.contains("not restored"), "{so}");
     let ign = format!("refs/broadsword/interrupted-ignored/{id}/1");
-    assert_eq!(git(&p, &["show", &format!("{ign}:made.log")]).trim(), "made");
-    assert!(git(&p, &["ls-tree", "-r", "--name-only", &ign]).lines().all(|f| f != ".env"), "the interrupted snapshot holds no .env");
-    assert_eq!(git(&p, &["rev-parse", "--verify", "-q", &format!("refs/broadsword/checkpoints-ignored/{id}")]).len(), 40);
+    assert_eq!(
+        git(&p, &["show", &format!("{ign}:made.log")]).trim(),
+        "made"
+    );
+    assert!(
+        git(&p, &["ls-tree", "-r", "--name-only", &ign])
+            .lines()
+            .all(|f| f != ".env"),
+        "the interrupted snapshot holds no .env"
+    );
+    assert_eq!(
+        git(
+            &p,
+            &[
+                "rev-parse",
+                "--verify",
+                "-q",
+                &format!("refs/broadsword/checkpoints-ignored/{id}")
+            ]
+        )
+        .len(),
+        40
+    );
     assert_no_secret_object(&p, &env_hash);
     let changed_hash = git(&p, &["hash-object", "--no-filters", ".env"]);
     assert_no_secret_object(&p, &changed_hash);
@@ -444,16 +631,30 @@ fn kill_mid_run_restores_ignored_files_but_never_touches_secret_files() {
 
 /// No object reachable from any refs/broadsword/* ref has this id, and the object store has no such object at all.
 fn assert_no_secret_object(p: &Path, hash: &str) {
-    let refs = git(p, &["for-each-ref", "--format=%(refname)", "refs/broadsword/"]);
+    let refs = git(
+        p,
+        &["for-each-ref", "--format=%(refname)", "refs/broadsword/"],
+    );
     let names: Vec<&str> = refs.lines().collect();
     if !names.is_empty() {
         let mut args = vec!["rev-list", "--objects"];
         args.extend(names.iter().copied());
         let objs = git(p, &args);
-        assert!(!objs.lines().any(|l| l.starts_with(hash)), "blob {hash} of a secret file is reachable from a broadsword ref");
+        assert!(
+            !objs.lines().any(|l| l.starts_with(hash)),
+            "blob {hash} of a secret file is reachable from a broadsword ref"
+        );
     }
-    let out = Command::new("git").args(["cat-file", "-e", hash]).current_dir(p).env_remove("GIT_DIR").output().unwrap();
-    assert!(!out.status.success(), "an object with a secret file's bytes ({hash}) exists in the object store");
+    let out = Command::new("git")
+        .args(["cat-file", "-e", hash])
+        .current_dir(p)
+        .env_remove("GIT_DIR")
+        .output()
+        .unwrap();
+    assert!(
+        !out.status.success(),
+        "an object with a secret file's bytes ({hash}) exists in the object store"
+    );
 }
 
 /// A `run` in a repo with ignored secret files: nothing is stored from them, the record lists them by name, other ignored files are kept.
@@ -461,6 +662,8 @@ fn assert_no_secret_object(p: &Path, hash: &str) {
 fn run_checkpoint_never_stores_secret_files() {
     let mut r = Root::new("secretckpt");
     r.project("", true);
+    fs::create_dir_all(r.dir.join("state/checkpoint-ignored")).unwrap();
+    fs::write(r.dir.join("state/checkpoint-ignored/p.allow"), "*.log\n").unwrap();
     let p = r.project_dir();
     fs::write(p.join(".gitignore"), ".env\n.env.local\nsub/.env\n*.log\n").unwrap();
     git(&p, &["add", "-A"]);
@@ -470,19 +673,36 @@ fn run_checkpoint_never_stores_secret_files() {
     fs::create_dir_all(p.join("sub")).unwrap();
     fs::write(p.join("sub/.env"), "API_KEY=sk-fake-secret-value-3\n").unwrap();
     fs::write(p.join("keep.log"), "ordinary ignored file\n").unwrap();
-    let hashes: Vec<String> = [".env", ".env.local", "sub/.env"].iter().map(|f| git(&p, &["hash-object", "--no-filters", f])).collect();
+    let hashes: Vec<String> = [".env", ".env.local", "sub/.env"]
+        .iter()
+        .map(|f| git(&p, &["hash-object", "--no-filters", f]))
+        .collect();
     let out = r.run(&["run", "p", "--", "echo hi"]);
     let so = text(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{so}{}", text(&out.stderr));
     let rec = r.only_record();
     let ign = Root::field(&rec, "checkpoint_ignored");
-    assert!(ign.starts_with("refs/broadsword/checkpoints-ignored/"), "{rec}");
-    assert_eq!(Root::field(&rec, "secret_skipped"), ".env|.env.local|sub/.env", "{rec}");
-    assert_eq!(git(&p, &["show", &format!("{ign}:keep.log")]).trim(), "ordinary ignored file", "other ignored files are still captured");
+    assert!(
+        ign.starts_with("refs/broadsword/checkpoints-ignored/"),
+        "{rec}"
+    );
+    assert_eq!(
+        Root::field(&rec, "secret_skipped"),
+        ".env|.env.local|sub/.env",
+        "{rec}"
+    );
+    assert_eq!(
+        git(&p, &["show", &format!("{ign}:keep.log")]).trim(),
+        "ordinary ignored file",
+        "other ignored files are still captured"
+    );
     for h in &hashes {
         assert_no_secret_object(&p, h);
     }
-    assert!(!rec.contains("sk-fake"), "the record never holds secret content: {rec}");
+    assert!(
+        !rec.contains("sk-fake"),
+        "the record never holds secret content: {rec}"
+    );
     assert!(!so.contains("sk-fake"), "{so}");
     r.children.clear();
 }
@@ -494,18 +714,32 @@ fn rollback_keeps_a_deleted_secret_file_deleted() {
     r.project("", true);
     let p = r.project_dir();
     fs::write(p.join(".env"), "SECRET=1\n").unwrap();
-    let line = if cfg!(windows) { "del .env & echo changed> tracked.txt & ping -n 30 127.0.0.1 >nul" } else { "rm .env; echo changed > tracked.txt; sleep 30" };
+    let line = if cfg!(windows) {
+        "del .env & echo changed> tracked.txt & ping -n 30 127.0.0.1 >nul"
+    } else {
+        "rm .env; echo changed > tracked.txt; sleep 30"
+    };
     let bs_pid = r.spawn(&["run", "p", "--", line]);
     wait_until("the job to have deleted .env", 60, || {
-        r.records().len() == 1 && !Root::field(&r.records()[0].1, "child_pid").is_empty() && !p.join(".env").exists() && fs::read_to_string(p.join("tracked.txt")).unwrap().trim() == "changed"
+        r.records().len() == 1
+            && !Root::field(&r.records()[0].1, "child_pid").is_empty()
+            && !p.join(".env").exists()
+            && fs::read_to_string(p.join("tracked.txt")).unwrap().trim() == "changed"
     });
     kill_hard(bs_pid);
     let id = Root::field(&r.only_record(), "id");
     let out = r.run(&["recover", &id]);
     let so = text(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{so}{}", text(&out.stderr));
-    assert!(!p.join(".env").exists(), "a secret file the job deleted is not recreated");
-    assert_eq!(fs::read_to_string(p.join("tracked.txt")).unwrap().trim(), "original", "tracked files roll back as before");
+    assert!(
+        !p.join(".env").exists(),
+        "a secret file the job deleted is not recreated"
+    );
+    assert_eq!(
+        fs::read_to_string(p.join("tracked.txt")).unwrap().trim(),
+        "original",
+        "tracked files roll back as before"
+    );
 }
 
 /// Only `run` takes a checkpoint: check (build + test) creates no refs/broadsword/* ref and its record says so.
@@ -516,13 +750,30 @@ fn check_takes_no_checkpoint_and_creates_no_refs() {
     r.project("#[cfg(test)] mod t { #[test] fn a() {} }\n", true);
     let p = r.project_dir();
     let out = r.run(&["check", "p"]);
-    assert_eq!(out.status.code(), Some(0), "{}{}", text(&out.stdout), text(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
     let rec = r.only_record();
     assert_eq!(Root::field(&rec, "kind"), "check");
     assert_eq!(Root::field(&rec, "checkpoint"), "none", "{rec}");
-    assert!(Root::field(&rec, "checkpoint_reason").contains("only `run` takes a checkpoint"), "{rec}");
-    assert_eq!(git(&p, &["for-each-ref", "refs/broadsword/"]), "", "no checkpoint refs");
-    assert!(!text(&out.stdout).contains("checkpoint:"), "{}", text(&out.stdout));
+    assert!(
+        Root::field(&rec, "checkpoint_reason").contains("only `run` takes a checkpoint"),
+        "{rec}"
+    );
+    assert_eq!(
+        git(&p, &["for-each-ref", "refs/broadsword/"]),
+        "",
+        "no checkpoint refs"
+    );
+    assert!(
+        !text(&out.stdout).contains("checkpoint:"),
+        "{}",
+        text(&out.stdout)
+    );
 }
 
 /// Item 9: the automatic recovery before a job never rolls back a `run`; it refuses new jobs on that project.
@@ -532,18 +783,28 @@ fn auto_recover_does_not_roll_back_and_refuses_new_jobs_on_that_project() {
     r.project("", true);
     let p = r.project_dir();
     let bs_pid = r.spawn(&["run", "p", "--", sleepy_change()]);
-    wait_until("partial changes", 60, || r.records().len() == 1 && !Root::field(&r.records()[0].1, "child_pid").is_empty() && p.join("new.txt").exists());
+    wait_until("partial changes", 60, || {
+        r.records().len() == 1
+            && !Root::field(&r.records()[0].1, "child_pid").is_empty()
+            && p.join("new.txt").exists()
+    });
     let child = recorded_child(&r.only_record());
     kill_hard(bs_pid);
     let out = r.run(&["run", "p", "--", "echo hi"]);
     let se = text(&out.stderr);
     assert_eq!(out.status.code(), Some(3), "{}{se}", text(&out.stdout));
     assert!(se.contains("broadsword recover"), "{se}");
-    assert!(p.join("new.txt").exists(), "auto-recover must not touch the working tree");
+    assert!(
+        p.join("new.txt").exists(),
+        "auto-recover must not touch the working tree"
+    );
     assert_eq!(Root::field(&r.only_record(), "status"), "running");
     wait_until("orphan to be killed by auto-recover", 10, || !child.alive());
     let id = Root::field(&r.only_record(), "id");
-    assert!(se.contains(&format!("broadsword recover {id}")), "the refusal names the exact command: {se}");
+    assert!(
+        se.contains(&format!("broadsword recover {id}")),
+        "the refusal names the exact command: {se}"
+    );
     let out = r.run(&["recover", &id]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stdout));
     assert!(!p.join("new.txt").exists());
@@ -557,14 +818,32 @@ fn recover_lock_blocks_a_second_recover_and_stale_locks_are_taken_over() {
     // relied on stale-lock takeover; contents now mean nothing): a real holder blocks, garbage content does not.
     let r = Root::new("lock");
     fs::create_dir_all(r.dir.join("state")).unwrap();
-    let held = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(r.dir.join("state/recover.lock")).unwrap();
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(r.dir.join("state/recover.lock"))
+        .unwrap();
     held.lock().unwrap();
     let out = r.run(&["recover"]);
     assert_eq!(out.status.code(), Some(1));
-    assert!(text(&out.stderr).contains("another recover is in progress"), "{}", text(&out.stderr));
-    assert!(!text(&out.stderr).contains("delete"), "never tells anyone to delete the lock: {}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("another recover is in progress"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(
+        !text(&out.stderr).contains("delete"),
+        "never tells anyone to delete the lock: {}",
+        text(&out.stderr)
+    );
     drop(held);
-    fs::write(r.dir.join("state/recover.lock"), format!("{}\n\n", dead_pid())).unwrap(); // stale-looking junk is just junk
+    fs::write(
+        r.dir.join("state/recover.lock"),
+        format!("{}\n\n", dead_pid()),
+    )
+    .unwrap(); // stale-looking junk is just junk
     let out = r.run(&["recover"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
 }
@@ -577,11 +856,17 @@ fn a_reused_pid_is_not_taken_for_the_recorded_process() {
     let mut r = Root::new("reuse");
     let pid = r.sleeper();
     let owner = Proc::now(pid);
-    assert!(owner.alive(), "the running process itself is alive: {owner:?}");
+    assert!(
+        owner.alive(),
+        "the running process itself is alive: {owner:?}"
+    );
     let start = owner.start.expect("a live process has a creation time");
     let rec = format!("child_pid = {pid}\nchild_start = {}\n", start - 1);
     let recorded = recorded_child(&rec);
-    assert!(!recorded.alive(), "pid {pid} is running, but as another process than the recorded one: {recorded:?}");
+    assert!(
+        !recorded.alive(),
+        "pid {pid} is running, but as another process than the recorded one: {recorded:?}"
+    );
     assert!(Proc::now(pid).alive(), "and the new owner is untouched");
 }
 
@@ -591,15 +876,37 @@ fn unverifiable_child_pids_are_not_killed() {
     let mut r = Root::new("nokill");
     r.project("", true);
     let (a, b) = (r.sleeper(), r.sleeper());
-    for (id, pid, start) in [("20260101-000001-p-run", a, ""), ("20260101-000002-p-run", b, "1")] {
+    for (id, pid, start) in [
+        ("20260101-000001-p-run", a, ""),
+        ("20260101-000002-p-run", b, "1"),
+    ] {
         let dead = dead_pid().to_string();
-        r.fake_record(id, &[("project", "p"), ("kind", "run"), ("status", "running"), ("pid", &dead), ("child_pid", &pid.to_string()), ("child_start", start), ("checkpoint", "pending")]);
+        r.fake_record(
+            id,
+            &[
+                ("project", "p"),
+                ("kind", "run"),
+                ("status", "running"),
+                ("pid", &dead),
+                ("child_pid", &pid.to_string()),
+                ("child_start", start),
+                ("checkpoint", "pending"),
+            ],
+        );
     }
     let out = r.run(&["recover"]);
     let so = text(&out.stdout);
-    assert_eq!(out.status.code(), Some(1), "the two interrupted runs are listed, not rolled back: {so}{}", text(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "the two interrupted runs are listed, not rolled back: {so}{}",
+        text(&out.stderr)
+    );
     assert!(so.contains("NOT killed"), "{so}");
-    assert!(Proc::now(a).alive() && Proc::now(b).alive(), "neither process may be killed"); // the test holds both Child handles, so neither pid can be reused
+    assert!(
+        Proc::now(a).alive() && Proc::now(b).alive(),
+        "neither process may be killed"
+    ); // the test holds both Child handles, so neither pid can be reused
 }
 
 /// t-20261120-174501: a job that crashed while its test step ran children side by side names them all in `child_pids`; recovery
@@ -610,23 +917,48 @@ fn recovery_kills_every_side_by_side_child_the_record_names() {
     let mut r = Root::new("killall");
     r.project("", true);
     let (a, b, c) = (r.sleeper(), r.sleeper(), r.sleeper());
-    let start = |p: u32| Proc::now(p).start.expect("a live process has a creation time");
+    let start = |p: u32| {
+        Proc::now(p)
+            .start
+            .expect("a live process has a creation time")
+    };
     let (sa, sb, sc) = (start(a), start(b), start(c));
     let pids = format!("{a}:{sa}|{b}:{sb}|{c}:{}", sc - 1); // c's recorded time is not its own: it stands for a reused pid
     let dead = dead_pid().to_string();
     r.fake_record(
         "20260101-000001-p-run",
-        &[("project", "p"), ("kind", "run"), ("status", "running"), ("pid", &dead), ("child_pid", &a.to_string()), ("child_start", &sa.to_string()), ("child_pids", &pids), ("checkpoint", "pending")],
+        &[
+            ("project", "p"),
+            ("kind", "run"),
+            ("status", "running"),
+            ("pid", &dead),
+            ("child_pid", &a.to_string()),
+            ("child_start", &sa.to_string()),
+            ("child_pids", &pids),
+            ("checkpoint", "pending"),
+        ],
     );
     let out = r.run(&["recover"]);
     let so = text(&out.stdout);
     let t = Instant::now();
     while Proc::now(a).alive() || Proc::now(b).alive() {
-        assert!(t.elapsed() < Duration::from_secs(10), "both recorded children are killed: a alive {}, b alive {}: {so}{}", Proc::now(a).alive(), Proc::now(b).alive(), text(&out.stderr));
+        assert!(
+            t.elapsed() < Duration::from_secs(10),
+            "both recorded children are killed: a alive {}, b alive {}: {so}{}",
+            Proc::now(a).alive(),
+            Proc::now(b).alive(),
+            text(&out.stderr)
+        );
         std::thread::sleep(Duration::from_millis(100));
     }
-    assert!(so.contains(&format!("pid {a}")) && so.contains(&format!("pid {b}")), "{so}");
-    assert!(Proc::now(c).alive(), "a pid whose creation time differs from the recorded one is never killed: {so}");
+    assert!(
+        so.contains(&format!("pid {a}")) && so.contains(&format!("pid {b}")),
+        "{so}"
+    );
+    assert!(
+        Proc::now(c).alive(),
+        "a pid whose creation time differs from the recorded one is never killed: {so}"
+    );
 }
 
 /// The pid-reuse race in the fake records cannot flip a result: a record whose `pid` is held by a live process right now (this
@@ -637,11 +969,29 @@ fn a_fake_record_whose_pid_a_live_process_holds_is_still_taken_as_interrupted() 
     let r = Root::new("reusedpid");
     r.project("", false);
     let me = std::process::id().to_string();
-    r.fake_record("20260101-000001-p-check", &[("project", "p"), ("kind", "check"), ("status", "running"), ("pid", &me), ("step", "build"), ("resume_count", "3")]);
+    r.fake_record(
+        "20260101-000001-p-check",
+        &[
+            ("project", "p"),
+            ("kind", "check"),
+            ("status", "running"),
+            ("pid", &me),
+            ("step", "build"),
+            ("resume_count", "3"),
+        ],
+    );
     let out = r.run(&["recover"]);
     let so = text(&out.stdout);
-    assert!(!so.contains("still running"), "a live process holding the recorded pid is not taken for the job: {so}");
-    assert_eq!(Root::field(&r.only_record(), "status"), "failed", "{so}{}", text(&out.stderr));
+    assert!(
+        !so.contains("still running"),
+        "a live process holding the recorded pid is not taken for the job: {so}"
+    );
+    assert_eq!(
+        Root::field(&r.only_record(), "status"),
+        "failed",
+        "{so}{}",
+        text(&out.stderr)
+    );
 }
 
 /// An old record names its one child in `child_pid` only (no `child_pids`): it is still killed.
@@ -650,13 +1000,31 @@ fn a_record_with_only_child_pid_still_has_its_child_killed() {
     let mut r = Root::new("killone");
     r.project("", true);
     let a = r.sleeper();
-    let sa = Proc::now(a).start.expect("a live process has a creation time").to_string();
+    let sa = Proc::now(a)
+        .start
+        .expect("a live process has a creation time")
+        .to_string();
     let dead = dead_pid().to_string();
-    r.fake_record("20260101-000001-p-run", &[("project", "p"), ("kind", "run"), ("status", "running"), ("pid", &dead), ("child_pid", &a.to_string()), ("child_start", &sa), ("checkpoint", "pending")]);
+    r.fake_record(
+        "20260101-000001-p-run",
+        &[
+            ("project", "p"),
+            ("kind", "run"),
+            ("status", "running"),
+            ("pid", &dead),
+            ("child_pid", &a.to_string()),
+            ("child_start", &sa),
+            ("checkpoint", "pending"),
+        ],
+    );
     let out = r.run(&["recover"]);
     let t = Instant::now();
     while Proc::now(a).alive() {
-        assert!(t.elapsed() < Duration::from_secs(10), "the child_pid child is killed: {}", text(&out.stdout));
+        assert!(
+            t.elapsed() < Duration::from_secs(10),
+            "the child_pid child is killed: {}",
+            text(&out.stdout)
+        );
         std::thread::sleep(Duration::from_millis(100));
     }
 }
@@ -667,11 +1035,23 @@ fn failed_rollback_exits_nonzero_and_names_the_job() {
     let r = Root::new("failrb");
     r.project("", true);
     let dead = dead_pid().to_string();
-    r.fake_record("20260101-000001-p-run", &[("project", "p"), ("kind", "run"), ("status", "running"), ("pid", &dead), ("checkpoint", "refs/broadsword/checkpoints/does-not-exist")]);
+    r.fake_record(
+        "20260101-000001-p-run",
+        &[
+            ("project", "p"),
+            ("kind", "run"),
+            ("status", "running"),
+            ("pid", &dead),
+            ("checkpoint", "refs/broadsword/checkpoints/does-not-exist"),
+        ],
+    );
     let out = r.run(&["recover", "20260101-000001-p-run"]);
     assert_eq!(out.status.code(), Some(1));
     let se = text(&out.stderr);
-    assert!(se.contains("NEEDS ATTENTION") && se.contains("20260101-000001-p-run"), "{se}");
+    assert!(
+        se.contains("NEEDS ATTENTION") && se.contains("20260101-000001-p-run"),
+        "{se}"
+    );
     assert_eq!(Root::field(&r.only_record(), "status"), "running");
 }
 
@@ -681,12 +1061,25 @@ fn resume_is_capped_by_max_resumes() {
     let r = Root::new("cap");
     r.project("", false);
     let dead = dead_pid().to_string();
-    r.fake_record("20260101-000001-p-check", &[("project", "p"), ("kind", "check"), ("status", "running"), ("pid", &dead), ("step", "build"), ("resume_count", "3")]);
+    r.fake_record(
+        "20260101-000001-p-check",
+        &[
+            ("project", "p"),
+            ("kind", "check"),
+            ("status", "running"),
+            ("pid", &dead),
+            ("step", "build"),
+            ("resume_count", "3"),
+        ],
+    );
     let out = r.run(&["recover"]);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stdout));
     let rec = r.only_record();
     assert_eq!(Root::field(&rec, "status"), "failed");
-    assert!(Root::field(&rec, "failure_reason").contains("max_resumes"), "{rec}");
+    assert!(
+        Root::field(&rec, "failure_reason").contains("max_resumes"),
+        "{rec}"
+    );
 }
 
 /// Way out: `recover --abandon <exact id>` keeps record and refs, touches no file, and lifts the refusal.
@@ -696,11 +1089,19 @@ fn abandon_lifts_the_refusal_without_touching_files() {
     r.project("", true);
     let p = r.project_dir();
     let bs_pid = r.spawn(&["run", "p", "--", sleepy_change()]);
-    wait_until("partial changes", 60, || r.records().len() == 1 && !Root::field(&r.records()[0].1, "child_pid").is_empty() && p.join("new.txt").exists());
+    wait_until("partial changes", 60, || {
+        r.records().len() == 1
+            && !Root::field(&r.records()[0].1, "child_pid").is_empty()
+            && p.join("new.txt").exists()
+    });
     let rec = r.only_record();
     let id = Root::field(&rec, "id");
     kill_hard(bs_pid);
-    assert_eq!(r.run(&["run", "p", "--", "echo hi"]).status.code(), Some(3), "refused while the interrupted run is unresolved");
+    assert_eq!(
+        r.run(&["run", "p", "--", "echo hi"]).status.code(),
+        Some(3),
+        "refused while the interrupted run is unresolved"
+    );
     // the exact id is required
     let out = r.run(&["recover", "--abandon", &id[..id.len() - 1]]);
     assert_eq!(out.status.code(), Some(1));
@@ -709,13 +1110,33 @@ fn abandon_lifts_the_refusal_without_touching_files() {
     let so = text(&out.stdout);
     println!("{so}");
     assert_eq!(out.status.code(), Some(0), "{so}{}", text(&out.stderr));
-    assert!(so.contains("abandoned") && so.contains("refs/broadsword/checkpoints/"), "{so}");
+    assert!(
+        so.contains("abandoned") && so.contains("refs/broadsword/checkpoints/"),
+        "{so}"
+    );
     assert!(p.join("new.txt").exists(), "abandon never touches files");
     let recs = r.records();
     assert_eq!(Root::field(&recs[0].1, "status"), "abandoned");
-    assert!(!git(&p, &["rev-parse", "--verify", &format!("refs/broadsword/checkpoints/{id}")]).is_empty(), "refs kept");
+    assert!(
+        !git(
+            &p,
+            &[
+                "rev-parse",
+                "--verify",
+                &format!("refs/broadsword/checkpoints/{id}")
+            ]
+        )
+        .is_empty(),
+        "refs kept"
+    );
     let out = r.run(&["run", "p", "--", "echo hi"]);
-    assert_eq!(out.status.code(), Some(0), "{}{}", text(&out.stdout), text(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
 }
 
 /// `broadsword run ... | head -1`: the reader closes the pipe while the job is still printing. Broadsword must not die
@@ -725,19 +1146,36 @@ fn closed_stdout_never_leaves_a_job_running() {
     use std::io::BufRead;
     let r = Root::new("pipe");
     r.project("pub fn f() {}\n", true);
-    let mut child = r.cmd(&["run", "p", "--", "ping", "-n", "4", "127.0.0.1"]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let mut child = r
+        .cmd(&["run", "p", "--", "ping", "-n", "4", "127.0.0.1"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
     let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
     let mut line = String::new();
     while !line.starts_with("job: run p") {
         line.clear();
-        assert!(out.read_line(&mut line).unwrap() > 0, "stdout ended before the job line");
+        assert!(
+            out.read_line(&mut line).unwrap() > 0,
+            "stdout ended before the job line"
+        );
     }
     drop(out); // the reader is gone, like `head` exiting; ping keeps printing for ~3 s
     let status = child.wait().unwrap();
     let rec = r.only_record();
-    assert_eq!(Root::field(&rec, "status"), "done", "exit {status:?}, record:\n{rec}");
+    assert_eq!(
+        Root::field(&rec, "status"),
+        "done",
+        "exit {status:?}, record:\n{rec}"
+    );
     let again = r.run(&["run", "p", "--", "cmd", "/C", "echo", "ok"]);
-    assert_eq!(again.status.code(), Some(0), "the next job on the project is not refused: {}", String::from_utf8_lossy(&again.stderr));
+    assert_eq!(
+        again.status.code(),
+        Some(0),
+        "the next job on the project is not refused: {}",
+        String::from_utf8_lossy(&again.stderr)
+    );
 }
 
 /// A panic inside a build/test/check job kills its verified child tree and leaves the record `failed` with a note naming
@@ -749,18 +1187,45 @@ fn a_check_job_that_panics_ends_failed_and_its_child_is_gone() {
     let r = Root::new("panickill");
     r.project("", false);
     let p = r.project_dir();
-    fs::write(p.join("build.rs"), "fn main() { std::thread::sleep(std::time::Duration::from_secs(120)); }\n").unwrap();
+    fs::write(
+        p.join("build.rs"),
+        "fn main() { std::thread::sleep(std::time::Duration::from_secs(120)); }\n",
+    )
+    .unwrap();
     fs::write(p.join("Cargo.toml"), "[package]\nname = \"p\"\nversion = \"0.0.0\"\nedition = \"2021\"\nbuild = \"build.rs\"\n\n[workspace]\n").unwrap();
     let gate = r.dir.join("scratch/panic.gate");
     // without the gate file the hook does nothing: the env var alone is ignored
-    let out = Command::new(bin()).args(["run", "p", "--", "echo", "hi"]).env("BROADSWORD_INTERNAL_TEST_PANIC_IN_JOB", &gate).current_dir(&r.dir).stdin(Stdio::null()).output().unwrap();
-    assert!(!text(&out.stderr).contains("TEST HOOK ACTIVE") && !text(&out.stderr).contains("PANIC"), "the hook is ignored without its gate file: {}", text(&out.stderr));
+    let out = Command::new(bin())
+        .args(["run", "p", "--", "echo", "hi"])
+        .env("BROADSWORD_INTERNAL_TEST_PANIC_IN_JOB", &gate)
+        .current_dir(&r.dir)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        !text(&out.stderr).contains("TEST HOOK ACTIVE") && !text(&out.stderr).contains("PANIC"),
+        "the hook is ignored without its gate file: {}",
+        text(&out.stderr)
+    );
     fs::write(&gate, "").unwrap();
-    let out = Command::new(bin()).args(["check", "p"]).env("BROADSWORD_INTERNAL_TEST_PANIC_IN_JOB", &gate).current_dir(&r.dir).stdin(Stdio::null()).output().unwrap();
+    let out = Command::new(bin())
+        .args(["check", "p"])
+        .env("BROADSWORD_INTERNAL_TEST_PANIC_IN_JOB", &gate)
+        .current_dir(&r.dir)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
     let (so, se) = (text(&out.stdout), text(&out.stderr));
     assert_eq!(out.status.code(), Some(1), "{so}{se}");
-    assert!(se.contains("TEST HOOK ACTIVE") && se.contains("PANIC in job"), "{se}");
-    let pid = so.split("killing orphaned process tree (pid ").nth(1).and_then(|t| t.split(')').next()).unwrap_or_else(|| panic!("the child must have been killed: {so}"));
+    assert!(
+        se.contains("TEST HOOK ACTIVE") && se.contains("PANIC in job"),
+        "{se}"
+    );
+    let pid = so
+        .split("killing orphaned process tree (pid ")
+        .nth(1)
+        .and_then(|t| t.split(')').next())
+        .unwrap_or_else(|| panic!("the child must have been killed: {so}"));
     // The record no longer names the child (a failed job clears it), so its creation time is read now: the kill has
     // already returned, so this is normally `Gone` (no start, not alive); a pid already reused here would make the wait
     // fail loudly, never pass by mistake.
@@ -768,11 +1233,19 @@ fn a_check_job_that_panics_ends_failed_and_its_child_is_gone() {
     wait_until("the child to be gone", 10, || !child.alive());
     // the ungated `run` above left its own record; this test is about the check job's
     let recs = r.records();
-    let checks: Vec<&String> = recs.iter().map(|(_, t)| t).filter(|t| Root::field(t, "kind") == "check").collect();
+    let checks: Vec<&String> = recs
+        .iter()
+        .map(|(_, t)| t)
+        .filter(|t| Root::field(t, "kind") == "check")
+        .collect();
     assert_eq!(checks.len(), 1, "{recs:?}");
     let rec = checks[0].clone();
     assert_eq!(Root::field(&rec, "status"), "failed", "{rec}");
-    assert!(Root::field(&rec, "failure_reason").contains("panicked") && Root::field(&rec, "failure_reason").contains("test hook"), "{rec}");
+    assert!(
+        Root::field(&rec, "failure_reason").contains("panicked")
+            && Root::field(&rec, "failure_reason").contains("test hook"),
+        "{rec}"
+    );
     assert_eq!(Root::field(&rec, "child_pid"), "");
     // a failed record blocks nothing, and recover has nothing to do for it
     assert!(text(&r.run(&["recover"]).stdout).contains("nothing to do"));
@@ -787,7 +1260,13 @@ impl Root {
         assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
         let id = text(&o.stdout).trim().to_string();
         let o = self.run(&["task", "start", &id, "--owner", "coder", "--worktree"]);
-        assert_eq!(o.status.code(), Some(0), "{}{}", text(&o.stdout), text(&o.stderr));
+        assert_eq!(
+            o.status.code(),
+            Some(0),
+            "{}{}",
+            text(&o.stdout),
+            text(&o.stderr)
+        );
         id
     }
 
@@ -799,7 +1278,13 @@ impl Root {
     fn hold_record_lock(&self, id: &str) -> fs::File {
         let dir = self.dir.join("state/recover-locks");
         fs::create_dir_all(&dir).unwrap();
-        let f = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join(format!("{id}.lock"))).unwrap();
+        let f = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join(format!("{id}.lock")))
+            .unwrap();
         f.lock().unwrap();
         f
     }
@@ -814,20 +1299,59 @@ fn a_call_for_another_task_never_resumes_an_interrupted_job() {
     let (a, b) = (r.task("a.txt"), r.task("b.txt"));
     let dead = dead_pid().to_string();
     let old = "20260101-000001-p-check";
-    r.fake_record(old, &[("project", "p"), ("kind", "check"), ("status", "running"), ("pid", &dead), ("step", "build"), ("task", &a), ("resume_count", "0")]);
-    for args in [vec!["run", "p", "--task", &b, "--", "echo from-b"], vec!["run", "p", "--", "echo from-main"]] {
+    r.fake_record(
+        old,
+        &[
+            ("project", "p"),
+            ("kind", "check"),
+            ("status", "running"),
+            ("pid", &dead),
+            ("step", "build"),
+            ("task", &a),
+            ("resume_count", "0"),
+        ],
+    );
+    for args in [
+        vec!["run", "p", "--task", &b, "--", "echo from-b"],
+        vec!["run", "p", "--", "echo from-main"],
+    ] {
         let out = r.run(&args);
         let (so, se) = (text(&out.stdout), text(&out.stderr));
         println!("{args:?}\n{so}{se}");
         assert_eq!(out.status.code(), Some(0), "{so}{se}");
-        assert!(!so.contains("resuming") && !so.contains("recovering job"), "another task's job must not be resumed in this call: {so}");
-        assert_eq!(so.lines().filter(|l| l.contains(old)).count(), 1, "the interrupted job is reported on exactly one line: {so}");
-        assert!(so.lines().any(|l| l.contains(old) && l.contains(&format!("task {a}")) && l.contains("left alone")), "{so}");
-        assert!(so.contains(if args.len() == 6 { "from-b" } else { "from-main" }), "the caller's own command ran: {so}");
+        assert!(
+            !so.contains("resuming") && !so.contains("recovering job"),
+            "another task's job must not be resumed in this call: {so}"
+        );
+        assert_eq!(
+            so.lines().filter(|l| l.contains(old)).count(),
+            1,
+            "the interrupted job is reported on exactly one line: {so}"
+        );
+        assert!(
+            so.lines().any(|l| l.contains(old)
+                && l.contains(&format!("task {a}"))
+                && l.contains("left alone")),
+            "{so}"
+        );
+        assert!(
+            so.contains(if args.len() == 6 {
+                "from-b"
+            } else {
+                "from-main"
+            }),
+            "the caller's own command ran: {so}"
+        );
         let rec = r.record(old);
         assert_eq!(Root::field(&rec, "status"), "running", "{rec}");
         assert_eq!(Root::field(&rec, "resumed_as"), "", "{rec}");
-        assert!(r.records().iter().all(|(_, t)| Root::field(t, "kind") == "run" || Root::field(t, "id") == old), "no job of another task was started: {:?}", r.records());
+        assert!(
+            r.records()
+                .iter()
+                .all(|(_, t)| Root::field(t, "kind") == "run" || Root::field(t, "id") == old),
+            "no job of another task was started: {:?}",
+            r.records()
+        );
     }
     // task A's own call does resume it, and marks where the resumed job's output ends
     let out = r.run(&["run", "p", "--task", &a, "--", "echo from-a"]);
@@ -838,9 +1362,18 @@ fn a_call_for_another_task_never_resumes_an_interrupted_job() {
     let rec = r.record(old);
     assert_eq!(Root::field(&rec, "status"), "resumed", "{rec}");
     let new = Root::field(&rec, "resumed_as");
-    assert!(so.contains(&format!("the output above belongs to resumed job {new}")), "{so}");
-    let (mark, mine) = (so.find("the output above belongs").unwrap(), so.find("from-a").unwrap());
-    assert!(mark < mine, "the marker comes before the caller's own job: {so}");
+    assert!(
+        so.contains(&format!("the output above belongs to resumed job {new}")),
+        "{so}"
+    );
+    let (mark, mine) = (
+        so.find("the output above belongs").unwrap(),
+        so.find("from-a").unwrap(),
+    );
+    assert!(
+        mark < mine,
+        "the marker comes before the caller's own job: {so}"
+    );
     assert_eq!(Root::field(&r.record(&new), "task"), a);
 }
 
@@ -852,32 +1385,87 @@ fn abandon_does_not_wait_for_an_unrelated_recover_but_never_races_one_on_the_sam
     r.project("", false);
     let dead = dead_pid().to_string();
     let (one, two) = ("20260101-000001-p-run", "20260101-000002-p-check");
-    r.fake_record(one, &[("project", "p"), ("kind", "run"), ("status", "running"), ("pid", &dead), ("checkpoint", "pending")]);
-    r.fake_record(two, &[("project", "p"), ("kind", "check"), ("status", "running"), ("pid", &dead), ("step", "build"), ("resume_count", "0")]);
+    r.fake_record(
+        one,
+        &[
+            ("project", "p"),
+            ("kind", "run"),
+            ("status", "running"),
+            ("pid", &dead),
+            ("checkpoint", "pending"),
+        ],
+    );
+    r.fake_record(
+        two,
+        &[
+            ("project", "p"),
+            ("kind", "check"),
+            ("status", "running"),
+            ("pid", &dead),
+            ("step", "build"),
+            ("resume_count", "0"),
+        ],
+    );
     fs::create_dir_all(r.dir.join("state")).unwrap();
-    let global = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(r.dir.join("state/recover.lock")).unwrap();
+    let global = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(r.dir.join("state/recover.lock"))
+        .unwrap();
     global.lock().unwrap();
     let out = r.run(&["recover", "--abandon", one]);
-    assert_eq!(out.status.code(), Some(0), "an unrelated recover must not block the abandon: {}{}", text(&out.stdout), text(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "an unrelated recover must not block the abandon: {}{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
     assert_eq!(Root::field(&r.record(one), "status"), "abandoned");
     drop(global);
 
     // a recover working on `two` (its record lock held): abandon is refused and changes nothing
     let held = r.hold_record_lock(two);
     let out = r.run(&["recover", "--abandon", two]);
-    assert_eq!(out.status.code(), Some(1), "{}{}", text(&out.stdout), text(&out.stderr));
-    assert!(text(&out.stderr).contains("being recovered"), "{}", text(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    assert!(
+        text(&out.stderr).contains("being recovered"),
+        "{}",
+        text(&out.stderr)
+    );
     assert_eq!(Root::field(&r.record(two), "status"), "running");
     // and a recover skips a record whose lock another process holds (as an abandon would): nothing is resumed
     let out = r.run(&["recover"]);
     let so = text(&out.stdout);
     assert_eq!(out.status.code(), Some(1), "{so}{}", text(&out.stderr));
-    assert!(!so.contains("resuming") && so.contains("being recovered"), "{so}");
+    assert!(
+        !so.contains("resuming") && so.contains("being recovered"),
+        "{so}"
+    );
     assert_eq!(Root::field(&r.record(two), "status"), "running");
-    assert_eq!(r.records().len(), 2, "no new job was started: {:?}", r.records());
+    assert_eq!(
+        r.records().len(),
+        2,
+        "no new job was started: {:?}",
+        r.records()
+    );
     drop(held);
     let out = r.run(&["recover", "--abandon", two]);
-    assert_eq!(out.status.code(), Some(0), "{}{}", text(&out.stdout), text(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
     assert_eq!(Root::field(&r.record(two), "status"), "abandoned");
 }
 
@@ -892,18 +1480,44 @@ fn a_dead_run_that_never_took_its_checkpoint_stops_blocking() {
     let log = r.dir.join("scratch/old-run.log");
     fs::write(&log, "=== run p ===\n").unwrap();
     let log_s = log.display().to_string().replace('\\', "/");
-    r.fake_record(id, &[("project", "p"), ("kind", "run"), ("status", "running"), ("pid", &dead), ("checkpoint", "pending"), ("log", &log_s)]);
+    r.fake_record(
+        id,
+        &[
+            ("project", "p"),
+            ("kind", "run"),
+            ("status", "running"),
+            ("pid", &dead),
+            ("checkpoint", "pending"),
+            ("log", &log_s),
+        ],
+    );
     let out = r.run(&["run", "p", "--", "echo from-new-job"]);
     let (so, se) = (text(&out.stdout), text(&out.stderr));
-    assert_eq!(out.status.code(), Some(0), "a dead run that never started must not block: {so}{se}");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "a dead run that never started must not block: {so}{se}"
+    );
     assert!(so.contains("from-new-job"), "{so}");
     let rec = r.record(id);
     assert_eq!(Root::field(&rec, "status"), "rolled_back", "{rec}");
-    assert_eq!(Root::field(&rec, "checkpoint"), "pending", "the record is kept as it was, only settled: {rec}");
-    assert!(Root::field(&rec, "rolled_back_reason").contains("never started"), "{rec}");
+    assert_eq!(
+        Root::field(&rec, "checkpoint"),
+        "pending",
+        "the record is kept as it was, only settled: {rec}"
+    );
+    assert!(
+        Root::field(&rec, "rolled_back_reason").contains("never started"),
+        "{rec}"
+    );
     let l = fs::read_to_string(&log).unwrap();
     assert!(l.starts_with("=== run p ===\n"), "the old log is kept: {l}");
-    assert!(l.contains(&format!("job {id} was interrupted before its checkpoint was taken")) && l.contains("nothing was restored"), "{l}");
+    assert!(
+        l.contains(&format!(
+            "job {id} was interrupted before its checkpoint was taken"
+        )) && l.contains("nothing was restored"),
+        "{l}"
+    );
 }
 
 /// Review q-20261122-014101: if the recovery line cannot be written to the job log (a directory in its place), the record is
@@ -917,12 +1531,29 @@ fn a_pending_run_whose_log_cannot_be_written_keeps_blocking() {
     let log = r.dir.join("scratch/old-run.log");
     fs::create_dir_all(&log).unwrap();
     let log_s = log.display().to_string().replace('\\', "/");
-    r.fake_record(id, &[("project", "p"), ("kind", "run"), ("status", "running"), ("pid", &dead), ("checkpoint", "pending"), ("log", &log_s)]);
+    r.fake_record(
+        id,
+        &[
+            ("project", "p"),
+            ("kind", "run"),
+            ("status", "running"),
+            ("pid", &dead),
+            ("checkpoint", "pending"),
+            ("log", &log_s),
+        ],
+    );
     let out = r.run(&["run", "p", "--", "echo from-new-job"]);
     let (so, se) = (text(&out.stdout), text(&out.stderr));
-    assert_ne!(out.status.code(), Some(0), "an unloggable settle must keep blocking: {so}{se}");
+    assert_ne!(
+        out.status.code(),
+        Some(0),
+        "an unloggable settle must keep blocking: {so}{se}"
+    );
     assert!(!so.contains("from-new-job"), "{so}");
-    assert!(so.contains("old-run.log") || se.contains("old-run.log"), "the error names the log path: {so}{se}");
+    assert!(
+        so.contains("old-run.log") || se.contains("old-run.log"),
+        "the error names the log path: {so}{se}"
+    );
     let rec = r.record(id);
     assert_eq!(Root::field(&rec, "status"), "running", "{rec}");
 }
@@ -935,24 +1566,74 @@ fn a_pending_run_whose_broadsword_may_be_alive_is_never_settled() {
     let mut r = Root::new("pendinglive");
     r.project("", true);
     let (a, b, c) = (r.sleeper(), r.sleeper(), r.sleeper());
-    let start = |p: u32| Proc::now(p).start.expect("a live process has a creation time");
+    let start = |p: u32| {
+        Proc::now(p)
+            .start
+            .expect("a live process has a creation time")
+    };
     let (sa, sc) = (start(a).to_string(), (start(c) - 1).to_string());
-    let (live, unknown, reused) = ("20260101-000001-p-run", "20260101-000002-p-run", "20260101-000003-p-run");
+    let (live, unknown, reused) = (
+        "20260101-000001-p-run",
+        "20260101-000002-p-run",
+        "20260101-000003-p-run",
+    );
     let log = r.dir.join("scratch/reused.log");
     let log_s = log.display().to_string().replace('\\', "/");
-    r.fake_record(live, &[("project", "p"), ("kind", "run"), ("status", "running"), ("pid", &a.to_string()), ("pid_start", &sa), ("checkpoint", "pending")]);
-    r.fake_record(unknown, &[("project", "p"), ("kind", "run"), ("status", "running"), ("pid", &b.to_string()), ("pid_start", ""), ("checkpoint", "pending")]);
-    r.fake_record(reused, &[("project", "p"), ("kind", "run"), ("status", "running"), ("pid", &c.to_string()), ("pid_start", &sc), ("checkpoint", "pending"), ("log", &log_s)]);
+    r.fake_record(
+        live,
+        &[
+            ("project", "p"),
+            ("kind", "run"),
+            ("status", "running"),
+            ("pid", &a.to_string()),
+            ("pid_start", &sa),
+            ("checkpoint", "pending"),
+        ],
+    );
+    r.fake_record(
+        unknown,
+        &[
+            ("project", "p"),
+            ("kind", "run"),
+            ("status", "running"),
+            ("pid", &b.to_string()),
+            ("pid_start", ""),
+            ("checkpoint", "pending"),
+        ],
+    );
+    r.fake_record(
+        reused,
+        &[
+            ("project", "p"),
+            ("kind", "run"),
+            ("status", "running"),
+            ("pid", &c.to_string()),
+            ("pid_start", &sc),
+            ("checkpoint", "pending"),
+            ("log", &log_s),
+        ],
+    );
     let out = r.run(&["run", "p", "--", "echo hi"]);
     let (so, se) = (text(&out.stdout), text(&out.stderr));
     assert_eq!(out.status.code(), Some(0), "{so}{se}");
     for id in [live, unknown] {
         let rec = r.record(id);
-        assert_eq!(Root::field(&rec, "status"), "running", "a possibly live job is never marked rolled_back: {rec}\n{so}");
+        assert_eq!(
+            Root::field(&rec, "status"),
+            "running",
+            "a possibly live job is never marked rolled_back: {rec}\n{so}"
+        );
         assert_eq!(Root::field(&rec, "rolled_back_reason"), "", "{rec}");
     }
-    assert_eq!(Root::field(&r.record(reused), "status"), "rolled_back", "a reused pid (creation time differs) is dead: {so}");
-    assert!(Proc::now(a).alive() && Proc::now(b).alive() && Proc::now(c).alive(), "no live process is killed");
+    assert_eq!(
+        Root::field(&r.record(reused), "status"),
+        "rolled_back",
+        "a reused pid (creation time differs) is dead: {so}"
+    );
+    assert!(
+        Proc::now(a).alive() && Proc::now(b).alive() && Proc::now(c).alive(),
+        "no live process is killed"
+    );
 }
 
 #[cfg(windows)]
@@ -965,36 +1646,62 @@ fn adversarial_windows_job_object_kills_detached_grandchildren_on_hard_kill_stre
         let marker = r.dir.join(format!("scratch/escaped-{iter}.txt"));
         let ready = r.dir.join(format!("scratch/ready-{iter}.txt"));
         // Spawn a child shell that immediately detaches a grandchild writing a marker 3 s later, then holds alive.
-        let inner = format!("ping -n 4 127.0.0.1 >nul & echo ESCAPED> \"{}\"", marker.display());
+        let inner = format!(
+            "ping -n 4 127.0.0.1 >nul & echo ESCAPED> \"{}\"",
+            marker.display()
+        );
         let cmdline = format!(
             "echo ready> \"{}\" & start /b \"\" cmd /C \"{inner}\" & ping -n 30 127.0.0.1 >nul",
             ready.display()
         );
         let bs_pid = r.spawn(&["run", "p", "--", &cmdline]);
-        wait_until(&format!("iteration {iter} child and detached grandchild ready"), 60, || {
-            r.records().len() == 1 && !Root::field(&r.records()[0].1, "child_pid").is_empty() && ready.exists()
-        });
+        wait_until(
+            &format!("iteration {iter} child and detached grandchild ready"),
+            60,
+            || {
+                r.records().len() == 1
+                    && !Root::field(&r.records()[0].1, "child_pid").is_empty()
+                    && ready.exists()
+            },
+        );
         let rec = r.only_record();
         let id = Root::field(&rec, "id");
         let child = recorded_child(&rec);
-        assert!(child.alive(), "iter {iter}: direct child should be alive before kill_hard");
+        assert!(
+            child.alive(),
+            "iter {iter}: direct child should be alive before kill_hard"
+        );
 
         // Kill ONLY broadsword.exe (NOT /T): Windows Job Object must terminate child + detached grandchild at once.
         kill_hard(bs_pid);
-        wait_until(&format!("iter {iter} Job Object kill"), 10, || !child.alive());
+        wait_until(&format!("iter {iter} Job Object kill"), 10, || {
+            !child.alive()
+        });
         let rec_out = r.run(&["recover", &id]);
-        assert_eq!(rec_out.status.code(), Some(0), "iter {iter}: {}{}", text(&rec_out.stdout), text(&rec_out.stderr));
+        assert_eq!(
+            rec_out.status.code(),
+            Some(0),
+            "iter {iter}: {}{}",
+            text(&rec_out.stdout),
+            text(&rec_out.stderr)
+        );
         // Clean record for next iteration
         let _ = fs::remove_file(r.dir.join(format!("state/jobs/{id}.rec")));
         let _ = fs::remove_file(&ready);
         std::thread::sleep(Duration::from_millis(500));
-        assert!(!marker.exists(), "iter {iter}: detached grandchild escaped Job Object and wrote marker!");
+        assert!(
+            !marker.exists(),
+            "iter {iter}: detached grandchild escaped Job Object and wrote marker!"
+        );
         let _ = p;
     }
     std::thread::sleep(Duration::from_secs(4));
     for iter in 0..5 {
         let marker = r.dir.join(format!("scratch/escaped-{iter}.txt"));
-        assert!(!marker.exists(), "iter {iter}: delayed detached grandchild escaped Job Object!");
+        assert!(
+            !marker.exists(),
+            "iter {iter}: delayed detached grandchild escaped Job Object!"
+        );
     }
     r.children.clear();
 }

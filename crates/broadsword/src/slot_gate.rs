@@ -274,8 +274,9 @@ mod tests {
         assert_eq!(text.as_deref(), Some("status = running\n"));
 
         for kind in [io::ErrorKind::PermissionDenied, io::ErrorKind::InvalidData] {
-            let text =
-                read_with_retry(Instant::now(), Duration::ZERO, || Err(io::Error::from(kind)));
+            let text = read_with_retry(Instant::now(), Duration::ZERO, || {
+                Err(io::Error::from(kind))
+            });
             assert_eq!(text, None, "read error={kind:?}");
         }
     }
@@ -310,7 +311,11 @@ mod tests {
             // An unreadable, large tail proves the scanner does not read the historical body.
             bytes.extend(std::iter::repeat_n(0xff, 1_048_576));
             let mut reader = io::Cursor::new(bytes);
-            assert_eq!(read_running_record(&mut reader).unwrap(), None, "{status:?}");
+            assert_eq!(
+                read_running_record(&mut reader).unwrap(),
+                None,
+                "{status:?}"
+            );
             assert_eq!(reader.position(), prefix.len() as u64, "{status:?}");
         }
     }
@@ -409,16 +414,29 @@ mod tests {
                 record::ABANDONED,
                 "unknown",
             ] {
-                assert!(!classify(&job(status, "check", "true", "t-entry")), "{status}");
+                assert!(
+                    !classify(&job(status, "check", "true", "t-entry")),
+                    "{status}"
+                );
             }
             for kind in ["build", "test", "unknown", ""] {
-                assert!(!classify(&job("running", kind, "true", "t-entry")), "{kind}");
+                assert!(
+                    !classify(&job("running", kind, "true", "t-entry")),
+                    "{kind}"
+                );
             }
         }
 
         #[test]
         fn incomplete_or_ambiguous_running_checks_are_skipped() {
-            for field in ["id", "status", "kind", "started_by_queue", "pid", "pid_start"] {
+            for field in [
+                "id",
+                "status",
+                "kind",
+                "started_by_queue",
+                "pid",
+                "pid_start",
+            ] {
                 let mut job = job("running", "check", "true", "t-entry");
                 job.set(field, "");
                 assert!(!classify(&job), "missing {field}");

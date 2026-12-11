@@ -5,12 +5,18 @@ use super::*;
 /// The package names in `cargo metadata` output (`--no-deps`: the workspace's own packages only).
 pub fn parse_packages(metadata: &str) -> Result<Vec<String>, String> {
     let j = json::parse(metadata).map_err(|e| format!("cannot read cargo metadata output: {e}"))?;
-    let json::J::Arr(pkgs) = j.get("packages").ok_or("cargo metadata output has no `packages`")? else {
+    let json::J::Arr(pkgs) = j
+        .get("packages")
+        .ok_or("cargo metadata output has no `packages`")?
+    else {
         return Err("cargo metadata output: `packages` is not a list".into());
     };
     let mut names = Vec::new();
     for p in pkgs {
-        let n = p.get("name").and_then(json::J::str).ok_or("cargo metadata output: a package has no name")?;
+        let n = p
+            .get("name")
+            .and_then(json::J::str)
+            .ok_or("cargo metadata output: a package has no name")?;
         if !valid_package(n) {
             return Err(format!("cargo metadata gave the package name `{n}`, which is not a plain cargo name; refusing to use it in a file name or command"));
         }
@@ -35,21 +41,36 @@ pub fn parse_bins(metadata: &str) -> Result<Vec<(String, Vec<String>)>, String> 
     };
     let mut out: Vec<(String, Vec<String>)> = names.into_iter().map(|n| (n, Vec::new())).collect();
     for p in pkgs {
-        let n = p.get("name").and_then(json::J::str).ok_or("cargo metadata output: a package has no name")?;
+        let n = p
+            .get("name")
+            .and_then(json::J::str)
+            .ok_or("cargo metadata output: a package has no name")?;
         // cargo always lists a package's targets; without them its bins cannot be noted, so that is an error (fail closed)
         let Some(json::J::Arr(targets)) = p.get("targets") else {
-            return Err(format!("cargo metadata output: package `{n}` has no `targets` list"));
+            return Err(format!(
+                "cargo metadata output: package `{n}` has no `targets` list"
+            ));
         };
-        let bins = &mut out.iter_mut().find(|(name, _)| name == n).ok_or("cargo metadata output: a package changed between reads")?.1;
+        let bins = &mut out
+            .iter_mut()
+            .find(|(name, _)| name == n)
+            .ok_or("cargo metadata output: a package changed between reads")?
+            .1;
         for t in targets {
             let is_bin = match t.get("kind") {
                 Some(json::J::Arr(k)) => k.iter().any(|x| x.str() == Some("bin")),
-                _ => return Err(format!("cargo metadata output: a target of `{n}` has no `kind` list")),
+                _ => {
+                    return Err(format!(
+                        "cargo metadata output: a target of `{n}` has no `kind` list"
+                    ))
+                }
             };
             if !is_bin {
                 continue;
             }
-            let b = t.get("name").and_then(json::J::str).ok_or_else(|| format!("cargo metadata output: a binary target of `{n}` has no name"))?;
+            let b = t.get("name").and_then(json::J::str).ok_or_else(|| {
+                format!("cargo metadata output: a binary target of `{n}` has no name")
+            })?;
             if !valid_package(b) {
                 return Err(format!("cargo metadata gave the binary target name `{b}` (package `{n}`), which is not a plain cargo name; refusing to use it in a file name"));
             }
@@ -72,13 +93,28 @@ pub fn cargo(cfg: &Config) -> Command {
 /// The stdout of `cargo metadata --no-deps --format-version 1 --offline` in `dir`, run with the scrubbed environment.
 pub fn metadata_json(cfg: &Config, dir: &Path) -> Result<String, String> {
     let out = cargo(cfg)
-        .args(["metadata", "--no-deps", "--format-version", "1", "--offline"])
+        .args([
+            "metadata",
+            "--no-deps",
+            "--format-version",
+            "1",
+            "--offline",
+        ])
         .current_dir(dir)
         .stdin(Stdio::null())
         .output()
-        .map_err(|e| format!("cannot start cargo to list the packages in {}: {e}", dir.display()))?;
+        .map_err(|e| {
+            format!(
+                "cannot start cargo to list the packages in {}: {e}",
+                dir.display()
+            )
+        })?;
     if !out.status.success() {
-        return Err(format!("cargo metadata failed in {}: {}", dir.display(), String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!(
+            "cargo metadata failed in {}: {}",
+            dir.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -103,7 +139,12 @@ fn is_reparse_point(_: &std::fs::Metadata) -> bool {
 /// The first of `p` and its parents (up to the root of the drive) that is a symlink, junction or reparse point. Missing
 /// parts are fine (nothing to follow).
 pub(super) fn link_in_path(p: &Path) -> Option<PathBuf> {
-    p.ancestors().find(|a| std::fs::symlink_metadata(a).is_ok_and(|m| m.file_type().is_symlink() || is_reparse_point(&m))).map(Path::to_path_buf)
+    p.ancestors()
+        .find(|a| {
+            std::fs::symlink_metadata(a)
+                .is_ok_and(|m| m.file_type().is_symlink() || is_reparse_point(&m))
+        })
+        .map(Path::to_path_buf)
 }
 
 /// A cargo profile whose artifacts a clean removes. `cargo clean -p <package>` alone removes only the dev profile's: a
@@ -132,8 +173,14 @@ pub const CLEAN_PROFILES: [Profile; 2] = [Profile::Dev, Profile::Release];
 /// symlink, junction or reparse point on the way to it. `what` starts the message ("refusing to clean", ...).
 pub(super) fn guard_build_dir(cfg: &Config, what: &str) -> Result<(), String> {
     let b = &cfg.build_dir;
-    if !b.starts_with(&cfg.root) || *b == cfg.root || !b.components().all(|c| !matches!(c, Component::ParentDir)) {
-        return Err(format!("{what}: the build folder {} is not strictly inside root", b.display()));
+    if !b.starts_with(&cfg.root)
+        || *b == cfg.root
+        || !b.components().all(|c| !matches!(c, Component::ParentDir))
+    {
+        return Err(format!(
+            "{what}: the build folder {} is not strictly inside root",
+            b.display()
+        ));
     }
     if let Some(l) = link_in_path(b) {
         return Err(format!("{what}: {} is a symlink, junction or reparse point (on the way to the build folder {}), so cleaning could reach somewhere that is not ours", l.display(), b.display()));
@@ -144,17 +191,36 @@ pub(super) fn guard_build_dir(cfg: &Config, what: &str) -> Result<(), String> {
 /// The one and only place a `cargo clean` is made. Always `-p <package>`, always aimed at `build_dir`, for one `profile` (dev, or
 /// `--release`). Refuses (Err, nothing run) if the package name is not a plain cargo name, `build_dir` is not strictly inside
 /// root, or the source folder lies inside `build_dir` (cleaning would then be pointed at, or beside, sources).
-pub fn clean_command(cfg: &Config, dir: &Path, package: &str, profile: Profile) -> Result<Command, String> {
+pub fn clean_command(
+    cfg: &Config,
+    dir: &Path,
+    package: &str,
+    profile: Profile,
+) -> Result<Command, String> {
     if !valid_package(package) {
-        return Err(format!("refusing to clean: `{package}` is not a plain package name"));
+        return Err(format!(
+            "refusing to clean: `{package}` is not a plain package name"
+        ));
     }
     let b = &cfg.build_dir;
     guard_build_dir(cfg, "refusing to clean")?;
     if dir.starts_with(b) {
-        return Err(format!("refusing to clean: the source folder {} is inside the build folder {}", dir.display(), b.display()));
+        return Err(format!(
+            "refusing to clean: the source folder {} is inside the build folder {}",
+            dir.display(),
+            b.display()
+        ));
     }
     let mut c = cargo(cfg);
-    c.arg("clean").arg("-p").arg(package).arg("--offline").arg("--target-dir").arg(b).current_dir(dir).env("CARGO_TARGET_DIR", b).stdin(Stdio::null());
+    c.arg("clean")
+        .arg("-p")
+        .arg(package)
+        .arg("--offline")
+        .arg("--target-dir")
+        .arg(b)
+        .current_dir(dir)
+        .env("CARGO_TARGET_DIR", b)
+        .stdin(Stdio::null());
     if profile == Profile::Release {
         c.arg("--release");
     }
@@ -171,4 +237,3 @@ pub const RUN_NOTE_PREFIX: &str = "run:";
 pub fn note_folder(note: &str) -> &str {
     note.strip_prefix(RUN_NOTE_PREFIX).unwrap_or(note)
 }
-

@@ -9,10 +9,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-#[allow(dead_code)]
-#[path = "../src/json.rs"]
-mod j;
-use j::{parse, J};
+use broadsword::json::{parse, J};
 
 mod support;
 use support::bin;

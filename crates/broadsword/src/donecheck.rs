@@ -68,15 +68,25 @@ const SUBCOMMANDS: [&str; 4] = ["test", "check", "build", "run"];
 const COVERED: [&str; 2] = ["test", "check"];
 
 /// Characters refused in every argument: the system shell would read them as syntax once `broadsword run` hands its command on.
-const SHELL_CHARS: [char; 15] = ['&', '|', '<', '>', '^', '%', ';', '$', '`', '"', '\'', '(', ')', '\n', '\r'];
+const SHELL_CHARS: [char; 15] = [
+    '&', '|', '<', '>', '^', '%', ';', '$', '`', '"', '\'', '(', ')', '\n', '\r',
+];
 
 /// One item of the brief's done check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Item {
     /// Runnable: `args` follow the program (the running binary), exactly as they are passed.
-    Run { label: String, text: String, args: Vec<String> },
+    Run {
+        label: String,
+        text: String,
+        args: Vec<String>,
+    },
     /// Shown to the reviewer as not run, with the reason.
-    NotRun { label: String, text: String, why: String },
+    NotRun {
+        label: String,
+        text: String,
+        why: String,
+    },
     /// `broadsword test|check` of the entry's own project and task: the queue's own check covers it; never run.
     Covered { label: String, text: String },
 }
@@ -84,7 +94,9 @@ pub enum Item {
 impl Item {
     pub fn label(&self) -> &str {
         match self {
-            Item::Run { label, .. } | Item::NotRun { label, .. } | Item::Covered { label, .. } => label,
+            Item::Run { label, .. } | Item::NotRun { label, .. } | Item::Covered { label, .. } => {
+                label
+            }
         }
     }
 }
@@ -98,7 +110,10 @@ pub struct Plan {
 
 impl Plan {
     pub fn runnable(&self) -> usize {
-        self.items.iter().filter(|i| matches!(i, Item::Run { .. })).count()
+        self.items
+            .iter()
+            .filter(|i| matches!(i, Item::Run { .. }))
+            .count()
     }
 }
 
@@ -110,7 +125,12 @@ fn is_heading(line: &str) -> bool {
 }
 
 fn is_done_check_heading(line: &str) -> bool {
-    is_heading(line) && line.trim_start().trim_start_matches(['#', '*', ' ']).to_lowercase().starts_with("done check")
+    is_heading(line)
+        && line
+            .trim_start()
+            .trim_start_matches(['#', '*', ' '])
+            .to_lowercase()
+            .starts_with("done check")
 }
 
 /// `1. text` / `1) text` -> ("1", "text").
@@ -122,7 +142,8 @@ fn numbered(line: &str) -> Option<(String, &str)> {
     }
     let rest = &t[digits.len()..];
     let rest = rest.strip_prefix('.').or_else(|| rest.strip_prefix(')'))?;
-    (rest.is_empty() || rest.starts_with(' ') || rest.starts_with('\t')).then(|| (digits, rest.trim()))
+    (rest.is_empty() || rest.starts_with(' ') || rest.starts_with('\t'))
+        .then(|| (digits, rest.trim()))
 }
 
 /// The first backtick span of `line`, if it has a closed one.
@@ -147,7 +168,12 @@ fn is_broadsword(tok: &str) -> bool {
 }
 
 /// THE rule: is this done-check command one the queue may run for this entry? `Ok(args)` are the arguments after the program.
-pub fn classify(command: &str, projects_dir: &Path, project: &str, task: &str) -> Result<Vec<String>, String> {
+pub fn classify(
+    command: &str,
+    projects_dir: &Path,
+    project: &str,
+    task: &str,
+) -> Result<Vec<String>, String> {
     classify_for(command, projects_dir, project, task, cfg!(windows))
 }
 
@@ -156,10 +182,23 @@ const NEEDS_WINDOWS: &str = "done-check execution needs Windows job-object conta
 
 /// `classify` with the platform as a parameter, so the non-Windows rule is testable on Windows. Off Windows a command that would
 /// otherwise run (`build`, `run`) is refused with `NEEDS_WINDOWS`; `test` and `check` are never run on any platform.
-fn classify_for(command: &str, projects_dir: &Path, project: &str, task: &str, windows: bool) -> Result<Vec<String>, String> {
+fn classify_for(
+    command: &str,
+    projects_dir: &Path,
+    project: &str,
+    task: &str,
+    windows: bool,
+) -> Result<Vec<String>, String> {
     if let Some(c) = command.chars().find(|c| SHELL_CHARS.contains(c)) {
-        let what = if c == '<' || c == '>' { "an unfilled placeholder or a redirection" } else { "a shell character" };
-        return Err(format!("it contains `{}` ({what}); the queue runs no shell and passes no shell syntax on", c.escape_default()));
+        let what = if c == '<' || c == '>' {
+            "an unfilled placeholder or a redirection"
+        } else {
+            "a shell character"
+        };
+        return Err(format!(
+            "it contains `{}` ({what}); the queue runs no shell and passes no shell syntax on",
+            c.escape_default()
+        ));
     }
     let toks: Vec<&str> = command.split_whitespace().collect();
     let Some(first) = toks.first() else {
@@ -170,12 +209,18 @@ fn classify_for(command: &str, projects_dir: &Path, project: &str, task: &str, w
     }
     let sub = toks.get(1).copied().unwrap_or("");
     if !SUBCOMMANDS.contains(&sub) {
-        return Err(format!("`{}` is not one of the job commands the queue runs (test, check, build, run)", if sub.is_empty() { "(nothing)" } else { sub }));
+        return Err(format!(
+            "`{}` is not one of the job commands the queue runs (test, check, build, run)",
+            if sub.is_empty() { "(nothing)" } else { sub }
+        ));
     }
     let named = toks.get(2).copied().unwrap_or("");
-    let canon = job::canonical_project(projects_dir, named).map_err(|e| format!("its project is not usable: {e}"))?;
+    let canon = job::canonical_project(projects_dir, named)
+        .map_err(|e| format!("its project is not usable: {e}"))?;
     if canon != project {
-        return Err(format!("it names project `{canon}`, not this entry's project `{project}`"));
+        return Err(format!(
+            "it names project `{canon}`, not this entry's project `{project}`"
+        ));
     }
     let rest = &toks[3..];
     let (flag, id, tail) = match rest {
@@ -186,7 +231,9 @@ fn classify_for(command: &str, projects_dir: &Path, project: &str, task: &str, w
         return Err(format!("it has no `--task {task}` right after the project, so it would build the main checkout, not this branch"));
     }
     if id != task {
-        return Err(format!("it names task `{id}`, not this entry's task `{task}`"));
+        return Err(format!(
+            "it names task `{id}`, not this entry's task `{task}`"
+        ));
     }
     let mut args: Vec<String> = vec![sub.to_string(), canon, "--task".into(), task.to_string()];
     match (sub, tail) {
@@ -194,9 +241,16 @@ fn classify_for(command: &str, projects_dir: &Path, project: &str, task: &str, w
             args.push("--".into());
             args.extend(cmd.iter().map(|s| s.to_string()));
         }
-        ("run", _) => return Err("`broadsword run` needs `-- <command>` right after `--task <task>`".into()),
+        ("run", _) => {
+            return Err("`broadsword run` needs `-- <command>` right after `--task <task>`".into())
+        }
         (_, []) => {}
-        (_, extra) => return Err(format!("`broadsword {sub}` takes nothing after `--task <task>`; it has `{}`", extra.join(" "))),
+        (_, extra) => {
+            return Err(format!(
+                "`broadsword {sub}` takes nothing after `--task <task>`; it has `{}`",
+                extra.join(" ")
+            ))
+        }
     }
     if !windows && !COVERED.contains(&sub) {
         return Err(NEEDS_WINDOWS.into());
@@ -235,18 +289,36 @@ pub fn plan(brief: &str, projects_dir: &Path, project: &str, task: &str) -> Plan
         };
         let text = text.to_string();
         let Some(span) = first_span(&text) else {
-            items.push(Item::NotRun { label, text, why: "no command in backticks".into() });
+            items.push(Item::NotRun {
+                label,
+                text,
+                why: "no command in backticks".into(),
+            });
             continue;
         };
         if !is_numbered {
-            items.push(Item::NotRun { label, text, why: "not a numbered line of the done check".into() });
+            items.push(Item::NotRun {
+                label,
+                text,
+                why: "not a numbered line of the done check".into(),
+            });
             continue;
         }
         let cmd = fill(span, project, task);
         match classify(&cmd, projects_dir, project, task) {
-            Ok(args) if COVERED.contains(&args[0].as_str()) => items.push(Item::Covered { label, text: cmd }),
-            Ok(args) => items.push(Item::Run { label, text: cmd, args }),
-            Err(why) => items.push(Item::NotRun { label, text: cmd, why }),
+            Ok(args) if COVERED.contains(&args[0].as_str()) => {
+                items.push(Item::Covered { label, text: cmd })
+            }
+            Ok(args) => items.push(Item::Run {
+                label,
+                text: cmd,
+                args,
+            }),
+            Err(why) => items.push(Item::NotRun {
+                label,
+                text: cmd,
+                why,
+            }),
         }
     }
     Plan { found, items }
@@ -277,10 +349,17 @@ pub enum Ended {
     TimedOut,
     /// The command itself exited (with this code), but something it started was still running at the deadline (holding its
     /// output or not): it did not finish. Everything it started was then killed (`killed`: the kill call succeeded).
-    LeftRunning { code: Option<i32>, killed: bool },
+    LeftRunning {
+        code: Option<i32>,
+        killed: bool,
+    },
     /// The command itself exited (with this code), but whether something it started was still running could not be asked
     /// (`why`): fail closed. Everything it started was then killed (`killed`: the kill call succeeded).
-    CannotTell { code: Option<i32>, why: String, killed: bool },
+    CannotTell {
+        code: Option<i32>,
+        why: String,
+        killed: bool,
+    },
     NotStarted(String),
 }
 
@@ -489,7 +568,13 @@ fn acquire_donecheck_proof(cfg: &crate::config::Config) -> Option<(String, DoneC
     let dir = cfg.state_dir.join("queue");
     std::fs::create_dir_all(&dir).ok()?;
     let path = dir.join(format!("{token}.lock"));
-    let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path).ok()?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .ok()?;
     file.try_lock().ok()?;
     Some((token, DoneCheckProof { _file: file, path }))
 }
@@ -497,10 +582,14 @@ fn acquire_donecheck_proof(cfg: &crate::config::Config) -> Option<(String, DoneC
 /// Returns true only when this process is genuinely running inside an active `donecheck` Job Object
 /// (verified via OS lock held by `donecheck` + `IsProcessInJob` on Windows).
 pub(crate) fn in_verified_donecheck_group(cfg: &crate::config::Config) -> bool {
-    let Ok(token) = std::env::var(DONECHECK_GROUP_ENV) else { return false };
+    let Ok(token) = std::env::var(DONECHECK_GROUP_ENV) else {
+        return false;
+    };
     let valid_token = token.starts_with("donecheck-")
         && token.len() <= 64
-        && token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-');
     if !valid_token {
         return false;
     }
@@ -509,28 +598,59 @@ pub(crate) fn in_verified_donecheck_group(cfg: &crate::config::Config) -> bool {
         return false;
     }
     let path = cfg.state_dir.join("queue").join(format!("{token}.lock"));
-    let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(&path) else { return false };
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+    else {
+        return false;
+    };
     matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
 }
 
 /// Run `exe args` in `dir` under `limits`. Every line of output is redacted with `secrets` before it is kept.
-pub fn run_one(cfg: &Config, exe: &Path, dir: &Path, args: &[String], limits: &Limits, secrets: &Secrets) -> Ran {
+pub fn run_one(
+    cfg: &Config,
+    exe: &Path,
+    dir: &Path,
+    args: &[String],
+    limits: &Limits,
+    secrets: &Secrets,
+) -> Ran {
     let start = Instant::now();
     if !cfg!(windows) {
         // belt and braces: `classify` already refuses every runnable line off Windows, so nothing reaches here; if something
         // does, nothing is spawned
-        return Ran { ended: Ended::NotStarted(NEEDS_WINDOWS.into()), secs: 0.0, tail: Vec::new(), dropped: 0, step_failed: false };
+        return Ran {
+            ended: Ended::NotStarted(NEEDS_WINDOWS.into()),
+            secs: 0.0,
+            tail: Vec::new(),
+            dropped: 0,
+            step_failed: false,
+        };
     }
     let mut cmd = scrub::command(cfg, exe); // the one spawn helper: the scrubbed environment, never a shell
     let _dc_proof = acquire_donecheck_proof(cfg).map(|(token, proof)| {
         cmd.env(DONECHECK_GROUP_ENV, token);
         proof
     });
-    cmd.args(args).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.args(args)
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     group::prepare(&mut cmd);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
-        Err(e) => return Ran { ended: Ended::NotStarted(secrets.redact(&e.to_string())), secs: 0.0, tail: Vec::new(), dropped: 0, step_failed: false },
+        Err(e) => {
+            return Ran {
+                ended: Ended::NotStarted(secrets.redact(&e.to_string())),
+                secs: 0.0,
+                tail: Vec::new(),
+                dropped: 0,
+                step_failed: false,
+            }
+        }
     };
     // Everything the command starts, so it can all be killed even after the command itself has exited (when `kill_tree` can
     // no longer find the tree from its pid). The child is still suspended here (Windows): it runs only once it is in the group,
@@ -540,21 +660,44 @@ pub fn run_one(cfg: &Config, exe: &Path, dir: &Path, args: &[String], limits: &L
         Err(e) => {
             let _ = child.kill();
             let _ = child.wait();
-            return Ran { ended: Ended::NotStarted(e), secs: start.elapsed().as_secs_f64(), tail: Vec::new(), dropped: 0, step_failed: false };
+            return Ran {
+                ended: Ended::NotStarted(e),
+                secs: start.elapsed().as_secs_f64(),
+                tail: Vec::new(),
+                dropped: 0,
+                step_failed: false,
+            };
         }
     };
     let marker = format!("{}: FAILED", args.first().map(String::as_str).unwrap_or(""));
-    let tail = Arc::new(Mutex::new(Tail { lines: VecDeque::new(), max: limits.tail_lines, max_bytes: limits.tail_bytes, bytes: 0, dropped: 0, marker, marked: false }));
+    let tail = Arc::new(Mutex::new(Tail {
+        lines: VecDeque::new(),
+        max: limits.tail_lines,
+        max_bytes: limits.tail_bytes,
+        bytes: 0,
+        dropped: 0,
+        marker,
+        marked: false,
+    }));
     let secrets = Arc::new(secrets.clone());
     let line_cap = limits.tail_bytes;
-    let readers: Vec<std::thread::JoinHandle<()>> = [child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>), child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>)]
-        .into_iter()
-        .flatten()
-        .map(|s| {
-            let (t, sc) = (Arc::clone(&tail), Arc::clone(&secrets));
-            std::thread::spawn(move || pump(s, t, sc, line_cap))
-        })
-        .collect();
+    let readers: Vec<std::thread::JoinHandle<()>> = [
+        child
+            .stdout
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
+        child
+            .stderr
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|s| {
+        let (t, sc) = (Arc::clone(&tail), Arc::clone(&secrets));
+        std::thread::spawn(move || pump(s, t, sc, line_cap))
+    })
+    .collect();
     let kill_all = |child: &mut std::process::Child| {
         kill::everything(&group, child, sys::kill_tree); // Kill the job before the blocking tree backstop.
     };
@@ -602,9 +745,24 @@ pub fn run_one(cfg: &Config, exe: &Path, dir: &Path, args: &[String], limits: &L
     // Belt and braces: whatever the ending, nothing the command started outlives this call (an empty group: a no-op).
     group.kill();
     let secs = start.elapsed().as_secs_f64();
-    let (lines, dropped, step_failed) = tail.lock().map(|t| (t.lines.iter().cloned().collect::<Vec<_>>(), t.dropped, t.marked)).unwrap_or_default();
+    let (lines, dropped, step_failed) = tail
+        .lock()
+        .map(|t| {
+            (
+                t.lines.iter().cloned().collect::<Vec<_>>(),
+                t.dropped,
+                t.marked,
+            )
+        })
+        .unwrap_or_default();
     let (lines, cut) = fit(&lines, limits.tail_bytes, &secrets);
-    Ran { ended, secs, tail: lines, dropped: dropped + cut, step_failed }
+    Ran {
+        ended,
+        secs,
+        tail: lines,
+        dropped: dropped + cut,
+        step_failed,
+    }
 }
 
 /// Everything a done-check command starts, as one unit that can be killed at once (`sys::group`).
@@ -623,7 +781,10 @@ pub struct Report {
 
 impl Report {
     pub fn verdict(&self) -> Verdict {
-        self.stopped_at.as_ref().map(|(_, v)| v.clone()).unwrap_or(Verdict::Pass)
+        self.stopped_at
+            .as_ref()
+            .map(|(_, v)| v.clone())
+            .unwrap_or(Verdict::Pass)
     }
 
     /// The text the reviewer and the `.donecheck` file get (redact it again before it is stored or sent: belt and braces).
@@ -635,7 +796,12 @@ impl Report {
             return s;
         }
         let run = self.ran.iter().filter(|r| r.is_some()).count();
-        let covered_n = self.plan.items.iter().filter(|i| matches!(i, Item::Covered { .. })).count();
+        let covered_n = self
+            .plan
+            .items
+            .iter()
+            .filter(|i| matches!(i, Item::Covered { .. }))
+            .count();
         s.push_str(&format!(
             "{} item(s) in the brief's Done check: {} runnable, {} run by the queue, {} COVERED by the queue's check, {} NOT RUN. Program: {} (this queue's own binary; commands were passed as an argument list, no shell, in the task's worktree, timeout {} s each, last {} lines kept).\n",
             self.plan.items.len(),
@@ -659,9 +825,18 @@ impl Report {
                         Verdict::Fail(m) => format!("FAIL ({m})"),
                         Verdict::Inconclusive(m) => format!("NO VERDICT ({m})"),
                     };
-                    s.push_str(&format!("[{label}] RUN: {text}\n  argv: {:?}\n  result: {v}; {}; {:.1} s\n", args, r.ended_text(limits), r.secs));
+                    s.push_str(&format!(
+                        "[{label}] RUN: {text}\n  argv: {:?}\n  result: {v}; {}; {:.1} s\n",
+                        args,
+                        r.ended_text(limits),
+                        r.secs
+                    ));
                     if r.dropped > 0 {
-                        s.push_str(&format!("  last {} line(s) of its output ({} earlier line(s) cut):\n", r.tail.len(), r.dropped));
+                        s.push_str(&format!(
+                            "  last {} line(s) of its output ({} earlier line(s) cut):\n",
+                            r.tail.len(),
+                            r.dropped
+                        ));
                     } else {
                         s.push_str(&format!("  its output ({} line(s)):\n", r.tail.len()));
                     }
@@ -670,13 +845,17 @@ impl Report {
                     }
                 }
                 (Item::Run { label, text, .. }, None) => {
-                    s.push_str(&format!("[{label}] NOT RUN (an earlier done-check command did not pass): {text}\n"));
+                    s.push_str(&format!(
+                        "[{label}] NOT RUN (an earlier done-check command did not pass): {text}\n"
+                    ));
                 }
                 (Item::Covered { label, text }, _) => {
                     s.push_str(&format!("[{label}] {covered}: {text}\n  not run again: the queue's own check runs the same build and tests on this commit\n"));
                 }
                 (Item::NotRun { label, text, why }, _) => {
-                    s.push_str(&format!("[{label}] NOT RUN (manual): {text}\n  why: {why}\n"));
+                    s.push_str(&format!(
+                        "[{label}] NOT RUN (manual): {text}\n  why: {why}\n"
+                    ));
                 }
             }
         }
@@ -685,26 +864,43 @@ impl Report {
 }
 
 /// Run every runnable item of `plan` in order in `dir`, stopping at the first one that does not pass.
-pub fn run_plan(cfg: &Config, exe: &Path, dir: &Path, plan: Plan, limits: &Limits, secrets: &Secrets, mut progress: impl FnMut(&str)) -> Report {
+pub fn run_plan(
+    cfg: &Config,
+    exe: &Path,
+    dir: &Path,
+    plan: Plan,
+    limits: &Limits,
+    secrets: &Secrets,
+    mut progress: impl FnMut(&str),
+) -> Report {
     let mut ran: Vec<Option<Ran>> = vec![None; plan.items.len()];
     let mut stopped_at = None;
     for (i, item) in plan.items.iter().enumerate() {
-        let Item::Run { label, text, args } = item else { continue };
+        let Item::Run { label, text, args } = item else {
+            continue;
+        };
         progress(&format!("done check [{label}]: {text}"));
         let r = run_one(cfg, exe, dir, args, limits, secrets);
         let v = r.verdict();
-        progress(&format!("done check [{label}]: {}", match &v {
-            Verdict::Pass => format!("passed in {:.1} s", r.secs),
-            Verdict::Fail(m) => format!("FAILED: {m}"),
-            Verdict::Inconclusive(m) => format!("no verdict: {m}"),
-        }));
+        progress(&format!(
+            "done check [{label}]: {}",
+            match &v {
+                Verdict::Pass => format!("passed in {:.1} s", r.secs),
+                Verdict::Fail(m) => format!("FAILED: {m}"),
+                Verdict::Inconclusive(m) => format!("no verdict: {m}"),
+            }
+        ));
         ran[i] = Some(r);
         if v != Verdict::Pass {
             stopped_at = Some((i, v));
             break;
         }
     }
-    Report { plan, ran, stopped_at }
+    Report {
+        plan,
+        ran,
+        stopped_at,
+    }
 }
 
 #[cfg(test)]
@@ -721,12 +917,29 @@ mod tests {
     #[test]
     fn off_windows_every_runnable_line_is_not_run_and_covered_lines_stay_covered() {
         let p = Path::new("no-such-projects-folder");
-        for cmd in ["broadsword build broadsword --task t-1", "broadsword run broadsword --task t-1 -- cargo test"] {
-            assert!(classify_for(cmd, p, "broadsword", T, true).is_ok(), "runnable on Windows: {cmd}");
-            let why = classify_for(cmd, p, "broadsword", T, false).expect_err("not runnable off Windows");
-            assert!(why.contains("needs Windows job-object containment"), "{why}");
+        for cmd in [
+            "broadsword build broadsword --task t-1",
+            "broadsword run broadsword --task t-1 -- cargo test",
+        ] {
+            assert!(
+                classify_for(cmd, p, "broadsword", T, true).is_ok(),
+                "runnable on Windows: {cmd}"
+            );
+            let why =
+                classify_for(cmd, p, "broadsword", T, false).expect_err("not runnable off Windows");
+            assert!(
+                why.contains("needs Windows job-object containment"),
+                "{why}"
+            );
         }
-        let covered = classify_for("broadsword test broadsword --task t-1", p, "broadsword", T, false).unwrap();
+        let covered = classify_for(
+            "broadsword test broadsword --task t-1",
+            p,
+            "broadsword",
+            T,
+            false,
+        )
+        .unwrap();
         assert_eq!(covered[0], "test");
         let other = classify_for("cargo test", p, "broadsword", T, false).unwrap_err();
         assert!(other.contains("not the Broadsword binary"), "{other}");
@@ -735,17 +948,45 @@ mod tests {
     #[test]
     #[cfg(windows)]
     fn the_job_commands_of_the_entrys_own_project_and_task_run() {
-        assert_eq!(c("broadsword test broadsword --task t-1").unwrap(), ["test", "broadsword", "--task", "t-1"]);
-        assert_eq!(c("broadsword check BroadSword --task t-1").unwrap(), ["check", "broadsword", "--task", "t-1"], "the canonical name is passed");
-        assert_eq!(c(r"C:\x\build\bin\broadsword.exe build broadsword --task t-1").unwrap()[0], "build", "a path to the binary is accepted (the queue's own binary runs)");
-        assert_eq!(c("broadsword run broadsword --task t-1 -- cargo clippy -- -D warnings").unwrap(), ["run", "broadsword", "--task", "t-1", "--", "cargo", "clippy", "--", "-D", "warnings"]);
+        assert_eq!(
+            c("broadsword test broadsword --task t-1").unwrap(),
+            ["test", "broadsword", "--task", "t-1"]
+        );
+        assert_eq!(
+            c("broadsword check BroadSword --task t-1").unwrap(),
+            ["check", "broadsword", "--task", "t-1"],
+            "the canonical name is passed"
+        );
+        assert_eq!(
+            c(r"C:\x\build\bin\broadsword.exe build broadsword --task t-1").unwrap()[0],
+            "build",
+            "a path to the binary is accepted (the queue's own binary runs)"
+        );
+        assert_eq!(
+            c("broadsword run broadsword --task t-1 -- cargo clippy -- -D warnings").unwrap(),
+            [
+                "run",
+                "broadsword",
+                "--task",
+                "t-1",
+                "--",
+                "cargo",
+                "clippy",
+                "--",
+                "-D",
+                "warnings"
+            ]
+        );
     }
 
     /// Off Windows the same lines classify as NOT RUN with the NEEDS_WINDOWS reason (`test` stays covered).
     #[test]
     #[cfg(not(windows))]
     fn off_windows_the_job_commands_are_not_run_with_the_windows_reason() {
-        assert_eq!(c("broadsword test broadsword --task t-1").unwrap(), ["test", "broadsword", "--task", "t-1"]);
+        assert_eq!(
+            c("broadsword test broadsword --task t-1").unwrap(),
+            ["test", "broadsword", "--task", "t-1"]
+        );
         for cmd in [
             "broadsword build broadsword --task t-1",
             r"C:\x\build\bin\broadsword.exe build broadsword --task t-1",
@@ -766,14 +1007,38 @@ mod tests {
             ("broadsword test broadsword --task t-2", "names task `t-2`"),
             ("broadsword test ../x --task t-1", "not usable"),
             ("broadsword test crash-sim --task t-1", "not usable"),
-            ("broadsword test broadsword --task t-1 --release", "takes nothing after"),
-            ("broadsword run broadsword --task t-1", "needs `-- <command>`"),
-            ("broadsword run broadsword --task t-1 -- echo a & del x", "shell character"),
-            ("broadsword run broadsword --task t-1 -- type x | more", "shell character"),
-            ("broadsword run broadsword --task t-1 -- echo %PATH%", "shell character"),
-            ("broadsword test <project> --task t-1", "unfilled placeholder"),
-            ("broadsword run broadsword --task t-1 -- echo \"a b\"", "shell character"),
-            ("notbroadsword test broadsword --task t-1", "not the Broadsword binary"),
+            (
+                "broadsword test broadsword --task t-1 --release",
+                "takes nothing after",
+            ),
+            (
+                "broadsword run broadsword --task t-1",
+                "needs `-- <command>`",
+            ),
+            (
+                "broadsword run broadsword --task t-1 -- echo a & del x",
+                "shell character",
+            ),
+            (
+                "broadsword run broadsword --task t-1 -- type x | more",
+                "shell character",
+            ),
+            (
+                "broadsword run broadsword --task t-1 -- echo %PATH%",
+                "shell character",
+            ),
+            (
+                "broadsword test <project> --task t-1",
+                "unfilled placeholder",
+            ),
+            (
+                "broadsword run broadsword --task t-1 -- echo \"a b\"",
+                "shell character",
+            ),
+            (
+                "notbroadsword test broadsword --task t-1",
+                "not the Broadsword binary",
+            ),
             ("", "empty"),
         ] {
             let e = c(cmd).expect_err(cmd);
@@ -790,12 +1055,29 @@ mod tests {
         assert!(p.found);
         let labels: Vec<&str> = p.items.iter().map(|i| i.label()).collect();
         assert_eq!(labels, ["1", "2", "3", "line 1", "4"], "{p:?}");
-        assert!(matches!(&p.items[0], Item::Covered { text, .. } if text == "broadsword test broadsword --task t-1"), "test/check lines are COVERED, never run");
-        assert!(matches!(&p.items[1], Item::NotRun { why, .. } if why.contains("not the Broadsword binary")));
-        assert!(matches!(&p.items[2], Item::NotRun { why, .. } if why == "no command in backticks"));
-        assert!(matches!(&p.items[3], Item::NotRun { why, .. } if why.contains("not a numbered line")));
-        assert!(matches!(&p.items[4], Item::Run { args, .. } if args == &["run", "broadsword", "--task", "t-1", "--", "cargo", "clippy"]), "{:?}", p.items[4]);
-        assert_eq!(p.runnable(), 1, "the section ends at the next heading: item 5 is outside it");
+        assert!(
+            matches!(&p.items[0], Item::Covered { text, .. } if text == "broadsword test broadsword --task t-1"),
+            "test/check lines are COVERED, never run"
+        );
+        assert!(
+            matches!(&p.items[1], Item::NotRun { why, .. } if why.contains("not the Broadsword binary"))
+        );
+        assert!(
+            matches!(&p.items[2], Item::NotRun { why, .. } if why == "no command in backticks")
+        );
+        assert!(
+            matches!(&p.items[3], Item::NotRun { why, .. } if why.contains("not a numbered line"))
+        );
+        assert!(
+            matches!(&p.items[4], Item::Run { args, .. } if args == &["run", "broadsword", "--task", "t-1", "--", "cargo", "clippy"]),
+            "{:?}",
+            p.items[4]
+        );
+        assert_eq!(
+            p.runnable(),
+            1,
+            "the section ends at the next heading: item 5 is outside it"
+        );
     }
 
     /// Off Windows the parse is the same except the `run` line (item 4) is NOT RUN with the NEEDS_WINDOWS reason.
@@ -807,43 +1089,115 @@ mod tests {
         let labels: Vec<&str> = p.items.iter().map(|i| i.label()).collect();
         assert_eq!(labels, ["1", "2", "3", "line 1", "4"], "{p:?}");
         assert!(matches!(&p.items[0], Item::Covered { .. }));
-        assert!(matches!(&p.items[4], Item::NotRun { why, .. } if why == NEEDS_WINDOWS), "{:?}", p.items[4]);
+        assert!(
+            matches!(&p.items[4], Item::NotRun { why, .. } if why == NEEDS_WINDOWS),
+            "{:?}",
+            p.items[4]
+        );
         assert_eq!(p.runnable(), 0);
     }
 
     #[test]
     fn a_brief_without_a_done_check_says_so() {
-        let p = plan("# Brief\n\n**Task:** x\n", Path::new("none"), "broadsword", T);
+        let p = plan(
+            "# Brief\n\n**Task:** x\n",
+            Path::new("none"),
+            "broadsword",
+            T,
+        );
         assert!(!p.found && p.items.is_empty());
-        let r = Report { plan: p, ran: vec![], stopped_at: None };
-        let lim = Limits { timeout: Duration::from_secs(1), tail_lines: 5, tail_bytes: 100 };
-        assert!(r.text(Path::new("bs"), &lim, "COVERED").contains("no \"Done check\" section"));
+        let r = Report {
+            plan: p,
+            ran: vec![],
+            stopped_at: None,
+        };
+        let lim = Limits {
+            timeout: Duration::from_secs(1),
+            tail_lines: 5,
+            tail_bytes: 100,
+        };
+        assert!(r
+            .text(Path::new("bs"), &lim, "COVERED")
+            .contains("no \"Done check\" section"));
     }
 
     #[test]
     fn the_tail_keeps_the_end_within_the_byte_cap() {
-        let lines: Vec<String> = ["aaaa", "bbbb", "cccc"].iter().map(|s| s.to_string()).collect();
-        assert_eq!(fit(&lines, 10, &Secrets::default()), (vec!["bbbb".to_string(), "cccc".to_string()], 1));
+        let lines: Vec<String> = ["aaaa", "bbbb", "cccc"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            fit(&lines, 10, &Secrets::default()),
+            (vec!["bbbb".to_string(), "cccc".to_string()], 1)
+        );
         let (one, cut) = fit(&["0123456789".to_string()], 4, &Secrets::default());
         assert_eq!((one, cut), (vec!["...6789".to_string()], 0));
     }
 
     #[test]
     fn exit_codes_map_to_verdicts() {
-        let r = |e| Ran { ended: e, secs: 0.0, tail: vec![], dropped: 0, step_failed: false };
-        let failed = |e| Ran { step_failed: true, ..r(e) };
+        let r = |e| Ran {
+            ended: e,
+            secs: 0.0,
+            tail: vec![],
+            dropped: 0,
+            step_failed: false,
+        };
+        let failed = |e| Ran {
+            step_failed: true,
+            ..r(e)
+        };
         assert_eq!(r(Ended::Exited(Some(0))).verdict(), Verdict::Pass);
-        assert_eq!(failed(Ended::Exited(Some(0))).verdict(), Verdict::Pass, "exit 0 is a pass whatever was printed");
+        assert_eq!(
+            failed(Ended::Exited(Some(0))).verdict(),
+            Verdict::Pass,
+            "exit 0 is a pass whatever was printed"
+        );
         for c in [1, 2, 3, 128] {
-            assert!(matches!(failed(Ended::Exited(Some(c))).verdict(), Verdict::Fail(_)), "exit {c} after the job's own FAILED line");
+            assert!(
+                matches!(failed(Ended::Exited(Some(c))).verdict(), Verdict::Fail(_)),
+                "exit {c} after the job's own FAILED line"
+            );
         }
         assert!(matches!(r(Ended::TimedOut).verdict(), Verdict::Fail(_)));
         for killed in [true, false] {
-            assert!(matches!(r(Ended::LeftRunning { code: Some(0), killed }).verdict(), Verdict::Fail(_)), "exit 0 with something still running at the deadline never passes");
-            assert!(matches!(r(Ended::CannotTell { code: Some(0), why: "x".into(), killed }).verdict(), Verdict::Fail(_)), "exit 0 with its group not asked never passes");
+            assert!(
+                matches!(
+                    r(Ended::LeftRunning {
+                        code: Some(0),
+                        killed
+                    })
+                    .verdict(),
+                    Verdict::Fail(_)
+                ),
+                "exit 0 with something still running at the deadline never passes"
+            );
+            assert!(
+                matches!(
+                    r(Ended::CannotTell {
+                        code: Some(0),
+                        why: "x".into(),
+                        killed
+                    })
+                    .verdict(),
+                    Verdict::Fail(_)
+                ),
+                "exit 0 with its group not asked never passes"
+            );
         }
-        for e in [Ended::Exited(Some(1)), Ended::Exited(Some(2)), Ended::Exited(Some(3)), Ended::Exited(Some(4)), Ended::Exited(None), Ended::NotStarted("x".into())] {
-            assert!(matches!(r(e.clone()).verdict(), Verdict::Inconclusive(_)), "{e:?}");
+        for e in [
+            Ended::Exited(Some(1)),
+            Ended::Exited(Some(2)),
+            Ended::Exited(Some(3)),
+            Ended::Exited(Some(4)),
+            Ended::Exited(None),
+            Ended::NotStarted("x".into()),
+        ] {
+            assert!(
+                matches!(r(e.clone()).verdict(), Verdict::Inconclusive(_)),
+                "{e:?}"
+            );
         }
     }
 
@@ -869,13 +1223,25 @@ mod tests {
     }
 
     fn tail(max: usize, max_bytes: usize) -> Arc<Mutex<Tail>> {
-        Arc::new(Mutex::new(Tail { lines: VecDeque::new(), max, max_bytes, bytes: 0, dropped: 0, marker: "run: FAILED".into(), marked: false }))
+        Arc::new(Mutex::new(Tail {
+            lines: VecDeque::new(),
+            max,
+            max_bytes,
+            bytes: 0,
+            dropped: 0,
+            marker: "run: FAILED".into(),
+            marked: false,
+        }))
     }
 
     #[test]
     fn a_50_mb_line_is_cut_to_the_cap_and_says_so_and_the_tail_stays_within_its_bytes() {
         let secret = "dc-unit-secret-77f3a1";
-        let secrets = Arc::new(Secrets::collect(Path::new("no-such-root"), &[("DC_UNIT_TOKEN".to_string(), secret.to_string())], 6));
+        let secrets = Arc::new(Secrets::collect(
+            Path::new("no-such-root"),
+            &[("DC_UNIT_TOKEN".to_string(), secret.to_string())],
+            6,
+        ));
         let cap = 16 * 1024;
         // room for the cut line and the two after it (with the byte cap equal to `cap`, as in `run_one`, the newer lines would
         // push the cut line out of the tail: tested below)
@@ -883,48 +1249,134 @@ mod tests {
         // the secret sits at the start of the long line, inside the kept part; then a normal line and the job's FAILED line
         let mut first = secret.as_bytes().to_vec();
         first.extend(std::iter::repeat_n(b'y', 100));
-        let src = std::io::Read::chain(std::io::Cursor::new(first), LongLine { left: 50 * 1024 * 1024, rest: b"\r\nshort line\nrun: FAILED (exit 1)\n" });
+        let src = std::io::Read::chain(
+            std::io::Cursor::new(first),
+            LongLine {
+                left: 50 * 1024 * 1024,
+                rest: b"\r\nshort line\nrun: FAILED (exit 1)\n",
+            },
+        );
         pump(src, Arc::clone(&t), secrets, cap);
         let t = t.lock().unwrap();
         let lines: Vec<&String> = t.lines.iter().collect();
-        assert_eq!(lines.len(), 3, "{:?}", lines.iter().map(|l| l.len()).collect::<Vec<_>>());
+        assert_eq!(
+            lines.len(),
+            3,
+            "{:?}",
+            lines.iter().map(|l| l.len()).collect::<Vec<_>>()
+        );
         let total = secret.len() + 100 + 50 * 1024 * 1024;
-        assert!(lines[0].len() <= cap + 100, "the long line is cut to the cap: {} bytes kept", lines[0].len());
-        assert!(lines[0].ends_with(&format!(" [line cut: {total} bytes, only the first {cap} kept (reviewer_check_tail_kb)]")), "never cut silently: ...{}", &lines[0][lines[0].len().saturating_sub(120)..]);
-        assert!(lines[0].starts_with("[REDACTED]yyy") && !lines[0].contains(secret), "redacted before the cut");
-        assert_eq!((lines[1].as_str(), t.marked), ("short line", true), "the lines after it are read as usual");
-        assert!(t.bytes <= cap + 200 && t.bytes == t.lines.iter().map(|l| l.len() + 1).sum::<usize>(), "{}", t.bytes);
+        assert!(
+            lines[0].len() <= cap + 100,
+            "the long line is cut to the cap: {} bytes kept",
+            lines[0].len()
+        );
+        assert!(
+            lines[0].ends_with(&format!(
+                " [line cut: {total} bytes, only the first {cap} kept (reviewer_check_tail_kb)]"
+            )),
+            "never cut silently: ...{}",
+            &lines[0][lines[0].len().saturating_sub(120)..]
+        );
+        assert!(
+            lines[0].starts_with("[REDACTED]yyy") && !lines[0].contains(secret),
+            "redacted before the cut"
+        );
+        assert_eq!(
+            (lines[1].as_str(), t.marked),
+            ("short line", true),
+            "the lines after it are read as usual"
+        );
+        assert!(
+            t.bytes <= cap + 200 && t.bytes == t.lines.iter().map(|l| l.len() + 1).sum::<usize>(),
+            "{}",
+            t.bytes
+        );
         drop(t);
 
         // with the byte cap equal to the line cap (as `run_one` sets them) the cut line is pushed out by the lines after it, and
         // the tail says so through its dropped count: still never silent
         let t = tail(40, cap);
-        pump(LongLine { left: 50 * 1024 * 1024, rest: b"\nafter\n" }, Arc::clone(&t), Arc::new(Secrets::collect(Path::new("no-such-root"), &[], 6)), cap);
+        pump(
+            LongLine {
+                left: 50 * 1024 * 1024,
+                rest: b"\nafter\n",
+            },
+            Arc::clone(&t),
+            Arc::new(Secrets::collect(Path::new("no-such-root"), &[], 6)),
+            cap,
+        );
         let t = t.lock().unwrap();
-        assert_eq!((t.lines.iter().map(String::as_str).collect::<Vec<_>>(), t.dropped), (vec!["after"], 1));
+        assert_eq!(
+            (
+                t.lines.iter().map(String::as_str).collect::<Vec<_>>(),
+                t.dropped
+            ),
+            (vec!["after"], 1)
+        );
         drop(t);
 
         // many ordinary lines: the kept ones stay within the byte cap (the line cap alone would allow 40 x 1000 bytes)
         let t = tail(40, 4000);
-        let many: String = (0..200).map(|i| format!("{i:04}{}\n", "z".repeat(996))).collect();
-        pump(std::io::Cursor::new(many.into_bytes()), Arc::clone(&t), Arc::new(Secrets::collect(Path::new("no-such-root"), &[], 6)), 4000);
+        let many: String = (0..200)
+            .map(|i| format!("{i:04}{}\n", "z".repeat(996)))
+            .collect();
+        pump(
+            std::io::Cursor::new(many.into_bytes()),
+            Arc::clone(&t),
+            Arc::new(Secrets::collect(Path::new("no-such-root"), &[], 6)),
+            4000,
+        );
         let t = t.lock().unwrap();
-        assert!(t.bytes <= 4000 && t.lines.len() == 3 && t.dropped == 197, "{} bytes, {} lines, {} dropped", t.bytes, t.lines.len(), t.dropped);
-        assert!(t.lines.back().unwrap().starts_with("0199"), "the newest lines are the ones kept");
+        assert!(
+            t.bytes <= 4000 && t.lines.len() == 3 && t.dropped == 197,
+            "{} bytes, {} lines, {} dropped",
+            t.bytes,
+            t.lines.len(),
+            t.dropped
+        );
+        assert!(
+            t.lines.back().unwrap().starts_with("0199"),
+            "the newest lines are the ones kept"
+        );
     }
 
     /// Review q-20261120-220118: a secret 3x the line cap, starting just before the cut, must never show in part.
     #[test]
     fn a_secret_three_times_the_cap_spanning_the_cut_never_shows_in_part() {
         let cap = 64;
-        let secret: String = (0..3 * cap).map(|i| char::from(b"0123456789abcdef"[(i * 7 + i / 16) % 16])).collect();
-        let secrets = Arc::new(Secrets::collect(Path::new("no-such-root"), &[("DC_LONG_TOKEN".to_string(), secret.clone())], 6));
+        let secret: String = (0..3 * cap)
+            .map(|i| char::from(b"0123456789abcdef"[(i * 7 + i / 16) % 16]))
+            .collect();
+        let secrets = Arc::new(Secrets::collect(
+            Path::new("no-such-root"),
+            &[("DC_LONG_TOKEN".to_string(), secret.clone())],
+            6,
+        ));
         let t = tail(40, 100 * cap);
         let line = format!("{}{secret}tail-of-line\nnext\n", "y".repeat(cap - 10));
-        pump(std::io::Cursor::new(line.into_bytes()), Arc::clone(&t), secrets, cap);
-        let kept: String = t.lock().unwrap().lines.iter().cloned().collect::<Vec<_>>().join("\n");
-        let leaks: Vec<&str> = (0..=secret.len() - 4).map(|i| &secret[i..i + 4]).filter(|s| kept.contains(s)).collect();
-        assert!(leaks.is_empty(), "part of the secret is kept: {leaks:?} in {kept:?}");
+        pump(
+            std::io::Cursor::new(line.into_bytes()),
+            Arc::clone(&t),
+            secrets,
+            cap,
+        );
+        let kept: String = t
+            .lock()
+            .unwrap()
+            .lines
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n");
+        let leaks: Vec<&str> = (0..=secret.len() - 4)
+            .map(|i| &secret[i..i + 4])
+            .filter(|s| kept.contains(s))
+            .collect();
+        assert!(
+            leaks.is_empty(),
+            "part of the secret is kept: {leaks:?} in {kept:?}"
+        );
     }
 
     /// The no-window rule is enforced, not assumed: a child that is already running (not created suspended by `prepare`) is
@@ -935,7 +1387,10 @@ mod tests {
         let cfg = Config::load_from(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap();
         let spawn = |suspended: bool| {
             let mut c = scrub::command(&cfg, "cmd.exe"); // the one spawn helper, as run_one
-            c.args(["/C", "ping -n 3 127.0.0.1 >nul"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            c.args(["/C", "ping -n 3 127.0.0.1 >nul"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
             if suspended {
                 group::prepare(&mut c);
             }
@@ -943,12 +1398,15 @@ mod tests {
         };
         let mut running = spawn(false);
         std::thread::sleep(Duration::from_millis(200));
-        let e = group::Group::start(&running).err().expect("a running child is refused");
+        let e = group::Group::start(&running)
+            .err()
+            .expect("a running child is refused");
         assert!(e.contains("was already running"), "{e}");
         let _ = running.kill();
         let _ = running.wait();
         let mut held = spawn(true);
-        let g = group::Group::start(&held).expect("a suspended child is put in the group and resumed");
+        let g =
+            group::Group::start(&held).expect("a suspended child is put in the group and resumed");
         assert!(g.kill(), "the group can be killed");
         assert!(held.wait().is_ok());
     }
@@ -960,20 +1418,32 @@ mod tests {
     fn a_dropped_kill_group_kills_what_is_left_in_it_and_running_counts_it() {
         let cfg = Config::load_from(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap();
         let mut c = scrub::command(&cfg, "cmd.exe");
-        c.args(["/C", "ping -n 30 127.0.0.1 >nul"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        c.args(["/C", "ping -n 30 127.0.0.1 >nul"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
         group::prepare(&mut c);
         let mut child = c.spawn().unwrap();
         let g = group::Group::start(&child).expect("in the group");
         std::thread::sleep(Duration::from_millis(500));
         let n = g.running().expect("the group can be asked");
         assert!(n >= 1, "cmd (and its ping) are running: {n}");
-        assert!(child.try_wait().unwrap().is_none(), "cmd is still running before the drop ({n} in the group)");
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "cmd is still running before the drop ({n} in the group)"
+        );
         let t = Instant::now();
         drop(g);
         let st = child.wait().unwrap();
-        println!("after the drop: {st:?} in {:.2} s", t.elapsed().as_secs_f64());
+        println!(
+            "after the drop: {st:?} in {:.2} s",
+            t.elapsed().as_secs_f64()
+        );
         // (a kill on job close ends the processes with exit code 0, so only the time tells it from a ping run to its end)
-        assert!(t.elapsed() < Duration::from_secs(10), "a dropped group left its process running ({st:?})");
+        assert!(
+            t.elapsed() < Duration::from_secs(10),
+            "a dropped group left its process running ({st:?})"
+        );
     }
 
     /// Review q-20261120-230940: a command whose very first act is to start a grandchild, and which then exits at once, must
@@ -984,10 +1454,16 @@ mod tests {
     fn a_grandchild_started_first_thing_never_escapes_the_kill_group_in_50_runs() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let cfg = Arc::new(Config::load_from(&root).unwrap());
-        let dir = root.join("scratch").join(format!("dc-unit-escape-{}", std::process::id()));
+        let dir = root
+            .join("scratch")
+            .join(format!("dc-unit-escape-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let lim = Limits { timeout: Duration::from_secs(1), tail_lines: 5, tail_bytes: 1000 };
+        let lim = Limits {
+            timeout: Duration::from_secs(1),
+            tail_lines: 5,
+            tail_bytes: 1000,
+        };
         let handles: Vec<_> = (0..10)
             .map(|w| {
                 let (cfg, dir) = (Arc::clone(&cfg), dir.clone());
@@ -995,24 +1471,55 @@ mod tests {
                     let mut ended = Vec::new();
                     for k in 0..5 {
                         let marker = dir.join(format!("late-{w}-{k}.txt"));
-                        let inner = format!("ping -n 4 127.0.0.1 >nul & echo late> {}", marker.display());
-                        let args: Vec<String> = ["/C", "start", "/b", "cmd", "/C", &inner].iter().map(|s| s.to_string()).collect();
-                        ended.push(run_one(&cfg, Path::new("cmd.exe"), &dir, &args, &lim, &Secrets::default()).ended);
+                        let inner =
+                            format!("ping -n 4 127.0.0.1 >nul & echo late> {}", marker.display());
+                        let args: Vec<String> = ["/C", "start", "/b", "cmd", "/C", &inner]
+                            .iter()
+                            .map(|s| s.to_string())
+                            .collect();
+                        ended.push(
+                            run_one(
+                                &cfg,
+                                Path::new("cmd.exe"),
+                                &dir,
+                                &args,
+                                &lim,
+                                &Secrets::default(),
+                            )
+                            .ended,
+                        );
                     }
                     ended
                 })
             })
             .collect();
-        let ended: Vec<Ended> = handles.into_iter().flat_map(|h| h.join().unwrap()).collect();
+        let ended: Vec<Ended> = handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap())
+            .collect();
         std::thread::sleep(Duration::from_secs(6)); // every grandchild that escaped has written its marker by now
-        let escaped: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        let escaped: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
         // Both endings kill the whole group at the deadline: LeftRunning (cmd exited, the grandchild held the output) and, on a
         // loaded machine where cmd had not exited within the 1 s deadline yet, TimedOut. Anything else did not kill the group.
-        let not_killed = ended.iter().filter(|e| !matches!(e, Ended::LeftRunning { killed: true, .. } | Ended::TimedOut)).count();
-        let timed_out = ended.iter().filter(|e| matches!(e, Ended::TimedOut)).count();
+        let not_killed = ended
+            .iter()
+            .filter(|e| !matches!(e, Ended::LeftRunning { killed: true, .. } | Ended::TimedOut))
+            .count();
+        let timed_out = ended
+            .iter()
+            .filter(|e| matches!(e, Ended::TimedOut))
+            .count();
         println!("50 runs: {} grandchild(ren) escaped {escaped:?}; {timed_out} TimedOut, {not_killed} run(s) that did not kill the group", escaped.len());
         assert_eq!(ended.len(), 50);
-        assert!(escaped.is_empty(), "{} of 50 grandchildren escaped the kill group: {escaped:?}", escaped.len());
+        assert!(
+            escaped.is_empty(),
+            "{} of 50 grandchildren escaped the kill group: {escaped:?}",
+            escaped.len()
+        );
         assert_eq!(not_killed, 0, "{ended:?}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1021,24 +1528,63 @@ mod tests {
     /// and the grandchild is killed (it would write a marker file a few seconds later).
     #[cfg(windows)]
     #[test]
-    fn a_command_that_exits_but_leaves_a_grandchild_holding_its_output_fails_and_the_grandchild_is_killed() {
+    fn a_command_that_exits_but_leaves_a_grandchild_holding_its_output_fails_and_the_grandchild_is_killed(
+    ) {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let cfg = Config::load_from(&root).unwrap();
-        let dir = root.join("scratch").join(format!("dc-unit-grandchild-{}", std::process::id()));
+        let dir = root
+            .join("scratch")
+            .join(format!("dc-unit-grandchild-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let marker = dir.join("late.txt");
         // `start /b` leaves the inner cmd running with the outer one's stdout; the outer cmd exits 0 at once
-        let inner = format!("ping -n 31 127.0.0.1 >nul & echo late> {}", marker.display());
-        let args: Vec<String> = ["/C", "start", "/b", "cmd", "/C", &inner].iter().map(|s| s.to_string()).collect();
-        let lim = Limits { timeout: Duration::from_secs(20), tail_lines: 5, tail_bytes: 1000 };
-        let r = run_one(&cfg, Path::new("cmd.exe"), &dir, &args, &lim, &Secrets::collect(&dir, &[], 6));
-        println!("{:?} after {:.1} s: {}", r.ended, r.secs, r.ended_text(&lim));
-        assert_eq!(r.ended, Ended::LeftRunning { code: Some(0), killed: true });
+        let inner = format!(
+            "ping -n 31 127.0.0.1 >nul & echo late> {}",
+            marker.display()
+        );
+        let args: Vec<String> = ["/C", "start", "/b", "cmd", "/C", &inner]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let lim = Limits {
+            timeout: Duration::from_secs(20),
+            tail_lines: 5,
+            tail_bytes: 1000,
+        };
+        let r = run_one(
+            &cfg,
+            Path::new("cmd.exe"),
+            &dir,
+            &args,
+            &lim,
+            &Secrets::collect(&dir, &[], 6),
+        );
+        println!(
+            "{:?} after {:.1} s: {}",
+            r.ended,
+            r.secs,
+            r.ended_text(&lim)
+        );
+        assert_eq!(
+            r.ended,
+            Ended::LeftRunning {
+                code: Some(0),
+                killed: true
+            }
+        );
         assert!(matches!(r.verdict(), Verdict::Fail(_)), "{:?}", r.verdict());
-        assert!(r.ended_text(&lim).starts_with("DID NOT FINISH: the command exited (exit 0)"), "{}", r.ended_text(&lim));
+        assert!(
+            r.ended_text(&lim)
+                .starts_with("DID NOT FINISH: the command exited (exit 0)"),
+            "{}",
+            r.ended_text(&lim)
+        );
         std::thread::sleep(Duration::from_secs(14));
-        assert!(!marker.exists(), "the grandchild was killed at the deadline, so it never wrote its marker");
+        assert!(
+            !marker.exists(),
+            "the grandchild was killed at the deadline, so it never wrote its marker"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

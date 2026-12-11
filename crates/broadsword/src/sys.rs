@@ -43,14 +43,25 @@ mod imp {
 
     #[link(name = "kernel32")]
     extern "system" {
-        fn GetDiskFreeSpaceExW(dir: *const u16, avail: *mut u64, total: *mut u64, total_free: *mut u64) -> i32;
+        fn GetDiskFreeSpaceExW(
+            dir: *const u16,
+            avail: *mut u64,
+            total: *mut u64,
+            total_free: *mut u64,
+        ) -> i32;
         fn GlobalMemoryStatusEx(buf: *mut MemoryStatusEx) -> i32;
         // FILETIME is two u32 (low, high) = one little-endian u64.
         fn GetSystemTimes(idle: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
         fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
         fn CloseHandle(h: isize) -> i32;
         fn GetExitCodeProcess(h: isize, code: *mut u32) -> i32;
-        fn GetProcessTimes(h: isize, creation: *mut u64, exit: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
+        fn GetProcessTimes(
+            h: isize,
+            creation: *mut u64,
+            exit: *mut u64,
+            kernel: *mut u64,
+            user: *mut u64,
+        ) -> i32;
         fn GetLastError() -> u32;
     }
 
@@ -64,7 +75,11 @@ mod imp {
             let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
             if h == 0 {
                 // A process we may not open still exists: never call it dead on a guess.
-                return if GetLastError() == ERROR_ACCESS_DENIED { ProcState::Alive { start: None } } else { ProcState::Gone };
+                return if GetLastError() == ERROR_ACCESS_DENIED {
+                    ProcState::Alive { start: None }
+                } else {
+                    ProcState::Gone
+                };
             }
             let mut code = 0u32;
             let state = if GetExitCodeProcess(h, &mut code) != 0 && code != STILL_ACTIVE {
@@ -72,7 +87,9 @@ mod imp {
             } else {
                 let (mut c, mut e, mut k, mut u) = (0u64, 0u64, 0u64, 0u64);
                 let ok = GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u) != 0;
-                ProcState::Alive { start: ok.then_some(c) }
+                ProcState::Alive {
+                    start: ok.then_some(c),
+                }
             };
             CloseHandle(h);
             state
@@ -80,7 +97,11 @@ mod imp {
     }
 
     pub fn disk(path: &Path) -> Result<Disk, String> {
-        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
         let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
         // SAFETY: wide is NUL-terminated and the out pointers are valid u64s.
         let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, &mut total, &mut free) };
@@ -106,7 +127,10 @@ mod imp {
         if unsafe { GlobalMemoryStatusEx(&mut s) } == 0 {
             return Err("GlobalMemoryStatusEx failed".into());
         }
-        Ok(Ram { avail: s.avail_phys, total: s.total_phys })
+        Ok(Ram {
+            avail: s.avail_phys,
+            total: s.total_phys,
+        })
     }
 
     /// (idle, busy) cumulative 100ns ticks. Kernel time includes idle time.
@@ -120,23 +144,163 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
-mod imp {
-    use super::{Disk, ProcState, Ram};
-    use std::path::Path;
-    pub fn process_state(_: u32) -> ProcState {
-        ProcState::Alive { start: None } // not implemented here: never claim a process is gone
+#[cfg(any(all(not(windows), unix), test))]
+mod posix_parse {
+    use super::{Disk, Ram};
+
+    pub(super) fn proc_stat(text: &str) -> Option<(char, u64)> {
+        let close = text.rfind(')')?;
+        let rest = text.get(close + 1..)?.trim_start();
+        let mut fields = rest.split_whitespace();
+        let state = fields.next()?.chars().next()?;
+        // Field 22 in 1-based /proc/<pid>/stat is index 19 after `state` (field 3).
+        let start = fields.nth(18)?.parse::<u64>().ok()?;
+        Some((state, start))
     }
-    pub fn disk(_: &Path) -> Result<Disk, String> {
-        Err("disk query not implemented on this platform".into())
+
+    pub(super) fn proc_meminfo(text: &str) -> Result<Ram, String> {
+        let mut total_kb: Option<u64> = None;
+        let mut avail_kb: Option<u64> = None;
+        let mut free_kb: Option<u64> = None;
+        let mut buffers_kb: u64 = 0;
+        let mut cached_kb: u64 = 0;
+        for line in text.lines() {
+            let Some((k, v)) = line.split_once(':') else {
+                continue;
+            };
+            let kb = v
+                .split_whitespace()
+                .next()
+                .and_then(|n| n.parse::<u64>().ok());
+            match (k.trim(), kb) {
+                ("MemTotal", Some(n)) => total_kb = Some(n),
+                ("MemAvailable", Some(n)) => avail_kb = Some(n),
+                ("MemFree", Some(n)) => free_kb = Some(n),
+                ("Buffers", Some(n)) => buffers_kb = n,
+                ("Cached", Some(n)) => cached_kb = n,
+                _ => {}
+            }
+        }
+        let total = total_kb
+            .ok_or_else(|| "MemTotal missing from /proc/meminfo".to_string())?
+            .saturating_mul(1024);
+        let avail = avail_kb
+            .or_else(|| free_kb.map(|f| f.saturating_add(buffers_kb).saturating_add(cached_kb)))
+            .ok_or_else(|| "MemAvailable/MemFree missing from /proc/meminfo".to_string())?
+            .saturating_mul(1024);
+        Ok(Ram { avail, total })
     }
-    pub fn ram() -> Result<Ram, String> {
-        Err("RAM query not implemented on this platform".into())
+
+    pub(super) fn proc_cpu_stat(text: &str) -> Result<(u64, u64), String> {
+        let line = text
+            .lines()
+            .find(|l| l.starts_with("cpu "))
+            .ok_or_else(|| "missing `cpu ` summary line in /proc/stat".to_string())?;
+        let vals: Vec<u64> = line
+            .split_whitespace()
+            .skip(1)
+            .map_while(|s| s.parse::<u64>().ok())
+            .collect();
+        if vals.len() < 4 {
+            return Err("unexpected column count in /proc/stat".into());
+        }
+        let idle = vals[3].saturating_add(*vals.get(4).unwrap_or(&0));
+        let busy = vals[0]
+            .saturating_add(vals[1])
+            .saturating_add(vals[2])
+            .saturating_add(*vals.get(5).unwrap_or(&0))
+            .saturating_add(*vals.get(6).unwrap_or(&0))
+            .saturating_add(*vals.get(7).unwrap_or(&0));
+        Ok((idle, busy))
     }
-    pub fn cpu_times() -> Result<(u64, u64), String> {
-        Err("CPU query not implemented on this platform".into())
+
+    pub(super) fn df_pk(text: &str) -> Result<Disk, String> {
+        let line = text
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .nth(1)
+            .ok_or_else(|| "df -Pk returned no data row".to_string())?;
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 4 {
+            return Err(format!("unexpected df -Pk output: `{line}`"));
+        }
+        let total_kb = cols[1]
+            .parse::<u64>()
+            .map_err(|_| format!("invalid df total blocks `{}`", cols[1]))?;
+        let avail_kb = cols[3]
+            .parse::<u64>()
+            .map_err(|_| format!("invalid df available blocks `{}`", cols[3]))?;
+        Ok(Disk {
+            free: avail_kb.saturating_mul(1024),
+            total: total_kb.saturating_mul(1024),
+        })
     }
 }
+
+#[cfg(all(not(windows), unix))]
+mod imp {
+    use super::{posix_parse, Disk, ProcState, Ram};
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+
+    pub fn process_state(pid: u32) -> ProcState {
+        let proc_path = format!("/proc/{pid}/stat");
+        match std::fs::read_to_string(&proc_path) {
+            Ok(text) => match posix_parse::proc_stat(&text) {
+                Some((state, start)) if !matches!(state, 'Z' | 'X' | 'x') => {
+                    ProcState::Alive { start: Some(start) }
+                }
+                Some(_) => ProcState::Gone,
+                None => ProcState::Alive { start: None },
+            },
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && Path::new("/proc/self/stat").exists() =>
+            {
+                ProcState::Gone
+            }
+            Err(_) => {
+                if super::run_kill(&["-0", &pid.to_string()]) {
+                    ProcState::Alive { start: None }
+                } else {
+                    ProcState::Gone
+                }
+            }
+        }
+    }
+
+    pub fn disk(path: &Path) -> Result<Disk, String> {
+        let out = Command::new("df")
+            .env_clear()
+            .arg("-Pk")
+            .arg(path)
+            .output()
+            .map_err(|e| format!("df -Pk failed for {}: {e}", path.display()))?;
+        if !out.status.success() {
+            return Err(format!(
+                "df -Pk failed for {}: {}",
+                path.display(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        posix_parse::df_pk(&String::from_utf8_lossy(&out.stdout))
+    }
+
+    pub fn ram() -> Result<Ram, String> {
+        let text = std::fs::read_to_string("/proc/meminfo")
+            .map_err(|e| format!("cannot read /proc/meminfo: {e}"))?;
+        posix_parse::proc_meminfo(&text)
+    }
+
+    pub fn cpu_times() -> Result<(u64, u64), String> {
+        let text = std::fs::read_to_string("/proc/stat")
+            .map_err(|e| format!("cannot read /proc/stat: {e}"))?;
+        posix_parse::proc_cpu_stat(&text)
+    }
+}
+
+#[cfg(not(any(windows, unix)))]
+compile_error!("broadsword::sys requires a Windows or Unix target");
 
 pub use imp::{cpu_times, disk, process_state, ram};
 
@@ -177,7 +341,18 @@ pub fn kill_tree(pid: u32) {
         .stderr(std::process::Stdio::null())
         .status();
     #[cfg(not(windows))]
-    let _ = std::process::Command::new("kill").args(["-9", &pid.to_string()]).status();
+    run_kill(&["-9", &pid.to_string()]);
+}
+
+#[cfg(not(windows))]
+fn run_kill(args: &[&str]) -> bool {
+    std::process::Command::new("kill")
+        .env_clear()
+        .args(args)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 /// Process-tree containment via a Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`).
@@ -203,10 +378,20 @@ pub mod group {
     }
 
     #[cfg(not(windows))]
-    pub fn prepare_with_flags(_cmd: &mut Command, _extra_flags: u32) {}
+    pub fn prepare_with_flags(cmd: &mut Command, _extra_flags: u32) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+        #[cfg(not(unix))]
+        let _ = cmd;
+    }
 
     #[cfg(not(windows))]
-    pub fn prepare(_cmd: &mut Command) {}
+    pub fn prepare(cmd: &mut Command) {
+        prepare_with_flags(cmd, 0);
+    }
 
     #[cfg(windows)]
     pub struct Group(isize);
@@ -263,8 +448,19 @@ pub mod group {
         fn CreateJobObjectW(attributes: *const core::ffi::c_void, name: *const u16) -> isize;
         fn AssignProcessToJobObject(job: isize, process: isize) -> i32;
         fn TerminateJobObject(job: isize, exit_code: u32) -> i32;
-        fn SetInformationJobObject(job: isize, class: i32, info: *const core::ffi::c_void, len: u32) -> i32;
-        fn QueryInformationJobObject(job: isize, class: i32, info: *mut core::ffi::c_void, len: u32, ret_len: *mut u32) -> i32;
+        fn SetInformationJobObject(
+            job: isize,
+            class: i32,
+            info: *const core::ffi::c_void,
+            len: u32,
+        ) -> i32;
+        fn QueryInformationJobObject(
+            job: isize,
+            class: i32,
+            info: *mut core::ffi::c_void,
+            len: u32,
+            ret_len: *mut u32,
+        ) -> i32;
         fn CloseHandle(h: isize) -> i32;
         fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> isize;
         fn Thread32First(snapshot: isize, entry: *mut ThreadEntry) -> i32;
@@ -299,18 +495,33 @@ pub mod group {
             let group = unsafe {
                 let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
                 if job == 0 {
-                    return Err(format!("cannot create its kill group (CreateJobObjectW: error {})", GetLastError()));
+                    return Err(format!(
+                        "cannot create its kill group (CreateJobObjectW: error {})",
+                        GetLastError()
+                    ));
                 }
                 let g = Group(job);
                 const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: i32 = 9;
                 const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
-                let limit = ExtendedLimit { limit_flags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, ..ExtendedLimit::default() };
+                let limit = ExtendedLimit {
+                    limit_flags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                    ..ExtendedLimit::default()
+                };
                 let len = std::mem::size_of::<ExtendedLimit>() as u32;
-                if SetInformationJobObject(job, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, &limit as *const ExtendedLimit as *const _, len) == 0 {
+                if SetInformationJobObject(
+                    job,
+                    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                    &limit as *const ExtendedLimit as *const _,
+                    len,
+                ) == 0
+                {
                     return Err(format!("cannot make its kill group kill on close (SetInformationJobObject: error {})", GetLastError()));
                 }
                 if AssignProcessToJobObject(job, child.as_raw_handle() as isize) == 0 {
-                    return Err(format!("cannot put it in its kill group (AssignProcessToJobObject: error {})", GetLastError()));
+                    return Err(format!(
+                        "cannot put it in its kill group (AssignProcessToJobObject: error {})",
+                        GetLastError()
+                    ));
                 }
                 g
             };
@@ -335,10 +546,20 @@ pub mod group {
             let mut info = Accounting::default();
             let len = std::mem::size_of::<Accounting>() as u32;
             // SAFETY: self.0 is a valid job handle and `info` is sized for JOBOBJECT_BASIC_ACCOUNTING_INFORMATION.
-            let ok = unsafe { QueryInformationJobObject(self.0, JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION, &mut info as *mut Accounting as *mut _, len, std::ptr::null_mut()) };
+            let ok = unsafe {
+                QueryInformationJobObject(
+                    self.0,
+                    JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION,
+                    &mut info as *mut Accounting as *mut _,
+                    len,
+                    std::ptr::null_mut(),
+                )
+            };
             if ok == 0 {
                 // SAFETY: plain kernel error getter.
-                return Err(format!("QueryInformationJobObject: error {}", unsafe { GetLastError() }));
+                return Err(format!("QueryInformationJobObject: error {}", unsafe {
+                    GetLastError()
+                }));
             }
             Ok(info.active_processes)
         }
@@ -352,9 +573,20 @@ pub mod group {
         unsafe {
             let snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
             if snap == -1 {
-                return Err(format!("CreateToolhelp32Snapshot: error {}", GetLastError()));
+                return Err(format!(
+                    "CreateToolhelp32Snapshot: error {}",
+                    GetLastError()
+                ));
             }
-            let mut entry = ThreadEntry { size: std::mem::size_of::<ThreadEntry>() as u32, usage: 0, thread_id: 0, owner_pid: 0, base_pri: 0, delta_pri: 0, flags: 0 };
+            let mut entry = ThreadEntry {
+                size: std::mem::size_of::<ThreadEntry>() as u32,
+                usage: 0,
+                thread_id: 0,
+                owner_pid: 0,
+                base_pri: 0,
+                delta_pri: 0,
+                flags: 0,
+            };
             let mut resumed = 0usize;
             let mut failed: Option<String> = None;
             let mut more = Thread32First(snap, &mut entry) != 0;
@@ -362,7 +594,11 @@ pub mod group {
                 if entry.owner_pid == pid {
                     let t = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.thread_id);
                     if t == 0 {
-                        failed = Some(format!("OpenThread {}: error {}", entry.thread_id, GetLastError()));
+                        failed = Some(format!(
+                            "OpenThread {}: error {}",
+                            entry.thread_id,
+                            GetLastError()
+                        ));
                     } else {
                         match ResumeThread(t) {
                             u32::MAX => failed = Some(format!("ResumeThread {}: error {}", entry.thread_id, GetLastError())),
@@ -394,26 +630,28 @@ pub mod group {
     }
 
     #[cfg(not(windows))]
-    pub struct Group;
+    pub struct Group(u32);
 
     #[cfg(not(windows))]
     impl Group {
-        pub fn start(_child: &Child) -> Result<Group, String> {
-            Err("Windows Job Object containment is only available on Windows".into())
+        pub fn start(child: &Child) -> Result<Group, String> {
+            Ok(Group(child.id()))
         }
 
         pub fn kill(&self) -> bool {
-            false
+            super::run_kill(&["-9", &format!("-{}", self.0)])
         }
 
         pub fn running(&self) -> Result<u32, String> {
-            Err("Windows Job Object containment is only available on Windows".into())
+            match super::process_state(self.0) {
+                super::ProcState::Alive { .. } => Ok(1),
+                super::ProcState::Gone => Ok(0),
+            }
         }
     }
 
     /// Spawn `cmd` inside a kill-on-close Job Object on Windows (`CREATE_SUSPENDED | extra_flags`,
-    /// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, then resumed), returning `(Child, Some(Arc<Group>))`.
-    /// On non-Windows platforms, spawns normally and returns `(Child, None)`.
+    /// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, then resumed), or in its own POSIX process group on Unix.
     pub fn spawn_contained(
         cmd: &mut Command,
         extra_flags: u32,
@@ -423,20 +661,13 @@ pub mod group {
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("{spawn_err_prefix}: {e}"))?;
-        #[cfg(windows)]
-        {
-            match Group::start(&child) {
-                Ok(g) => Ok((child, Some(std::sync::Arc::new(g)))),
-                Err(why) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    Err(why)
-                }
+        match Group::start(&child) {
+            Ok(g) => Ok((child, Some(std::sync::Arc::new(g)))),
+            Err(why) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(why)
             }
-        }
-        #[cfg(not(windows))]
-        {
-            Ok((child, None))
         }
     }
 }
@@ -446,7 +677,10 @@ pub fn cpu_percent(sample: std::time::Duration) -> Result<f64, String> {
     let (i0, b0) = cpu_times()?;
     std::thread::sleep(sample);
     let (i1, b1) = cpu_times()?;
-    Ok(cpu_percent_from(i1.saturating_sub(i0), b1.saturating_sub(b0)))
+    Ok(cpu_percent_from(
+        i1.saturating_sub(i0),
+        b1.saturating_sub(b0),
+    ))
 }
 
 pub fn cpu_percent_from(idle_delta: u64, busy_delta: u64) -> f64 {
@@ -476,7 +710,7 @@ mod tests {
         assert!(!same_process(Some(5), ProcState::Gone));
         assert!(same_process(None, alive(Some(6)))); // nothing recorded: trust the pid
         assert!(same_process(Some(5), alive(None))); // start unreadable: do not call it dead
-        // killing needs an exact match
+                                                     // killing needs an exact match
         assert!(exact_match(Some(5), alive(Some(5))));
         assert!(!exact_match(Some(5), alive(Some(6))));
         assert!(!exact_match(Some(5), alive(None)));
@@ -491,7 +725,10 @@ mod tests {
         let start = start_time(me).expect("own start time");
         assert!(is_alive(me, Some(start)));
         assert!(!is_alive(me, Some(start + 1)));
-        let mut c = std::process::Command::new("cmd").args(["/C", "exit 0"]).spawn().unwrap();
+        let mut c = std::process::Command::new("cmd")
+            .args(["/C", "exit 0"])
+            .spawn()
+            .unwrap();
         let pid = c.id();
         c.wait().unwrap();
         assert!(!is_alive(pid, None));
@@ -504,5 +741,33 @@ mod tests {
         assert!(d.total > 0 && d.free <= d.total);
         let r = ram().unwrap();
         assert!(r.total > 0 && r.avail <= r.total);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn real_calls_return_sane_values_unix() {
+        let me = std::process::id();
+        assert!(is_alive(me, start_time(me)));
+        let d = disk(std::path::Path::new(".")).unwrap();
+        assert!(d.total > 0 && d.free <= d.total);
+    }
+
+    #[test]
+    fn posix_proc_and_df_parsers_handle_edge_cases() {
+        // comm containing spaces and ')'
+        let stat =
+            "1234 (worker ) 1) S 1 1234 1234 0 -1 4194304 10 0 0 0 1 2 0 0 20 0 1 0 987654 100 10";
+        assert_eq!(posix_parse::proc_stat(stat), Some(('S', 987654)));
+
+        let mem = "MemTotal:       16384000 kB\nMemFree:         2000000 kB\nMemAvailable:    8192000 kB\n";
+        let r = posix_parse::proc_meminfo(mem).unwrap();
+        assert_eq!((r.total, r.avail), (16384000 * 1024, 8192000 * 1024));
+
+        let cpu = "cpu  100 10 50 1000 40 5 5 10 0 0\ncpu0 50 5 25 500 20 2 3 5 0 0\n";
+        assert_eq!(posix_parse::proc_cpu_stat(cpu).unwrap(), (1040, 180));
+
+        let df = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 100000 40000 60000 40% /\n";
+        let d = posix_parse::df_pk(df).unwrap();
+        assert_eq!((d.total, d.free), (100000 * 1024, 60000 * 1024));
     }
 }

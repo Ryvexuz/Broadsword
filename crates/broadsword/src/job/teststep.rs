@@ -48,34 +48,65 @@ pub fn parse_artifacts(stdout: &str) -> Result<Artifacts, String> {
     use crate::json::J;
     let mut a = Artifacts::default();
     for line in stdout.lines().map(str::trim).filter(|l| l.starts_with('{')) {
-        let j = crate::json::parse(line).map_err(|e| format!("cannot read cargo's JSON output: {e}: {line}"))?;
+        let j = crate::json::parse(line)
+            .map_err(|e| format!("cannot read cargo's JSON output: {e}: {line}"))?;
         if j.get("reason").and_then(J::str) != Some("compiler-artifact") {
             continue;
         }
-        let target = j.get("target").ok_or("a compiler-artifact message has no `target`")?;
+        let target = j
+            .get("target")
+            .ok_or("a compiler-artifact message has no `target`")?;
         let kinds: Vec<&str> = match target.get("kind") {
             Some(J::Arr(v)) => v.iter().filter_map(J::str).collect(),
             _ => Vec::new(),
         };
         let kind = kinds.first().copied().unwrap_or("").to_string();
-        let test = matches!(j.get("profile").and_then(|p| p.get("test")), Some(J::Bool(true)));
-        if !test && kinds.iter().any(|k| kind_rank(k) == 0) && matches!(target.get("doctest"), Some(J::Bool(true))) {
+        let test = matches!(
+            j.get("profile").and_then(|p| p.get("test")),
+            Some(J::Bool(true))
+        );
+        if !test
+            && kinds.iter().any(|k| kind_rank(k) == 0)
+            && matches!(target.get("doctest"), Some(J::Bool(true)))
+        {
             a.doctests = true;
         }
-        let Some(exe) = j.get("executable").and_then(J::str) else { continue };
+        let Some(exe) = j.get("executable").and_then(J::str) else {
+            continue;
+        };
         let art = Artifact {
-            manifest: PathBuf::from(j.get("manifest_path").and_then(J::str).ok_or("a compiler-artifact message has no `manifest_path`")?),
+            manifest: PathBuf::from(
+                j.get("manifest_path")
+                    .and_then(J::str)
+                    .ok_or("a compiler-artifact message has no `manifest_path`")?,
+            ),
             kind: kind.clone(),
-            name: target.get("name").and_then(J::str).unwrap_or("").to_string(),
-            src_path: target.get("src_path").and_then(J::str).unwrap_or("").to_string(),
+            name: target
+                .get("name")
+                .and_then(J::str)
+                .unwrap_or("")
+                .to_string(),
+            src_path: target
+                .get("src_path")
+                .and_then(J::str)
+                .unwrap_or("")
+                .to_string(),
             exe: PathBuf::from(exe),
         };
-        let list = if test { &mut a.tests } else if kind == "bin" { &mut a.bins } else { continue };
+        let list = if test {
+            &mut a.tests
+        } else if kind == "bin" {
+            &mut a.bins
+        } else {
+            continue;
+        };
         if !list.contains(&art) {
             list.push(art);
         }
     }
-    a.tests.sort_by(|x, y| (&x.manifest, kind_rank(&x.kind), &x.name).cmp(&(&y.manifest, kind_rank(&y.kind), &y.name)));
+    a.tests.sort_by(|x, y| {
+        (&x.manifest, kind_rank(&x.kind), &x.name).cmp(&(&y.manifest, kind_rank(&y.kind), &y.name))
+    });
     Ok(a)
 }
 
@@ -86,16 +117,31 @@ pub(super) type PackageEnvs = Vec<(PathBuf, Vec<(String, String)>)>;
 /// keyed by the package's Cargo.toml, from `cargo metadata --no-deps` in `dir`.
 pub(super) fn package_envs(cfg: &Config, dir: &Path) -> Result<PackageEnvs, String> {
     use crate::json::J;
-    let j = crate::json::parse(&buildsrc::metadata_json(cfg, dir)?).map_err(|e| format!("cannot read cargo metadata output: {e}"))?;
-    let Some(J::Arr(pkgs)) = j.get("packages") else { return Err("cargo metadata output has no `packages` list".into()) };
+    let j = crate::json::parse(&buildsrc::metadata_json(cfg, dir)?)
+        .map_err(|e| format!("cannot read cargo metadata output: {e}"))?;
+    let Some(J::Arr(pkgs)) = j.get("packages") else {
+        return Err("cargo metadata output has no `packages` list".into());
+    };
     let text = |p: &J, k: &str| p.get(k).and_then(J::str).unwrap_or("").to_string();
     let mut v = Vec::new();
     for p in pkgs {
         let manifest = PathBuf::from(text(p, "manifest_path"));
         let version = text(p, "version");
-        let (core, pre) = match version.split_once('+').map(|(c, _)| c).unwrap_or(&version).split_once('-') {
+        let (core, pre) = match version
+            .split_once('+')
+            .map(|(c, _)| c)
+            .unwrap_or(&version)
+            .split_once('-')
+        {
             Some((c, pre)) => (c.to_string(), pre.to_string()),
-            None => (version.split_once('+').map(|(c, _)| c).unwrap_or(&version).to_string(), String::new()),
+            None => (
+                version
+                    .split_once('+')
+                    .map(|(c, _)| c)
+                    .unwrap_or(&version)
+                    .to_string(),
+                String::new(),
+            ),
         };
         let mut parts = core.split('.');
         let authors = match p.get("authors") {
@@ -103,17 +149,43 @@ pub(super) fn package_envs(cfg: &Config, dir: &Path) -> Result<PackageEnvs, Stri
             _ => String::new(),
         };
         let mut env = vec![
-            ("CARGO_MANIFEST_DIR".to_string(), manifest.parent().map(|d| d.display().to_string()).unwrap_or_default()),
-            ("CARGO_MANIFEST_PATH".to_string(), manifest.display().to_string()),
+            (
+                "CARGO_MANIFEST_DIR".to_string(),
+                manifest
+                    .parent()
+                    .map(|d| d.display().to_string())
+                    .unwrap_or_default(),
+            ),
+            (
+                "CARGO_MANIFEST_PATH".to_string(),
+                manifest.display().to_string(),
+            ),
             ("CARGO_PKG_NAME".to_string(), text(p, "name")),
             ("CARGO_PKG_VERSION".to_string(), version.clone()),
-            ("CARGO_PKG_VERSION_MAJOR".to_string(), parts.next().unwrap_or("").to_string()),
-            ("CARGO_PKG_VERSION_MINOR".to_string(), parts.next().unwrap_or("").to_string()),
-            ("CARGO_PKG_VERSION_PATCH".to_string(), parts.next().unwrap_or("").to_string()),
+            (
+                "CARGO_PKG_VERSION_MAJOR".to_string(),
+                parts.next().unwrap_or("").to_string(),
+            ),
+            (
+                "CARGO_PKG_VERSION_MINOR".to_string(),
+                parts.next().unwrap_or("").to_string(),
+            ),
+            (
+                "CARGO_PKG_VERSION_PATCH".to_string(),
+                parts.next().unwrap_or("").to_string(),
+            ),
             ("CARGO_PKG_VERSION_PRE".to_string(), pre),
             ("CARGO_PKG_AUTHORS".to_string(), authors),
         ];
-        for (var, key) in [("CARGO_PKG_DESCRIPTION", "description"), ("CARGO_PKG_HOMEPAGE", "homepage"), ("CARGO_PKG_REPOSITORY", "repository"), ("CARGO_PKG_LICENSE", "license"), ("CARGO_PKG_LICENSE_FILE", "license_file"), ("CARGO_PKG_RUST_VERSION", "rust_version"), ("CARGO_PKG_README", "readme")] {
+        for (var, key) in [
+            ("CARGO_PKG_DESCRIPTION", "description"),
+            ("CARGO_PKG_HOMEPAGE", "homepage"),
+            ("CARGO_PKG_REPOSITORY", "repository"),
+            ("CARGO_PKG_LICENSE", "license"),
+            ("CARGO_PKG_LICENSE_FILE", "license_file"),
+            ("CARGO_PKG_RUST_VERSION", "rust_version"),
+            ("CARGO_PKG_README", "readme"),
+        ] {
             env.push((var.to_string(), text(p, key)));
         }
         v.push((manifest, env));
@@ -124,8 +196,15 @@ pub(super) fn package_envs(cfg: &Config, dir: &Path) -> Result<PackageEnvs, Stri
 /// Does `a` name the same file as `b`? (cargo's paths and metadata's paths come from the same cargo, but compare loosely.)
 pub(super) fn same_path(a: &Path, b: &Path) -> bool {
     let n = |p: &Path| {
-        let t = p.to_string_lossy().trim_start_matches(r"\\?\").replace('\\', "/");
-        if cfg!(windows) { t.to_lowercase() } else { t }
+        let t = p
+            .to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .replace('\\', "/");
+        if cfg!(windows) {
+            t.to_lowercase()
+        } else {
+            t
+        }
     };
     n(a) == n(b)
 }
@@ -134,9 +213,23 @@ pub(super) fn same_path(a: &Path, b: &Path) -> bool {
 /// the scratch cleanup (by age) never removes a copy a running job still needs.
 pub(super) fn copy_exe(exe: &Path, dir: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let to = dir.join(exe.file_name().ok_or_else(|| format!("cargo named an executable with no file name: {}", exe.display()))?);
-    std::fs::copy(exe, &to).map_err(|e| format!("cannot copy the test executable {} to {}: {e}", exe.display(), to.display()))?;
-    let _ = std::fs::File::options().write(true).open(&to).and_then(|f| f.set_modified(SystemTime::now()));
+    let to = dir.join(exe.file_name().ok_or_else(|| {
+        format!(
+            "cargo named an executable with no file name: {}",
+            exe.display()
+        )
+    })?);
+    std::fs::copy(exe, &to).map_err(|e| {
+        format!(
+            "cannot copy the test executable {} to {}: {e}",
+            exe.display(),
+            to.display()
+        )
+    })?;
+    let _ = std::fs::File::options()
+        .write(true)
+        .open(&to)
+        .and_then(|f| f.set_modified(SystemTime::now()));
     let pdb = exe.with_extension("pdb");
     if cfg!(windows) && pdb.is_file() {
         if let Some(n) = pdb.file_name() {
@@ -195,7 +288,14 @@ pub(super) enum PoolEnd {
 /// before that step (`buildsrc::snapshot_main_bins`, once per step), so only the exes the step produced are kept. A failure is
 /// NOT reported here: it goes into `failed` (the first one is kept), and `run_job_info` reports it in its one place, after the
 /// job's summary block, and fails the job (main.bins does not hold what was built). Returns false when it failed.
-pub(super) fn refresh_main_bins(cfg: &Config, project_dir: &Path, source: &str, log: &Log, before: &buildsrc::StepBins, failed: &mut Option<String>) -> bool {
+pub(super) fn refresh_main_bins(
+    cfg: &Config,
+    project_dir: &Path,
+    source: &str,
+    log: &Log,
+    before: &buildsrc::StepBins,
+    failed: &mut Option<String>,
+) -> bool {
     match buildsrc::refresh_main_bins(cfg, project_dir, source, before) {
         Ok(lines) => {
             for l in lines {
@@ -240,7 +340,6 @@ pub(super) struct TestStep<'a> {
     pub(super) step_bins: Option<&'a buildsrc::StepBins>,
     pub(super) job_groups: &'a super::child::GroupKeepAlive,
 }
-
 
 fn clone_cargo_command(cfg: &Config, src: &Command) -> Command {
     let mut dst = crate::scrub::command(cfg, src.get_program());
@@ -297,22 +396,51 @@ impl TestStep<'_> {
     /// One child, streamed, through `run_child_opts` (the disk poll, the log, redaction, the recorded pid, and Windows Job Object).
     fn child(&mut self, cmd: Command) -> Result<StepRun, String> {
         let on_live = &mut *self.on_live;
-        run_child_opts(self.cfg, cmd, self.log, &mut *self.free, self.poll, &mut |pid| on_live(&[pid]), self.secrets, true, Some(self.job_groups))
+        run_child_opts(
+            self.cfg,
+            cmd,
+            self.log,
+            &mut *self.free,
+            self.poll,
+            &mut |pid| on_live(&[pid]),
+            self.secrets,
+            true,
+            Some(self.job_groups),
+        )
     }
 
     /// The test step (see the module comment). `cmd` is the prepared `cargo test --offline` (scrubbed environment, shared build
     /// folder); `hold` is the job's build lock, released here once the executables are copied. Returns one `StepRun` that reads
     /// like the old single `cargo test`: the kept stdout of every executable, cargo's exit code, the whole step's time; and the
     /// result of the project's Python tests `scripts` (SCALING F9), `None` when cargo's tests did not pass (then none counts).
-    pub(super) fn run(&mut self, mut cmd: Command, hold: &mut Option<BuildHold>, scripts: &[String]) -> Result<(StepRun, Option<PyTests>), String> {
+    pub(super) fn run(
+        &mut self,
+        mut cmd: Command,
+        hold: &mut Option<BuildHold>,
+        scripts: &[String],
+    ) -> Result<(StepRun, Option<PyTests>), String> {
         let start = Instant::now();
-        let done = |outcome: Outcome, stdout: String| StepRun { outcome, stdout, secs: start.elapsed().as_secs_f64() };
+        let done = |outcome: Outcome, stdout: String| StepRun {
+            outcome,
+            stdout,
+            secs: start.elapsed().as_secs_f64(),
+        };
         // 1. compile (under the lock)
         cmd.args(["--no-run", "--message-format=json-render-diagnostics"]);
         let retry_cmd = clone_cargo_command(self.cfg, &cmd);
         let compiled = {
             let on_live = &mut *self.on_live;
-            run_child_opts(self.cfg, cmd, self.log, &mut *self.free, self.poll, &mut |pid| on_live(&[pid]), self.secrets, false, Some(self.job_groups))?
+            run_child_opts(
+                self.cfg,
+                cmd,
+                self.log,
+                &mut *self.free,
+                self.poll,
+                &mut |pid| on_live(&[pid]),
+                self.secrets,
+                false,
+                Some(self.job_groups),
+            )?
         };
         match compiled.outcome {
             Outcome::Exited(Some(0)) => {}
@@ -343,15 +471,33 @@ impl TestStep<'_> {
                 ));
             }
             if hold.is_none() {
-                return Err("artifact provenance contamination detected without holding the build lock".into());
+                return Err(
+                    "artifact provenance contamination detected without holding the build lock"
+                        .into(),
+                );
             }
             let pkg_names: Vec<String> = pkgs.into_iter().map(|(p, _)| p).collect();
-            for l in buildsrc::clean_contaminated_packages(self.cfg, self.project_dir, self.source, &pkg_names)? {
+            for l in buildsrc::clean_contaminated_packages(
+                self.cfg,
+                self.project_dir,
+                self.source,
+                &pkg_names,
+            )? {
                 self.note(&l);
             }
             let rebuilt = {
                 let on_live = &mut *self.on_live;
-                run_child_opts(self.cfg, retry_cmd, self.log, &mut *self.free, self.poll, &mut |pid| on_live(&[pid]), self.secrets, false, Some(self.job_groups))?
+                run_child_opts(
+                    self.cfg,
+                    retry_cmd,
+                    self.log,
+                    &mut *self.free,
+                    self.poll,
+                    &mut |pid| on_live(&[pid]),
+                    self.secrets,
+                    false,
+                    Some(self.job_groups),
+                )?
             };
             match rebuilt.outcome {
                 Outcome::Exited(Some(0)) => {}
@@ -372,7 +518,14 @@ impl TestStep<'_> {
         }
         // the compile succeeded: the main checkout's bins it built go to `build/main.bins` while the lock still holds
         if let (Some(_), Some(before)) = (hold.as_ref(), self.step_bins) {
-            refresh_main_bins(self.cfg, self.project_dir, self.source, self.log, before, self.main_bins_failed);
+            refresh_main_bins(
+                self.cfg,
+                self.project_dir,
+                self.source,
+                self.log,
+                before,
+                self.main_bins_failed,
+            );
         }
         let mut kept = String::new();
         // 2. copy, then release the lock
@@ -420,12 +573,17 @@ impl TestStep<'_> {
                     Err((_, msg)) => return Err(msg),
                 }
             };
-            self.note(&format!("build lock: taken again for the doc-tests after waiting {waited:.1} s"));
+            self.note(&format!(
+                "build lock: taken again for the doc-tests after waiting {waited:.1} s"
+            ));
             for l in buildsrc::prepare(self.cfg, self.project_dir, self.source)?.lines {
                 self.note(&l);
             }
             let mut doc = cargo_command(self.cfg, self.project_dir, "test");
             doc.arg("--doc");
+            if scrub::is_forge_project(self.project, self.project_dir) {
+                scrub::apply_forge_env(&mut doc, self.cfg);
+            }
             doc.env("CARGO_TARGET_DIR", &self.cfg.build_dir);
             let r = self.child(doc);
             drop(lock);
@@ -438,24 +596,38 @@ impl TestStep<'_> {
         // 5. the Python tests: already run beside the copies, or now, after cargo and doc-tests passed
         let py = match side_py {
             Some(py) => py,
-            None if self.cfg.python_parallel > 1 && scripts.len() >= 2 => self.run_python_pool(scripts)?,
+            None if self.cfg.python_parallel > 1 && scripts.len() >= 2 => {
+                self.run_python_pool(scripts)?
+            }
             None => self.run_python(scripts)?,
         };
         Ok((done(Outcome::Exited(Some(0)), kept), Some(py)))
     }
 
-    fn copy_all(&self, arts: &Artifacts, envs: &[(PathBuf, Vec<(String, String)>)], dir: &Path) -> Result<Vec<Copied>, String> {
+    fn copy_all(
+        &self,
+        arts: &Artifacts,
+        envs: &[(PathBuf, Vec<(String, String)>)],
+        dir: &Path,
+    ) -> Result<Vec<Copied>, String> {
         // each package's bins in their own folder: two packages may both have a bin with one name
         let mut bins: Vec<(PathBuf, String, PathBuf)> = Vec::new();
         for b in &arts.bins {
-            let i = envs.iter().position(|(m, _)| same_path(m, &b.manifest)).unwrap_or(envs.len());
+            let i = envs
+                .iter()
+                .position(|(m, _)| same_path(m, &b.manifest))
+                .unwrap_or(envs.len());
             let copy = copy_exe(&b.exe, &dir.join(format!("bins-{i}")))?;
             bins.push((b.manifest.clone(), b.name.clone(), copy));
         }
         let mut out = Vec::new();
         for t in &arts.tests {
             let copy = copy_exe(&t.exe, dir)?;
-            let mut env = envs.iter().find(|(m, _)| same_path(m, &t.manifest)).map(|(_, e)| e.clone()).unwrap_or_default();
+            let mut env = envs
+                .iter()
+                .find(|(m, _)| same_path(m, &t.manifest))
+                .map(|(_, e)| e.clone())
+                .unwrap_or_default();
             if matches!(t.kind.as_str(), "test" | "bench") {
                 // cargo sets CARGO_BIN_EXE_* for integration tests and benches only
                 for (m, name, copy) in &bins {
@@ -464,8 +636,17 @@ impl TestStep<'_> {
                     }
                 }
             }
-            let cwd = t.manifest.parent().map(Path::to_path_buf).unwrap_or_else(|| self.project_dir.to_path_buf());
-            out.push(Copied { art: t.clone(), copy, cwd, env });
+            let cwd = t
+                .manifest
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| self.project_dir.to_path_buf());
+            out.push(Copied {
+                art: t.clone(),
+                copy,
+                cwd,
+                env,
+            });
         }
         Ok(out)
     }
@@ -474,15 +655,31 @@ impl TestStep<'_> {
         let mut cmd = Command::new(&c.copy);
         cmd.current_dir(&c.cwd);
         scrub::apply(&mut cmd, self.cfg);
+        if scrub::is_forge_project(self.project, self.project_dir) {
+            scrub::apply_forge_env(&mut cmd, self.cfg);
+        }
         // what cargo would give the test, and nothing an outer cargo left for ANOTHER package
         for (k, _) in std::env::vars_os() {
             let k = k.to_string_lossy();
-            if ["CARGO_BIN_EXE_", "CARGO_PKG_", "CARGO_MANIFEST_", "CARGO_CRATE_", "CARGO_PRIMARY_PACKAGE", "CARGO_TARGET_TMPDIR"].iter().any(|p| k.starts_with(p)) {
+            if [
+                "CARGO_BIN_EXE_",
+                "CARGO_PKG_",
+                "CARGO_MANIFEST_",
+                "CARGO_CRATE_",
+                "CARGO_PRIMARY_PACKAGE",
+                "CARGO_TARGET_TMPDIR",
+            ]
+            .iter()
+            .any(|p| k.starts_with(p))
+            {
                 cmd.env_remove(k.as_ref());
             }
         }
         cmd.env("CARGO_TARGET_DIR", &self.cfg.build_dir);
-        cmd.env("CARGO", std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+        cmd.env(
+            "CARGO",
+            std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()),
+        );
         cmd.envs(c.env.iter().map(|(k, v)| (k, v)));
         cmd
     }
@@ -500,8 +697,14 @@ impl TestStep<'_> {
         for s in scripts {
             let shown = format!("{PYTHON} -I -B {s}");
             if !self.project_dir.join(s).is_file() {
-                self.note(&format!("error: python test `{shown}`: {s} is not a file in {}", self.project_dir.display()));
-                return Ok(PyTests::Failed { script: s.clone(), why: "script not found".into() });
+                self.note(&format!(
+                    "error: python test `{shown}`: {s} is not a file in {}",
+                    self.project_dir.display()
+                ));
+                return Ok(PyTests::Failed {
+                    script: s.clone(),
+                    why: "script not found".into(),
+                });
             }
             self.note(&format!("     Running {shown}"));
             let cmd = python_command(self.cfg, self.project_dir, s);
@@ -510,17 +713,30 @@ impl TestStep<'_> {
                 Outcome::Exited(Some(0)) => {}
                 Outcome::DiskDropped(f) => return Ok(PyTests::Killed(f)),
                 Outcome::Exited(code) => {
-                    self.note(&format!("error: python test failed: `{shown}` ({})", exit_text(code)));
-                    return Ok(PyTests::Failed { script: s.clone(), why: exit_text(code) });
+                    self.note(&format!(
+                        "error: python test failed: `{shown}` ({})",
+                        exit_text(code)
+                    ));
+                    return Ok(PyTests::Failed {
+                        script: s.clone(),
+                        why: exit_text(code),
+                    });
                 }
             }
         }
-        Ok(PyTests::Ok { count: scripts.len(), secs: start.elapsed().as_secs_f64() })
+        Ok(PyTests::Ok {
+            count: scripts.len(),
+            secs: start.elapsed().as_secs_f64(),
+        })
     }
 
     fn run_copies(&mut self, copied: &[Copied], kept: &mut String) -> Result<Outcome, String> {
         for c in copied {
-            self.note(&format!("     Running {} ({})", c.art.src_path, c.copy.display()));
+            self.note(&format!(
+                "     Running {} ({})",
+                c.art.src_path,
+                c.copy.display()
+            ));
             let cmd = self.command_for(c);
             let r = match self.child(cmd) {
                 Ok(r) => r,
@@ -531,7 +747,12 @@ impl TestStep<'_> {
                 Outcome::Exited(Some(0)) => {}
                 Outcome::DiskDropped(f) => return Ok(self.flaky_disk_drop(f)),
                 Outcome::Exited(code) => {
-                    self.note(&format!("error: test failed, to rerun pass `{}` ({}, {})", rerun_arg(&c.art), exit_text(code), c.art.src_path));
+                    self.note(&format!(
+                        "error: test failed, to rerun pass `{}` ({}, {})",
+                        rerun_arg(&c.art),
+                        exit_text(code),
+                        c.art.src_path
+                    ));
                     if self.try_flaky_reruns(c, code, &r.stdout) {
                         continue;
                     }
@@ -546,14 +767,21 @@ impl TestStep<'_> {
     /// so every copy has started before any script: a failing script can stop later scripts from starting, never a copy, and
     /// cargo's counts are always whole. Returns the copies' outcome (101 if any failed, as `run_copies`) and the scripts' result
     /// (only read when the copies passed).
-    fn run_side_by_side(&mut self, copied: &[Copied], scripts: &[String], kept: &mut String) -> Result<(Outcome, PyTests), String> {
+    fn run_side_by_side(
+        &mut self,
+        copied: &[Copied],
+        scripts: &[String],
+        kept: &mut String,
+    ) -> Result<(Outcome, PyTests), String> {
         let mut items: Vec<PoolItem> = Vec::new();
         for c in copied {
             let (rerun, src) = (rerun_arg(&c.art), c.art.src_path.clone());
             items.push(PoolItem {
                 title: format!("     Running {} ({})", c.art.src_path, c.copy.display()),
                 cmd: self.command_for(c),
-                fail_line: Box::new(move |why| format!("error: test failed, to rerun pass `{rerun}` ({why}, {src})")),
+                fail_line: Box::new(move |why| {
+                    format!("error: test failed, to rerun pass `{rerun}` ({why}, {src})")
+                }),
                 counts: true,
             });
         }
@@ -563,37 +791,69 @@ impl TestStep<'_> {
             self.note("python tests: none (this project is not named in python_tests)");
             PyTests::NoneDeclared
         } else if let Some(s) = missing {
-            self.note(&format!("error: python test `{PYTHON} -I -B {s}`: {s} is not a file in {}", self.project_dir.display()));
-            PyTests::Failed { script: s.clone(), why: "script not found".into() }
+            self.note(&format!(
+                "error: python test `{PYTHON} -I -B {s}`: {s} is not a file in {}",
+                self.project_dir.display()
+            ));
+            PyTests::Failed {
+                script: s.clone(),
+                why: "script not found".into(),
+            }
         } else {
             for s in scripts {
                 let shown = format!("{PYTHON} -I -B {s}");
                 items.push(PoolItem {
                     title: format!("     Running {shown}"),
                     cmd: python_command(self.cfg, self.project_dir, s),
-                    fail_line: Box::new(move |why| format!("error: python test failed: `{shown}` ({why})")),
+                    fail_line: Box::new(move |why| {
+                        format!("error: python test failed: `{shown}` ({why})")
+                    }),
                     counts: false,
                 });
             }
-            PyTests::Ok { count: scripts.len(), secs: 0.0 }
+            PyTests::Ok {
+                count: scripts.len(),
+                secs: 0.0,
+            }
         };
         let ran = match self.run_pool(items, kept, self.parallel, "test_parallel_binaries")? {
             PoolEnd::DiskDropped(f) => return Ok((Outcome::DiskDropped(f), PyTests::Killed(f))),
             PoolEnd::Ran(r) => r,
         };
         let (cargo, python) = ran.split_at(copied.len());
-        if cargo.iter().any(|f| f.as_ref().is_none_or(|f| f.code != Some(0))) {
+        if cargo
+            .iter()
+            .any(|f| f.as_ref().is_none_or(|f| f.code != Some(0)))
+        {
             return Ok((Outcome::Exited(Some(101)), py));
         }
         if let PyTests::Ok { secs, .. } = &mut py {
             // the first script that failed, in the declared order, names the failure; otherwise the scripts' wall time
-            if let Some((s, f)) = scripts.iter().zip(python).find(|(_, f)| f.as_ref().is_some_and(|f| f.code != Some(0))) {
+            if let Some((s, f)) = scripts
+                .iter()
+                .zip(python)
+                .find(|(_, f)| f.as_ref().is_some_and(|f| f.code != Some(0)))
+            {
                 let code = f.as_ref().and_then(|f| f.code);
-                return Ok((Outcome::Exited(Some(0)), PyTests::Failed { script: s.clone(), why: exit_text(code) }));
+                return Ok((
+                    Outcome::Exited(Some(0)),
+                    PyTests::Failed {
+                        script: s.clone(),
+                        why: exit_text(code),
+                    },
+                ));
             }
-            let from = python.iter().flatten().map(|f| f.from).fold(f64::INFINITY, f64::min);
+            let from = python
+                .iter()
+                .flatten()
+                .map(|f| f.from)
+                .fold(f64::INFINITY, f64::min);
             let to = python.iter().flatten().map(|f| f.to).fold(0.0, f64::max);
-            *secs = if from.is_finite() { (to - from).max(0.0) } else { 0.0 };
+            *secs = if from.is_finite() {
+                (to - from).max(0.0)
+            } else {
+                0.0
+            };
         }
         Ok((Outcome::Exited(Some(0)), py))
     }
@@ -620,7 +880,9 @@ impl TestStep<'_> {
         type Buf = Arc<Mutex<Option<Vec<u8>>>>;
         /// Close `b` and return what it held.
         fn close(b: &Buf) -> Vec<u8> {
-            b.lock().map(|mut v| v.take().unwrap_or_default()).unwrap_or_default()
+            b.lock()
+                .map(|mut v| v.take().unwrap_or_default())
+                .unwrap_or_default()
         }
         struct Live {
             idx: usize,
@@ -685,7 +947,9 @@ impl TestStep<'_> {
         }
         let n = items.len();
         let width = width.max(1);
-        self.note(&format!("broadsword: running {n} test child(ren), up to {width} at once ({setting})"));
+        self.note(&format!(
+            "broadsword: running {n} test child(ren), up to {width} at once ({setting})"
+        ));
         let start = Instant::now();
         let mut items: Vec<Option<PoolItem>> = items.into_iter().map(Some).collect();
         let mut lines: Vec<(String, FailLine, bool)> = Vec::with_capacity(n);
@@ -700,9 +964,16 @@ impl TestStep<'_> {
             // start what the width allows; after a failure nothing new starts
             let mut changed = false;
             while !failed && next < n && live.len() < width {
-                let PoolItem { title, mut cmd, fail_line, counts } = items[next].take().expect("each item starts once");
+                let PoolItem {
+                    title,
+                    mut cmd,
+                    fail_line,
+                    counts,
+                } = items[next].take().expect("each item starts once");
                 let prog = cmd.get_program().to_string_lossy().into_owned();
-                cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+                cmd.stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
                 let (mut child, group) = match sys::group::spawn_contained(
                     &mut cmd,
                     0,
@@ -720,9 +991,23 @@ impl TestStep<'_> {
                         guard.push(Arc::clone(g));
                     }
                 }
-                let (out, err): (Buf, Buf) = (Arc::new(Mutex::new(Some(Vec::new()))), Arc::new(Mutex::new(Some(Vec::new()))));
-                let readers = vec![reader(child.stdout.take().expect("piped"), Arc::clone(&out)), reader(child.stderr.take().expect("piped"), Arc::clone(&err))];
-                live.push(Live { idx: next, child, group, out, err, readers, from: start.elapsed().as_secs_f64() });
+                let (out, err): (Buf, Buf) = (
+                    Arc::new(Mutex::new(Some(Vec::new()))),
+                    Arc::new(Mutex::new(Some(Vec::new()))),
+                );
+                let readers = vec![
+                    reader(child.stdout.take().expect("piped"), Arc::clone(&out)),
+                    reader(child.stderr.take().expect("piped"), Arc::clone(&err)),
+                ];
+                live.push(Live {
+                    idx: next,
+                    child,
+                    group,
+                    out,
+                    err,
+                    readers,
+                    from: start.elapsed().as_secs_f64(),
+                });
                 lines.push((title, fail_line, counts));
                 next += 1;
                 changed = true;
@@ -745,8 +1030,19 @@ impl TestStep<'_> {
                 let l = live.swap_remove(i);
                 let code = status.code();
                 failed |= code != Some(0);
-                finished[l.idx] = Some(Finished { code, from: l.from, to: start.elapsed().as_secs_f64() });
-                draining.push(Draining { idx: l.idx, group: l.group, out: l.out, err: l.err, readers: l.readers, exited: Instant::now() });
+                finished[l.idx] = Some(Finished {
+                    code,
+                    from: l.from,
+                    to: start.elapsed().as_secs_f64(),
+                });
+                draining.push(Draining {
+                    idx: l.idx,
+                    group: l.group,
+                    out: l.out,
+                    err: l.err,
+                    readers: l.readers,
+                    exited: Instant::now(),
+                });
                 changed = true;
             }
             // collect the output of exited children, never blocking: complete once its readers ended, else cut at the wait
@@ -789,8 +1085,16 @@ impl TestStep<'_> {
             }
             // print, in list order, everything whose predecessors are printed
             while printed < n {
-                let Some((out, err)) = outputs[printed].take() else { break };
-                self.print_one(&lines[printed], finished[printed].as_ref(), &out, &err, kept);
+                let Some((out, err)) = outputs[printed].take() else {
+                    break;
+                };
+                self.print_one(
+                    &lines[printed],
+                    finished[printed].as_ref(),
+                    &out,
+                    &err,
+                    kept,
+                );
                 printed += 1;
             }
             if live.is_empty() && draining.is_empty() && (failed || next >= n) {
@@ -814,13 +1118,23 @@ impl TestStep<'_> {
             }
         }
         if next < n {
-            self.note(&format!("broadsword: {} test child(ren) not started after a failure", n - next));
+            self.note(&format!(
+                "broadsword: {} test child(ren) not started after a failure",
+                n - next
+            ));
         }
         Ok(PoolEnd::Ran(finished))
     }
 
     /// Print one finished pool child: its `Running` line with its time, its stdout and stderr whole, and its failure line.
-    fn print_one(&self, line: &(String, FailLine, bool), f: Option<&Finished>, out: &str, err: &str, kept: &mut String) {
+    fn print_one(
+        &self,
+        line: &(String, FailLine, bool),
+        f: Option<&Finished>,
+        out: &str,
+        err: &str,
+        kept: &mut String,
+    ) {
         let (title, fail_line, counts) = line;
         let secs = f.map(|f| f.to - f.from).unwrap_or(0.0);
         self.note(&format!("{title} [{secs:.1} s]"));

@@ -26,7 +26,8 @@ pub struct Report {
 
 impl Report {
     pub fn freed_files(&self) -> u64 {
-        self.deleted.iter().map(|d| d.1).sum::<u64>() + self.truncated.iter().map(|d| d.1).sum::<u64>()
+        self.deleted.iter().map(|d| d.1).sum::<u64>()
+            + self.truncated.iter().map(|d| d.1).sum::<u64>()
     }
 }
 
@@ -35,7 +36,9 @@ pub fn walk_files(dir: &Path, out: &mut Vec<(PathBuf, fs::Metadata)>) {
     let Ok(rd) = fs::read_dir(dir) else { return };
     for entry in rd.flatten() {
         let path = entry.path();
-        let Ok(md) = fs::symlink_metadata(&path) else { continue };
+        let Ok(md) = fs::symlink_metadata(&path) else {
+            continue;
+        };
         if md.is_dir() {
             walk_files(&path, out);
         } else if md.is_file() {
@@ -58,7 +61,10 @@ const PROTECTED_SCRATCH_NAMES: &[&str] = &[
 ];
 
 fn is_protected_scratch_component(name: &str) -> bool {
-    if PROTECTED_SCRATCH_NAMES.iter().any(|p| name.eq_ignore_ascii_case(p)) {
+    if PROTECTED_SCRATCH_NAMES
+        .iter()
+        .any(|p| name.eq_ignore_ascii_case(p))
+    {
         return true;
     }
     let lower = name.to_ascii_lowercase();
@@ -67,8 +73,11 @@ fn is_protected_scratch_component(name: &str) -> bool {
 
 /// True when `path` sits inside a protected scratch directory/file or matches `stage4_*.md`.
 pub fn is_protected_scratch_path(scratch: &Path, path: &Path) -> bool {
-    let Ok(rel) = path.strip_prefix(scratch) else { return false };
-    rel.components().any(|c| is_protected_scratch_component(&c.as_os_str().to_string_lossy()))
+    let Ok(rel) = path.strip_prefix(scratch) else {
+        return false;
+    };
+    rel.components()
+        .any(|c| is_protected_scratch_component(&c.as_os_str().to_string_lossy()))
 }
 
 /// Files in `scratch` older than `max_age`; `.gitkeep` and protected reference/evidence/tooling/stage4 entries are never selected.
@@ -122,14 +131,34 @@ fn sweep(cfg: &Config) -> (String, bool) {
         .current_dir(&cfg.root)
         .output()
     {
-        Ok(o) if o.status.success() => (format!("cargo sweep ran (files unused for {days} days): {}", String::from_utf8_lossy(&o.stdout).trim()), true),
-        Ok(o) => (format!("WARNING: cargo sweep failed, so the build folder was NOT swept: {}", String::from_utf8_lossy(&o.stderr).trim()), false),
-        Err(e) => (format!("WARNING: cargo sweep could not start, so the build folder was NOT swept: {e}"), false),
+        Ok(o) if o.status.success() => (
+            format!(
+                "cargo sweep ran (files unused for {days} days): {}",
+                String::from_utf8_lossy(&o.stdout).trim()
+            ),
+            true,
+        ),
+        Ok(o) => (
+            format!(
+                "WARNING: cargo sweep failed, so the build folder was NOT swept: {}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            ),
+            false,
+        ),
+        Err(e) => (
+            format!("WARNING: cargo sweep could not start, so the build folder was NOT swept: {e}"),
+            false,
+        ),
     }
 }
 
 /// Run one pass. `free` reports current free bytes (injected so tests can fake it).
-pub fn cleanup_pass(cfg: &Config, now: SystemTime, free: &mut dyn FnMut() -> u64, run_sweep: bool) -> Report {
+pub fn cleanup_pass(
+    cfg: &Config,
+    now: SystemTime,
+    free: &mut dyn FnMut() -> u64,
+    run_sweep: bool,
+) -> Report {
     cleanup_pass_in(cfg, now, free, run_sweep, "")
 }
 
@@ -143,12 +172,18 @@ fn collect_active_checkpoint_ids(cfg: &Config) -> HashSet<String> {
         if !id.is_empty() {
             active.insert(id.to_string());
         }
-        if let Some(id) = rec.get("checkpoint").strip_prefix(&format!("{}/", git::CHECKPOINT_REFS)) {
+        if let Some(id) = rec
+            .get("checkpoint")
+            .strip_prefix(&format!("{}/", git::CHECKPOINT_REFS))
+        {
             if !id.is_empty() {
                 active.insert(id.to_string());
             }
         }
-        if let Some(id) = rec.get("checkpoint_ignored").strip_prefix(&format!("{}/", git::CHECKPOINT_IGNORED_REFS)) {
+        if let Some(id) = rec
+            .get("checkpoint_ignored")
+            .strip_prefix(&format!("{}/", git::CHECKPOINT_IGNORED_REFS))
+        {
             if !id.is_empty() {
                 active.insert(id.to_string());
             }
@@ -175,7 +210,11 @@ fn candidate_checkpoint_repos(cfg: &Config) -> Vec<PathBuf> {
         repos.push(cfg.root.clone());
     }
     if let Ok(rd) = fs::read_dir(&cfg.projects_dir) {
-        let mut children: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir() && git::is_repo(p)).collect();
+        let mut children: Vec<PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir() && git::is_repo(p))
+            .collect();
         children.sort();
         for p in children {
             if !repos.contains(&p) {
@@ -187,9 +226,22 @@ fn candidate_checkpoint_repos(cfg: &Config) -> Vec<PathBuf> {
 }
 
 /// Like `cleanup_pass`; `context` (for example "during `build x`; job killed") is added to the pause reason if the pass still ends below the floor.
-pub fn cleanup_pass_in(cfg: &Config, now: SystemTime, free: &mut dyn FnMut() -> u64, run_sweep: bool, context: &str) -> Report {
-    let mut r = Report { free_before: free(), ..Default::default() };
-    (r.sweep_note, r.swept) = if run_sweep { sweep(cfg) } else { ("cargo-sweep skipped (disabled)".into(), false) };
+pub fn cleanup_pass_in(
+    cfg: &Config,
+    now: SystemTime,
+    free: &mut dyn FnMut() -> u64,
+    run_sweep: bool,
+    context: &str,
+) -> Report {
+    let mut r = Report {
+        free_before: free(),
+        ..Default::default()
+    };
+    (r.sweep_note, r.swept) = if run_sweep {
+        sweep(cfg)
+    } else {
+        ("cargo-sweep skipped (disabled)".into(), false)
+    };
 
     let max_age = Duration::from_secs(cfg.scratch_max_age_hours * 3600);
     for (path, size) in select_expired(&cfg.scratch_dir, now, max_age) {
@@ -253,14 +305,26 @@ pub fn print_report(r: &Report) {
     for (p, s) in &r.truncated {
         println!("capped log {} (cut {} bytes)", p.display(), s);
     }
-    println!("freed {} bytes in {} deleted + {} capped files", r.freed_files(), r.deleted.len(), r.truncated.len());
+    println!(
+        "freed {} bytes in {} deleted + {} capped files",
+        r.freed_files(),
+        r.deleted.len(),
+        r.truncated.len()
+    );
     if r.pruned_checkpoint_refs > 0 {
-        println!("pruned {} stale checkpoint ref(s) across {} completed job family(ies)", r.pruned_checkpoint_refs, r.pruned_checkpoint_families);
+        println!(
+            "pruned {} stale checkpoint ref(s) across {} completed job family(ies)",
+            r.pruned_checkpoint_refs, r.pruned_checkpoint_families
+        );
     }
     for note in &r.checkpoint_notes {
         println!("checkpoint prune warning: {note}");
     }
-    println!("free space: {} before, {} now", pause::gb(r.free_before), pause::gb(r.free_after));
+    println!(
+        "free space: {} before, {} now",
+        pause::gb(r.free_before),
+        pause::gb(r.free_after)
+    );
     if r.paused_now {
         println!("PAUSED: still below the floor");
     }
@@ -282,7 +346,8 @@ mod tests {
 
     fn age(path: &Path, hours: u64) {
         let f = File::options().write(true).open(path).unwrap();
-        f.set_modified(SystemTime::now() - Duration::from_secs(hours * 3600)).unwrap();
+        f.set_modified(SystemTime::now() - Duration::from_secs(hours * 3600))
+            .unwrap();
     }
 
     /// The real settings with no fast subset: a temp root has a stand-in Cargo.toml but none of the repo's test binaries.
@@ -317,7 +382,10 @@ mod tests {
         age(&scratch.join("sub/old2.txt"), 25);
         age(&scratch.join(".gitkeep"), 500);
         let sel = select_expired(&scratch, SystemTime::now(), Duration::from_secs(24 * 3600));
-        let mut names: Vec<_> = sel.iter().map(|(p, _)| p.file_name().unwrap().to_string_lossy().to_string()).collect();
+        let mut names: Vec<_> = sel
+            .iter()
+            .map(|(p, _)| p.file_name().unwrap().to_string_lossy().to_string())
+            .collect();
         names.sort();
         assert_eq!(names, vec!["old.txt", "old2.txt"]);
         fs::remove_dir_all(&root).unwrap();
@@ -343,7 +411,10 @@ mod tests {
 
         let sel = select_expired(&scratch, SystemTime::now(), Duration::from_secs(24 * 3600));
         assert_eq!(sel.len(), 1, "{sel:?}");
-        assert_eq!(sel[0].0.file_name().unwrap().to_string_lossy(), "disposable.tmp");
+        assert_eq!(
+            sel[0].0.file_name().unwrap().to_string_lossy(),
+            "disposable.tmp"
+        );
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -358,7 +429,12 @@ mod tests {
         age(&root.join("scratch/old.txt"), 1000);
         age(&root.join("scratch/.gitkeep"), 1000);
         let c = cfg(&root);
-        let r = cleanup_pass(&c, SystemTime::now(), &mut || 100 * crate::config::GB, false);
+        let r = cleanup_pass(
+            &c,
+            SystemTime::now(),
+            &mut || 100 * crate::config::GB,
+            false,
+        );
         assert_eq!(r.deleted.len(), 1);
         assert!(root.join("outside.txt").exists());
         assert!(root.join("scratch/.gitkeep").exists());
@@ -380,25 +456,34 @@ mod tests {
         fs::write(root.join("Cargo.toml"), "[package]\nname = \"sweepfix\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n").unwrap();
         fs::write(root.join("src/lib.rs"), "").unwrap();
         let c = cfg(&root);
-        let old = SystemTime::now() - Duration::from_secs((c.sweep_older_than_days + 30) * 24 * 3600);
+        let old =
+            SystemTime::now() - Duration::from_secs((c.sweep_older_than_days + 30) * 24 * 3600);
         let set_old = |p: &Path| {
             let f = File::options().write(true).open(p).unwrap();
-            f.set_times(fs::FileTimes::new().set_accessed(old).set_modified(old)).unwrap();
+            f.set_times(fs::FileTimes::new().set_accessed(old).set_modified(old))
+                .unwrap();
         };
         // a decoy cargo artifact that a sweep removes
-        let fp = c.build_dir.join("debug/.fingerprint/decoy-0123456789abcdef");
+        let fp = c
+            .build_dir
+            .join("debug/.fingerprint/decoy-0123456789abcdef");
         fs::create_dir_all(&fp).unwrap();
         fs::write(fp.join("lib-decoy"), "x").unwrap();
         set_old(&fp.join("lib-decoy"));
         // cargo's own profile layout (cargo-sweep 0.8 fails a profile that lacks `build` or `deps`)
         fs::create_dir_all(c.build_dir.join("debug/deps")).unwrap();
         fs::create_dir_all(c.build_dir.join("debug/build")).unwrap();
-        let decoy = c.build_dir.join("debug/deps/libdecoy-0123456789abcdef.rlib");
+        let decoy = c
+            .build_dir
+            .join("debug/deps/libdecoy-0123456789abcdef.rlib");
         fs::write(&decoy, "x").unwrap();
         set_old(&decoy);
         // main's kept copies, aged too
         let mut kept = Vec::new();
-        for profile in [crate::buildsrc::Profile::Dev, crate::buildsrc::Profile::Release] {
+        for profile in [
+            crate::buildsrc::Profile::Dev,
+            crate::buildsrc::Profile::Release,
+        ] {
             let exe = crate::buildsrc::kept_exe(&c, "proj", profile, "markprobe");
             fs::create_dir_all(exe.parent().unwrap()).unwrap();
             fs::write(&exe, "main's exe").unwrap();
@@ -410,17 +495,38 @@ mod tests {
             kept.push(note);
         }
         let r = cleanup_pass(&c, SystemTime::now(), &mut || 100 * crate::config::GB, true);
-        let installed = crate::scrub::command(&c, "cargo").args(["sweep", "--version"]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+        let installed = crate::scrub::command(&c, "cargo")
+            .args(["sweep", "--version"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
         if installed {
             assert!(r.swept, "{}", r.sweep_note);
-            assert!(!decoy.exists(), "the sweep ran over the build folder and removed the aged decoy: {}", r.sweep_note);
+            assert!(
+                !decoy.exists(),
+                "the sweep ran over the build folder and removed the aged decoy: {}",
+                r.sweep_note
+            );
         } else {
-            assert!(!r.swept && r.sweep_note.contains("NOT installed"), "{}", r.sweep_note);
+            assert!(
+                !r.swept && r.sweep_note.contains("NOT installed"),
+                "{}",
+                r.sweep_note
+            );
         }
         for k in &kept {
-            assert!(k.is_file(), "{} must survive every cleanup: {}", k.display(), r.sweep_note);
+            assert!(
+                k.is_file(),
+                "{} must survive every cleanup: {}",
+                k.display(),
+                r.sweep_note
+            );
         }
-        assert!(r.deleted.iter().all(|(p, _)| !p.starts_with(c.build_dir.join(crate::buildsrc::KEEP_DIR))));
+        assert!(r
+            .deleted
+            .iter()
+            .all(|(p, _)| !p.starts_with(c.build_dir.join(crate::buildsrc::KEEP_DIR))));
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -466,16 +572,29 @@ mod tests {
         ] {
             let p = scratch.join(rel);
             fs::create_dir_all(p.parent().unwrap()).unwrap();
-            let data = if rel.ends_with(".log") { vec![b'x'; (2 * MB) as usize] } else { b"keep".to_vec() };
+            let data = if rel.ends_with(".log") {
+                vec![b'x'; (2 * MB) as usize]
+            } else {
+                b"keep".to_vec()
+            };
             fs::write(&p, data).unwrap();
             age(&p, 1000);
         }
         let mut c = cfg(&root);
         c.log_max_mb = 1;
-        let r = cleanup_pass(&c, SystemTime::now(), &mut || 100 * crate::config::GB, false);
+        let r = cleanup_pass(
+            &c,
+            SystemTime::now(),
+            &mut || 100 * crate::config::GB,
+            false,
+        );
         assert_eq!(r.deleted.len(), 1, "{:?}", r.deleted);
         assert!(r.deleted[0].0.ends_with("disposable.tmp"));
-        assert!(r.truncated.is_empty(), "protected .log files must not be truncated: {:?}", r.truncated);
+        assert!(
+            r.truncated.is_empty(),
+            "protected .log files must not be truncated: {:?}",
+            r.truncated
+        );
         for keep in [
             "mitsuba-venv/Scripts/python.exe",
             "mitsuba-venv/install.log",
@@ -486,20 +605,34 @@ mod tests {
             "stage4_ll_reconcile.md",
             "Stage4_Audit_Ledger.md",
         ] {
-            assert!(scratch.join(keep).is_file(), "expected {keep} to survive cleanup");
+            assert!(
+                scratch.join(keep).is_file(),
+                "expected {keep} to survive cleanup"
+            );
         }
         fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
-    fn cleanup_prunes_stale_checkpoints_across_projects_while_keeping_active_interrupted_and_recent() {
+    fn cleanup_prunes_stale_checkpoints_across_projects_while_keeping_active_interrupted_and_recent(
+    ) {
         let root = tmp("ckpt-prune");
         let proj = root.join("projects/alpha");
         fs::create_dir_all(&proj).unwrap();
         fs::create_dir_all(root.join("scratch")).unwrap();
         let git_ok = |args: &[&str]| {
-            let out = crate::scrub::command_in(&proj, "git").unwrap().current_dir(&proj).args(args).output().unwrap();
-            assert!(out.status.success(), "git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr));
+            let out = crate::scrub::command_in(&proj, "git")
+                .unwrap()
+                .current_dir(&proj)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {}: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr)
+            );
             String::from_utf8_lossy(&out.stdout).trim().to_string()
         };
         git_ok(&["init", "-q"]);
@@ -528,8 +661,15 @@ mod tests {
                 .env("GIT_AUTHOR_DATE", ts)
                 .output()
                 .unwrap();
-            assert!(commit_out.status.success(), "commit-tree: {}", String::from_utf8_lossy(&commit_out.stderr));
-            let sha = String::from_utf8(commit_out.stdout).unwrap().trim().to_string();
+            assert!(
+                commit_out.status.success(),
+                "commit-tree: {}",
+                String::from_utf8_lossy(&commit_out.stderr)
+            );
+            let sha = String::from_utf8(commit_out.stdout)
+                .unwrap()
+                .trim()
+                .to_string();
             git_ok(&["update-ref", &ck.ref_name, &sha]);
 
             let mut rec = record::create(&record::jobs_dir(&c), id).unwrap();
@@ -539,15 +679,36 @@ mod tests {
         }
         // Interrupted ref for the stale done job must survive
         let head = git_ok(&["rev-parse", "HEAD"]);
-        git_ok(&["update-ref", "refs/broadsword/interrupted/job-done-old/1", &head]);
+        git_ok(&[
+            "update-ref",
+            "refs/broadsword/interrupted/job-done-old/1",
+            &head,
+        ]);
 
-        let r = cleanup_pass(&c, SystemTime::now(), &mut || 100 * crate::config::GB, false);
+        let r = cleanup_pass(
+            &c,
+            SystemTime::now(),
+            &mut || 100 * crate::config::GB,
+            false,
+        );
         assert_eq!(r.pruned_checkpoint_families, 1, "{r:?}");
         assert!(r.pruned_checkpoint_refs >= 2, "{r:?}");
-        assert!(!git::ref_exists(&proj, "refs/broadsword/checkpoints/job-done-old"));
-        assert!(git::ref_exists(&proj, "refs/broadsword/checkpoints/job-active-old"));
-        assert!(git::ref_exists(&proj, "refs/broadsword/checkpoints/job-done-new"));
-        assert!(git::ref_exists(&proj, "refs/broadsword/interrupted/job-done-old/1"));
+        assert!(!git::ref_exists(
+            &proj,
+            "refs/broadsword/checkpoints/job-done-old"
+        ));
+        assert!(git::ref_exists(
+            &proj,
+            "refs/broadsword/checkpoints/job-active-old"
+        ));
+        assert!(git::ref_exists(
+            &proj,
+            "refs/broadsword/checkpoints/job-done-new"
+        ));
+        assert!(git::ref_exists(
+            &proj,
+            "refs/broadsword/interrupted/job-done-old/1"
+        ));
         fs::remove_dir_all(&root).unwrap();
     }
 }
