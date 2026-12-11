@@ -195,6 +195,11 @@ def default_lanes(root: Path) -> dict[str, LaneSpec]:
             expect_tests=False,
             require_path=forge_manifest,
         ),
+        CommandSpec(
+            argv=(py, "-I", "scripts/tech_acq.py", "validate"),
+            expect_tests=False,
+            require_path="docs/tech_acquisition_registry.json",
+        ),
     ]
 
     native_cmds: list[CommandSpec] = [
@@ -256,6 +261,8 @@ def default_lanes(root: Path) -> dict[str, LaneSpec]:
                     ),
                 ),
                 CommandSpec(argv=(py, "-I", "scripts/test_housekeeping.py")),
+                CommandSpec(argv=(py, "-I", "scripts/test_dinnerbell.py")),
+                CommandSpec(argv=(py, "-I", "scripts/test_tech_acq.py")),
             ),
             uses_cargo=True,
         ),
