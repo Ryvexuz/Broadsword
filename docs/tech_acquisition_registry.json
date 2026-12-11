@@ -33,27 +33,40 @@
   },
   "already_adopted_baseline": {
     "rust_crates_in_forge": [
+      "bytecheck (=0.8.3)",
       "bytemuck",
       "exr (=1.74.3)",
       "ezpz (0.2.29)",
+      "faer (=0.24.4)",
       "gltf (=1.4.1)",
       "image (=0.25.2)",
       "jpeg-encoder (=0.6.1)",
+      "lz4_flex (=0.14.2)",
+      "meshopt (=0.7.0)",
       "openusd (0.9.0, optional)",
       "openusd-schemas (0.9.0, optional)",
+      "parry3d (=0.31.1)",
       "png (=0.17.16)",
       "pollster (0.4)",
       "rapier3d (0.36.1)",
+      "rkyv (=0.8.18)",
+      "robust (=1.2.0)",
+      "rustfft (=6.4.1)",
       "ruststep (0.4.0)",
       "rustybuzz (=0.20.1)",
       "serde_json (1)",
       "sha2 (0.10)",
+      "tree-sitter (=0.27.2)",
+      "tree-sitter-json (=0.24.8)",
+      "tree-sitter-python (=0.25.0)",
+      "tree-sitter-rust (=0.24.2)",
       "truck-meshalgo (0.4.0)",
       "truck-modeling (0.6.0)",
       "truck-polymesh (0.6.0)",
       "truck-stepio (0.3.0)",
       "ttf-parser (=0.25.1)",
       "unicode-bidi (=0.3.18)",
+      "wasmi (=2.0.5)",
       "wgpu (24)",
       "zune-jpeg (=0.4.21)"
     ],
@@ -66,7 +79,8 @@
       "proj-gdal (9.9.0 / 3.13.3, MIT / LGPL-2.1-only dynamic)",
       "openusd-fixtures (Kitchen_set, TOST-1.0)",
       "openusd-native (26.08-py313 optional: OpenUSD + TBB 2023.2.0 + MaterialX 1.39.5 + OpenSubdiv 3.7.0)",
-      "oidn (2.5.1 optional, Apache-2.0 dynamic)"
+      "oidn (2.5.1 optional, Apache-2.0 dynamic)",
+      "embree (4.5.0 optional, Apache-2.0 dynamic)"
     ]
   },
   "candidates": [
@@ -101,14 +115,15 @@
         "platform/editor-shell",
         "core/agent-api"
       ],
-      "decision": "ADOPT",
+      "decision": "DEFER",
       "alternatives": [
         "In-house Broadsword std/Rust implementation (1. Computational Foundations, host/desktop-studio)"
       ],
-      "qualification_status": "STAGE5_VERIFIED_PENDING_WORKLOAD_BENCH",
+      "qualification_status": "STAGE6_EVALUATED_DEFERRED_FOR_WASMI",
       "evidence_refs": [
         "LL A10 CleanSlate-A10 (WASM-CF) achieved 16.3 us warm execution and 0/512 crashes; RAT-03 measured 1.37x safety tax vs raw unsafe FFI with 4/4 hostile traps contained.",
-        "Verified remotely (version, license, repo); pending Wave 5B cargo-deny offline vendoring."
+        "Verified remotely (version, license, repo); pending Wave 5B cargo-deny offline vendoring.",
+        "Forge Wave 6D comparison (e765889): Wasmtime pulled 107 crates / 10.80 MB vs Wasmi 2.0.5 (TA-COMP-03) 8 normal / 25 locked crates / 1.50 MB. Selected Wasmi for platform/nodegraph; Wasmtime deferred unless JIT throughput for long-running WASM kernels is later required."
       ],
       "integration_requirements": {
         "architecture": "Pure-Rust host runtime + Cranelift compiler backend with strict sandboxed memory/fuel traps.",
@@ -258,7 +273,7 @@
       "recommended_adoption_strategy": "integrate",
       "stage5_verification_status": "Verified remotely; high-leverage candidate for DerivedCache bsdc-v1 & workspace CSR cache.",
       "source": "https://github.com/rkyv/rkyv",
-      "version": "v0.7.46 / v0.8 series",
+      "version": "rkyv 0.8.18 + bytecheck 0.8.3",
       "license": "MIT",
       "domains": [
         "1. Computational Foundations",
@@ -270,10 +285,12 @@
       "alternatives": [
         "In-house Broadsword std/Rust implementation (1. Computational Foundations, core/asset-db)"
       ],
-      "qualification_status": "STAGE5_VERIFIED_PENDING_WORKLOAD_BENCH",
+      "qualification_status": "STAGE6_INTEGRATED_VERIFIED",
       "evidence_refs": [
         "Eliminates O(N) heap allocation and JSON parsing on cached workspace CSR / DerivedCache blobs (aligns with LL MECH-02/MECH-11 zero-copy wire gains).",
-        "Verified remotely; high-leverage candidate for DerivedCache bsdc-v1 & workspace CSR cache."
+        "Verified remotely; high-leverage candidate for DerivedCache bsdc-v1 & workspace CSR cache.",
+        "Forge commits ee04b27 & d525fd0: integrated in core/asset-db (rkyv + bytecheck + lz4_flex) and wired in core/agent-api + host/desktop-studio (asset_db.query::rkyv_lz4).",
+        "Measured 5k CSR snapshot: 3.341 ms write / 0.780 ms read / 122,054 B vs text 11,994.74 ms / 860.35 ms / 1,394,956 B (11.4x size reduction); adversarial size-bomb & corrupted offset tests 0 panics/0 UB; asset-db 18/18 passed."
       ],
       "integration_requirements": {
         "architecture": "Relative-pointer archived Rust types with proc-macro derives and bytecheck bounds validator.",
@@ -314,7 +331,7 @@
       "recommended_adoption_strategy": "integrate",
       "stage5_verification_status": "Verified remotely; note core/foundation remains std-only, while core/numerics or sim/* can gate behind feature/ADR 0003.",
       "source": "https://github.com/sarah-quinones/faer-rs",
-      "version": "v0.21.6 / v0.22 series",
+      "version": "0.24.4 (crate)",
       "license": "MIT",
       "domains": [
         "1. Computational Foundations",
@@ -327,10 +344,12 @@
       "alternatives": [
         "In-house Broadsword std/Rust implementation (1. Computational Foundations, core/numerics)"
       ],
-      "qualification_status": "STAGE5_VERIFIED_PENDING_WORKLOAD_BENCH",
+      "qualification_status": "STAGE6_INTEGRATED_VERIFIED",
       "evidence_refs": [
         "Matches or approaches OpenBLAS on multi-threaded f64 GEMM/factorization while remaining pure-Rust offline-buildable (unlike netlib/OpenBLAS toolchain pain).",
-        "Verified remotely; note core/foundation remains std-only, while core/numerics or sim/* can gate behind feature/ADR 0003."
+        "Verified remotely; note core/foundation remains std-only, while core/numerics or sim/* can gate behind feature/ADR 0003.",
+        "Forge commits ee04b27, a462c00 & d525fd0: integrated in core/numerics, domains/sim/fem (DirectFactor), and host/desktop-studio (numerics.compute::faer, simulation.fem::fem_direct_factor).",
+        "Measured --release speedups: faer_chol 5.80x @ 512x512 (4.689 ms vs 27.213 ms), sparse_faer_llt 13.0x @ 2000-DOF (1.072 ms vs 13.985 ms), fem linear statics DirectFactor 13.445 ms (5.27e-15 rel err); numerics 23/23 & fem 8/8 passed."
       ],
       "integration_requirements": {
         "architecture": "Pure-Rust GEMM/blocked microkernels (AVX2/FMA/NEON) with rayon parallelism.",
@@ -370,7 +389,7 @@
       "recommended_adoption_strategy": "wrap C-ABI",
       "stage5_verification_status": "Verified remotely; top-priority Wave 5B graphics native candidate (curves/hair + CPU oracle).",
       "source": "https://github.com/RenderKit/embree",
-      "version": "v4.5.0",
+      "version": "v4.5.0 (embree-4.5.0.x64.windows.zip, SHA-256 06771c1463008e2f...)",
       "license": "Apache-2.0",
       "domains": [
         "2. Graphics & Visual Production (Dielectric/Glass, Hair/Groom, Rigging)",
@@ -378,14 +397,16 @@
         "domains/render/studio-render",
         "domains/model/character-assets"
       ],
-      "decision": "ADOPT",
+      "decision": "OPTIONAL_BACKEND",
       "alternatives": [
         "In-house Broadsword std/Rust implementation (2. Graphics & Visual Production (Dielectric/Glass, Hair/Groom, Rigging), domains/render/path-tracer)"
       ],
-      "qualification_status": "STAGE5_VERIFIED_PENDING_WORKLOAD_BENCH",
+      "qualification_status": "STAGE6_INTEGRATED_VERIFIED",
       "evidence_refs": [
         "Industry-standard 5x-15x CPU ray-tracing speedup over scalar BVH; directly fixes DX12 WARP CI/CPU fallback bottlenecks (2.31 Mrays/s WARP) and native curve/hair intersection.",
-        "Verified remotely; top-priority Wave 5B graphics native candidate (curves/hair + CPU oracle)."
+        "Verified remotely; top-priority Wave 5B graphics native candidate (curves/hair + CPU oracle).",
+        "Forge commits fa52449 & d525fd0, Root ca2a370: staged optional Apache-2.0 Embree v4.5.0 (39.47 MB, PE import embree4.dll -> tbb12.dll, 0 GPL); wired in path-tracer/src/embree_rt.rs & rendering.invoke_headless::embree4.",
+        "Kitchen_set 536,950 tris (8spp CPU): Embree4 54.36 ms build / 10.38 Mrays/s (7.75x build & 3.39x trace vs StudioBvh, 51.11 dB vs HW-RT); glass_dielectric 23.62 Mrays/s; embree_adversarial + 21/21 path-tracer tests passed."
       ],
       "integration_requirements": {
         "architecture": "C++20 / C99 API (`embree4/rtcore.h`) compiled with AVX2/SSE4.2 kernels + TBB (TBB already staged in openusd-native!).",
@@ -590,7 +611,7 @@
       "recommended_adoption_strategy": "wrap C-ABI",
       "stage5_verification_status": "Verified remotely; high synergy with core/adaptive-geom DAG clustering & glTF loading.",
       "source": "https://github.com/zeux/meshoptimizer",
-      "version": "v1.3",
+      "version": "meshopt 0.7.0 (crate)",
       "license": "MIT",
       "domains": [
         "2. Graphics & Visual Production (Dielectric/Glass, Hair/Groom, Rigging)",
@@ -602,10 +623,11 @@
       "alternatives": [
         "In-house Broadsword std/Rust implementation (2. Graphics & Visual Production (Dielectric/Glass, Hair/Groom, Rigging), core/adaptive-geom)"
       ],
-      "qualification_status": "STAGE5_VERIFIED_PENDING_WORKLOAD_BENCH",
+      "qualification_status": "STAGE6_INTEGRATED_VERIFIED",
       "evidence_refs": [
         "De facto standard for meshlet generation and 2x-4x GPU vertex-cache/compression wins.",
-        "Verified remotely; high synergy with core/adaptive-geom DAG clustering & glTF loading."
+        "Verified remotely; high synergy with core/adaptive-geom DAG clustering & glTF loading.",
+        "Forge commits 2cae668 & d525fd0: integrated in core/adaptive-geom & wired via geometry.mesh_ops::meshopt (MSVC cl.exe); ACMR 2.999 -> 0.627, replaced ~319 LOC dag.rs loop; adaptive-geom 15/15 passed."
       ],
       "integration_requirements": {
         "architecture": "Single-header/small C++11 library with pure C API (`meshoptimizer.h`).",
@@ -816,14 +838,15 @@
         "domains/physics/destruction",
         "domains/game/game-runtime"
       ],
-      "decision": "ADOPT",
+      "decision": "DEFER",
       "alternatives": [
         "In-house Broadsword std/Rust implementation (3. Physics & Scientific Simulation (LS-DYNA .k, Thin Shells, XPBD, FEM, Collision), domains/physics/rigid-body)"
       ],
-      "qualification_status": "STAGE5_VERIFIED_PENDING_WORKLOAD_BENCH",
+      "qualification_status": "STAGE6_EVALUATED_DEFERRED_FOR_RAPIER3D",
       "evidence_refs": [
         "2x-4x multi-core scaling and deterministic 1,000+ body stacks; direct reference/upgrade for rigid-body & soft-body XPBD.",
-        "Verified remotely; strong Wave 5B candidate for soft-body XPBD/hair & destruction."
+        "Verified remotely; strong Wave 5B candidate for soft-body XPBD/hair & destruction.",
+        "Forge Wave 6D/6E comparison (a462c00, d525fd0): selected pure-Rust Apache-2.0 rapier3d 0.36.1 (TA-PHYS-19, 2.32x over BuiltinPgs with zero C++ FFI build cost) for domains/physics/rigid-body; JoltPhysics deferred unless C++ multithreaded island scaling is needed."
       ],
       "integration_requirements": {
         "architecture": "C++17 SIMD (AVX2/SSE4.2) with custom job system & deterministic cross-platform simulation.",
@@ -864,7 +887,7 @@
       "recommended_adoption_strategy": "integrate",
       "stage5_verification_status": "Verified remotely; immediate consolidation win for physics/* crates.",
       "source": "https://github.com/dimforge/parry",
-      "version": "v0.31.1",
+      "version": "0.31.1 (crate)",
       "license": "Apache-2.0",
       "domains": [
         "3. Physics & Scientific Simulation (LS-DYNA .k, Thin Shells, XPBD, FEM, Collision)",
@@ -877,10 +900,12 @@
       "alternatives": [
         "In-house Broadsword std/Rust implementation (3. Physics & Scientific Simulation (LS-DYNA .k, Thin Shells, XPBD, FEM, Collision), domains/physics/crash-sim)"
       ],
-      "qualification_status": "STAGE5_VERIFIED_PENDING_WORKLOAD_BENCH",
+      "qualification_status": "STAGE6_INTEGRATED_VERIFIED",
       "evidence_refs": [
         "Powers Rapier3D; directly eliminates hand-rolled broadphase/BVH/GJK duplication across crash-sim, soft-body, and destruction.",
-        "Verified remotely; immediate consolidation win for physics/* crates."
+        "Verified remotely; immediate consolidation win for physics/* crates.",
+        "Forge commits 2cae668 & d525fd0: integrated in core/mesh-kernel & wired via geometry.mesh_ops::parry3d.",
+        "Measured 27.7x-222.4x raycast speedup + GJK/EPA + 1e-12 degenerate triangle adversarial tests; mesh-kernel 93/93 passed."
       ],
       "integration_requirements": {
         "architecture": "Pure Rust (`nalgebra`/`glam` math compatible; already shares dimforge lineage with adopted `rapier3d 0.36.1`).",
@@ -1765,7 +1790,7 @@
       "recommended_adoption_strategy": "integrate",
       "stage5_verification_status": "Verified remotely; top candidate for domains/dev/code-editor & semantic-index.",
       "source": "https://github.com/tree-sitter/tree-sitter",
-      "version": "v0.27.2",
+      "version": "0.27.2 (rust 0.24.2, python 0.25.0, json 0.24.8)",
       "license": "MIT",
       "domains": [
         "6. AI-Native Dev",
@@ -1776,10 +1801,12 @@
       "alternatives": [
         "In-house Broadsword std/Rust implementation (6. AI-Native Dev, domains/dev/code-editor)"
       ],
-      "qualification_status": "STAGE5_VERIFIED_PENDING_WORKLOAD_BENCH",
+      "qualification_status": "STAGE6_INTEGRATED_VERIFIED",
       "evidence_refs": [
         "Sub-millisecond incremental re-parse on keystroke edits even on multi-MB source files (Node 2.10 100 MB file target).",
-        "Verified remotely; top candidate for domains/dev/code-editor & semantic-index."
+        "Verified remotely; top candidate for domains/dev/code-editor & semantic-index.",
+        "Forge commits e765889 & d525fd0: integrated in domains/tooling/code-editor & semantic-index, wired via code_intel.analyze::{tree_sitter_cst,tree_sitter_index}.",
+        "desktop-studio/src/lib.rs incremental parse: 321.4 us avg / 436.4 us p99 (907 folds); malformed Rust error recovery 2/2; code-editor 16/16 & semantic-index 7/7 passed."
       ],
       "integration_requirements": {
         "architecture": "C99 runtime core + safe Rust crate bindings (`tree-sitter`) + compiled parser tables.",
@@ -2646,7 +2673,7 @@
       "id": "TA-CAD-09",
       "name": "georust/robust (Shewchuk Adaptive Predicates)",
       "source": "https://github.com/georust/robust",
-      "version": "v1.2.0",
+      "version": "1.2.0 (crate)",
       "license": "MIT OR Apache-2.0",
       "capabilities": "Pure-Rust implementation of Jonathan Shewchuk's adaptive-precision floating-point geometric predicates (`orient2d`, `orient3d`, `incircle`, `insphere`).",
       "domains": [
@@ -2657,10 +2684,11 @@
       "alternatives": [
         "Naive f64 cross-product predicates (catastrophic cancellation bugs)"
       ],
-      "qualification_status": "A1_SCREENED",
+      "qualification_status": "STAGE6_INTEGRATED_VERIFIED",
       "decision": "ADOPT",
       "evidence_refs": [
-        "https://github.com/georust/robust (v1.2.0, MIT OR Apache-2.0)"
+        "https://github.com/georust/robust (v1.2.0, MIT OR Apache-2.0)",
+        "Forge commits 2cae668 & d525fd0: integrated in core/mesh-kernel & wired via geometry.mesh_ops::robust; measured 25.49 Mpreds/s Shewchuk orient2d/orient3d/insphere."
       ],
       "integration_requirements": {
         "architecture": "Tiny pure-Rust crate (`no_std` compatible); drop-in geometric predicate kernel.",
@@ -3121,7 +3149,7 @@
       "id": "TA-MATH-09",
       "name": "RustFFT & PocketFFT",
       "source": "https://github.com/ejmahler/RustFFT",
-      "version": "v6.4.1",
+      "version": "rustfft 6.4.1",
       "license": "MIT OR Apache-2.0",
       "capabilities": "Pure-Rust SIMD-accelerated (AVX/SSE/NEON/WASM) arbitrary-size complex FFT (`RustFFT`) and real-to-complex/ND FFT (`realfft` / `pocketfft` BSD-3-Clause).",
       "domains": [
@@ -3134,11 +3162,12 @@
         "FFTW3 (TA-MATH-08, rejected GPL-2.0-or-later)",
         "PFFFT (BSD-like)"
       ],
-      "qualification_status": "A1_SCREENED",
+      "qualification_status": "STAGE6_INTEGRATED_VERIFIED",
       "decision": "ADOPT",
       "evidence_refs": [
         "https://github.com/ejmahler/RustFFT (v6.4.1, MIT OR Apache-2.0)",
-        "https://gitlab.mpcdf.mpg.de/mtr/pocketfft (BSD-3-Clause)"
+        "https://gitlab.mpcdf.mpg.de/mtr/pocketfft (BSD-3-Clause)",
+        "Forge commits ee04b27 & d525fd0: integrated in core/numerics & domains/audio/audio-dsp, wired via numerics.compute::rustfft; warm 1024-pt FFT 6.5x faster (0.004 ms)."
       ],
       "integration_requirements": {
         "architecture": "Pure-Rust crate (`rustfft` + `realfft` / `ndrustfft`) with zero C toolchain.",
@@ -4930,11 +4959,13 @@
       "alternatives": [
         "Wasmtime (TA-FOUND-01, JIT-based)"
       ],
-      "qualification_status": "STAGE6_VERIFIED_REMOTE",
+      "qualification_status": "STAGE6_INTEGRATED_VERIFIED",
       "decision": "ADOPT",
       "evidence_refs": [
         "https://github.com/wasmi-labs/wasmi (Apache-2.0 OR MIT)",
-        "https://crates.io/crates/wasmi (v2.0.5)"
+        "https://crates.io/crates/wasmi (v2.0.5)",
+        "Forge commits e765889 & d525fd0: selected over Wasmtime (8 normal/25 locked crates & 1.50 MB vs Wasmtime 107 crates/10.80 MB); integrated in platform/nodegraph & wired via nodegraph.execute_wasm::wasmi_sandbox.",
+        "1.50 us warm isolated call; OutOfFuel, MemoryOutOfBounds, MemoryLimitExceeded, InvalidModule traps verified; nodegraph 77/77 passed."
       ],
       "integration_requirements": {
         "architecture": "Lightweight WASM interpreter for short-lived scripts, constrained/no_std targets, or zero-JIT environments.",
@@ -5028,7 +5059,7 @@
       "id": "TA-STOR-01",
       "name": "Zstandard (zstd) & LZ4 / lz4_flex",
       "source": "https://crates.io/crates/zstd",
-      "version": "zstd v0.14.5 / lz4_flex v0.14.2",
+      "version": "lz4_flex v0.14.2 integrated / zstd v0.14.5 evaluated",
       "license": "BSD-3-Clause AND MIT",
       "capabilities": "zstd: high-ratio fast lossless compression with dictionary training. lz4_flex: pure-Rust ultra-fast GB/s compression for real-time frames and caches.",
       "domains": [
@@ -5039,11 +5070,12 @@
       "alternatives": [
         "In-house DEFLATE/LZ77 implementation"
       ],
-      "qualification_status": "STAGE6_VERIFIED_REMOTE",
+      "qualification_status": "STAGE6_INTEGRATED_VERIFIED",
       "decision": "ADOPT",
       "evidence_refs": [
         "https://crates.io/crates/zstd (v0.14.5, BSD-3-Clause)",
-        "https://crates.io/crates/lz4_flex (v0.14.2, MIT)"
+        "https://crates.io/crates/lz4_flex (v0.14.2, MIT)",
+        "Forge commits ee04b27 & d525fd0: pure-Rust lz4_flex 0.14.2 integrated in core/asset-db alongside rkyv 0.8.18 and wired via asset_db.query::rkyv_lz4."
       ],
       "integration_requirements": {
         "architecture": "Use lz4_flex for hot DerivedCache/wire frames and zstd for cold asset archives/dictionaries.",
@@ -5974,6 +6006,175 @@
       "future_opportunities": "Visual debugging of crash-sim, robotics, FEM meshes, and RAT benchmark curves.",
       "acquisition_tier": "Tier 1",
       "comparator_notes": "Eliminates bespoke debug visualizers and chart renderers."
+    },
+    {
+      "id": "TA-PHYS-16",
+      "name": "NeDO (Neural Deformable Optimizer — Reference PyTorch/Warp)",
+      "source": "https://github.com/zhojyu/nedo",
+      "version": "commit 50b39c7 (checkpoints 2026-12-05.pt / 2026-12-08.pt)",
+      "license": "Apache-2.0",
+      "capabilities": "Self-supervised learned iterative graph optimizer (113,574 params, width=96, depth=1, khis=1 in released code) predicting per-vertex directions and global adaptive log step scale from gradient and displacement history, interleaved with Divide-and-Truncate (DAT) for penetration-free cloth and volumetric Neo-Hookean tets.",
+      "domains": [
+        "8.2 Physics & Simulation",
+        "core/numerics",
+        "domains/physics/soft-body",
+        "domains/sim/fem"
+      ],
+      "alternatives": [
+        "jethac/nedo-strix (TA-PHYS-17, pure Rust + wgpu)",
+        "VBD / AVBD / Chebyshev-accelerated XPBD",
+        "newton-physics/newton-neural PR #8 SolverNeDO (TA-PHYS-18)"
+      ],
+      "qualification_status": "STAGE6_VERIFIED_REFERENCE_AND_WEIGHTS",
+      "decision": "EXTRACT",
+      "evidence_refs": [
+        "https://github.com/zhojyu/nedo (commit 50b39c7, Apache-2.0)",
+        "https://zhoujingyu.com/nedo.pdf (22 pages, Sec. 3-5 & Appendix C)",
+        "checkpoints/2026-12-05.pt (462,235 B, SHA-256: 2be06733c735120e89ad008b1a79e216290a3026db9b83d5cb6389e06b3c498f)",
+        "checkpoints/2026-12-08.pt (462,235 B, SHA-256: 5df65e05d5b5f9247aa3b35abc78bd22505d395375afcaa14f8263476f85762a)",
+        "PyTorch CPU 3-step parity verified vs nedo-strix reference (max_upd_err <= 7.294e-10)"
+      ],
+      "integration_requirements": {
+        "architecture": "Extract Apache-2.0 checkpoint tensors (113,574 f32 weights -> f16/f32 flat binary assets) and algorithm into core/numerics + platform/gpu; do NOT embed Python/PyTorch/Warp at runtime.",
+        "dependencies": "Zero runtime Python/PyTorch/CUDA dependencies after offline tensor extraction; offline extraction uses Python stdlib zip/pickle or PyTorch.",
+        "complexity": "Low-Medium (1-layer MeanGraphBlock + encoder + direction/scale heads; ~225 KiB FP16 weights).",
+        "storage": "~451 KiB per .pt checkpoint; ~237 KiB extracted binary (230,400 B f16 matrices + 6,272 B f32 vectors).",
+        "license_obligations": "Apache-2.0; retain LICENSE and attribution. Note provenance: self-supervised training used HOOD/ContourCraft garments, VTO motions, and SMPL posed colliders (no SMPL data/code shipped at runtime)."
+      },
+      "known_limitations": [
+        "Released code implements khis=1 (9 input channels, 113,574 params), whereas paper text (Sec. 3.1.1/4.6) describes khis=3 (21 channels).",
+        "Pure NeDO lacks explicit Hessian curvature at iteration 0-3 and relies on global gradient RMS + single global log_scale; in non-CUDA/smaller-GPU deployments network forward dominates wall-clock over collision detection.",
+        "No constitutive failure/erosion or 6-DOF rotational shell formulation; unsuitable for explicit crash dynamics (crash-sim)."
+      ],
+      "maintenance_considerations": "Research codebase (Dec 2026); pin exact commit 50b39c7 and checkpoint SHA-256 hashes; do not take runtime dependency on NVIDIA Warp or PyTorch.",
+      "dev_avoidance_estimate": "Estimate: 6-10 engineering months (self-supervised training pipeline, curriculum, and pretrained universal mesh optimizer weights).",
+      "future_opportunities": "Retrain or fine-tune width-96/192 NeDO checkpoints on CAD constraint residuals, ARAP mesh fairing, and Broadsword soft-body/fem workloads."
+    },
+    {
+      "id": "TA-PHYS-17",
+      "name": "nedo-strix (Standalone Rust + wgpu/Vulkan NeDO Solver)",
+      "source": "https://github.com/jethac/nedo-strix",
+      "version": "commit 01c6dd7 (v0.1.0, wgpu 30.0.2)",
+      "license": "Apache-2.0",
+      "capabilities": "Standalone Apache-2.0 Rust + Vulkan/wgpu NeDO cloth & tetrahedral solver with 3-tier compute dispatch (WMMA 16x16x16 SPIR-V -> f16+subgroup WGSL -> portable f32 WGSL), embedded 2026-12-05.pt binary weights, orthotropic C2D plane-stress, Choi-Ko post-buckling, Stable Neo-Hookean tets, spatial-hash VT+EE self-contact, hashed body colliders, DAT truncation, and hybrid 3x3 block-Newton gating.",
+      "domains": [
+        "8.2 Physics & Simulation",
+        "core/numerics",
+        "platform/gpu",
+        "domains/physics/soft-body",
+        "domains/sim/fem"
+      ],
+      "alternatives": [
+        "In-house Broadsword WGSL cloth/XPBD compute shaders",
+        "JoltPhysics (TA-PHYS-01, CPU SIMD XPBD)",
+        "zhojyu/nedo (TA-PHYS-16, PyTorch+CUDA/Warp)"
+      ],
+      "qualification_status": "STAGE6_INTEGRATED_VERIFIED",
+      "decision": "ADAPT",
+      "evidence_refs": [
+        "https://github.com/jethac/nedo-strix (commit 01c6dd7, Apache-2.0, NOTICE present)",
+        "SPDX audit: 150/152 Cargo.lock crates scanned in local cache, 0 GPL/AGPL/SSPL/NC hits",
+        "cargo test --release: 16/16 physics_and_parity tests passed in 19.13s on RTX 4050 Vulkan",
+        "Live RTX 4050 Vulkan parity vs 2026-12-05.pt: WMMA max_upd_err<=1.123e-6, F16Subgroup<=4.800e-6, PortableF32<=6.464e-7",
+        "Live RTX 4050 Vulkan 45.4K tris (SC+DAT, 5it): WMMA 9.026 ms/step (22.16 eff. FPS), F16Subgroup 11.153 ms, PortableF32 15.299 ms",
+        "Bit-exact weight check: nedo_2026_12_05_f16.bin (SHA-256 04219c0ea4559d1c098a0237053e4678325a8afb328c463952fb0e13d49d5503) max_diff=0 vs 2026-12-05.pt",
+        "Forge commits d93c2a1 & d525fd0: adapted into core/numerics (L0 NedoOptimizer, 2026-12-05 weights SHA-256 verified, non-physics fairing pilot), platform/gpu (L1 GpuNedoKernel F16Subgroup + PortableF32 wgpu 24.0.5 + WARP DXC safe_tanh fix), domains/physics/soft-body (L2 opt-in NedoSoftBodyBackend leaving Default/XPBD byte-identical), domains/sim/fem (nonlinear), and desktop-studio/agent-api.",
+        "74/74 Vulkan tests + DX12 WARP 31/31 gpu & 4/4 soft-body passed; F16Subgroup parity <=1.825e-5, PortableF32 <=1.123e-8 (Vulkan) & <=1.675e-8 (WARP); --release 45K 1:1 GPU-F16 120.63 ms (2.63x over F32, CPU XPBD remains faster in ms without WMMA); fairing pilot 4x-372x tighter residual than CG at 16x16/32x32; inapplicable/rejected for crash-sim."
+      ],
+      "integration_requirements": {
+        "architecture": "Split pure-Rust NedoProblem/graph/weight loader into core/numerics (L0) and wgpu 24 WGSL/SPIR-V compute kernels into platform/gpu (L1) + soft-body (L2) per ADR 0005.",
+        "dependencies": "nedo-core uses wgpu, bytemuck, pollster, glam, half, serde, thiserror (all already in Forge except porting wgpu 30 -> wgpu 24.0.5).",
+        "complexity": "Medium (port wgpu 30 APIs: immediate_size -> push_constant_ranges, PollType -> Maintain, create_shader_module_passthrough -> WGSL F16Subgroup/F32 or HAL cooperative_matrix; wgpu 24 lacks EXPERIMENTAL_COOPERATIVE_MATRIX).",
+        "storage": "~12,001 LOC Rust+WGSL+GLSL; 236,672 B binary weights + 46,464 B precompiled SPIR-V.",
+        "license_obligations": "Apache-2.0; retain LICENSE and NOTICE attributing Splatterface Games / Jetha and zhojyu/nedo."
+      },
+      "known_limitations": [
+        "Targets wgpu 30.0.1/30.0.2; Forge uses wgpu 24.0.5 which lacks EXPERIMENTAL_COOPERATIVE_MATRIX (F16Subgroup and PortableF32 WGSL tiers port cleanly, trading ~1.24x on 45.4K tris vs WMMA on RTX 4050).",
+        "Default physics step uses hybrid 3x3 block-Newton + neural direction gating (propose_vertex), not pure NeDO (propose_raw).",
+        "On RTX 4050 Vulkan, neural network update+encode+scale consumes 64.5%-78.7% (45.4K SC+DAT) and 91.6%-95.9% (150K no-SC) of step time, inverting the RTX 4090 CUDA breakdown (15.8% network)."
+      ],
+      "maintenance_considerations": "Single-author commit 01c6dd7 (Dec 2026); adapt clean modules into Forge rather than taking a raw wgpu-30 crate dependency until Forge upgrades wgpu.",
+      "dev_avoidance_estimate": "Estimate: 4-7 engineering months (WGSL F16/F32 fused GNN kernels, spatial-hash VT+EE self-contact, DAT truncation, orthotropic C2D cloth).",
+      "future_opportunities": "Tier-1 F16Subgroup + Tier-2 PortableF32 GPU solver in platform/gpu + domains/physics/soft-body; unlock WMMA Tier-0 when Forge upgrades to wgpu 28+/30."
+    },
+    {
+      "id": "TA-PHYS-18",
+      "name": "Newton SolverNeDO (newton-neural PR #8: NeDORigid & NeDODeformable)",
+      "source": "https://github.com/newton-physics/newton-neural/pull/8",
+      "version": "PR #8 (2026-12-08, open, +7,329/-19 LOC across 42 files)",
+      "license": "Apache-2.0",
+      "capabilities": "Extends NeDO into NVIDIA Newton SolverVBD subclass supporting articulated rigid bodies (NeDORigid: width=192, 6-DOF body-frame force/torque inputs, dual translation/rotation step scales, log_reciprocal scale response, scale_carry_ratio, distance joints) and local-frame deformables (NeDODeformable: 1-ring fitted local frames).",
+      "domains": [
+        "8.2 Physics & Simulation",
+        "domains/physics/rigid-body",
+        "domains/physics/soft-body",
+        "core/numerics"
+      ],
+      "alternatives": [
+        "Rapier3d (TA-PHYS-02, already integrated in Forge rigid-body)",
+        "JoltPhysics (TA-PHYS-01)",
+        "SolverVBD / AVBD"
+      ],
+      "qualification_status": "STAGE6_ARCHITECTURAL_REVIEW_ONLY",
+      "decision": "DEFER",
+      "evidence_refs": [
+        "https://github.com/newton-physics/newton-neural/pull/8 (open PR by AnkaChan, 2026-12-08)",
+        "newton_neural/_src/nedo/network.py, rigid.py, deformable.py, conversion.py, optimizer_kernels.py, solver_nedo.py",
+        "Packaged weights: nedo_deformable.pt (462,027 B) and nedo_rigid.pt (1,828,661 B)"
+      ],
+      "integration_requirements": {
+        "architecture": "Python + PyTorch + NVIDIA Warp (coupled to private newton._src.solvers.vbd internals via vbd_access.py); architectural pattern (body-frame transport, dual linear/rotational step scales, log_reciprocal response) is extractable.",
+        "dependencies": "Requires newton, warp-lang, PyTorch, CUDA graphs for full performance.",
+        "complexity": "High to integrate directly (tightly coupled to Newton private SolverVBD APIs); Low-Medium to extract rigid 6-DOF framing/scaling equations.",
+        "storage": "~2.29 MB weights + Newton/Warp/PyTorch stack.",
+        "license_obligations": "Apache-2.0; retain NVIDIA/Newton copyright notices."
+      },
+      "known_limitations": [
+        "Upstream explicitly marks NeDORigid as experimental ('may change drastically at any time, performance not guaranteed') and PR #8 is unmerged.",
+        "Uses plain penalty objective (rigid_compliant_alm=False, deprecated in SolverVBD) with no contact Lagrange multipliers.",
+        "No advantage over Forge's verified Rapier3d (0.36.1) on standard rigid stacking/CCD/sleep, where Rapier solved 1,000 boxes x 240 steps in 174.71 ms CPU."
+      ],
+      "maintenance_considerations": "Unmerged experimental PR coupled to Newton internal private attributes; revisit only if Forge builds a unified GPU primal rigid+cloth solver.",
+      "dev_avoidance_estimate": "Estimate: 2-3 engineering months (architectural reference for SE(3) body-frame NeDO history transport and local tangent frames).",
+      "future_opportunities": "Adopt SE(3) body-frame history transport and local tangent-frame equivariance (fit_local_frames) if Broadsword trains custom rigid/character NeDO models."
+    },
+    {
+      "id": "TA-PHYS-19",
+      "name": "Rapier3D (Dimforge Rust Physics Engine)",
+      "source": "https://github.com/dimforge/rapier",
+      "version": "0.36.1 (crate)",
+      "license": "Apache-2.0",
+      "capabilities": "Pure-Rust 3D rigid-body physics engine with Broad/Narrow phase (parry3d), PGS/impulse solver, continuous collision detection (CCD), joints, sleeping islands, and deterministic cross-platform stepping.",
+      "domains": [
+        "8.2 Physics & Simulation",
+        "domains/physics/rigid-body",
+        "host/desktop-studio"
+      ],
+      "alternatives": [
+        "JoltPhysics (TA-PHYS-01, C++, deferred in Stage 6)",
+        "BuiltinPgs (legacy internal solver superseded across 3,622 LOC by 386 LOC rapier_backend.rs)",
+        "Bullet3 Physics SDK (TA-PHYS-09)"
+      ],
+      "qualification_status": "STAGE6_INTEGRATED_VERIFIED",
+      "decision": "ADOPT",
+      "evidence_refs": [
+        "https://crates.io/crates/rapier3d (v0.36.1, Apache-2.0; shared parry3d 0.31.1 & robust 1.2.0 ecosystem)",
+        "Forge commits a462c00 & d525fd0: integrated in domains/physics/rigid-body (rapier_backend.rs 386 LOC superseding 3,622 LOC legacy) & wired via physics.rigid_body::rapier3d.",
+        "Measured 1,000-box 240-step bench: Rapier3d 174.71 ms vs BuiltinPgs 404.85 ms (2.32x speedup); Sphere/Capsule/ConvexHull/TriMesh + CCD (15.0 m -> 1.96 m); rigid-body 30/30 passed; crash-sim unmodified (structural_validation 6/6)."
+      ],
+      "integration_requirements": {
+        "architecture": "Integrated in domains/physics/rigid-body alongside legacy BuiltinPgs fallback; unified under physics.rigid_body CapabilityRegistry backend selector.",
+        "dependencies": "rapier3d 0.36.1 + parry3d 0.31.1 + nalgebra (already vendored/locked in Forge, zero C++ build toolchain, zero GPL).",
+        "complexity": "Low (native Rust crate; 386 LOC wrapper).",
+        "storage": "< 5 MB vendored source (shared with parry3d).",
+        "license_obligations": "Apache-2.0; retain LICENSE/NOTICE."
+      },
+      "known_limitations": [
+        "Single-machine CPU impulse solver; C++ JoltPhysics may still outperform on massive >10K active island multithreaded scenes if needed later."
+      ],
+      "maintenance_considerations": "Actively maintained by Dimforge alongside parry3d and salva3d.",
+      "dev_avoidance_estimate": "Estimate: 12-18 engineering months (CCD, sleeping islands, articulated joints, contact manifold caching, determinism).",
+      "future_opportunities": "Shared parry3d BVH queries across CAD/game/rigid-body; unified contact events for audio synthesis and destruction."
     }
   ],
   "section14_open_human_character_assets": {
