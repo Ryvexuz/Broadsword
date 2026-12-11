@@ -1010,9 +1010,11 @@ class CoderTests(unittest.TestCase):
         self.assert_refused("codex_coder_timeout_seconds")
 
     def test_a_secret_named_brief_is_refused_unread(self):
-        b = self.base / ".env.local"
-        b.write_text("SECRET=1\n", encoding="utf-8")
-        self.assert_refused("secret file name", brief=b)
+        for rel in (".env.local", "id_rsa", ".npmrc", "prod-service-account.json", ".aws/credentials"):
+            b = self.base / rel
+            b.parent.mkdir(parents=True, exist_ok=True)
+            b.write_text("SECRET=1\n", encoding="utf-8")
+            self.assert_refused("secret file name", brief=b)
 
     def test_a_brief_over_the_size_cap_is_refused(self):
         b = self.base / "big.md"
@@ -1380,10 +1382,18 @@ class PureTests(unittest.TestCase):
 
     def test_secret_names_follow_git_rs(self):
         cc = self.cc
-        for n in (".env", ".ENV", ".envrc", ".env.local", ".env-prod", ".env_x", ".env.", ".env ", ".env::$DATA", ".env-"):
+        for n in (
+            ".env", ".ENV", ".envrc", ".env.local", ".env-prod", ".env_x", ".env.", ".env ", ".env::$DATA", ".env-",
+            "id_rsa", "id_rsa.pub", "ID_ED25519_work", "id_ecdsa", "cert.pem", "server.KEY", "bundle.pfx",
+            "store.p12", "vault.kdbx", "trust.jks", "credentials.json", "gcp-service-account.json",
+            "dev_service_account.json", ".npmrc", ".pypirc", ".git-credentials", ".netrc", "secrets.toml",
+            "secrets.json", "my.PEM:ads",
+        ):
             self.assertTrue(cc.is_secret_name(n), n)
+        self.assertTrue(cc.is_secret_path("sub\\.AWS\\CREDENTIALS."))
         for n in (".envoy.yaml", ".environment", "env", "brief.md"):
             self.assertFalse(cc.is_secret_name(n), n)
+            self.assertFalse(cc.is_secret_path(n), n)
 
     def test_record_unescape(self):
         self.assertEqual(self.cc.unescape_record("a\\nb\\\\c\\rd"), "a\nb\\c\rd")

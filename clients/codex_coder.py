@@ -288,26 +288,49 @@ def dir_overlaps(path: str, claim: str) -> bool:
     return p[:n] == c[:n]
 
 
-# ---- secret names (git.rs is_secret_name, Lazlo's set) -----------------------------------------------------------------
+# ---- secret names (git.rs is_secret_name / is_secret_path, M1a expanded set) ---------------------------------------------
 
 
 def is_secret_name(name: str) -> bool:
-    """git.rs is_secret_name: `.env`, `.envrc`, `.env.<x>`, `.env-*`, `.env_*` (ASCII case-insensitive, trailing dots and
-    spaces dropped, every `:` piece judged)."""
+    """git.rs is_secret_name: `.env*`, SSH/TLS keys (`id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `*.pem`, `*.key`,
+    `*.pfx`, `*.p12`, `*.kdbx`, `*.jks`), and credential files (`credentials.json`, `*service-account*.json`,
+    `*service_account*.json`, `.npmrc`, `.pypirc`, `.git-credentials`, `.netrc`, `secrets.toml`, `secrets.json`),
+    ASCII case-insensitive, trailing dots and spaces dropped, every `:` piece judged."""
     for piece in name.split(":"):
         n = piece.rstrip(" .").lower()
-        if n in (".env", ".envrc") or (len(n) > 5 and n.startswith(".env.")) or n.startswith((".env-", ".env_")):
+        if not n:
+            continue
+        if (
+            n in (".env", ".envrc")
+            or (len(n) > 5 and n.startswith(".env."))
+            or n.startswith((".env-", ".env_"))
+            or n.startswith(("id_rsa", "id_ed25519", "id_ecdsa"))
+            or n.endswith((".pem", ".key", ".pfx", ".p12", ".kdbx", ".jks"))
+            or n in ("credentials.json", ".npmrc", ".pypirc", ".git-credentials", ".netrc", "secrets.toml", "secrets.json")
+            or (("service-account" in n or "service_account" in n) and n.endswith(".json"))
+        ):
             return True
     return False
 
 
+def is_secret_path(path: str) -> bool:
+    """git.rs is_secret_path: checks `.aws/credentials` segments plus final segment `is_secret_name`."""
+    parts = [p for p in re.split(r"[\\/]", path) if p]
+    for a, b in zip(parts, parts[1:]):
+        a_hit = any(piece.rstrip(" .").lower() == ".aws" for piece in a.split(":"))
+        b_hit = any(piece.rstrip(" .").lower() == "credentials" for piece in b.split(":"))
+        if a_hit and b_hit:
+            return True
+    return bool(parts) and is_secret_name(parts[-1])
+
+
 def read_brief(path: str, max_kb: int) -> str:
     p = Path(path)
-    if is_secret_name(p.name):
+    if is_secret_path(str(p)):
         raise Refused(f"the brief {p} has a secret file name; it is never read")
     try:
         real = p.resolve(strict=True)  # the long name on disk (an 8.3 alias such as ENV~1 resolves to `.env`)
-        if is_secret_name(real.name):
+        if is_secret_path(str(real)):
             raise Refused(f"the brief {p} is a secret file ({real.name}); it is never read")
         if not real.is_file():
             raise Refused(f"the brief {p} is not a file")
