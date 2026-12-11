@@ -550,14 +550,7 @@ LOAD_LIBRARY_ALLOWLIST = {
     "platform/editor-shell/src/plugin_dll.rs": "zero-crate-dep invariant under editor-shell/tests/structure.rs",
 }
 
-REQUEST_DEVICE_PENDING_M5C_ALLOWLIST = frozenset({
-    "domains/image/raster/examples/raster_r10_crossover_bench.rs",
-    "domains/image/raster/src/gpu_compose.rs",
-    "domains/model/sculpting/src/gpu_sculpt.rs",
-    "domains/render/adaptive-render/src/lib.rs",
-    "domains/render/render/src/gpu_pbr.rs",
-    "platform/vector2d/src/gpu_render.rs",
-})
+# Consolidated onto platform/gpu::GpuContext (only platform/gpu/src/ may call request_device).
 
 _DUP_PATTERNS = {
     "struct_math": re.compile(r"\b(?:pub(?:\([^)]*\))?\s+)?struct\s+(Vec3|Quat|Mat3|Mat4|Aabb)\b"),
@@ -673,7 +666,7 @@ def check_duplication(forge_dir: Path) -> list[str]:
 
             m = _DUP_PATTERNS["wgpu_device"].search(line)
             if m:
-                if rel.startswith("platform/gpu/src/") or rel in REQUEST_DEVICE_PENDING_M5C_ALLOWLIST:
+                if rel.startswith("platform/gpu/src/"):
                     pass
                 else:
                     violations.append(
