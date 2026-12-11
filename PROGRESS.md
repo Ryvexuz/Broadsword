@@ -781,3 +781,32 @@ Rewritten 2026-12-01 after the timeline waiver, the timeline repo split, and the
 ## Next step
 
 Do not merge either PR until an independent review approves and that approval is relayed. The player resumes from `src/dir_play.rs` on `cursor/gltf-directory-player-42af`. The waiver and the bundle resume from `ROADMAP.md` and `publish/README.md` on `cursor/timeline-waiver-split-42af`.
+
+## 2026-12-11 — Stage 6: The Great Acquisition, Consolidation, NeDO & Independent Verification
+
+Added 2026-12-11 at the verified Stage 6 local checkpoint (`Broadsword@cbc2d19` prior to docs; `projects/forge@3f4086e`). Stage 5 commits (`Broadsword@6d6e972` Run `48700912061` and `projects/forge@875d0d4` Run `48700918110`) were pushed and verified green on GitHub Actions CI before Stage 6 began; Stage 6 commits remain local-only pending explicit user push approval.
+
+## Working
+
+- **DINNERBELL & Tech Acquisition Pipeline (`9e8e07a`, `0d6297c`, `589f19e`, `cbc2d19`):** `scripts/dinnerbell.py` (with offline/read-only `--dry-run`) scans `12` sources with zero writes to `C:\Users\setup\Desktop\LL` (`master@93aa30c` untouched) and holds `6` quarantined `UNVERIFIED_DISCOVERY` entries (`docs/dinnerbell_queue.json`). `docs/tech_acquisition_registry.json` (`scripts/tech_acq.py validate`) passes all `16` Section 45 fields + Zero-GPL compliance across `148` candidates (`112` active, `6` rejected; `permissive=129, conditional_lgpl=8, conditional_mpl=4, forbidden=7`; `36` adopted Cargo baseline crates + `10` native packages; est. avoided non-measured range `1007.0--1452.0` eng-months).
+- **Tier 1 & Tier 2 Foundational Acquisitions (`ee04b27`, `2cae668`, `e765889`, `a462c00`, `fa52449`, `3f4086e`):**
+  - `faer 0.24.4` + `rustfft 6.4.1` in `core/numerics` & `domains/sim/fem::DirectFactor` (`5.80x` dense 512x512 Cholesky, `13.0x` sparse 2000-DOF LLT, `6.5x` warm 1024-pt FFT, FEM linear statics `5.27e-15` rel err).
+  - `rkyv 0.8.18 + bytecheck 0.8.3 + lz4_flex 0.14.2` in `core/asset-db` (5k CSR `3.341 ms` write / `0.780 ms` read / `122,054 B`, `11.4x` smaller than text, adversarial bounds tested).
+  - `parry3d 0.31.1 + robust 1.2.0` in `core/mesh-kernel` (`27.7x–222.4x` raycast speedup, `25.49 Mpreds/s`) and `meshopt 0.7.0` in `core/adaptive-geom` (`ACMR 2.999 -> 0.627`).
+  - `tree-sitter 0.27.2` (`rust`/`python`/`json`) in `code-editor` & `semantic-index` (`321.4 us` avg incremental edit, malformed recovery) and `wasmi 2.0.5` in `platform/nodegraph` (`8` normal/`25` locked crates, `1.50 MB` vs `wasmtime` `107`/`10.80 MB`, fuel/memory/invalid-module traps).
+  - `rapier3d 0.36.1` in `domains/physics/rigid-body` (`1,000`-box 240-step `174.71 ms` vs `BuiltinPgs 404.85 ms` = `2.32x`, `386` LOC superseding `3,622` LOC legacy) alongside untouched `crash-sim`.
+  - Optional `Intel Embree v4.5.0` (`Apache-2.0`, `39.47 MiB`) in `path-tracer` (`Kitchen_set` `54.36 ms` build / `10.38 Mrays/s`, `7.75x` build & `3.39x` trace vs `StudioBvh`, `51.11 dB` vs HW-RT, `embree_adversarial` 3/3) + Section 30 dielectric absorption/FOV & `raster` WARP `DeviceType::Cpu` routing fixes (`glass` `21.08 dB` / `sil_iou 0.9988`, `Kitchen` 1024spp `23.29 dB`, `16spp+OIDN` `24.01 dB`).
+- **Neural Deformable Optimizer — NeDO (`d93c2a1`, `3f4086e`):**
+  - Extracted `Apache-2.0` `2026-12-05` weights (`f16`/`f32`/`vecs`, SHA-256 verified, zero PyTorch runtime) + adapted `nedo-strix` WGSL kernels (`F16Subgroup` + `PortableF32`) cleanly into `core/numerics::nedo` (L0 `NedoOptimizer` + `MeshGraphCsr` + `nedo::pilot` non-physics mesh fairing), `platform/gpu::nedo_compute` (L1 `wgpu 24.0.5`), `domains/physics/soft-body::nedo_backend` (opt-in; `Default` & `pure_xpbd_profile()` preserved byte-identical, `hash=0c901646f3943812`), and `domains/sim/fem::nonlinear` (`5x` stretch & `100%` inverted tet recovery). `crash-sim` was explicitly audited and kept excluded.
+- **Unified Studio Consolidation (`d525fd0`):** Wired all Stage 6 providers into `core/agent-api::CapabilityRegistry` and `host/desktop-studio::CapabilityPipeline` with honest `Integrated`/`Evaluated` maturity (`0` `ProductionQualified`), passing `forge_merge.py check-deps` (`61 crates, 0 violations`).
+- **Independent Verification & Remediation:** Wave 6F (`s6-verify-arch-carbon` + `s6-verify-adv-neon`) caught missing `native_embree_dir` in `crates/broadsword/tests/support/mod.rs::BASE` and a `d3d10warp.dll` FXC `0xc0000005` crash in `nedo_net_f32.wgsl`, plus minor `nedo_compute.rs`/`fem.rs`/`capabilities.rs` accuracy gaps. All fixes were applied (`cbc2d19`, `3f4086e`) and passed independent re-verification (`s6-verify-recheck`): `broadsword test broadsword` `1031/1031` (`44` Python scripts), `verify_swarm.py` `8/8` lanes (`915` passed, `0` skipped, `ok: true`), `native_deps.py status --strict` `10/10` Zero-GPL, `436` Cargo packages Zero-GPL, Vulkan `120/120`, DX12 WARP DXC `107/107`, DX12 WARP FXC `107/107` (`0` crashes), `59.483 GiB` free (`>= 20 GB` floor), `0` stray `target/` dirs. (`broadsword test forge` ran before the final Forge shader/doc commit `3f4086e`: `2375 passed, 0 failed, 3 pre-existing ignored` across all `61/61` crates; recheck verified all `6` touched crates on Vulkan + all `5` GPU/render/soft-body crates on DX12 WARP DXC & FXC after `3f4086e`.)
+
+## Unfinished & Known Gaps
+
+- Visual fidelity gaps observed in `render_evidence_v6/`: washed-out refractive contact shadows beneath glass spheres vs Blender/Mitsuba dark shadow halos, higher 1024spp Monte Carlo noise floor, and waxy 16spp OIDN micro-detail smoothing.
+- On RTX 4050 Vulkan without WMMA Tensor Cores (`wgpu 24.0.5` lacks `EXPERIMENTAL_COOPERATIVE_MATRIX`), CPU XPBD still beats GPU NeDO in wall-clock ms on standard `1K`–`45K` sheets; NeDO provides primary advantage on ill-conditioned `100:1` stiffness/nonlinear elasticity and fairing residuals rather than universal frame-time speedup.
+- `1.1`/`2.2` physical stylus & `1.10` physical audio loopback hardware calibration remain deferred pending physical hardware; `BSCHAR01` replacement awaits open-licensed `.usd` human topology (`4.3`); Stage 6 commits await user push approval.
+
+## Next step
+
+Request user approval to push verified Stage 6 commits (`Broadsword` `6d6e972..HEAD` and `projects/forge` `875d0d4..3f4086e`) for remote CI verification, then advance into Phase E Studio completion & high-priority physics/render gap closure (`Tier 0` `wgpu` upgrade for NeDO WMMA, caustic/transparent-shadow sampling, open `.usd` character assembly, and DINNERBELL research assimilation).
