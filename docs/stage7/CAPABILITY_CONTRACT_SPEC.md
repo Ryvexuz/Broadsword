@@ -1,0 +1,168 @@
+# Broadsword Capability Contract Specification (`v1`)
+
+**Spec ID:** `broadsword-capability-contract-v1`  
+**Schema Version:** `v1` (`CAPABILITY_SCHEMA_VERSION`)  
+**Machine-Readable Companion:** `docs/stage7/CAPABILITY_CONTRACT_SPEC.json`  
+**Core Schema & Trait Crate:** `projects/forge/core/agent-api` (Layer 0)  
+**Layer-3 Provider Registry & Pipeline:** `projects/forge/host/desktop-studio/src/{capability_pipeline.rs,providers/*}` (Layer 3)
+
+---
+
+## 1. Architecture: `CapabilityProvider` Trait & `ProviderRegistry`
+
+Stage 7 Milestone M5a replaces the monolithic `match (capability_id, backend_id)` dispatcher in `projects/forge/host/desktop-studio/src/capability_pipeline.rs` (previously `3,577` lines) with a trait-based, `BTreeMap`-ordered registry mirroring the `TOOLS` table discipline in `crates/broadsword/src/tools.rs`.
+
+### 1.1 Layer-0 Contract & Trait (`core/agent-api/src/capabilities.rs`)
+
+```rust
+pub trait CapabilityProvider: Send + Sync {
+    fn capability_id(&self) -> &'static str;
+    fn backend_id(&self) -> &'static str;
+    fn contract(&self) -> &CapabilityContract;
+    fn execute(&self, params: &ValidatedParams) -> Result<CapabilityOutcome, AgentError>;
+
+    fn execute_in_session(
+        &self,
+        _session: &mut AgentSession,
+        _dry_run: bool,
+        params: &ValidatedParams,
+    ) -> Result<CapabilityOutcome, AgentError> {
+        self.execute(params)
+    }
+}
+```
+
+- **`CapabilityContract`**: Declares `capability_id`, `backend_id`, `CapabilityDomain`, `BackendDescriptor`, supported `actions`, typed `Vec<ContractParameter>`, `OutputShapeSpec` (metrics + details + `produces_output_uri`), `error_codes`, `CapabilityBudget`, `PermissionBoundary`, and `security_policies`.
+- **`ValidatedParams`**: Immutable typed parameter bundle produced exclusively by `CapabilityContract::validate(&raw_json_map)`. Providers never parse raw `JsonValue` maps directly or apply silent `.ok().unwrap_or(default)` fallbacks.
+- **`ProviderRegistry`**: Stores `BTreeMap<String, BTreeMap<String, Box<dyn CapabilityProvider>>>`, guaranteeing deterministic iteration order, duplicate-registration rejection, and strict contract-identity verification.
+
+### 1.2 Layer-3 Modular Providers (`host/desktop-studio/src/providers/`)
+
+| Module | Capability ID(s) | Registered Providers |
+|---|---|---|
+| `providers/numerics.rs` | `numerics.compute` | `faer`, `rustfft`, `nedo_fairing` |
+| `providers/asset_db.rs` | `asset_db.query` | `bsdb_v1`, `rkyv_lz4` |
+| `providers/geometry.rs` | `geometry.mesh_ops` | `meshopt`, `parry3d`, `robust` |
+| `providers/rendering.rs` | `rendering.invoke_headless` | `bvh_reference`, `embree4`, `studio_bvh` |
+| `providers/code_intel.rs` | `code_intel.analyze` | `tree_sitter_cst`, `tree_sitter_index` |
+| `providers/nodegraph.rs` | `nodegraph.execute_wasm` | `wasmi_sandbox` |
+| `providers/physics.rs` | `physics.rigid_body`, `physics.soft_body` | `builtin_pgs`, `rapier3d`, `pure_xpbd`, `nedo_soft_body` |
+| `providers/simulation.rs` | `simulation.fem` | `fem_direct_factor`, `fem_nonlinear_nedo` |
+| `providers/studio_workflows.rs` | Studio UI & multi-stage helpers | CAD/CAM (`brep-kernel` + `cam`), EDA (`eda-pcb`), GIS (`gis-core`), Audio (`audio-dsp`) |
+
+Layer-0 operations (`scenes.configure`, `materials.configure`, `lighting.configure`, `asset_db.query` query mode) execute in `core/agent-api/src/headless.rs`, while dedicated typed compute operations (`InvokeRender`, `InvokeEnhancement`, `RunControlledComparison`) execute in `CapabilityPipeline` (`host/desktop-studio`). All `15` registered capabilities (`30` backend descriptors across `14` domains) and all `20` Layer-3 `CapabilityProvider` contracts are exported deterministically to `CAPABILITY_CONTRACT_SPEC.json`.
+
+---
+
+## 2. Deterministic Provider Selection Policy
+
+`ProviderRegistry::select(capability_id, requested_backend)` and `CapabilityRegistry::default_backend(capability_id)` enforce identical deterministic selection rules:
+
+1. **Unknown Capability**: Returns `Err(AgentError::UnsupportedCapability(...))`.
+2. **Explicit `requested_backend = Some(backend_id)`**:
+   - Exact key lookup in `BTreeMap<backend_id, CapabilityProvider>`.
+   - If absent, fails closed with `Err(AgentError::UnsupportedCapability(...))` — **never** falls back to another backend.
+3. **Default Selection (`requested_backend = None`)**:
+   - Selects the provider with the **highest `BackendMaturity`**:
+     `ProductionQualified` > `Integrated` > `Evaluated`.
+   - Ties in `BackendMaturity` are broken **lexicographically by `backend_id`** (`BTreeMap` key order).
+
+### 2.1 Honest `BackendMaturity` Inventory
+
+- **`ProductionQualified` count:** **`0`** across all `30` backend descriptors (no backend may claim `ProductionQualified` prior to Stage 7 qualification).
+- **`Integrated` (`25` descriptors):** Core, platform, and classical/first-party engines wired into `AgentSession` / `CapabilityPipeline` (`live_document`, `live_document_pbr`, `live_document_lighting`, `bvh_reference`, `embree4`, `studio_bvh`, `joint_atrous`, `edge_directed`, `lanczos3`, `mitchell_netravali`, `mediaio_visual_eval`, `bsdb_v1`, `rkyv_lz4`, `faer`, `rustfft`, `meshopt`, `parry3d`, `robust`, `builtin_pgs`, `rapier3d`, `pure_xpbd`, `fem_direct_factor`, `tree_sitter_cst`, `tree_sitter_index`, `wasmi_sandbox`).
+- **`Evaluated` (`5` descriptors):** Narrow-domain opt-in NeDO pilots (`nedo_fairing`, `nedo_soft_body`, `fem_nonlinear_nedo` per Stage 7 Wave 7C `NEDO_CORRECTED_ASSESSMENT.md`) plus gated optional/experimental slots (`oidn_dynlib`, `neural_gated`). Because `Integrated > Evaluated`, default selection (`backend_id = None`) deterministically selects `faer`, `pure_xpbd`, and `fem_direct_factor` over opt-in NeDO pilots unless explicitly requested.
+
+| Capability ID | Default (`backend_id = None`) | Reason |
+|---|---|---|
+| `asset_db.query` | `bsdb_v1` | Both `Integrated`; `"bsdb_v1" < "rkyv_lz4"` |
+| `code_intel.analyze` | `tree_sitter_cst` | Both `Integrated`; `"tree_sitter_cst" < "tree_sitter_index"` |
+| `denoising.denoise_aovs` | `joint_atrous` | `Integrated` > `Evaluated` (`oidn_dynlib`) |
+| `enhancement.upscale_or_enhance` | `edge_directed` | `Integrated` > `Evaluated` (`neural_gated`); `"edge_directed" < "lanczos3" < "mitchell_netravali"` |
+| `geometry.mesh_ops` | `meshopt` | All `Integrated`; `"meshopt" < "parry3d" < "robust"` |
+| `lighting.configure` | `live_document_lighting` | Single `Integrated` backend |
+| `materials.configure` | `live_document_pbr` | Single `Integrated` backend |
+| `nodegraph.execute_wasm` | `wasmi_sandbox` | Single `Integrated` backend |
+| `numerics.compute` | `faer` | `Integrated` (`faer`, `rustfft`) > `Evaluated` (`nedo_fairing`); `"faer" < "rustfft"` |
+| `physics.rigid_body` | `builtin_pgs` | Both `Integrated`; `"builtin_pgs" < "rapier3d"` |
+| `physics.soft_body` | `pure_xpbd` | `Integrated` (`pure_xpbd`) > `Evaluated` (`nedo_soft_body`) |
+| `rendering.invoke_headless` | `bvh_reference` | All `Integrated`; `"bvh_reference" < "embree4" < "studio_bvh"` |
+| `scenes.configure` | `live_document` | Single `Integrated` backend |
+| `simulation.fem` | `fem_direct_factor` | `Integrated` (`fem_direct_factor`) > `Evaluated` (`fem_nonlinear_nedo`) |
+| `visual_eval.compare` | `mediaio_visual_eval` | Single `Integrated` backend |
+
+---
+
+## 3. Input Validation, Bounds Policies & WASM Security Ceilings
+
+Every `CapabilityContract::validate` invocation enforces the Wave 7A security contracts in one canonical code path:
+
+1. **Unknown Parameter Rejection:** Any key in `params` not declared in `contract.parameters` fails immediately with `Err(AgentError::ValidationFailed("unknown parameter '<key>'"))`.
+2. **Strict Type Validation:** Parameter values are parsed strictly against their declared `param_type` (`integer`, `number`, `boolean`, `string`, `hex_bytes`, `string[]`). Wrong-type values (e.g., string for integer, float for integer, boolean for number) return `Err(AgentError::ValidationFailed(...))` naming the parameter key. Silent `.ok().unwrap_or(default)` coercion is prohibited.
+3. **Finite-Float Enforcement:** Every `number` (`f64`), `vec3`, `vec4`, and `ControlledComparisonSpec.pass_thresholds` entry rejects `NaN`, `+Inf`, and `-Inf` (`!v.is_finite()`) with `AgentError::ValidationFailed` naming the key/field.
+4. **Explicit `BoundsPolicy`:**
+   - `strict_reject`: Out-of-range values return `Err(AgentError::ValidationFailed(...))` naming the key (used for security ceilings and seeds).
+   - `clamp_finite`: Finite, correctly typed values are clamped to `[clamp_min, clamp_max]` after passing any `exclusive_min` check (e.g., `dt_s <= 0.0` is strictly rejected; finite `dt_s > 0.0` is clamped to `[1e-5, 0.1]`).
+   - `unbounded`: Type and finiteness checked without range clamping.
+5. **`nodegraph.execute_wasm` (`wasmi_sandbox`) Security Ceilings:**
+   - `MAX_WASM_PAYLOAD_BYTES = 262_144` (`256 KiB` decoded `wasm_hex`; checked before and after hex decoding).
+   - `MAX_WASM_FUEL_CEILING = 1_000_000` (`max_fuel` strictly validated in `1..=1_000_000`; `0` or `> 1_000_000` rejected with `ValidationFailed`).
+   - `MAX_WASM_MEMORY_BYTES = 16_777_216` (`16 MiB`; `max_memory_bytes` strictly validated in `1..=16_777_216`, enforced inside `wasmi::StoreLimits`).
+
+---
+
+## 4. Structured `AgentError` Codes
+
+All errors serialize deterministically to `AgentErrorPayload { code, message, retryable }`:
+
+| `AgentError` Variant | Wire `code` | `retryable` | Semantics |
+|---|---|---|---|
+| `BudgetExceeded(String)` | `budget_exceeded` | `false` | Exceeds session command/entity limit or capability resolution/SPP/scale budget. |
+| `PolicyDenied(String)` | `policy_denied` | `false` | Capability or `FidelityMode::GenerativeEnhancement` denied by `CapabilityPolicy` / `PolicyBudget`. |
+| `UnknownEntity(String)` | `unknown_entity` | `false` | Referenced `entity_id` or AssetDb URI does not exist. |
+| `ValidationFailed(String)` | `validation_failed` | `false` | Unknown parameter key, wrong type, non-finite float, strict bound violation, or domain execution failure. |
+| `UnsupportedSchemaVersion(String)` | `unsupported_schema_version` | `false` | `schema_version` != `"v1"`. |
+| `UnsupportedCapability(String)` | `unsupported_capability` | `false` | Unknown `capability_id`, unknown `backend_id`, or Layer-3 provider invoked in Layer-0-only session. |
+| `SerializationError(String)` | `serialization_error` | `false` | Malformed RFC-8259 JSON or wire-schema field decode error. |
+
+---
+
+## 5. Registered Capabilities & Provider Contracts (`15` Capabilities, `20` Layer-3 Providers)
+
+### 5.1 Layer-3 `ProviderRegistry` Capabilities (`InvokeBackend`)
+
+1. **`asset_db.query`** (`domain: asset_db_queries`, `scope: read_only`, `max_memory_mb: 128`, `max_timeout_ms: 5000`)
+   - `bsdb_v1` (`Integrated`): no parameters (`[]`); outputs `asset_count` (`f64`), `store` (`string`).
+   - `rkyv_lz4` (`Integrated`): `nodes` (`integer`, default `16`, clamp `3..=1024`), `output_uri` (`string`, default `"assetdb://snapshots/graph.bsdc"`); outputs `node_count`, `edge_count`, `archived_nodes`, `compressed_bytes`, `uncompressed_bytes`, `snapshot_node_match`, `sha256`, `codec`, `output_uri`.
+2. **`code_intel.analyze`** (`domain: code_intelligence`, `scope: read_only`, `max_memory_mb: 256`, `max_timeout_ms: 10000`)
+   - `tree_sitter_cst` (`Integrated`): `language` (`string` enum `rust|rs|python|py|json`, default `"rust"`), `source` (`string`), `apply_incremental_edit` (`boolean`, default `false`); outputs `fold_count`, `error_count`, `has_errors`, `language`, `root_kind`.
+   - `tree_sitter_index` (`Integrated`): `source` (`string`); outputs `definition_count`, `reference_count`, `call_edge_sources`, `dead_fn_count`, `indexer`.
+3. **`geometry.mesh_ops`** (`domain: geometry`, `scope: compute`, `max_memory_mb: 512`, `max_timeout_ms: 30000`)
+   - `meshopt` (`Integrated`): `[]`; outputs `source_tris`, `acmr_before`, `acmr_after`, `simplified_tris`, `simplify_rel_err`, `meshlet_count`, `engine`.
+   - `parry3d` (`Integrated`): `[]`; outputs `triangle_count`, `proj_distance`, `ray_hit`, `ray_toi`, `contact_found`, `engine`.
+   - `robust` (`Integrated`): `[]`; outputs `orient2d`, `orient3d`, `incircle`, `insphere`, `point_in_tet`, `engine`.
+4. **`nodegraph.execute_wasm`** (`domain: nodegraph`, `scope: compute`, `max_memory_mb: 128`, `max_timeout_ms: 5000`)
+   - `wasmi_sandbox` (`Integrated`): `a` (`number`, finite, default `3.5`), `b` (`number`, finite, default `1.25`), `export_name` (`string`, default `"eval"`), `max_fuel` (`integer`, strict `1..=1_000_000`, default `100_000`), `max_memory_bytes` (`integer`, strict `1..=16_777_216`, default `16_777_216`), `wasm_hex` (`hex_bytes`, max `262_144` decoded bytes); outputs `result_f64`, `fuel_limit`, `sandbox`, `export`.
+5. **`numerics.compute`** (`domain: numerics`, `scope: compute`, `max_memory_mb: 512`, `max_timeout_ms: 30000`)
+   - `faer` (`Integrated`): `size` (`integer`, default `6`, clamp `2..=64`); outputs `dim`, `sparse_residual_l2`, `dense_sparse_max_diff`, `solvers`.
+   - `rustfft` (`Integrated`): `size` (`integer`, default `96`, clamp `2..=16384`); outputs `fft_len`, `roundtrip_max_err`, `peak_bin`, `plan`.
+   - `nedo_fairing` (`Evaluated`): `size` (`integer`, default `8`, clamp `4..=24`), `iters` (`integer`, default `60`, clamp `5..=300`), `stiff_ratio` (`number`, finite, default `10.0`, clamp `1.0..=1000.0`); outputs `initial_energy`, `nedo_energy`, `cg_energy`, `gd_energy`, `nedo_grad_rms`, `cg_grad_rms`, `pilot`.
+6. **`physics.rigid_body`** (`domain: physics`, `scope: compute`, `max_memory_mb: 1024`, `max_timeout_ms: 60000`)
+   - `builtin_pgs` (`Integrated`) & `rapier3d` (`Integrated`): `steps` (`integer`, default `20`, clamp `1..=5000`), `dt_s` (`number`, finite `> 0.0` strict, default `1/60`, clamp `1e-5..=0.1`), `drop_height_m` (`number`, finite, default `1.5`); outputs `steps`, `initial_y_m`, `final_y_m`, `final_vy_m_s`, `mass_kg`, `solver`.
+7. **`physics.soft_body`** (`domain: physics`, `scope: compute`, `max_memory_mb: 1024`, `max_timeout_ms: 60000`)
+   - `pure_xpbd` (`Integrated`): `[]`; outputs `default_steps`, `default_substeps`, `pure_xpbd_ablation_disabled`, `profile`.
+   - `nedo_soft_body` (`Evaluated`): `nx` (`integer`, default `6`, clamp `2..=24`), `ny` (`integer`, default `6`, clamp `2..=24`); outputs `substeps_run`, `initial_energy`, `final_energy`, `initial_grad_rms`, `final_grad_rms`, `tier_label`.
+8. **`rendering.invoke_headless`** (`domain: rendering`, `scope: compute`, `max_resolution: [8192, 8192]`, `max_samples_per_pixel: 4096`, `max_memory_mb: 2048`, `max_timeout_ms: 120000`)
+   - `bvh_reference` (`Integrated`), `embree4` (`Integrated`), `studio_bvh` (`Integrated`): `width` (`integer`, default `24`, clamp `4..=512`), `height` (`integer`, default `24`, clamp `4..=512`), `samples_per_pixel` (`integer`, default `2`, clamp `1..=64`), `seed` (`integer`, strict `0..=4294967295`, default `42`), `output_uri` (`string`, default `"renders/stage6_cpu_rt.hdr"`); outputs `width`, `height`, (`total_rays`, `build_ms`, `wall_ms`, `triangle_count` for `embree4`/`studio_bvh`), `active_backend`, `sha256`, `output_uri`.
+9. **`simulation.fem`** (`domain: simulation`, `scope: compute`, `max_memory_mb: 1024`, `max_timeout_ms: 60000`)
+   - `fem_direct_factor` (`Integrated`): `[]`; outputs `dof_count`, `tet_max_disp_m`, `multi_loadcase_ratio`, `factorizer`.
+   - `fem_nonlinear_nedo` (`Evaluated`): `model` (`string` enum `stable_neohookean|st_venant_kirchhoff`, default `"stable_neohookean"`); outputs `min_tet_jacobian`, `max_disp_m`, `initial_energy`, `final_energy`, `initial_grad_rms`, `final_grad_rms`, `iterations`, `model`, `solver`.
+
+### 5.2 Layer-0 & Typed `AgentOperation` Capabilities
+
+10. **`scenes.configure`** (`domain: scenes`, `scope: scene_mutate`) — `live_document` (`Integrated`); dispatched via `AgentOperation::ConfigureScene`.
+11. **`materials.configure`** (`domain: materials`, `scope: scene_mutate`) — `live_document_pbr` (`Integrated`); dispatched via `AgentOperation::ConfigureMaterial`.
+12. **`lighting.configure`** (`domain: lighting`, `scope: scene_mutate`) — `live_document_lighting` (`Integrated`); dispatched via `AgentOperation::ConfigureLighting`.
+13. **`denoising.denoise_aovs`** (`domain: denoising`, `scope: compute`) — `joint_atrous` (`Integrated`), `oidn_dynlib` (`Evaluated`); invoked via `AgentOperation::InvokeEnhancement { denoise: true }` or `ScenePhysicsRenderSpec { denoise: true }`.
+14. **`enhancement.upscale_or_enhance`** (`domain: upscaling_enhancement`, `scope: compute`, `requires_explicit_approval: true`, `allow_generative_hallucination: false`) — `edge_directed` (`Integrated`), `lanczos3` (`Integrated`), `mitchell_netravali` (`Integrated`), `neural_gated` (`Evaluated`); dispatched via `AgentOperation::InvokeEnhancement`.
+15. **`visual_eval.compare`** (`domain: visual_evaluation`, `scope: read_only`) — `mediaio_visual_eval` (`Integrated`); dispatched via `AgentOperation::RunControlledComparison`.
