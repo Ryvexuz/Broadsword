@@ -383,5 +383,81 @@ class TestGitPreflightAndMergeBatch(unittest.TestCase):
         self.assertEqual(self._git("status", "--porcelain"), "")
 
 
+class TestDuplicationLint(unittest.TestCase):
+    def setUp(self):
+        root = Path(__file__).resolve().parent.parent
+        self.forge = root / "scratch" / f"test_forge_dup_{uuid.uuid4().hex[:8]}"
+        (self.forge / "core" / "foundation" / "src").mkdir(parents=True, exist_ok=True)
+        (self.forge / "domains" / "render" / "sample" / "src").mkdir(parents=True, exist_ok=True)
+        (self.forge / "core" / "foundation" / "src" / "lib.rs").write_text(
+            "// canonical foundation\n", encoding="utf-8"
+        )
+
+    def tearDown(self):
+        shutil.rmtree(self.forge, ignore_errors=True)
+
+    def test_clean_tree_with_canonical_files_passes(self):
+        (self.forge / "core" / "foundation" / "src" / "hash.rs").write_text(
+            "pub fn crc32(_d: &[u8]) -> u32 { 0 }\npub fn adler32(_d: &[u8]) -> u32 { 1 }\n",
+            encoding="utf-8",
+        )
+        (self.forge / "core" / "foundation" / "src" / "sha256.rs").write_text(
+            "pub fn sha256(_d: &[u8]) -> [u8; 32] { [0; 32] }\n",
+            encoding="utf-8",
+        )
+        (self.forge / "core" / "foundation" / "src" / "dynlib.rs").write_text(
+            "extern \"system\" { fn LoadLibraryExW(); }\n",
+            encoding="utf-8",
+        )
+        (self.forge / "domains" / "render" / "sample" / "src" / "lib.rs").write_text(
+            "pub fn ok() -> u32 { 42 }\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(forge_merge.check_duplication(self.forge), [])
+
+    def test_rejects_planted_duplicate_concepts(self):
+        bad_file = self.forge / "domains" / "render" / "sample" / "src" / "bad.rs"
+        cases = [
+            ("struct Vec3", "pub struct Vec3 { pub x: f32, pub y: f32, pub z: f32 }\n"),
+            ("fn crc32", "pub fn crc32(data: &[u8]) -> u32 { data.len() as u32 }\n"),
+            ("fn adler32", "pub fn adler32(data: &[u8]) -> u32 { data.len() as u32 }\n"),
+            ("fn sha256", "pub fn sha256_hex(data: &[u8]) -> String { String::new() }\n"),
+            ("fn f16_to_f32", "pub fn f16_to_f32(b: u16) -> f32 { b as f32 }\n"),
+            ("fn parse_json", "pub fn parse_json(s: &str) -> Result<(), ()> { Ok(()) }\n"),
+            ("CreateWindowExW", "extern \"system\" { fn CreateWindowExW(); }\n"),
+            ("LoadLibraryW", "extern \"system\" { fn LoadLibraryW(); }\n"),
+            ("request_device", "let _ = adapter.request_device(&desc, None);\n"),
+        ]
+        for label, body in cases:
+            bad_file.write_text(body, encoding="utf-8")
+            errs = forge_merge.check_duplication(self.forge)
+            self.assertTrue(
+                any(label.split()[-1] in e for e in errs),
+                f"expected lint failure for {label}, got {errs}",
+            )
+
+    def test_check_deps_cli_fails_closed_on_planted_duplicate(self):
+        (self.forge / "Cargo.toml").write_text(
+            '[workspace]\nmembers = ["core/foundation", "domains/render/sample"]\nresolver = "2"\n',
+            encoding="utf-8",
+        )
+        (self.forge / "core" / "foundation" / "Cargo.toml").write_text(
+            '[package]\nname = "foundation"\nversion = "0.1.0"\nedition = "2024"\n',
+            encoding="utf-8",
+        )
+        (self.forge / "domains" / "render" / "sample" / "Cargo.toml").write_text(
+            '[package]\nname = "sample"\nversion = "0.1.0"\nedition = "2024"\n[dependencies]\nfoundation = { path = "../../../core/foundation" }\n',
+            encoding="utf-8",
+        )
+        (self.forge / "domains" / "render" / "sample" / "src" / "lib.rs").write_text(
+            "pub struct Vec3 { pub x: f64, pub y: f64, pub z: f64 }\n"
+            "pub fn crc32(d: &[u8]) -> u32 { d.len() as u32 }\n"
+            "extern \"system\" { fn CreateWindowExW(); fn LoadLibraryW(); }\n",
+            encoding="utf-8",
+        )
+        rc = forge_merge.main(["check-deps", "--forge", str(self.forge)])
+        self.assertEqual(rc, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

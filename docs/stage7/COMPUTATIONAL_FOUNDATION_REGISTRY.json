@@ -1,0 +1,269 @@
+{
+  "schema_version": "broadsword-foundation-registry-v1",
+  "milestone": "M4a",
+  "wave": "Wave 7D",
+  "forge_base_commit": "91cfa23",
+  "adr_0005_workspace_crates": 61,
+  "canonical_owners": [
+    {
+      "concept": "sha256",
+      "canonical_owner": "core/foundation::sha256",
+      "layer": "L0",
+      "zero_external_deps": true,
+      "consolidated_consumers": [
+        "core/asset-db/src/sha256.rs",
+        "core/numerics/src/nedo/weights.rs",
+        "platform/color/src/hash.rs",
+        "domains/dev/code-editor/src/digest.rs",
+        "domains/render/render/examples/capture_swatch.rs",
+        "domains/physics/rigid-body/examples/rapier_bench.rs",
+        "domains/physics/rigid-body/tests/support/mod.rs"
+      ],
+      "pending_consumers": [
+        {
+          "path": "domains/physics/crash-sim/src/agent/mod.rs",
+          "wave": "M5b-2"
+        },
+        {
+          "path": "domains/physics/crash-sim/tests/format.rs",
+          "wave": "M5b-2"
+        },
+        {
+          "path": "domains/physics/crash-sim/Cargo.toml (sha2 = 0.10)",
+          "wave": "M5b-2"
+        }
+      ]
+    },
+    {
+      "concept": "crc32_adler32_fnv1a64",
+      "canonical_owner": "core/foundation::hash",
+      "layer": "L0",
+      "zero_external_deps": true,
+      "consolidated_consumers": [
+        "core/live-link/src/studio_bridges.rs",
+        "platform/vector2d/src/png.rs",
+        "domains/image/texture-author/src/hash.rs",
+        "domains/media/compositor/src/image.rs"
+      ],
+      "pending_consumers": []
+    },
+    {
+      "concept": "f16_conversion",
+      "canonical_owner": "core/foundation::f16",
+      "layer": "L0",
+      "zero_external_deps": true,
+      "consolidated_consumers": [
+        "core/numerics/src/nedo/weights.rs",
+        "domains/render/render/src/gpu_pbr.rs",
+        "domains/render/path-tracer/src/env.rs"
+      ],
+      "pending_consumers": []
+    },
+    {
+      "concept": "pure_std_json",
+      "canonical_owner": "core/foundation::json",
+      "layer": "L0",
+      "zero_external_deps": true,
+      "consolidated_consumers": [
+        "core/agent-api/src/json.rs",
+        "core/live-link/src/studio_bridges.rs",
+        "domains/dev/code-editor/src/json.rs",
+        "domains/dev/debugger-profiler/src/dap.rs",
+        "domains/model/animation-core/src/gltf_import.rs",
+        "domains/game/game-runtime/src/manifest.rs"
+      ],
+      "pending_consumers": [
+        {
+          "path": "domains/physics/crash-sim/tests/gltf_export.rs",
+          "wave": "M5b-2"
+        },
+        {
+          "path": "domains/physics/crash-sim/Cargo.toml (serde_json = 1)",
+          "wave": "M5b-2"
+        },
+        {
+          "path": "host/desktop-studio/src/session.rs",
+          "wave": "M6b"
+        }
+      ]
+    },
+    {
+      "concept": "math_geometry_primitives",
+      "canonical_owner": "core/foundation::{vec,quat,mat,aabb,bvh,rng}",
+      "layer": "L0",
+      "zero_external_deps": true,
+      "consolidated_consumers": [
+        "core/mesh-kernel/src/{vec3.rs,broadphase.rs}",
+        "core/scene/src/math.rs",
+        "domains/model/animation-core/src/math.rs",
+        "domains/physics/rigid-body/src/lib.rs",
+        "domains/render/path-tracer/src/math.rs"
+      ],
+      "domain_distinct_exceptions": [
+        {
+          "path": "domains/geo/gis-core/src/spatial.rs",
+          "type": "Aabb",
+          "reason": "2D f64 Quadtree node bounds (min_x/min_y/max_x/max_y), semantically distinct from 3D DAabb3"
+        }
+      ],
+      "pending_consumers": [
+        {
+          "path": "domains/physics/crash-sim/src/{vec3.rs,broadphase.rs}",
+          "wave": "M5b-2"
+        }
+      ]
+    },
+    {
+      "concept": "png_and_wav_io",
+      "canonical_owner": "platform/mediaio::{png,wav}",
+      "layer": "L1",
+      "adr_0005_relocations": [
+        "Relocated export_rgba_png_bytes, encode_pcm16_wav_bytes, and encode_pcm16_stereo_wav_bytes OUT of core/live-link (L0) UP to platform/mediaio (L1) to eliminate any L0 -> L1 dependency"
+      ],
+      "consolidated_consumers": [
+        "platform/vector2d/src/png.rs",
+        "domains/image/texture-author/src/export.rs",
+        "domains/media/compositor/src/image.rs",
+        "domains/audio/daw/src/session.rs",
+        "host/desktop-studio/src/{lib.rs,capability_pipeline.rs}",
+        "host/studio-shell/src/interactive.rs"
+      ],
+      "pending_consumers": [
+        {
+          "path": "projects/timeline/src/export.rs (merge into forge/platform/timeline)",
+          "wave": "M6b"
+        }
+      ]
+    },
+    {
+      "concept": "win32_window_and_event_loop",
+      "canonical_owner": "platform/window-input::{win32,desktop}",
+      "layer": "L1",
+      "consolidated_consumers": [
+        "domains/render/render/src/window.rs",
+        "domains/game/game-runtime/src/win32_game.rs",
+        "host/desktop-studio/src/win32_host.rs"
+      ],
+      "allowlisted_exceptions": [
+        {
+          "path": "platform/editor-shell/src/win32.rs",
+          "reason": "Deliberate zero-crate-dependency contract enforced by platform/editor-shell/tests/structure.rs"
+        }
+      ],
+      "pending_consumers": [
+        {
+          "path": "platform/gpu/tests/gpu.rs (Win32 test surface HWND)",
+          "wave": "M5c"
+        }
+      ]
+    },
+    {
+      "concept": "dynamic_library_loader",
+      "canonical_owner": "core/foundation::dynlib::DynLib",
+      "layer": "L0",
+      "consolidated_in_wave": "M1b",
+      "allowlisted_exceptions": [
+        {
+          "path": "platform/editor-shell/src/plugin_dll.rs",
+          "reason": "Deliberate zero-crate-dependency contract enforced by platform/editor-shell/tests/structure.rs"
+        }
+      ]
+    },
+    {
+      "concept": "native_sdk_locator",
+      "canonical_owner": "core/foundation::native::NativeLocator",
+      "layer": "L0",
+      "consolidated_in_wave": "M4b",
+      "deleted_duplicate_locators": "~20 per-crate config/native_locator/settings modules"
+    },
+    {
+      "concept": "rigid_body_default_solver",
+      "canonical_owner": "domains/physics/rigid-body::RigidBackend::Rapier3d",
+      "layer": "L2",
+      "default_constructor": "World::new -> RigidBackend::Rapier3d",
+      "oracle_constructor": "World::new_determinism_oracle -> RigidBackend::BuiltinPgs"
+    },
+    {
+      "concept": "gpu_device_context",
+      "canonical_owner": "platform/gpu::GpuContext",
+      "layer": "L1",
+      "scheduled_wave": "M5c",
+      "tracked_sites_outside_gpu_crate": [
+        "domains/image/raster/examples/raster_r10_crossover_bench.rs",
+        "domains/image/raster/src/gpu_compose.rs",
+        "domains/model/sculpting/src/gpu_sculpt.rs",
+        "domains/render/adaptive-render/src/lib.rs",
+        "domains/render/render/src/gpu_pbr.rs",
+        "platform/vector2d/src/gpu_render.rs"
+      ]
+    },
+    {
+      "concept": "thread_pool_work_stealing",
+      "canonical_owner": "core/foundation::jobs::ThreadPool",
+      "layer": "L0",
+      "scheduled_wave": "M5c",
+      "ad_hoc_thread_scope_sites": [
+        "domains/image/texture-author/src/character_maps.rs",
+        "domains/physics/fluids/src/{harness.rs,sph.rs}",
+        "domains/physics/soft-body/src/{cloth.rs,collision.rs,hair.rs,math.rs,solver.rs}",
+        "domains/render/path-tracer/src/{color_pipeline.rs,cpu_rt.rs,studio.rs}",
+        "domains/physics/crash-sim/src/cli/tune.rs"
+      ]
+    }
+  ],
+  "preserved_correctness_oracles": [
+    {
+      "domain": "USD Scene Parser",
+      "primary": "core/scene::PixarNative (C++ OpenUSD FFI)",
+      "oracle": "core/scene::PureRust USD parser/writer",
+      "rationale": "Cross-checks scene roundtrips and runs headless without external OpenUSD DLLs"
+    },
+    {
+      "domain": "Neural Dynamics Operator (NeDO)",
+      "primary": "platform/gpu::nedo_compute (WGSL)",
+      "oracle": "core/numerics::nedo::cpu (pure f64 reference)",
+      "rationale": "Exact CPU reference against GPU compute shaders and finite-difference checks"
+    },
+    {
+      "domain": "Ray-Tracing BVH",
+      "primary": "domains/render/path-tracer Embree FFI",
+      "oracle": "domains/render/path-tracer::{studio_bvh::StudioBvh (f32 SAH), bvh::Bvh (f64)} & brute-force intersection",
+      "rationale": "Independent CPU SAH fallback when Embree native bundle is absent and bit-accurate f64 differential oracle"
+    },
+    {
+      "domain": "Zero-Dependency Editor Shell",
+      "primary": "platform/window-input + core/foundation::dynlib",
+      "oracle": "platform/editor-shell/src/{win32.rs,plugin_dll.rs}",
+      "rationale": "In-crate zero-dependency constraint enforced by platform/editor-shell/tests/structure.rs"
+    },
+    {
+      "domain": "Rigid-Body Solver",
+      "primary": "domains/physics/rigid-body::RigidBackend::Rapier3d (default)",
+      "oracle": "domains/physics/rigid-body::World::new_determinism_oracle (RigidBackend::BuiltinPgs f64)",
+      "rationale": "Validates analytical restitution/Coulomb friction, R31T golden binary replay hashes, and soft-body::multibody sub-millimeter (0.15 mm) articulated bone proxies requiring f64 precision over Rapier3d f32"
+    }
+  ],
+  "duplication_lint": {
+    "script": "scripts/forge_merge.py",
+    "entry_point": "check_duplication(forge_dir) invoked automatically by `forge_merge.py check-deps`",
+    "test_suite": "scripts/test_forge_merge.py",
+    "enforced_patterns": [
+      "struct Vec3|Quat|Mat3|Mat4|Aabb",
+      "fn crc32|adler32",
+      "fn sha256|sha256_hex|sha256_reader|sha256_digest",
+      "fn f16_to_f32|f16_bits_to_f32|f32_to_f16",
+      "fn parse_json|parse_json_with_options|parse_json_str",
+      "CreateWindowExW",
+      "LoadLibraryW|LoadLibraryExW",
+      "request_device"
+    ]
+  },
+  "loc_delta_summary": {
+    "tracked_modified_files": 67,
+    "tracked_insertions": 1630,
+    "tracked_deletions": 6083,
+    "new_canonical_untracked_files": 6,
+    "new_canonical_untracked_lines": 1805,
+    "net_forge_loc_delta": -2648
+  }
+}

@@ -15,6 +15,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
@@ -506,16 +507,194 @@ def _broadsword_project_name(root: Path, forge_dir: Path) -> str:
     return forge_dir.resolve().name
 
 
+# Conceptual duplication allowlists (ADR 0005 canonical owners + documented exceptions / pending waves).
+MATH_WRAPPER_ALLOWLIST = frozenset({
+    "core/mesh-kernel/src/vec3.rs",
+    "core/mesh-kernel/src/broadphase.rs",
+    "core/scene/src/math.rs",
+    "domains/model/animation-core/src/math.rs",
+    "domains/physics/rigid-body/src/lib.rs",
+    "domains/render/path-tracer/src/math.rs",
+})
+
+MATH_DOMAIN_ALLOWLIST = {
+    "domains/geo/gis-core/src/spatial.rs": "2D f64 Quadtree Aabb (distinct from 3D DAabb3)",
+}
+
+SHA256_PENDING_M5B2_ALLOWLIST = frozenset({
+    "domains/physics/crash-sim/src/agent/mod.rs",
+    "domains/physics/crash-sim/tests/format.rs",
+})
+
+JSON_WRAPPER_ALLOWLIST = frozenset({
+    "core/agent-api/src/json.rs",
+    "domains/dev/debugger-profiler/src/dap.rs",
+})
+
+JSON_PENDING_ALLOWLIST = {
+    "domains/physics/crash-sim/tests/gltf_export.rs": "M5b-2 crash-sim split",
+    "host/desktop-studio/src/session.rs": "M6b host surface consolidation",
+}
+
+CREATE_WINDOW_CANONICAL = frozenset({
+    "platform/window-input/src/win32.rs",
+    "platform/window-input/src/desktop.rs",
+})
+
+CREATE_WINDOW_ALLOWLIST = {
+    "platform/editor-shell/src/win32.rs": "zero-crate-dep invariant under editor-shell/tests/structure.rs",
+    "platform/gpu/tests/gpu.rs": "M5c GPU surface test fixture",
+}
+
+LOAD_LIBRARY_ALLOWLIST = {
+    "platform/editor-shell/src/plugin_dll.rs": "zero-crate-dep invariant under editor-shell/tests/structure.rs",
+}
+
+REQUEST_DEVICE_PENDING_M5C_ALLOWLIST = frozenset({
+    "domains/image/raster/examples/raster_r10_crossover_bench.rs",
+    "domains/image/raster/src/gpu_compose.rs",
+    "domains/model/sculpting/src/gpu_sculpt.rs",
+    "domains/render/adaptive-render/src/lib.rs",
+    "domains/render/render/src/gpu_pbr.rs",
+    "platform/vector2d/src/gpu_render.rs",
+})
+
+_DUP_PATTERNS = {
+    "struct_math": re.compile(r"\b(?:pub(?:\([^)]*\))?\s+)?struct\s+(Vec3|Quat|Mat3|Mat4|Aabb)\b"),
+    "fn_hash": re.compile(r"\bfn\s+(crc32|adler32)\s*(?:<|\()"),
+    "fn_sha256": re.compile(r"\bfn\s+(sha256(?:_hex|_reader|_digest)?)\s*(?:<|\()"),
+    "fn_f16": re.compile(r"\bfn\s+(f16_(?:to_f32|bits_to_f32)|f32_to_f16)\s*(?:<|\()"),
+    "fn_json": re.compile(r"\bfn\s+(parse_json(?:_with_options|_str)?)\s*(?:<|\()"),
+    "win32_window": re.compile(r"\b(CreateWindowExW)\b"),
+    "win32_dll": re.compile(r"\b(LoadLibrary(?:Ex)?W)\b"),
+    "wgpu_device": re.compile(r"\b(request_device)\b"),
+}
+
+
+def _strip_line_comment(line: str) -> str:
+    stripped = line.lstrip()
+    if stripped.startswith("//"):
+        return ""
+    return line
+
+
+def check_duplication(forge_dir: Path) -> list[str]:
+    """Fail closed on unallowlisted conceptual duplicates across `forge_dir/{core,platform,domains,host}`."""
+    violations: list[str] = []
+    scan_roots = [forge_dir / d for d in ("core", "platform", "domains", "host")]
+    rs_files: list[Path] = []
+    for sr in scan_roots:
+        if not sr.is_dir():
+            continue
+        for p in sorted(sr.rglob("*.rs")):
+            rel = p.relative_to(forge_dir).as_posix()
+            parts = rel.split("/")
+            if any(seg in ("target", "build", ".git") for seg in parts):
+                continue
+            rs_files.append(p)
+
+    for p in rs_files:
+        rel = p.relative_to(forge_dir).as_posix()
+        text = p.read_text(encoding="utf-8", errors="replace")
+        has_foundation = "foundation::" in text
+        has_foundation_json = "foundation::json" in text
+
+        for idx, raw_line in enumerate(text.splitlines(), 1):
+            line = _strip_line_comment(raw_line)
+            if not line:
+                continue
+
+            m = _DUP_PATTERNS["struct_math"].search(line)
+            if m:
+                if rel.startswith("core/foundation/src/"):
+                    pass
+                elif rel in MATH_WRAPPER_ALLOWLIST:
+                    if not has_foundation:
+                        violations.append(
+                            f"{rel}:{idx}: math compatibility wrapper `struct {m.group(1)}` no longer references `foundation::`"
+                        )
+                elif rel not in MATH_DOMAIN_ALLOWLIST:
+                    violations.append(
+                        f"{rel}:{idx}: unallowlisted duplicate math `struct {m.group(1)}` (canonical owner: core/foundation)"
+                    )
+
+            m = _DUP_PATTERNS["fn_hash"].search(line)
+            if m and rel != "core/foundation/src/hash.rs":
+                violations.append(
+                    f"{rel}:{idx}: unallowlisted duplicate hash `{m.group(1)}` (canonical owner: core/foundation::hash)"
+                )
+
+            m = _DUP_PATTERNS["fn_sha256"].search(line)
+            if m:
+                if rel == "core/foundation/src/sha256.rs":
+                    pass
+                elif rel not in SHA256_PENDING_M5B2_ALLOWLIST:
+                    violations.append(
+                        f"{rel}:{idx}: unallowlisted duplicate `{m.group(1)}` (canonical owner: core/foundation::sha256)"
+                    )
+
+            m = _DUP_PATTERNS["fn_f16"].search(line)
+            if m and rel != "core/foundation/src/f16.rs":
+                violations.append(
+                    f"{rel}:{idx}: unallowlisted duplicate `{m.group(1)}` (canonical owner: core/foundation::f16)"
+                )
+
+            m = _DUP_PATTERNS["fn_json"].search(line)
+            if m:
+                if rel == "core/foundation/src/json.rs":
+                    pass
+                elif rel in JSON_WRAPPER_ALLOWLIST:
+                    if not has_foundation_json:
+                        violations.append(
+                            f"{rel}:{idx}: json adapter `{m.group(1)}` no longer references `foundation::json`"
+                        )
+                elif rel not in JSON_PENDING_ALLOWLIST:
+                    violations.append(
+                        f"{rel}:{idx}: unallowlisted duplicate JSON parser `{m.group(1)}` (canonical owner: core/foundation::json)"
+                    )
+
+            m = _DUP_PATTERNS["win32_window"].search(line)
+            if m:
+                if rel in CREATE_WINDOW_CANONICAL or rel in CREATE_WINDOW_ALLOWLIST:
+                    pass
+                else:
+                    violations.append(
+                        f"{rel}:{idx}: unallowlisted Win32 window `{m.group(1)}` (canonical owner: platform/window-input)"
+                    )
+
+            m = _DUP_PATTERNS["win32_dll"].search(line)
+            if m:
+                if rel == "core/foundation/src/dynlib.rs" or rel in LOAD_LIBRARY_ALLOWLIST:
+                    pass
+                else:
+                    violations.append(
+                        f"{rel}:{idx}: unallowlisted DLL loader `{m.group(1)}` (canonical owner: core/foundation::dynlib)"
+                    )
+
+            m = _DUP_PATTERNS["wgpu_device"].search(line)
+            if m:
+                if rel.startswith("platform/gpu/src/") or rel in REQUEST_DEVICE_PENDING_M5C_ALLOWLIST:
+                    pass
+                else:
+                    violations.append(
+                        f"{rel}:{idx}: unallowlisted GPU device constructor `{m.group(1)}` (canonical owner: platform/gpu::GpuContext)"
+                    )
+
+    return violations
+
+
 def cmd_check_deps(args: argparse.Namespace) -> int:
     forge_dir = Path(args.forge).resolve()
     meta = _run_cargo_metadata(forge_dir, no_deps=False)
     violations = check_workspace_deps(meta, strict_no_intra_group=args.strict_no_intra_group)
+    dup_violations = check_duplication(forge_dir)
+    all_violations = violations + dup_violations
     count = len(meta.get("workspace_members", []))
-    if violations:
-        for v in violations:
+    if all_violations:
+        for v in all_violations:
             print(f"VIOLATION: {v}", file=sys.stderr)
         return 1
-    print(f"forge deps: ok ({count} crates, 0 violations)")
+    print(f"forge deps: ok ({count} crates, 0 violations, 0 unallowlisted duplicates)")
     return 0
 
 
