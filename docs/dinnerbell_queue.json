@@ -1,7 +1,7 @@
 {
   "schema_version": "broadsword-dinnerbell-queue-v1",
   "policy": "Section 20 mandatory quarantine: UNVERIFIED_DISCOVERY only; never auto-adopt.",
-  "updated_utc": "2026-12-11T02:52:24Z",
+  "updated_utc": "2026-12-11T03:13:06Z",
   "cursors": {
     "LL": {
       "cursor_sha256": "d6d4ccffef13dc1cb76d10a1473cdec3cb52fa242df03b03590eabe12cc7370f",
@@ -48,7 +48,7 @@
         "experiments/results/a8_summary.json": "8f996edaad96abc4d6e7b1b715273cec2cf5b8b5e42e8788038e6549fe62bcec",
         "experiments/results/a9_summary.json": "2a4d1263c5b0a11b9cbf721b355a46a4dad4534c7d76cd0d78fa5713a851445e"
       },
-      "last_checked_utc": "2026-12-11T02:52:23Z",
+      "last_checked_utc": "2026-12-11T03:13:06Z",
       "last_status": "UNCHANGED"
     }
   },
