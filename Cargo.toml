@@ -2,5 +2,8 @@
 resolver = "2"
 members = ["crates/broadsword"]
 
+[workspace.package]
+rust-version = "1.89"
+
 [profile.dev]
 debug = "line-tables-only"

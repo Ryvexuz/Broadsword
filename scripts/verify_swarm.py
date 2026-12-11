@@ -20,14 +20,21 @@ sys.dont_write_bytecode = True
 
 import argparse
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+import functools
+import hashlib
 import json
+import math
 import os
 from pathlib import Path
+import platform
 import re
+import shutil
+import statistics
 import subprocess
 import threading
 import time
-from typing import Callable, Iterable, Mapping
+from typing import Callable, Iterable, Mapping, Sequence
 
 REQUIRED_LANES: tuple[str, ...] = (
     "dag-license",
@@ -1006,6 +1013,630 @@ def run_swarm(
     }
 
 
+EVIDENCE_SCHEMA_VERSION = "broadsword-evidence-v1"
+VALID_VERDICTS: tuple[str, ...] = ("PASS", "PASS_WITH_CAVEATS", "FAIL")
+VALID_CARGO_PROFILES: tuple[str, ...] = ("dev", "release")
+_HEX40_RE = re.compile(r"^[0-9a-f]{40}$")
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+_MIN_DISK_FLOOR_GB = 20.0
+
+
+def _is_finite_number(val: object) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val))
+
+
+def _is_nonneg_int(val: object) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool) and val >= 0
+
+
+def _is_safe_rel_path(rel_path: object) -> bool:
+    if not isinstance(rel_path, str) or not rel_path or "\x00" in rel_path or "\\" in rel_path:
+        return False
+    if rel_path.startswith("/"):
+        return False
+    if len(rel_path) >= 2 and rel_path[1] == ":":
+        return False
+    parts = rel_path.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        return False
+    return True
+
+
+def _resolve_under_root(root: Path, rel_path: str) -> Path | None:
+    if not _is_safe_rel_path(rel_path):
+        return None
+    root_resolved = root.resolve()
+    cand = (root_resolved / rel_path).resolve()
+    try:
+        cand.relative_to(root_resolved)
+    except ValueError:
+        return None
+    return cand
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while True:
+            chunk = f.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _git_head_sha(repo_dir: Path) -> str:
+    res = subprocess.run(
+        ["git", "-C", str(repo_dir), "rev-parse", "--verify", "HEAD^{commit}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0:
+        raise ValueError(f"failed to resolve git HEAD in {repo_dir}: {res.stderr.strip()}")
+    sha = res.stdout.strip().lower()
+    if not _HEX40_RE.fullmatch(sha):
+        raise ValueError(f"invalid git SHA in {repo_dir}: {sha!r}")
+    return sha
+
+
+def _git_dirty_files(repo_dir: Path, prefix: str = "") -> list[str]:
+    res = subprocess.run(
+        ["git", "-C", str(repo_dir), "status", "-z", "--porcelain", "-uall"],
+        capture_output=True,
+        check=False,
+    )
+    if res.returncode != 0:
+        raise ValueError(
+            f"failed to inspect git status in {repo_dir}: {res.stderr.decode('utf-8', errors='replace').strip()}"
+        )
+    entries = res.stdout.split(b"\0")
+    out: list[str] = []
+    i = 0
+    while i < len(entries):
+        entry = entries[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        xy = entry[:2].decode("ascii", errors="replace")
+        p = entry[3:].decode("utf-8", errors="replace").replace("\\", "/")
+        out.append(f"{prefix}{p}" if prefix else p)
+        if ("R" in xy or "C" in xy) and i < len(entries) and entries[i]:
+            p2 = entries[i].decode("utf-8", errors="replace").replace("\\", "/")
+            out.append(f"{prefix}{p2}" if prefix else p2)
+            i += 1
+    return sorted(set(out))
+
+
+def collect_revisions(root: Path, forge_dir: Path | None = None) -> dict:
+    root_path = root.resolve()
+    forge_path = (forge_dir if forge_dir is not None else root_path / "projects" / "forge").resolve()
+    broadsword_sha = _git_head_sha(root_path)
+    forge_sha = _git_head_sha(forge_path)
+    dirty = _git_dirty_files(root_path)
+    if forge_path != root_path and (forge_path / ".git").exists():
+        dirty.extend(_git_dirty_files(forge_path, prefix="projects/forge/"))
+    return {
+        "broadsword_root": broadsword_sha,
+        "forge": forge_sha,
+        "dirty_files": sorted(set(dirty)),
+    }
+
+
+def _detect_ram_gb() -> float:
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        class MEMORYSTATUSEX(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", wintypes.DWORD),
+                ("dwMemoryLoad", wintypes.DWORD),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("sullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+
+        st = MEMORYSTATUSEX()
+        st.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        if k32.GlobalMemoryStatusEx(ctypes.byref(st)) and st.ullTotalPhys > 0:
+            return round(st.ullTotalPhys / float(1024**3), 2)
+    meminfo = Path("/proc/meminfo")
+    if meminfo.is_file():
+        for line in meminfo.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if line.startswith("MemTotal:"):
+                parts = line.split()
+                if len(parts) >= 2 and parts[1].isdigit():
+                    return round(int(parts[1]) / float(1024**2), 2)
+    return 0.0
+
+
+@functools.lru_cache(maxsize=1)
+def _detect_rustc_version() -> str:
+    try:
+        res = subprocess.run(["rustc", "--version"], capture_output=True, text=True, check=False)
+        if res.returncode == 0 and res.stdout.strip():
+            return res.stdout.strip()
+    except OSError:
+        pass
+    return "unknown"
+
+
+def collect_environment(*, cargo_profile: str = "dev") -> dict:
+    if cargo_profile not in VALID_CARGO_PROFILES:
+        raise ValueError(f"invalid cargo_profile `{cargo_profile}`; expected one of {VALID_CARGO_PROFILES}")
+    ram_gb = _detect_ram_gb()
+    if ram_gb <= 0.0:
+        raise ValueError("unable to detect positive host RAM size")
+    gpu = os.environ.get("WGPU_ADAPTER_NAME") or None
+    return {
+        "os": f"{platform.system()} {platform.release()} ({platform.machine()})".strip(),
+        "cpu": (platform.processor() or platform.machine() or "unknown").strip(),
+        "gpu": gpu,
+        "ram_gb": ram_gb,
+        "rustc_version": _detect_rustc_version(),
+        "python_version": platform.python_version(),
+        "cargo_profile": cargo_profile,
+    }
+
+
+def compute_artifact_hashes(root: Path, rel_paths: Iterable[str]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for raw in rel_paths:
+        norm = str(raw).replace("\\", "/")
+        resolved = _resolve_under_root(root, norm)
+        if resolved is None:
+            raise ValueError(f"unsafe or invalid relative artifact path: {raw!r}")
+        if not resolved.is_file():
+            raise ValueError(f"artifact file not found for hashing: {norm}")
+        out[norm] = _sha256_file(resolved)
+    return dict(sorted(out.items()))
+
+
+def build_evidence_record(
+    *,
+    claim_or_gate_id: str,
+    command: Sequence[str],
+    counts: Mapping[str, int],
+    metrics: Mapping[str, float | int],
+    verdict: str,
+    root: Path | None = None,
+    forge_dir: Path | None = None,
+    revisions: Mapping | None = None,
+    environment: Mapping | None = None,
+    repetitions: int = 1,
+    artifact_paths: Iterable[str] = (),
+    artifact_hashes_sha256: Mapping[str, str] | None = None,
+    comparator_results: Iterable[Mapping] = (),
+    timestamp_utc: str | None = None,
+    cargo_profile: str = "dev",
+    require_nonempty_hashes: bool = True,
+    require_comparators: bool = False,
+) -> dict:
+    root_path = (root or repo_root()).resolve()
+    rev_dict = dict(revisions) if revisions is not None else collect_revisions(root_path, forge_dir=forge_dir)
+    env_dict = dict(environment) if environment is not None else collect_environment(cargo_profile=cargo_profile)
+
+    if artifact_hashes_sha256 is not None:
+        hashes = {str(k).replace("\\", "/"): str(v).lower() for k, v in artifact_hashes_sha256.items()}
+    else:
+        hashes = compute_artifact_hashes(root_path, artifact_paths)
+
+    ts = timestamp_utc or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    record = {
+        "schema_version": EVIDENCE_SCHEMA_VERSION,
+        "claim_or_gate_id": claim_or_gate_id,
+        "timestamp_utc": ts,
+        "revisions": rev_dict,
+        "environment": env_dict,
+        "command": list(command),
+        "repetitions": repetitions,
+        "counts": {
+            "passed": counts.get("passed"),
+            "failed": counts.get("failed"),
+            "ignored": counts.get("ignored", 0),
+            "skipped": counts.get("skipped", 0),
+        },
+        "metrics": dict(metrics),
+        "artifact_hashes_sha256": hashes,
+        "comparator_results": [dict(c) for c in comparator_results],
+        "verdict": verdict,
+    }
+    errs = validate_evidence_record(
+        record,
+        root=root_path if artifact_paths and artifact_hashes_sha256 is None else None,
+        require_nonempty_hashes=require_nonempty_hashes,
+        require_comparators=require_comparators,
+    )
+    if errs:
+        raise ValueError("invalid broadsword-evidence-v1 record: " + "; ".join(errs))
+    return record
+
+
+def swarm_report_to_evidence(
+    report: Mapping,
+    *,
+    claim_or_gate_id: str = "verify_swarm",
+    root: Path | None = None,
+    forge_dir: Path | None = None,
+    command: Sequence[str] = ("python", "-I", "-B", "scripts/verify_swarm.py"),
+    artifact_paths: Iterable[str] = (),
+    artifact_hashes_sha256: Mapping[str, str] | None = None,
+    comparator_results: Iterable[Mapping] = (),
+    revisions: Mapping | None = None,
+    environment: Mapping | None = None,
+) -> dict:
+    passed = int(report.get("tests_passed", 0))
+    skipped = int(report.get("tests_skipped", 0))
+    failed = int(report.get("lanes_failed", 0)) + int(report.get("lanes_blocked", 0))
+    ok = bool(report.get("ok", False))
+    verdict = "PASS" if (ok and failed == 0 and skipped == 0) else "FAIL"
+    return build_evidence_record(
+        claim_or_gate_id=claim_or_gate_id,
+        command=list(command),
+        counts={"passed": passed, "failed": failed, "ignored": 0, "skipped": skipped},
+        metrics={
+            "wall_s": float(report.get("wall_s", 0.0)),
+            "productive_s": float(report.get("productive_s", 0.0)),
+            "blocked_s": float(report.get("blocked_s", 0.0)),
+            "idle_s": float(report.get("idle_s", 0.0)),
+            "peak_rss_mib": float(report.get("peak_rss_mib", 0.0)),
+            "verified_throughput": float(report.get("verified_throughput", 0.0)),
+        },
+        verdict=verdict,
+        root=root,
+        forge_dir=forge_dir,
+        revisions=revisions,
+        environment=environment,
+        repetitions=1,
+        artifact_paths=artifact_paths,
+        artifact_hashes_sha256=artifact_hashes_sha256,
+        comparator_results=comparator_results,
+        require_nonempty_hashes=bool(artifact_paths or artifact_hashes_sha256),
+    )
+
+
+def validate_evidence_record(
+    record: object,
+    *,
+    root: Path | None = None,
+    expected_broadsword_sha: str | None = None,
+    expected_forge_sha: str | None = None,
+    require_nonempty_hashes: bool = True,
+    require_comparators: bool = False,
+    allow_known_ignored: bool = False,
+) -> list[str]:
+    """Deterministically validate a `broadsword-evidence-v1` record; empty list means valid."""
+    errors: list[str] = []
+    if not isinstance(record, Mapping):
+        return ["evidence record must be a JSON object"]
+
+    if record.get("schema_version") != EVIDENCE_SCHEMA_VERSION:
+        errors.append(
+            f"schema_version must be {EVIDENCE_SCHEMA_VERSION!r}, got {record.get('schema_version')!r}"
+        )
+
+    cgid = record.get("claim_or_gate_id")
+    if not isinstance(cgid, str) or not cgid.strip():
+        errors.append("claim_or_gate_id must be a non-empty string")
+
+    ts = record.get("timestamp_utc")
+    if not isinstance(ts, str) or not ts.strip():
+        errors.append("timestamp_utc must be a non-empty ISO-8601 string")
+    else:
+        ts_norm = ts[:-1] + "+00:00" if ts.endswith("Z") else ts
+        try:
+            dt = datetime.fromisoformat(ts_norm)
+            if dt.tzinfo is None:
+                errors.append("timestamp_utc must include timezone offset or 'Z'")
+        except ValueError:
+            errors.append(f"timestamp_utc is not valid ISO-8601: {ts!r}")
+
+    rev = record.get("revisions")
+    if not isinstance(rev, Mapping):
+        errors.append("revisions must be an object")
+    else:
+        bs_sha = rev.get("broadsword_root")
+        fg_sha = rev.get("forge")
+        if not isinstance(bs_sha, str) or not _HEX40_RE.fullmatch(bs_sha):
+            errors.append(f"revisions.broadsword_root must be a 40-hex lowercase SHA, got {bs_sha!r}")
+        elif expected_broadsword_sha is not None and bs_sha != expected_broadsword_sha.lower():
+            errors.append(
+                f"revisions.broadsword_root mismatch: got {bs_sha}, expected {expected_broadsword_sha.lower()}"
+            )
+        if not isinstance(fg_sha, str) or not _HEX40_RE.fullmatch(fg_sha):
+            errors.append(f"revisions.forge must be a 40-hex lowercase SHA, got {fg_sha!r}")
+        elif expected_forge_sha is not None and fg_sha != expected_forge_sha.lower():
+            errors.append(
+                f"revisions.forge mismatch: got {fg_sha}, expected {expected_forge_sha.lower()}"
+            )
+        dirty = rev.get("dirty_files")
+        if not isinstance(dirty, list) or not all(isinstance(x, str) and bool(x) for x in dirty):
+            errors.append("revisions.dirty_files must be a list of non-empty strings")
+
+    env = record.get("environment")
+    if not isinstance(env, Mapping):
+        errors.append("environment must be an object")
+    else:
+        for k in ("os", "cpu", "rustc_version", "python_version"):
+            val = env.get(k)
+            if not isinstance(val, str) or not val.strip():
+                errors.append(f"environment.{k} must be a non-empty string")
+        gpu = env.get("gpu", "__MISSING__")
+        if gpu == "__MISSING__" or (gpu is not None and (not isinstance(gpu, str) or not gpu.strip())):
+            errors.append("environment.gpu must be null or a non-empty string")
+        ram_gb = env.get("ram_gb")
+        if not _is_finite_number(ram_gb) or float(ram_gb) <= 0.0:
+            errors.append("environment.ram_gb must be a finite number > 0")
+        prof = env.get("cargo_profile")
+        if prof not in VALID_CARGO_PROFILES:
+            errors.append(f"environment.cargo_profile must be one of {VALID_CARGO_PROFILES}, got {prof!r}")
+
+    cmd = record.get("command")
+    if not isinstance(cmd, list) or not cmd or not all(isinstance(x, str) and bool(x) for x in cmd):
+        errors.append("command must be a non-empty list of non-empty strings")
+
+    reps = record.get("repetitions")
+    if not _is_nonneg_int(reps) or int(reps) < 1:
+        errors.append("repetitions must be an integer >= 1")
+
+    counts = record.get("counts")
+    if not isinstance(counts, Mapping):
+        errors.append("counts must be an object")
+    else:
+        for ck in ("passed", "failed", "ignored", "skipped"):
+            if not _is_nonneg_int(counts.get(ck)):
+                errors.append(f"counts.{ck} must be a non-negative integer")
+
+    metrics = record.get("metrics")
+    if not isinstance(metrics, Mapping) or not metrics:
+        errors.append("metrics must be a non-empty object")
+    else:
+        if not _is_finite_number(metrics.get("wall_s")) or float(metrics["wall_s"]) < 0.0:
+            errors.append("metrics.wall_s must be a finite number >= 0")
+        for mk, mv in metrics.items():
+            if not isinstance(mk, str) or not mk:
+                errors.append("metrics keys must be non-empty strings")
+            elif not _is_finite_number(mv):
+                errors.append(f"metrics.{mk} must be a finite number")
+
+    hashes = record.get("artifact_hashes_sha256")
+    if not isinstance(hashes, Mapping):
+        errors.append("artifact_hashes_sha256 must be an object")
+    else:
+        if require_nonempty_hashes and not hashes:
+            errors.append("artifact_hashes_sha256 must not be empty")
+        for rel, digest in hashes.items():
+            if not _is_safe_rel_path(rel):
+                errors.append(f"artifact_hashes_sha256 contains unsafe path {rel!r}")
+                continue
+            if not isinstance(digest, str) or not _HEX64_RE.fullmatch(digest):
+                errors.append(f"artifact_hashes_sha256[{rel!r}] must be 64-hex lowercase SHA-256")
+                continue
+            if root is not None:
+                fpath = _resolve_under_root(root, rel)
+                if fpath is None or not fpath.is_file():
+                    errors.append(f"artifact missing on disk: {rel}")
+                else:
+                    actual = _sha256_file(fpath)
+                    if actual != digest:
+                        errors.append(f"artifact SHA-256 mismatch for {rel}: recorded {digest}, actual {actual}")
+
+    comps = record.get("comparator_results")
+    if not isinstance(comps, list):
+        errors.append("comparator_results must be a list")
+    else:
+        if require_comparators and not comps:
+            errors.append("comparator_results must contain at least one comparator entry")
+        for idx, item in enumerate(comps):
+            if not isinstance(item, Mapping):
+                errors.append(f"comparator_results[{idx}] must be an object")
+                continue
+            cname = item.get("comparator") or item.get("name")
+            if not isinstance(cname, str) or not cname.strip():
+                errors.append(f"comparator_results[{idx}] missing non-empty comparator/name")
+            cmetrics = item.get("metrics")
+            if cmetrics is not None:
+                if not isinstance(cmetrics, Mapping) or not cmetrics or not all(
+                    isinstance(k, str) and _is_finite_number(v) for k, v in cmetrics.items()
+                ):
+                    errors.append(f"comparator_results[{idx}].metrics must be a non-empty object of finite numbers")
+            elif not _is_finite_number(item.get("wall_s")):
+                errors.append(f"comparator_results[{idx}] must provide metrics or finite wall_s")
+            cverdict = item.get("verdict") or item.get("status") or item.get("outcome")
+            if not isinstance(cverdict, str) or not cverdict.strip():
+                errors.append(f"comparator_results[{idx}] missing non-empty verdict/status/outcome")
+
+    verdict = record.get("verdict")
+    if verdict not in VALID_VERDICTS:
+        errors.append(f"verdict must be one of {VALID_VERDICTS}, got {verdict!r}")
+    elif isinstance(counts, Mapping) and verdict == "PASS":
+        if _is_nonneg_int(counts.get("failed")) and int(counts["failed"]) > 0:
+            errors.append("verdict cannot be PASS when counts.failed > 0")
+        if not allow_known_ignored:
+            if _is_nonneg_int(counts.get("ignored")) and int(counts["ignored"]) > 0:
+                errors.append("verdict cannot be PASS when counts.ignored > 0")
+            if _is_nonneg_int(counts.get("skipped")) and int(counts["skipped"]) > 0:
+                errors.append("verdict cannot be PASS when counts.skipped > 0")
+
+    return errors
+
+
+def validate_evidence_bundle(
+    payload: object,
+    *,
+    root: Path | None = None,
+    expected_broadsword_sha: str | None = None,
+    expected_forge_sha: str | None = None,
+    require_nonempty_hashes: bool = True,
+    require_comparators: bool = False,
+    allow_known_ignored: bool = False,
+) -> list[str]:
+    """Validate either a single `broadsword-evidence-v1` record or a list/envelope of records."""
+    records: list[tuple[str, object]] = []
+    if isinstance(payload, list):
+        if not payload:
+            return ["evidence bundle list must not be empty"]
+        records = [(f"[{idx}]", item) for idx, item in enumerate(payload)]
+    elif isinstance(payload, Mapping):
+        if "schema_version" in payload:
+            records = [("record", payload)]
+        else:
+            for key in ("entries", "results", "records"):
+                if key in payload:
+                    items = payload[key]
+                    if not isinstance(items, list) or not items:
+                        return [f"evidence bundle `{key}` must be a non-empty list"]
+                    records = [(f"{key}[{idx}]", item) for idx, item in enumerate(items)]
+                    break
+            else:
+                return ["evidence payload missing schema_version and entries/results/records"]
+    else:
+        return ["evidence payload must be a JSON object or list"]
+
+    errors: list[str] = []
+    for label, rec in records:
+        rec_errs = validate_evidence_record(
+            rec,
+            root=root,
+            expected_broadsword_sha=expected_broadsword_sha,
+            expected_forge_sha=expected_forge_sha,
+            require_nonempty_hashes=require_nonempty_hashes,
+            require_comparators=require_comparators,
+            allow_known_ignored=allow_known_ignored,
+        )
+        for err in rec_errs:
+            errors.append(f"{label}: {err}")
+    return errors
+
+
+def validate_headroom_gate(
+    spec: object,
+    samples: Mapping[str, Sequence[float]] | None = None,
+    *,
+    peak_rss_mib: float | None = None,
+    disk_free_gb: float | None = None,
+) -> list[str]:
+    """Validate workload headroom gate spec and (if samples supplied) fail closed on CV/regression/headroom violations."""
+    errors: list[str] = []
+    if not isinstance(spec, Mapping):
+        return ["headroom gate spec must be an object"]
+    workloads = spec.get("workloads")
+    if not isinstance(workloads, Mapping) or not workloads:
+        return ["headroom gate spec must contain a non-empty `workloads` object"]
+
+    if peak_rss_mib is not None and (not _is_finite_number(peak_rss_mib) or float(peak_rss_mib) < 0.0):
+        errors.append("peak_rss_mib must be a finite number >= 0")
+    if disk_free_gb is not None and (not _is_finite_number(disk_free_gb) or float(disk_free_gb) < 0.0):
+        errors.append("disk_free_gb must be a finite number >= 0")
+
+    for name, cfg in sorted(workloads.items()):
+        if not isinstance(name, str) or not name.strip():
+            errors.append("workload name must be a non-empty string")
+            continue
+        if not isinstance(cfg, Mapping):
+            errors.append(f"workload `{name}` config must be an object")
+            continue
+
+        kind = cfg.get("kind", "suite")
+        if kind not in ("suite", "micro"):
+            errors.append(f"workload `{name}`.kind must be 'suite' or 'micro', got {kind!r}")
+            min_allowed_reps = 3
+        else:
+            min_allowed_reps = 5 if kind == "micro" else 3
+
+        min_reps = cfg.get("min_repetitions")
+        if not _is_nonneg_int(min_reps) or int(min_reps) < min_allowed_reps:
+            errors.append(
+                f"workload `{name}`.min_repetitions must be an integer >= {min_allowed_reps} for kind={kind!r}"
+            )
+
+        max_reg = cfg.get("max_regression_pct")
+        if not _is_finite_number(max_reg) or float(max_reg) < 0.0:
+            errors.append(f"workload `{name}`.max_regression_pct must be a finite number >= 0")
+
+        max_cv = cfg.get("max_cv_pct")
+        if not _is_finite_number(max_cv) or float(max_cv) <= 0.0:
+            errors.append(f"workload `{name}`.max_cv_pct must be a finite number > 0")
+
+        req_hr = cfg.get("required_headroom_pct")
+        if not _is_finite_number(req_hr) or float(req_hr) < 0.0 or float(req_hr) >= 100.0:
+            errors.append(f"workload `{name}`.required_headroom_pct must be a finite number in [0, 100)")
+
+        base_med = cfg.get("baseline_median_ms")
+        if not _is_finite_number(base_med) or float(base_med) <= 0.0:
+            errors.append(f"workload `{name}`.baseline_median_ms must be a finite number > 0")
+
+        max_rss = cfg.get("max_rss_mib")
+        if max_rss is not None and (not _is_finite_number(max_rss) or float(max_rss) <= 0.0):
+            errors.append(f"workload `{name}`.max_rss_mib must be a finite number > 0 when present")
+
+        disk_floor = cfg.get("disk_floor_gb", _MIN_DISK_FLOOR_GB)
+        if not _is_finite_number(disk_floor) or float(disk_floor) < _MIN_DISK_FLOOR_GB:
+            errors.append(f"workload `{name}`.disk_floor_gb must be a finite number >= {_MIN_DISK_FLOOR_GB}")
+
+        if disk_free_gb is not None and _is_finite_number(disk_floor):
+            if float(disk_free_gb) < float(disk_floor):
+                errors.append(
+                    f"workload `{name}` disk floor violated: free {float(disk_free_gb):.2f} GB < floor {float(disk_floor):.2f} GB"
+                )
+
+        if samples is None:
+            continue
+
+        if name not in samples:
+            errors.append(f"workload `{name}` missing measured samples")
+            continue
+        vals_raw = samples[name]
+        if not isinstance(vals_raw, Sequence) or isinstance(vals_raw, (str, bytes)):
+            errors.append(f"workload `{name}` samples must be a numeric sequence")
+            continue
+        if any(not _is_finite_number(v) or float(v) <= 0.0 for v in vals_raw):
+            errors.append(f"workload `{name}` samples must all be finite numbers > 0")
+            continue
+        vals = [float(v) for v in vals_raw]
+        if _is_nonneg_int(min_reps) and len(vals) < int(min_reps):
+            errors.append(f"workload `{name}` has {len(vals)} repetition(s), requires >= {int(min_reps)}")
+            continue
+        if not vals:
+            errors.append(f"workload `{name}` has 0 samples")
+            continue
+
+        mean_ms = statistics.mean(vals)
+        stdev_ms = statistics.stdev(vals) if len(vals) >= 2 else 0.0
+        cv_pct = (stdev_ms / mean_ms) * 100.0 if mean_ms > 0.0 else float("inf")
+        med_ms = statistics.median(vals)
+
+        if _is_finite_number(max_cv) and cv_pct > float(max_cv):
+            errors.append(
+                f"workload `{name}` CV {cv_pct:.2f}% exceeds max_cv_pct {float(max_cv):.2f}%"
+            )
+
+        if _is_finite_number(base_med) and float(base_med) > 0.0 and _is_finite_number(max_reg):
+            reg_pct = ((med_ms - float(base_med)) / float(base_med)) * 100.0
+            if reg_pct > float(max_reg):
+                errors.append(
+                    f"workload `{name}` median {med_ms:.3f} ms regressed {reg_pct:.2f}% over baseline {float(base_med):.3f} ms (max {float(max_reg):.2f}%)"
+                )
+
+        if max_rss is not None and _is_finite_number(max_rss) and _is_finite_number(req_hr):
+            if peak_rss_mib is None:
+                errors.append(f"workload `{name}` specifies max_rss_mib but peak_rss_mib was not measured")
+            elif _is_finite_number(peak_rss_mib):
+                ceiling = float(max_rss) * (1.0 - float(req_hr) / 100.0)
+                if float(peak_rss_mib) > ceiling:
+                    errors.append(
+                        f"workload `{name}` peak_rss_mib {float(peak_rss_mib):.2f} exceeds headroom-adjusted ceiling {ceiling:.2f} (max {float(max_rss):.2f} with {float(req_hr):.1f}% headroom)"
+                    )
+
+    return errors
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="verify_swarm.py",
@@ -1029,12 +1660,45 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--fail-fast", action="store_true", help="Stop scheduling new lanes after first failure")
     p.add_argument("--dry-run", action="store_true", help="Plan and emit telemetry without running commands")
     p.add_argument("--json-out", type=Path, default=None, help="Write structured telemetry JSON to path")
+    p.add_argument("--evidence-out", type=Path, default=None, help="Write broadsword-evidence-v1 JSON to path")
+    p.add_argument("--verify-evidence", type=Path, default=None, help="Validate an existing broadsword-evidence-v1 JSON file and exit")
+    p.add_argument("--headroom-spec", type=Path, default=None, help="Optional headroom gate spec JSON to enforce")
+    p.add_argument("--require-comparators", action="store_true", help="Require non-empty comparator_results during evidence validation")
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.verify_evidence is not None:
+        root_path = (args.root or repo_root()).resolve()
+        try:
+            payload = json.loads(args.verify_evidence.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"verify_swarm: failed reading evidence {args.verify_evidence}: {exc}", file=sys.stderr)
+            return 2
+        errs = validate_evidence_bundle(
+            payload,
+            root=root_path,
+            allow_known_ignored=args.allow_known_ignored,
+            require_comparators=args.require_comparators,
+        )
+        if args.headroom_spec is not None:
+            try:
+                hr_spec = json.loads(args.headroom_spec.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                print(f"verify_swarm: failed reading headroom spec {args.headroom_spec}: {exc}", file=sys.stderr)
+                return 2
+            disk_free_gb = shutil.disk_usage(root_path).free / float(1024**3)
+            errs.extend(validate_headroom_gate(hr_spec, disk_free_gb=disk_free_gb))
+        if errs:
+            for e in errs:
+                print(f"EVIDENCE GATE FAILED: {e}", file=sys.stderr)
+            return 1
+        print("verify_swarm: evidence OK")
+        return 0
+
     try:
         report = run_swarm(
             root=args.root,
@@ -1058,6 +1722,26 @@ def main(argv: list[str] | None = None) -> int:
     if args.json_out is not None:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
         args.json_out.write_text(payload + "\n", encoding="utf-8")
+    if args.evidence_out is not None:
+        root_path = (args.root or repo_root()).resolve()
+        artifact_rels: list[str] = []
+        if args.json_out is not None:
+            try:
+                artifact_rels.append(args.json_out.resolve().relative_to(root_path).as_posix())
+            except ValueError:
+                pass
+        try:
+            ev = swarm_report_to_evidence(
+                report,
+                root=root_path,
+                command=["python", "-I", "-B", "scripts/verify_swarm.py", *(argv or [])],
+                artifact_paths=artifact_rels,
+            )
+        except ValueError as exc:
+            print(f"verify_swarm: failed generating evidence: {exc}", file=sys.stderr)
+            return 2
+        args.evidence_out.parent.mkdir(parents=True, exist_ok=True)
+        args.evidence_out.write_text(json.dumps(ev, indent=2) + "\n", encoding="utf-8")
     print(payload)
     return 0 if report["ok"] else 1
 

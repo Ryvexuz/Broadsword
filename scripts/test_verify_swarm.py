@@ -357,5 +357,241 @@ class VerifySwarmTests(unittest.TestCase):
         self.assertIn(str(foreign_exe), removed)
 
 
+class EvidenceAndHeadroomGateTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="evidence_gate_test_")
+        self.root = Path(self._tmp.name)
+        (self.root / "artifacts").mkdir(parents=True)
+        self.artifact = self.root / "artifacts" / "raw.json"
+        self.artifact.write_text('{"ok": true}\n', encoding="utf-8")
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _sample_record(self, *, with_comparator: bool = True) -> dict:
+        return VS.build_evidence_record(
+            claim_or_gate_id="stage7.gate.m2b",
+            command=["python", "-I", "-B", "scripts/verify_swarm.py"],
+            counts={"passed": 12, "failed": 0, "ignored": 0, "skipped": 0},
+            metrics={"wall_s": 1.25, "peak_rss_mib": 42.0},
+            verdict="PASS",
+            root=self.root,
+            revisions={
+                "broadsword_root": "a" * 40,
+                "forge": "b" * 40,
+                "dirty_files": [],
+            },
+            environment={
+                "os": "Windows 11 (AMD64)",
+                "cpu": "x86_64",
+                "gpu": None,
+                "ram_gb": 32.0,
+                "rustc_version": "rustc 1.100.0",
+                "python_version": "3.13.0",
+                "cargo_profile": "dev",
+            },
+            repetitions=3,
+            artifact_paths=["artifacts/raw.json"],
+            comparator_results=(
+                [
+                    {
+                        "comparator": "baseline_lbfgs",
+                        "metrics": {"wall_s": 1.80},
+                        "verdict": "PASS",
+                    }
+                ]
+                if with_comparator
+                else []
+            ),
+            require_comparators=with_comparator,
+        )
+
+    def test_valid_evidence_record_and_hash_verification_passes(self) -> None:
+        rec = self._sample_record(with_comparator=True)
+        self.assertEqual(rec["schema_version"], "broadsword-evidence-v1")
+        errs = VS.validate_evidence_record(
+            rec,
+            root=self.root,
+            expected_broadsword_sha="a" * 40,
+            expected_forge_sha="b" * 40,
+            require_comparators=True,
+        )
+        self.assertEqual(errs, [])
+
+    def test_negative_missing_or_mismatched_revision_rejected(self) -> None:
+        rec = self._sample_record()
+        bad_missing_rev = dict(rec)
+        del bad_missing_rev["revisions"]
+        errs = VS.validate_evidence_record(bad_missing_rev, root=self.root)
+        self.assertTrue(any("revisions" in e for e in errs), errs)
+
+        bad_sha_len = json.loads(json.dumps(rec))
+        bad_sha_len["revisions"]["forge"] = "deadbeef"
+        errs2 = VS.validate_evidence_record(bad_sha_len, root=self.root)
+        self.assertTrue(any("revisions.forge" in e for e in errs2), errs2)
+
+        errs3 = VS.validate_evidence_record(rec, root=self.root, expected_broadsword_sha="c" * 40)
+        self.assertTrue(any("mismatch" in e and "broadsword_root" in e for e in errs3), errs3)
+
+    def test_negative_missing_or_mismatched_artifact_hash_rejected(self) -> None:
+        rec = self._sample_record()
+
+        no_hashes = json.loads(json.dumps(rec))
+        no_hashes["artifact_hashes_sha256"] = {}
+        errs = VS.validate_evidence_record(no_hashes, root=self.root)
+        self.assertTrue(any("artifact_hashes_sha256" in e for e in errs), errs)
+
+        traversal = json.loads(json.dumps(rec))
+        traversal["artifact_hashes_sha256"] = {"../escape.json": "0" * 64}
+        errs_trav = VS.validate_evidence_record(traversal, root=self.root)
+        self.assertTrue(any("unsafe path" in e for e in errs_trav), errs_trav)
+
+        # Mutate artifact on disk -> SHA-256 mismatch must fail closed
+        self.artifact.write_text('{"ok": false}\n', encoding="utf-8")
+        errs_tamper = VS.validate_evidence_record(rec, root=self.root)
+        self.assertTrue(any("SHA-256 mismatch" in e for e in errs_tamper), errs_tamper)
+
+    def test_negative_missing_or_empty_comparator_rejected(self) -> None:
+        rec = self._sample_record(with_comparator=True)
+        missing_comp = dict(rec)
+        del missing_comp["comparator_results"]
+        errs = VS.validate_evidence_record(missing_comp, root=self.root)
+        self.assertTrue(any("comparator_results" in e for e in errs), errs)
+
+        empty_comp = self._sample_record(with_comparator=False)
+        errs_req = VS.validate_evidence_record(empty_comp, root=self.root, require_comparators=True)
+        self.assertTrue(any("comparator_results" in e for e in errs_req), errs_req)
+
+    def test_negative_invalid_verdict_and_non_finite_metrics_rejected(self) -> None:
+        rec = self._sample_record()
+        bad_verdict = json.loads(json.dumps(rec))
+        bad_verdict["counts"]["failed"] = 1
+        errs = VS.validate_evidence_record(bad_verdict, root=self.root)
+        self.assertTrue(any("PASS" in e and "failed" in e for e in errs), errs)
+
+        bad_nan = json.loads(json.dumps(rec))
+        bad_nan["metrics"]["wall_s"] = float("nan")
+        errs_nan = VS.validate_evidence_record(bad_nan, root=self.root)
+        self.assertTrue(any("metrics.wall_s" in e for e in errs_nan), errs_nan)
+
+    def test_headroom_gate_passes_and_fails_closed(self) -> None:
+        spec = {
+            "workloads": {
+                "suite_a": {
+                    "kind": "suite",
+                    "min_repetitions": 3,
+                    "max_regression_pct": 10.0,
+                    "max_cv_pct": 5.0,
+                    "required_headroom_pct": 20.0,
+                    "baseline_median_ms": 100.0,
+                    "max_rss_mib": 1000.0,
+                    "disk_floor_gb": 20.0,
+                },
+                "micro_b": {
+                    "kind": "micro",
+                    "min_repetitions": 5,
+                    "max_regression_pct": 5.0,
+                    "max_cv_pct": 5.0,
+                    "required_headroom_pct": 10.0,
+                    "baseline_median_ms": 10.0,
+                },
+            }
+        }
+        good_samples = {
+            "suite_a": [101.0, 102.0, 103.0],
+            "micro_b": [10.0, 10.1, 10.0, 9.9, 10.2],
+        }
+        self.assertEqual(
+            VS.validate_headroom_gate(spec, good_samples, peak_rss_mib=700.0, disk_free_gb=25.0),
+            [],
+        )
+
+        # Regression above max_regression_pct
+        reg_samples = {**good_samples, "suite_a": [120.0, 121.0, 122.0]}
+        errs_reg = VS.validate_headroom_gate(spec, reg_samples, peak_rss_mib=700.0, disk_free_gb=25.0)
+        self.assertTrue(any("regressed" in e for e in errs_reg), errs_reg)
+
+        # Noisy CV above max_cv_pct
+        noisy_samples = {**good_samples, "suite_a": [50.0, 100.0, 150.0]}
+        errs_cv = VS.validate_headroom_gate(spec, noisy_samples, peak_rss_mib=700.0, disk_free_gb=25.0)
+        self.assertTrue(any("CV" in e for e in errs_cv), errs_cv)
+
+        # Too few repetitions for micro-benchmark (< 5)
+        short_micro = {**good_samples, "micro_b": [10.0, 10.0, 10.0]}
+        errs_rep = VS.validate_headroom_gate(spec, short_micro, peak_rss_mib=700.0, disk_free_gb=25.0)
+        self.assertTrue(any("repetition" in e for e in errs_rep), errs_rep)
+
+        # RSS headroom violated (700 <= 800 passes; 850 > 800 fails)
+        errs_rss = VS.validate_headroom_gate(spec, good_samples, peak_rss_mib=850.0, disk_free_gb=25.0)
+        self.assertTrue(any("peak_rss_mib" in e for e in errs_rss), errs_rss)
+
+        # Disk floor violated (< 20 GB)
+        errs_disk = VS.validate_headroom_gate(spec, good_samples, peak_rss_mib=700.0, disk_free_gb=18.5)
+        self.assertTrue(any("disk floor" in e for e in errs_disk), errs_disk)
+
+    def test_cli_verify_evidence_and_forge_merge_gate(self) -> None:
+        rec = self._sample_record(with_comparator=True)
+        ev_file = self.root / "evidence.json"
+        ev_file.write_text(json.dumps(rec, indent=2), encoding="utf-8")
+
+        res_ok = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(SCRIPT),
+                "--root",
+                str(self.root),
+                "--verify-evidence",
+                str(ev_file),
+                "--require-comparators",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+
+        fm_script = HERE / "forge_merge.py"
+        fm_ok = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(fm_script),
+                "verify-evidence",
+                str(ev_file),
+                "--root",
+                str(self.root),
+                "--require-comparators",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(fm_ok.returncode, 0, fm_ok.stderr)
+
+        # Tamper artifact -> forge_merge verify-evidence must fail closed (exit 1)
+        self.artifact.write_text('{"tampered": true}\n', encoding="utf-8")
+        fm_bad = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(fm_script),
+                "verify-evidence",
+                str(ev_file),
+                "--root",
+                str(self.root),
+                "--require-comparators",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(fm_bad.returncode, 1, fm_bad.stdout + fm_bad.stderr)
+        self.assertIn("SHA-256 mismatch", fm_bad.stderr)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -11,9 +11,11 @@ sys.dont_write_bytecode = True
 
 import argparse
 from collections import defaultdict, deque
+import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 
 GLOBAL_NAMES = frozenset({
@@ -704,6 +706,20 @@ def cmd_merge_batch(args: argparse.Namespace, root: Path) -> int:
         return 2
     forge_dir = Path(args.forge).resolve()
 
+    if getattr(args, "evidence", None) is not None:
+        errs = check_evidence_gate(
+            Path(args.evidence),
+            root=root,
+            forge_dir=forge_dir,
+            headroom_path=Path(args.headroom) if getattr(args, "headroom", None) is not None else None,
+            require_comparators=bool(getattr(args, "require_comparators", False)),
+            check_live_revisions=bool(getattr(args, "check_live_revisions", False)),
+        )
+        if errs:
+            for e in errs:
+                print(f"EVIDENCE GATE FAILED: {e}", file=sys.stderr)
+            return 1
+
     dirty = _run_git(forge_dir, ["status", "--porcelain", "-uall"])
     if dirty.returncode != 0 or dirty.stdout.strip():
         print("merge-batch: working tree must be clean before merging", file=sys.stderr)
@@ -750,6 +766,95 @@ def cmd_merge_batch(args: argparse.Namespace, root: Path) -> int:
     return 0
 
 
+def _load_verify_swarm():
+    mod_name = "verify_swarm"
+    if mod_name in sys.modules:
+        return sys.modules[mod_name]
+    script = Path(__file__).resolve().parent / "verify_swarm.py"
+    spec = importlib.util.spec_from_file_location(mod_name, script)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load verify_swarm from {script}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[mod_name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def check_evidence_gate(
+    evidence_path: Path,
+    *,
+    root: Path,
+    forge_dir: Path | None = None,
+    headroom_path: Path | None = None,
+    require_comparators: bool = False,
+    check_live_revisions: bool = False,
+    allow_known_ignored: bool = False,
+) -> list[str]:
+    """Validate `broadsword-evidence-v1` artifact/revision integrity and optional headroom gate."""
+    vs = _load_verify_swarm()
+    try:
+        payload = json.loads(evidence_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return [f"cannot read evidence file `{evidence_path}`: {exc}"]
+
+    exp_bs = None
+    exp_fg = None
+    if check_live_revisions:
+        try:
+            revs = vs.collect_revisions(root, forge_dir=forge_dir)
+            exp_bs = revs["broadsword_root"]
+            exp_fg = revs["forge"]
+        except ValueError as exc:
+            return [f"cannot resolve live git revisions: {exc}"]
+
+    errs = vs.validate_evidence_bundle(
+        payload,
+        root=root,
+        expected_broadsword_sha=exp_bs,
+        expected_forge_sha=exp_fg,
+        require_comparators=require_comparators,
+        allow_known_ignored=allow_known_ignored,
+    )
+
+    if headroom_path is not None:
+        try:
+            hr_payload = json.loads(headroom_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            errs.append(f"cannot read headroom spec `{headroom_path}`: {exc}")
+            return errs
+        samples = hr_payload.get("samples") if isinstance(hr_payload, dict) else None
+        peak_rss = hr_payload.get("peak_rss_mib") if isinstance(hr_payload, dict) else None
+        disk_free_gb = shutil.disk_usage(root).free / float(1024**3)
+        errs.extend(
+            vs.validate_headroom_gate(
+                hr_payload,
+                samples=samples,
+                peak_rss_mib=peak_rss,
+                disk_free_gb=disk_free_gb,
+            )
+        )
+    return errs
+
+
+def cmd_verify_evidence(args: argparse.Namespace, root: Path) -> int:
+    root_dir = Path(args.root).resolve() if args.root else root
+    forge_dir = Path(args.forge).resolve() if args.forge else (root_dir / "projects" / "forge")
+    errs = check_evidence_gate(
+        Path(args.evidence),
+        root=root_dir,
+        forge_dir=forge_dir,
+        headroom_path=Path(args.headroom) if args.headroom else None,
+        require_comparators=args.require_comparators,
+        check_live_revisions=args.check_live_revisions,
+    )
+    if errs:
+        for e in errs:
+            print(f"EVIDENCE GATE FAILED: {e}", file=sys.stderr)
+        return 1
+    print("forge evidence: ok")
+    return 0
+
+
 def build_parser(default_forge: Path) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="forge_merge.py",
@@ -783,7 +888,19 @@ def build_parser(default_forge: Path) -> argparse.ArgumentParser:
     p_mb.add_argument("--forge", default=str(default_forge), help="Path to forge workspace")
     p_mb.add_argument("--base", default="main", help="Base branch (HEAD must match; default: main)")
     p_mb.add_argument("--verify", action="store_true", help="Run affected --run once on the merged batch")
+    p_mb.add_argument("--evidence", default=None, help="Optional broadsword-evidence-v1 JSON gate file")
+    p_mb.add_argument("--headroom", default=None, help="Optional workload headroom gate JSON file")
+    p_mb.add_argument("--require-comparators", action="store_true", help="Require non-empty comparator_results")
+    p_mb.add_argument("--check-live-revisions", action="store_true", help="Verify evidence SHAs match live HEAD")
     p_mb.add_argument("branches", nargs="+", help="Branches to merge into --base")
+
+    p_ev = sub.add_parser("verify-evidence", help="Validate broadsword-evidence-v1 JSON and optional headroom gate")
+    p_ev.add_argument("evidence", help="Path to evidence JSON file")
+    p_ev.add_argument("--root", default=None, help="Broadsword repo root for artifact SHA-256 verification")
+    p_ev.add_argument("--forge", default=str(default_forge), help="Path to forge workspace")
+    p_ev.add_argument("--headroom", default=None, help="Optional headroom gate spec JSON")
+    p_ev.add_argument("--require-comparators", action="store_true", help="Require non-empty comparator_results")
+    p_ev.add_argument("--check-live-revisions", action="store_true", help="Verify SHAs match live git HEAD")
 
     return parser
 
@@ -801,6 +918,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_preflight(args)
         if args.cmd == "merge-batch":
             return cmd_merge_batch(args, root)
+        if args.cmd == "verify-evidence":
+            return cmd_verify_evidence(args, root)
     except RuntimeError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
