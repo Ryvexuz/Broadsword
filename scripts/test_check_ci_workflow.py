@@ -38,7 +38,6 @@ DOC = f"""# Node 0.1
 - ci-clippy: cargo clippy --locked --all-targets -- -D warnings
 - ci-build: cargo build --locked -p broadsword
 - ci-test: cargo test --locked -p broadsword
-- ci-timeline: cargo test --locked --manifest-path projects/timeline/Cargo.toml
 - ci-python-scripts: python -I -B -m unittest discover -s scripts
 - ci-python-clients: python -I -B -m unittest discover -s clients
 - ci-checkout: actions/checkout@{SHA}
@@ -71,8 +70,6 @@ jobs:
         run: cargo build --locked -p broadsword
       - name: Test
         run: cargo test --locked -p broadsword
-      - name: Test timeline
-        run: cargo test --locked --manifest-path projects/timeline/Cargo.toml
 
   python-scripts:
     runs-on: windows-latest
@@ -247,7 +244,6 @@ class SelfTest(unittest.TestCase):
             ("clippy", "cargo clippy"),
             ("build", "cargo build"),
             ("test", "cargo test"),
-            ("timeline", "cargo test -p timeline"),
             ("python-scripts", "python -m unittest"),
             ("python-clients", "python -m unittest"),
             ("triggers", "push"),

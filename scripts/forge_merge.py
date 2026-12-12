@@ -533,7 +533,6 @@ JSON_WRAPPER_ALLOWLIST = frozenset({
 
 JSON_PENDING_ALLOWLIST = {
     "domains/physics/crash-sim/tests/gltf_export.rs": "M5b-2 crash-sim split",
-    "host/desktop-studio/src/session.rs": "M6b host surface consolidation",
 }
 
 CREATE_WINDOW_CANONICAL = frozenset({

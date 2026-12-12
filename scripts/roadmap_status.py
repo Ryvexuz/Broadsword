@@ -1,10 +1,12 @@
-"""Check ROADMAP.md against CAPABILITY_ROADMAP.md and against the repo.
+"""Check ROADMAP.md against the repo (and optionally CAPABILITY_ROADMAP.md) and generate STATUS.md.
 
-  python -I scripts/roadmap_status.py [--root DIR] [--capability FILE] [--roadmap FILE]
+  python -I scripts/roadmap_status.py [--root DIR] [--roadmap FILE] [--capability FILE]
+  python -I scripts/roadmap_status.py --write-status [--root DIR] [--roadmap FILE] [--status-file FILE]
+  python -I scripts/roadmap_status.py --check-status [--root DIR] [--roadmap FILE] [--status-file FILE]
 
 Exit 0 and `roadmap: ok, N nodes` when:
-  - every node row in CAPABILITY_ROADMAP Part 2 appears exactly once in ROADMAP.md, and nothing else does;
-  - each node's name, stage list and "Done when" line match CAPABILITY_ROADMAP (stage list derived from Part 4's table);
+  - every node row in ROADMAP.md has a valid unique ID, non-empty name/done_when, valid stage list, and valid status;
+  - if `--capability` is provided, every node row matches its Part 2 / Part 4 definition;
   - every status is one of: not started, in progress, done;
   - every status other than "not started" has evidence, and every evidence item checks out in the repo:
       `file:<path>`            the path exists (under the root, or under the main checkout for sibling repos in projects/)
@@ -30,12 +32,14 @@ import pathlib
 import re
 import subprocess
 
+
 class MalformedRow(Exception):
     """A Part 2 node row that cannot be read; the script exits 2."""
 
 
 STATUSES = ("not started", "in progress", "done")
 NODE_RE = re.compile(r"^\d+\.\d+$")
+STAGE_LIST_RE = re.compile(r"^(?:none|\d+(?:\s*,\s*\d+)*)$")
 
 
 def read(path):
@@ -191,38 +195,64 @@ def check_evidence(item, root, main):
 def check(root, capability, roadmap):
     """Return (problems, unverified, n_nodes, counts)."""
     problems, unverified = [], []
-    cap_text = read(capability)
-    nodes = capability_nodes(cap_text)
-    stages = stage_map(cap_text, nodes)
     rm_text = read(roadmap)
     rows = roadmap_rows(rm_text)
     main = main_checkout(root)
     counts = {s: 0 for s in STATUSES}
 
+    nodes = None
+    stages = None
+    if capability is not None:
+        cap_text = read(capability)
+        nodes = capability_nodes(cap_text)
+        stages = stage_map(cap_text, nodes)
+
     seen = {}
     for row in rows:
         seen.setdefault(row[0], []).append(row)
-    for n in nodes:
-        if n not in seen:
-            problems.append(f"{n}: missing from ROADMAP.md")
-    for n, rs in seen.items():
-        if n not in nodes:
-            problems.append(f"{n}: in ROADMAP.md but not in CAPABILITY_ROADMAP Part 2")
-        elif len(rs) > 1:
-            problems.append(f"{n}: appears {len(rs)} times in ROADMAP.md")
+
+    if nodes is not None:
+        for n in nodes:
+            if n not in seen:
+                problems.append(f"{n}: missing from ROADMAP.md")
+        for n, rs in seen.items():
+            if n not in nodes:
+                problems.append(f"{n}: in ROADMAP.md but not in CAPABILITY_ROADMAP Part 2")
+            elif len(rs) > 1:
+                problems.append(f"{n}: appears {len(rs)} times in ROADMAP.md")
+        total_nodes = len(nodes)
+    else:
+        if not rows:
+            problems.append("ROADMAP.md contains no node rows")
+        for n, rs in seen.items():
+            if len(rs) > 1:
+                problems.append(f"{n}: appears {len(rs)} times in ROADMAP.md")
+        total_nodes = len(seen)
+
     if not re.search(r"^## Open decisions", rm_text, re.M):
         problems.append("ROADMAP.md has no '## Open decisions' section")
 
     for node, name, stage, status, evidence, done_when in rows:
-        if node not in nodes or len(seen[node]) > 1:
+        if len(seen[node]) > 1:
             continue
-        cap_name, cap_done = nodes[node]
-        if name != cap_name:
-            problems.append(f"{node}: name {name!r} differs from CAPABILITY_ROADMAP {cap_name!r}")
-        if stage != stage_cell(stages[node]):
-            problems.append(f"{node}: stage {stage!r} differs from Part 4's mapping {stage_cell(stages[node])!r}")
-        if done_when != cap_done:
-            problems.append(f"{node}: 'Done when' is not an exact copy of CAPABILITY_ROADMAP")
+        if nodes is not None:
+            if node not in nodes:
+                continue
+            cap_name, cap_done = nodes[node]
+            if name != cap_name:
+                problems.append(f"{node}: name {name!r} differs from CAPABILITY_ROADMAP {cap_name!r}")
+            if stage != stage_cell(stages[node]):
+                problems.append(f"{node}: stage {stage!r} differs from Part 4's mapping {stage_cell(stages[node])!r}")
+            if done_when != cap_done:
+                problems.append(f"{node}: 'Done when' is not an exact copy of CAPABILITY_ROADMAP")
+        else:
+            if not name.strip():
+                problems.append(f"{node}: name is empty")
+            if not STAGE_LIST_RE.match(stage.strip()):
+                problems.append(f"{node}: stage {stage!r} is invalid (expected 'none' or comma-separated stage numbers)")
+            if not done_when.strip():
+                problems.append(f"{node}: 'Done when' is empty")
+
         if status not in STATUSES:
             problems.append(f"{node}: status {status!r} is not one of {', '.join(STATUSES)}")
             continue
@@ -245,7 +275,7 @@ def check(root, capability, roadmap):
             unverified.append(f"{node}: UNVERIFIED {status}: " + "; ".join(why))
         else:
             counts[status] += 1
-    return problems, unverified, len(nodes), counts
+    return problems, unverified, total_nodes, counts
 
 
 PLAN_SECTIONS = 8
@@ -297,27 +327,114 @@ def plans_report(root, roadmap):
     return out
 
 
+TIER_NAMES = {
+    0: "Tier 0: Bedrock",
+    1: "Tier 1: Platform",
+    2: "Tier 2: Core Engines",
+    3: "Tier 3: Domain Engines",
+    4: "Tier 4: Products / Studios",
+    5: "Tier 5: Integration",
+}
+
+
+def render_status_md(root, roadmap, counts):
+    """Deterministically render STATUS.md from verified ROADMAP.md rows and docs/nodes/*.md."""
+    rows = sorted(roadmap_rows(read(roadmap)), key=lambda r: sort_key(r[0]))
+    total = len(rows)
+
+    tier_counts = {}
+    for node, _name, _stage, status, _ev, _dw in rows:
+        tier = sort_key(node)[0]
+        c = tier_counts.setdefault(tier, {s: 0 for s in STATUSES})
+        if status in c:
+            c[status] += 1
+
+    plan_files = 0
+    node_plan_cell = {}
+    for node, *_ in rows:
+        p = root / "docs" / "nodes" / f"{node}.md"
+        if p.is_file():
+            plan_files += 1
+            checks, present, _ = plan_info(read(p))
+            if checks > 0 or len(present) > 0:
+                node_plan_cell[node] = f"`docs/nodes/{node}.md` ({checks} checks, {len(present)}/{PLAN_SECTIONS} sec)"
+            else:
+                node_plan_cell[node] = f"`docs/nodes/{node}.md`"
+        else:
+            node_plan_cell[node] = "-"
+
+    lines = [
+        "<!-- MACHINE-GENERATED BY scripts/roadmap_status.py --write-status. DO NOT HAND-EDIT. -->",
+        "# Broadsword Verified Capability Status (`STATUS.md`)",
+        "",
+        "Generated deterministically by `python -I scripts/roadmap_status.py --write-status` from verified `ROADMAP.md` evidence (`file:`, `tag:`, `commit:`) and `docs/nodes/*.md`. Hand-edits are rejected by `python -I scripts/roadmap_status.py --check-status`.",
+        "",
+        "## Summary",
+        "",
+        "| Metric | Value |",
+        "| --- | --- |",
+        f"| Total Capability Nodes | {total} |",
+        f"| Verified `done` | {counts['done']} |",
+        f"| Verified `in progress` | {counts['in progress']} |",
+        f"| `not started` | {counts['not started']} |",
+        f"| Nodes with `docs/nodes/<n>.md` | {plan_files} / {total} |",
+        "",
+        "## Tier Breakdown",
+        "",
+        "| Tier | Total | `done` | `in progress` | `not started` |",
+        "| --- | ---: | ---: | ---: | ---: |",
+    ]
+
+    for tier in sorted(tier_counts):
+        c = tier_counts[tier]
+        t_total = sum(c.values())
+        label = TIER_NAMES.get(tier, f"Tier {tier}")
+        lines.append(f"| {label} | {t_total} | {c['done']} | {c['in progress']} | {c['not started']} |")
+
+    lines += [
+        "",
+        "## Verified Node Matrix",
+        "",
+        "| Node | Name | Stage | Status | Evidence Items | Node Notes / Plan |",
+        "| --- | --- | --- | --- | ---: | --- |",
+    ]
+
+    for node, name, stage, status, evidence, _done_when in rows:
+        items = [] if evidence in ("", "-") else [e.strip() for e in evidence.split(";") if e.strip()]
+        lines.append(f"| {node} | {name} | {stage} | {status} | {len(items)} | {node_plan_cell[node]} |")
+
+    lines.append("")
+    return "\n".join(lines)
+
+
 def main():
     here = pathlib.Path(__file__).resolve().parent.parent
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=str(here))
     ap.add_argument("--capability", default=None)
     ap.add_argument("--roadmap", default=None)
+    ap.add_argument("--status-file", default=None)
     ap.add_argument("--plans", action="store_true", help="show which nodes have a docs/nodes plan instead of checking")
+    ap.add_argument("--write-status", action="store_true", help="verify ROADMAP.md and deterministically write STATUS.md")
+    ap.add_argument("--check-status", action="store_true", help="verify ROADMAP.md and fail if STATUS.md is missing or stale")
     a = ap.parse_args()
     root = pathlib.Path(a.root).resolve()
-    capability = pathlib.Path(a.capability) if a.capability else root / "CAPABILITY_ROADMAP.md"
+    capability = pathlib.Path(a.capability) if a.capability else None
     roadmap = pathlib.Path(a.roadmap) if a.roadmap else root / "ROADMAP.md"
+    status_file = pathlib.Path(a.status_file) if a.status_file else root / "STATUS.md"
+
     if a.plans:
         if not roadmap.is_file():
             print(f"roadmap: FAILED, {roadmap} not found")
             return 1
         print("\n".join(plans_report(root, roadmap)))
         return 0
-    for f in (capability, roadmap):
-        if not f.is_file():
-            print(f"roadmap: FAILED, {f} not found")
-            return 1
+    if not roadmap.is_file():
+        print(f"roadmap: FAILED, {roadmap} not found")
+        return 1
+    if capability is not None and not capability.is_file():
+        print(f"roadmap: FAILED, {capability} not found")
+        return 1
     try:
         problems, unverified, n, counts = check(root, capability, roadmap)
     except MalformedRow as e:
@@ -329,8 +446,26 @@ def main():
     for p in problems + unverified:
         print(p)
     if problems or unverified:
-        print(f"roadmap: FAILED, {len(problems)} problems, {len(unverified)} unverified statuses, {n} nodes in CAPABILITY_ROADMAP")
+        label = " in CAPABILITY_ROADMAP" if capability is not None else ""
+        print(f"roadmap: FAILED, {len(problems)} problems, {len(unverified)} unverified statuses, {n} nodes{label}")
         return 1
+
+    if a.write_status or a.check_status:
+        rendered = render_status_md(root, roadmap, counts)
+        if a.write_status:
+            status_file.write_bytes(rendered.encode("utf-8"))
+            print(f"status: wrote {status_file} ({n} nodes)")
+            return 0
+        if not status_file.is_file():
+            print(f"status: FAILED, {status_file} not found (run python -I scripts/roadmap_status.py --write-status)")
+            return 1
+        existing = status_file.read_bytes().replace(b"\r\n", b"\n").decode("utf-8", errors="replace")
+        if existing != rendered:
+            print(f"status: FAILED, {status_file} is out of date or hand-edited (run python -I scripts/roadmap_status.py --write-status)")
+            return 1
+        print(f"status: ok ({n} nodes)")
+        return 0
+
     print(f"roadmap: ok, {n} nodes")
     print("  " + ", ".join(f"{counts[s]} {s}" for s in STATUSES))
     return 0

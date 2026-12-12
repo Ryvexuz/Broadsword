@@ -12,8 +12,8 @@ other code still printed OK. Comparing against one reviewed copy fails closed by
 a file that is not the approved copy is refused.
 
 APPROVED itself is checked first by pin_problems(), so changing it stays deliberate: plain substring checks that it holds
-the documented triggers (push and pull_request, with no filters), runner and seven commands (fmt, clippy, build, test,
-timeline, python-scripts, python-clients), that its only `uses:` are actions/checkout and Swatinem/rust-cache at their
+the documented triggers (push and pull_request, with no filters), Runner and six commands (fmt, clippy, build, test,
+python-scripts, python-clients), that its only `uses:` are actions/checkout and Swatinem/rust-cache at their
 pinned SHAs, and that it has none of the keys that would weaken the job. The documented values are the
 `- ci-<key>: <value>` lines in docs/nodes/0.1.md; they must equal the constants below. This is a self-test of the pin,
 not a parser.
@@ -37,7 +37,6 @@ CONTRACT_KEYS = (
     "clippy",
     "build",
     "test",
-    "timeline",
     "python-scripts",
     "python-clients",
     "checkout",
@@ -52,7 +51,6 @@ FMT = "cargo fmt --check"
 CLIPPY = "cargo clippy --locked --all-targets -- -D warnings"
 BUILD = "cargo build --locked -p broadsword"
 TEST = "cargo test --locked -p broadsword"
-TIMELINE = "cargo test --locked --manifest-path projects/timeline/Cargo.toml"
 PYTHON_SCRIPTS = "python -I -B -m unittest discover -s scripts"
 PYTHON_CLIENTS = "python -I -B -m unittest discover -s clients"
 CHECKOUT = f"actions/checkout@{CHECKOUT_SHA}"
@@ -86,8 +84,6 @@ jobs:
         run: {BUILD}
       - name: Test
         run: {TEST}
-      - name: Test timeline
-        run: {TIMELINE}
 
   python-scripts:
     runs-on: {RUNNER}
@@ -132,7 +128,6 @@ def pin_problems(approved, contract):
         "clippy": CLIPPY,
         "build": BUILD,
         "test": TEST,
-        "timeline": TIMELINE,
         "python-scripts": PYTHON_SCRIPTS,
         "python-clients": PYTHON_CLIENTS,
         "checkout": CHECKOUT,
@@ -149,7 +144,7 @@ def pin_problems(approved, contract):
         p.append("approved copy: triggers are not exactly `on:` / `push:` / `pull_request:` with no filters")
     if approved.count("runs-on:") != 3 or approved.count(f"\n    runs-on: {RUNNER}\n") != 3:
         p.append(f"approved copy: runs-on is not exactly {RUNNER} for all 3 jobs")
-    commands = (FMT, CLIPPY, BUILD, TEST, TIMELINE, PYTHON_SCRIPTS, PYTHON_CLIENTS)
+    commands = (FMT, CLIPPY, BUILD, TEST, PYTHON_SCRIPTS, PYTHON_CLIENTS)
     if approved.count("run:") != len(commands):
         p.append("approved copy: has a `run:` other than the documented commands")
     for cmd in commands:

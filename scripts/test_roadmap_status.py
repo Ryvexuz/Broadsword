@@ -1,5 +1,5 @@
 """Tests for scripts/roadmap_status.py. Each test builds a tiny git repo in a scratch folder with a mini
-CAPABILITY_ROADMAP.md and ROADMAP.md, runs the script on it, and removes the folder.
+ROADMAP.md (and optional CAPABILITY_ROADMAP.md), runs the script on it, and removes the folder.
 
   python -I -B scripts/test_roadmap_status.py -v
 """
@@ -100,9 +100,13 @@ class T(unittest.TestCase):
         env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
         subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True, env=env)
 
-    def run_script(self, rows=None, text=None):
+    def run_script(self, rows=None, text=None, use_capability=True, extra_args=()):
         (self.root / "ROADMAP.md").write_text(text if text is not None else roadmap(rows or ROWS), encoding="utf-8")
-        r = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), "--root", str(self.root)], capture_output=True, text=True)
+        cmd = [sys.executable, "-I", "-B", str(SCRIPT), "--root", str(self.root)]
+        if use_capability:
+            cmd += ["--capability", str(self.root / "CAPABILITY_ROADMAP.md")]
+        cmd.extend(extra_args)
+        r = subprocess.run(cmd, capture_output=True, text=True)
         return r.returncode, r.stdout
 
     def with_row(self, node, **kw):
@@ -312,10 +316,44 @@ class T(unittest.TestCase):
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 1)
 
+    def test_standalone_roadmap_and_status_generation(self):
+        # Without CAPABILITY_ROADMAP.md, ROADMAP.md validates directly and --write-status/--check-status work deterministically.
+        (self.root / "CAPABILITY_ROADMAP.md").unlink()
+        rows = self.with_row("0.1", status="done", ev="`file:real.txt`; `tag:stage-x-done`")
+        code, out = self.run_script(rows=rows, use_capability=False)
+        self.assertEqual(code, 0, out)
+        self.assertIn("roadmap: ok, 4 nodes", out)
+
+        code, out = self.run_script(rows=rows, use_capability=False, extra_args=("--check-status",))
+        self.assertEqual(code, 1, out)
+
+        code, out = self.run_script(rows=rows, use_capability=False, extra_args=("--write-status",))
+        self.assertEqual(code, 0, out)
+        self.assertIn("status: wrote", out)
+
+        code, out = self.run_script(rows=rows, use_capability=False, extra_args=("--check-status",))
+        self.assertEqual(code, 0, out)
+        self.assertIn("status: ok (4 nodes)", out)
+
+        # Hand-editing STATUS.md is rejected by --check-status.
+        status_path = self.root / "STATUS.md"
+        status_path.write_text(status_path.read_text(encoding="utf-8").replace("| 1 |", "| 99 |", 1), encoding="utf-8")
+        code, out = self.run_script(rows=rows, use_capability=False, extra_args=("--check-status",))
+        self.assertEqual(code, 1, out)
+        self.assertIn("out of date or hand-edited", out)
+
+        # Invalid stage or empty name fails standalone check, and --write-status refuses to write.
+        code, out = self.run_script(rows=self.with_row("0.1", stage="bad"), use_capability=False, extra_args=("--write-status",))
+        self.assertEqual(code, 1, out)
+        self.assertIn("stage 'bad' is invalid", out)
+
     def test_real_roadmap_passes(self):
         r = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), "--root", str(REAL_ROOT)], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertRegex(r.stdout, r"roadmap: ok, \d+ nodes")
+        r2 = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), "--root", str(REAL_ROOT), "--check-status"], capture_output=True, text=True)
+        self.assertEqual(r2.returncode, 0, r2.stdout)
+        self.assertRegex(r2.stdout, r"status: ok \(\d+ nodes\)")
 
 
 if __name__ == "__main__":

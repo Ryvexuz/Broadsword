@@ -139,6 +139,11 @@ Decoupling `projects/forge` from root `broadsword.toml` via `forge.toml` and `FO
 | **Synchronized Mirrors (`native_deps.py`, `manifest.toml`)** | Requires mirror sync check (`test_forge_mirror_in_sync`). | Eliminates duplication altogether. | Can remain mirrored via `test_forge_mirror_in_sync` or consume Forge's manifest/helper directly. |
 | **Verdict for M4b+** | — | Preferable only if Forge is never shipped/released separately from Broadsword. | **Recommended if Forge is developed/released as an independent product**, now viable with zero harness config leakage because `forge.toml` + `FORGE_NATIVE_ROOT` work standalone without `broadsword.toml`. |
 
+### Wave 7J (M6b) Topology Consolidation Note
+- Stage 7 **M6b** consolidated the previously tracked root `projects/timeline/` fork (and `publish/timeline.bundle`) directly into `projects/forge/platform/timeline` (delegating WAV I/O to `platform/mediaio`) and unified `host/studio-shell` into `host/desktop-studio` (`63` workspace crates, `0` ADR 0005 DAG violations).
+- Consequently, Broadsword now has **zero active product code tracked outside `projects/forge/`** (aside from the read-only archival sibling repos `projects/{foundation,render,crash-sim}` retained for historical `commit:` provenance).
+- **Local-Only Boundary (SPEC §6):** Both repos remain independent local Git repositories on disk (`projects/forge` git-ignored at root). Converting `projects/forge` into a formal pinned Git submodule or merging its history into a single remote monorepo requires explicit user authorization.
+
 ---
 
 ## 5. Modified, Created & Deleted Files (Owned Scope)

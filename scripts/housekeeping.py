@@ -76,12 +76,9 @@ PROTECTED_ROOT_NAMES = frozenset({
     "Cargo.lock",
     "AGENTS.md",
     "ROADMAP.md",
-    "ROADMAP_V2.md",
-    "CAPABILITY_ROADMAP.md",
     "DEVELOPMENT_PLAN.md",
-    "IDEAS.md",
+    "STATUS.md",
     "LAB_LOG.md",
-    "archive",
     "PROGRESS.md",
     "README.md",
 })

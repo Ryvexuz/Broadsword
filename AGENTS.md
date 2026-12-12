@@ -3,9 +3,8 @@
 ## Project & Repo Map
 Broadsword is a modular Rust engineering, simulation, and creation ecosystem (`crates/broadsword` provides the build/test runner, disk guard, worktree manager, and MCP tooling).
 
-Workload repositories live under `projects/` (git-ignored at the root except `projects/timeline/`):
-- `projects/forge` — Unified ADR 0005 4-layer DAG workspace (`core/*`, `platform/*`, `domains/*/*`, `host/*`, `61` crates) including consolidated `core/foundation`, `domains/render/render`, and `domains/physics/crash-sim`.
-- `projects/timeline` — Headless timeline crate (also tracked in root repo / `publish/timeline.bundle`; hosted crate lives at `projects/forge/platform/timeline`).
+Workload repositories live under `projects/` (git-ignored at the root):
+- `projects/forge` — Unified ADR 0005 4-layer DAG workspace (`core/*`, `platform/*`, `domains/*/*`, `host/*`, `63` crates) including consolidated `core/foundation`, `platform/timeline`, `domains/render/render`, `domains/physics/{crash-sim,crash-sim-core,crash-sim-io}`, `domains/game/crash-race`, and unified `host/desktop-studio`.
 - `projects/foundation`, `projects/render`, `projects/crash-sim` — **Archival / read-only sibling repos on disk** (consolidated into `projects/forge` in Phase A while kept intact on disk for `ROADMAP.md` `commit:<repo>@<sha>` verification and rollback safety; do not develop new features there).
 
 ## Engineering Quality
