@@ -3,7 +3,8 @@
   "milestone": "M4a",
   "wave": "Wave 7D",
   "forge_base_commit": "91cfa23",
-  "adr_0005_workspace_crates": 61,
+  "adr_0005_workspace_crates": 63,
+  "post_m6b_topology_note": "Expanded from 61 crates at M4a (91cfa23) to 64 crates in M5b-2 (7ee414b crash-sim split) and consolidated to 63 crates in M6b (7c79cb6 studio-shell folded into desktop-studio; 0 ADR 0005 DAG violations).",
   "canonical_owners": [
     {
       "concept": "sha256",
@@ -174,7 +175,21 @@
       "canonical_owner": "core/foundation::native::NativeLocator",
       "layer": "L0",
       "consolidated_in_wave": "M4b",
-      "deleted_duplicate_locators": "~20 per-crate config/native_locator/settings modules"
+      "deleted_duplicate_locators": [
+        "domains/geo/gis-core/src/native_locator.rs"
+      ],
+      "retained_config_wrappers_with_opt_in_gate": {
+        "note": "Crate-local [crate] config.rs/settings.rs modules were retained while gating broadsword.toml root fallback on FORGE_ALLOW_HARNESS_CONFIG=1; 6 crate modules + 1 test file retain local parse_orchestration_root_toml helpers for explicit opt-in.",
+        "parse_orchestration_root_toml_sites": [
+          "domains/physics/rigid-body/src/settings.rs",
+          "domains/physics/fluids/src/config.rs",
+          "domains/physics/fluids/tests/foundation.rs",
+          "domains/eda/eda-pcb/src/config.rs",
+          "domains/cad/cam/src/config.rs",
+          "domains/cad/brep-kernel/src/config.rs",
+          "domains/cad/assemblies-drawings/src/config.rs"
+        ]
+      }
     },
     {
       "concept": "rigid_body_default_solver",

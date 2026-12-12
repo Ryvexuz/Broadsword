@@ -17,9 +17,9 @@ Scope: Milestone M4b (Wave 7E) — Decouple `projects/forge` from root `broadswo
 - Hardened the flat TOML parser in `foundation::native` to reject duplicate keys (`NativeError::InvalidConfigSyntax`), support `\"`, `\\`, `\n`, `\r`, and `\t` escapes, and expose `resolve_scratch_dir` using `CARGO_TARGET_TMPDIR` or `std::env::temp_dir().join("forge-scratch")` rather than walking up to a harness root.
 
 ### 1.2 Eliminated Harness Couplings & Duplicate Locators
-- Deleted duplicate walk-up locator `projects/forge/domains/geo/gis-core/src/native_locator.rs`, consolidating `ProjGdalLayout`, `resolve_layout`, and `discover_proj_gdal_root` into `gis-core/src/proj_native.rs` backed by `foundation::native::resolve_from_manifest_or_cwd`.
+- Deleted `1` duplicate walk-up locator (`projects/forge/domains/geo/gis-core/src/native_locator.rs`), consolidating `ProjGdalLayout`, `resolve_layout`, and `discover_proj_gdal_root` into `gis-core/src/proj_native.rs` backed by `foundation::native::resolve_from_manifest_or_cwd`.
 - Routed all remaining native-SDK discovery callers across `core/scene`, `platform/mediaio`, `platform/color`, `domains/cad/brep-kernel`, `domains/dev/debugger-profiler`, `domains/render/path-tracer`, and `domains/audio/audio-dsp` through `foundation::native::resolve_from_manifest_or_cwd`.
-- Removed root `broadsword.toml` / `projects/` / `worktrees/` walk-up loops from workspace crate configs (`assemblies-drawings`, `brep-kernel`, `cam`, `eda-pcb`, `destruction`, `path-tracer`, `procedural-geometry`, `sculpting`, `code-editor`, `fluids`, `rigid-body`, `desktop-studio`) and example binaries (`frame_trace`, `editorcheck/servers`, `capture_swatch`, `color/examples/acceptance`, `demo_panels`, `textcheck/paths`), adding `RootLayout::Standalone` in `rigid-body/src/settings.rs` and keeping `platform/editor-shell` zero-dependency (`tests/structure.rs` invariant).
+- Decoupled crate-local `[crate]` `config.rs`/`settings.rs` modules and example binaries (`assemblies-drawings`, `brep-kernel`, `cam`, `eda-pcb`, `destruction`, `path-tracer`, `procedural-geometry`, `sculpting`, `code-editor`, `fluids`, `rigid-body`, `desktop-studio`, `frame_trace`, `editorcheck/servers`, `capture_swatch`, `color/examples/acceptance`, `demo_panels`, `textcheck/paths`) so default resolution uses `forge.toml` / `FORGE_NATIVE_ROOT` cleanly (adding `RootLayout::Standalone` in `rigid-body/src/settings.rs`, keeping `platform/editor-shell` zero-dependency per `tests/structure.rs`, and keeping local `parse_orchestration_root_toml` helpers across 6 crate `config.rs`/`settings.rs` modules + `fluids/tests/foundation.rs` gated behind `FORGE_ALLOW_HARNESS_CONFIG=1`).
 - Updated `scripts/native_deps.py` via `load_native_config` to support `forge.toml` natively alongside `broadsword.toml`, keeping `scripts/native_deps.py`, `projects/forge/scripts/native_deps.py`, `native/manifest.toml`, and `projects/forge/native/manifest.toml` byte-identical.
 
 ---
@@ -121,7 +121,7 @@ Scope: Milestone M4b (Wave 7E) — Decouple `projects/forge` from root `broadswo
 
 Additional verified gates (latest run):
 - `python -I -B scripts/test_native_deps.py`: **16 passed, 0 failed** (exit 0; includes `test_forge_mirror_in_sync` confirming `scripts/native_deps.py` and `native/manifest.toml` match `projects/forge/`).
-- `python -I -B scripts/forge_merge.py check-deps`: **`forge deps: ok (61 crates, 0 violations)`** (exit 0).
+- `python -I -B scripts/forge_merge.py check-deps`: **`forge deps: ok (61 crates, 0 violations)`** at M4b (`c369782`), expanding cleanly to **`63 crates, 0 violations`** post-M6b (`c9c2f1e`/`7c79cb6`, `studio-shell` merged into `desktop-studio`).
 - `python -I -B projects/forge/scripts/native_deps.py --root projects/forge verify-manifest`: **`verify-manifest: ok (10 packages in native/manifest.toml)`** (exit 0).
 - `cargo check --manifest-path projects/forge/Cargo.toml --locked --offline --workspace --all-targets`: **exit 0, 0 errors, 0 warnings**.
 

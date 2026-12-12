@@ -1,43 +1,20 @@
 {
   "schema_version": "broadsword-evidence-v1",
-  "claim_or_gate_id": "STAGE7-M5B2-CRASH-SPLIT-AND-PARALLEL-SOLVER-BENCHMARK",
-  "timestamp_utc": "2026-12-12T00:57:00Z",
+  "claim_or_gate_id": "STAGE7-UNIFIED-BENCHMARK-RESULTS",
+  "timestamp_utc": "2026-12-12T07:50:00Z",
   "verdict": "PASS_WITH_CAVEATS",
   "revisions": {
-    "broadsword_root": "d6c03912e4ce07b051380d5fbc314c1780a427e2",
-    "forge": "39a53fca6218ae84c24d1d459b9d897355b8fd85",
+    "broadsword_root": "a0c7b1aa0c516e0c030baa2e63e9c5a8c563a7d4",
+    "forge": "601705d75e20080c31bf270b72db2d058b15ed3b",
     "ll_quarantined_readonly": "93aa30c3ca1bd18bc70b66520897517d745bcaa8",
-    "dirty_files": [
-      "docs/stage7/CRASH_ARCHITECTURE_REPORT.md",
-      "docs/stage7/STAGE7_BENCHMARK_RESULTS.json",
-      "projects/forge/Cargo.toml",
-      "projects/forge/Cargo.lock",
-      "projects/forge/core/agent-api/src/lib.rs",
-      "projects/forge/core/agent-api/src/mcp.rs",
-      "projects/forge/domains/game/crash-race/Cargo.toml",
-      "projects/forge/domains/physics/crash-sim-core/Cargo.toml",
-      "projects/forge/domains/physics/crash-sim-core/src/solver.rs",
-      "projects/forge/domains/physics/crash-sim-core/src/solver_implicit.rs",
-      "projects/forge/domains/physics/crash-sim-core/examples/bench_parallel_solver.rs",
-      "projects/forge/domains/physics/crash-sim-core/tests/parallel_solver_parity.rs",
-      "projects/forge/domains/physics/crash-sim-io/Cargo.toml",
-      "projects/forge/domains/physics/crash-sim/Cargo.toml",
-      "projects/forge/domains/physics/crash-sim/src/lib.rs",
-      "projects/forge/domains/physics/crash-sim/src/main.rs",
-      "projects/forge/domains/physics/crash-sim/src/rapier_voronoi.rs",
-      "projects/forge/domains/physics/crash-sim/src/sim_compat.rs",
-      "projects/forge/host/desktop-studio/Cargo.toml",
-      "projects/forge/host/desktop-studio/src/lib.rs",
-      "projects/forge/host/desktop-studio/src/crash_cad.rs",
-      "projects/forge/host/desktop-studio/src/crash_agent/mod.rs",
-      "projects/forge/host/desktop-studio/src/crash_race_host/mod.rs"
-    ]
+    "dirty_files": []
   },
   "environment": {
     "os": "Windows 11 Home 10.0.26300",
     "cpu": "AMD Ryzen 7 7445HS (6C/12T)",
     "ram_gb": 15.27,
     "gpu": null,
+    "related_gpu_adapter_soft_body": "NVIDIA GeForce RTX 4050 Laptop GPU (Vulkan / wgpu 24.0.5, no WMMA CooperativeMatrix)",
     "is_software_fallback": false,
     "rustc_version": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
     "python_version": "Python 3.13.15",
@@ -53,65 +30,336 @@
     "--offline",
     "--release",
     "-p",
-    "crash-sim-core",
+    "numerics",
+    "--features",
+    "nedo",
     "--example",
-    "bench_parallel_solver"
+    "nedo_fairing_bench"
   ],
   "companion_commands": [
+    ".\\build\\bin\\broadsword.exe run forge -- cargo run --offline --release -p numerics --features nedo --example nedo_fairing_bench",
+    ".\\build\\bin\\broadsword.exe run forge -- cargo test --offline -p numerics --features nedo --test nedo",
+    ".\\build\\bin\\broadsword.exe run forge -- cargo test --offline -p numerics",
+    ".\\build\\bin\\broadsword.exe run forge -- cargo check --offline --workspace --all-targets",
+    ".\\build\\bin\\broadsword.exe run forge -- cargo test --offline --release -p fem --test fem -- --nocapture",
+    ".\\build\\bin\\broadsword.exe run forge -- cargo test --offline --release -p soft-body --test nedo_soft_body -- --nocapture",
+    ".\\build\\bin\\broadsword.exe run forge -- cargo run --offline --release -p crash-sim-core --example bench_parallel_solver",
     "python -I -B scripts/forge_merge.py check-deps",
     ".\\build\\bin\\broadsword.exe run forge -- cargo test --offline -p crash-sim-core -p crash-sim-io -p crash-sim -p crash-race -p agent-api -p desktop-studio",
     ".\\build\\bin\\broadsword.exe run forge -- cargo tree --offline -p crash-sim -e normal",
-    ".\\build\\bin\\broadsword.exe run forge -- cargo tree --offline -i syn@1.0.109"
+    ".\\build\\bin\\broadsword.exe run forge -- cargo tree --offline -i syn@1.0.109",
+    "cargo test --offline --locked -p broadsword",
+    "cargo test --offline --locked -p broadsword --lib",
+    "python -I -B scripts/verify_swarm.py --tier tier-0",
+    "python -I -B scripts/housekeeping.py audit",
+    "cargo build --offline --locked --release -p broadsword --bin broadsword",
+    "cargo build --manifest-path projects/forge/Cargo.toml --offline --locked --release -p crash-sim --example bench -p desktop-studio --bin broadsword-studio",
+    "build/release/examples/bench.exe --runs 5 --case box",
+    "build/release/examples/bench.exe --runs 5 --case car",
+    "cargo build --offline --locked --release -p broadsword --bin broadsword"
   ],
   "repetitions": 5,
   "counts": {
-    "passed": 1077,
+    "passed": 2053,
     "failed": 0,
     "ignored": 2,
     "skipped": 0,
     "suite_breakdown": {
-      "agent_api": "11 passed, 0 failed, 0 ignored",
-      "crash_race": "126 passed, 0 failed, 0 ignored",
-      "crash_sim_core": "20 passed, 0 failed, 0 ignored (17 unit + 3 parallel_solver_parity)",
-      "crash_sim_io": "3 passed, 0 failed, 0 ignored",
-      "crash_sim": "746 passed, 0 failed, 0 ignored (incl. validation_files 11/11, structural_validation 6/6, lsdyna_pipeline 3/3, thin_shell_components 3/3, cora_baseline 1/1, pipeline 1/1, replay 4/4)",
-      "desktop_studio": "171 passed, 0 failed, 2 pre-existing ignored (derby::a_stopped_car_is_out_and_the_round_finishes, pre_follow_capture::capture_pre_follow_fixtures)"
+      "m3_nedo_and_fem_soft_body": {
+        "numerics_default_no_nedo": "19 passed, 0 failed (acq_adversarial 3 + numerics 5 + provenance 3 + ref_suite 8)",
+        "numerics_nedo_feature": "5 passed, 0 failed",
+        "fem_release": "8 passed, 0 failed",
+        "soft_body_nedo_release": "4 passed, 0 failed"
+      },
+      "m5b2_crash_split_and_solvers": {
+        "agent_api": "11 passed, 0 failed, 0 ignored",
+        "crash_race": "126 passed, 0 failed, 0 ignored",
+        "crash_sim_core": "20 passed, 0 failed, 0 ignored (17 unit + 3 parallel_solver_parity)",
+        "crash_sim_io": "3 passed, 0 failed, 0 ignored",
+        "crash_sim": "746 passed, 0 failed, 0 ignored (incl. validation_files 11/11, structural_validation 6/6, lsdyna_pipeline 3/3, thin_shell_components 3/3, cora_baseline 1/1, pipeline 1/1, replay 4/4)",
+        "desktop_studio": "171 passed, 0 failed, 2 pre-existing ignored (derby::a_stopped_car_is_out_and_the_round_finishes, pre_follow_capture::capture_pre_follow_fixtures)"
+      },
+      "m6a_broadsword_harness": {
+        "broadsword_lib_tier0": "419 passed, 0 failed, 0 ignored (38.90s warm / 58.82s cold)",
+        "broadsword_full_32_targets": "938 passed, 0 failed, 0 ignored (3218.47s vs 4737.79s baseline)",
+        "housekeeping_and_infra_checks": "10 passed, 0 failed, 0 ignored"
+      },
+      "m6c_forge_thin_lto": {
+        "crash_sim_bench_box_and_car_5_runs": "2 passed, 0 failed, 0 ignored"
+      }
     }
   },
   "metrics": {
-    "wall_s": 37.9,
-    "min_repetitions": 5,
-    "threads": 8,
-    "w1_cube_serial_med_s": 0.002838,
-    "w1_cube_rcm_soa_med_s": 0.001940,
-    "w1_cube_rcm_soa_speedup": 1.463,
-    "w4_xlarge_serial_med_s": 0.054620,
-    "w4_xlarge_soa_med_s": 0.079922,
-    "w4_xlarge_parallel_colored_med_s": 0.136212,
-    "i1_soft_576dof_pcg_med_s": 0.095626,
-    "i1_soft_576dof_faer_med_s": 0.131988,
-    "i2_stiff_1620dof_pcg_med_s": 0.218378,
-    "i2_stiff_1620dof_faer_med_s": 0.086567,
-    "i2_stiff_1620dof_faer_speedup": 2.523,
-    "i3_stiff_4500dof_pcg_med_s": 0.554389,
-    "i3_stiff_4500dof_faer_med_s": 0.227998,
-    "i3_stiff_4500dof_faer_speedup": 2.432,
-    "cv_pct": 2.85,
-    "max_w4_cv_pct": 3.17,
-    "dag_crates": 64,
-    "dag_violations": 0,
-    "dag_unallowlisted_duplicates": 0
+    "wall_s": 3959.493,
+    "min_repetitions": 3,
+    "m3_nedo_fairing_wall_s": 288.7,
+    "m3_nedo_fairing_64x64_100to1_ms": 6733.254,
+    "m3_pr_ncg_fairing_64x64_100to1_ms": 35.943,
+    "m3_fem_linear_direct_ms": 1.432,
+    "m3_fem_linear_nedo_60it_ms": 53.138,
+    "m5b2_wall_s": 37.9,
+    "m5b2_w1_cube_rcm_soa_speedup": 1.463,
+    "m5b2_i2_stiff_1620dof_faer_speedup": 2.523,
+    "m5b2_i3_stiff_4500dof_faer_speedup": 2.432,
+    "m5b2_dag_crates": 63,
+    "m6a_wall_s": 3218.47,
+    "m6a_tier0_warm_s": 38.9,
+    "m6a_tier0_speedup": 121.7941,
+    "m6a_full_suite_speedup": 1.4721,
+    "m6a_shared_warm_check_s": 0.925,
+    "m6a_tests_norun_msvc_s": 25.886,
+    "m6a_tests_norun_lld_s": 29.754,
+    "m6c_wall_s": 414.423,
+    "m6c_crash_box_thinlto_ms": 4.088,
+    "m6c_crash_box_speedup": 1.3897,
+    "m6c_crash_car_thinlto_ms": 38.599,
+    "m6c_broadsword_studio_size_reduction_pct": 13.36
   },
   "artifact_hashes_sha256": {
-    "projects/forge/domains/physics/crash-sim-core/src/solver.rs": "4d801c840c829c35803b9a213412a8c8d30d9fb94c3f66e7915e2447424673b8",
+    "projects/forge/core/numerics/assets/nedo/nedo_2026_12_05_f16.bin": "04219c0ea4559d1c098a0237053e4678325a8afb328c463952fb0e13d49d5503",
+    "projects/forge/core/numerics/assets/nedo/nedo_2026_12_05_f32.bin": "23462c774866ccaff66584130f6e306aecc15d9bf6435c5c58730c0de48cd0ac",
+    "projects/forge/core/numerics/assets/nedo/nedo_2026_12_05_vecs.bin": "12fb41c172a0276d26bb028f14740e85f958229b64928d7c224cbac590ced458",
+    "projects/forge/core/numerics/examples/nedo_fairing_bench.rs": "f015e3b2d764148e0e786b9d5193b5f547a503bb9897ae032e1a8c6d28282424",
+    "projects/forge/core/numerics/src/nedo/pilot.rs": "e8696f3357ea8f98bc0f3552d1dc8cea34595531a46be946f43d44dab985c014",
+    "projects/forge/domains/physics/crash-sim-core/src/solver.rs": "12dc0f6973c44e438496c612c46a16713f2dae46bd8d554c9ead336e21bfcac2",
     "projects/forge/domains/physics/crash-sim-core/src/solver_implicit.rs": "79118fbc641f1eb6eed6c4cd3ef9608f0c1d6c6804f6cdf4fc063eaa18ade3f3",
-    "projects/forge/domains/physics/crash-sim-core/examples/bench_parallel_solver.rs": "1d7bd4aba67152ab7373116ad1ffffc492342e0bec34ca2377ef0014a38e04cc",
-    "projects/forge/domains/physics/crash-sim-core/tests/parallel_solver_parity.rs": "fd51e645d288f27ed366d2cb7d4a79857045ed0aebd86d7aa91228de561d6e1d",
-    "projects/forge/domains/physics/crash-sim/Cargo.toml": "e1844bcc432714caed6979fe6cef50839fa6b643c5232e294ef1687fed66938c",
-    "projects/forge/domains/game/crash-race/Cargo.toml": "56e9a2c0e398888a87d16a666b64ca359199e6abe20ea8da6f8bc75efefbed86",
-    "projects/forge/host/desktop-studio/src/crash_cad.rs": "0153829bb9af9f27afa761e3e4d7b7d63f163df76285037a768cb3c26c2689b4"
+    "projects/forge/domains/physics/crash-sim-core/examples/bench_parallel_solver.rs": "98585cd56c6bf44d5cb9fec643ae6bc0455903b226443df024b7cc4c366cd5e5",
+    "projects/forge/domains/physics/crash-sim-core/tests/parallel_solver_parity.rs": "466c1f9edb122373091bc9f41b80287b867e575e543e22780cb68274e71e3c5c",
+    "projects/forge/domains/physics/crash-sim/Cargo.toml": "c4a622cfa41cbaabf6c3913d9bb09106fb5293c3024fb2de3d5e4fa768a3e088",
+    "projects/forge/domains/game/crash-race/Cargo.toml": "84f9325e1abaeae580ea50b2c2a10a1492d4a2be4d7ac8696b80bc3d2af61a30",
+    "projects/forge/host/desktop-studio/src/crash_cad.rs": "0153829bb9af9f27afa761e3e4d7b7d63f163df76285037a768cb3c26c2689b4",
+    "crates/broadsword/build.rs": "1e557458f113a2e72a53f56cee5b8e93c404f1798f89d69d9cec0766f4049d9e",
+    "crates/broadsword/src/mcp.rs": "50590623d0aee06b66527bf0a574cbea82243e40ff4efb543575387b24ec0d9d",
+    "crates/broadsword/src/slot_gate.rs": "b0e7a4a4c7ad137da79649700e536f6a99e492afcae8cc5ceff41462cbbdd1b4",
+    "scripts/verify_swarm.py": "f9c67746e28d79469b2d41f11123f5fcd44444689a8b5a176a17950628f17167",
+    "scripts/housekeeping.py": "4b8476b4ceed5856a119b4ee91c90815768ccaf355b52f802f5451c017e3db37",
+    "clients/openai_review.py": "cdc742db269a45f8ba994aee572cb44db70f9a2ac74701b20b48bcb5dfcee18b",
+    "projects/forge/Cargo.toml": "0460a3a08b65d9bf9d873877ab8f1dc0023ed543feabdf33370fb98bf2feff1a",
+    "projects/forge/domains/physics/crash-sim/examples/bench.rs": "174ed950be8e47293b36ce31ff1d9e3cbdca1e7a0ffb34dec1690d0c9708f987"
+  },
+  "greg_audit_reference": {
+    "file": "GREG_REVIEW/nedo_assessment/NEDO_ASSESSMENT.greg-review.md (read-only external LL repo @ 93aa30c3ca1bd18bc70b66520897517d745bcaa8)",
+    "sha256": "ba4b781b081c91ca47f9f86413f8034f64c6e77bf2c08a81209af5be40af7189",
+    "verified_discrepancies": [
+      "Released network.py and 2026-12-05.pt / 2026-12-08.pt weights use k_his=1 (9 input channels, 113,574 params) rather than paper-stated k_his=3 (21 channels, 114,726 params).",
+      "Official README reports 48m47s training on RTX 4090 vs 98 min cited in paper/page.",
+      "Upstream solver.py performs fixed unconditional iterate->accept without energy verification; nedo-strix physics.wgsl uses 3x3 diagonal-Hessian block-Newton gating (propose_vertex)."
+    ]
   },
   "comparator_results": [
+    {
+      "comparator": "Greg E0/E1 Case 1: CG / Jacobi-PCG / IC(0)-PCG / L-BFGS / faer Sparse LLT on 30x30 SPD Quadratic (k=100, scale=1e-3, 900v)",
+      "matched_work": "100 outer iterations on identical 900-vertex 2581-edge 3D-block SPD matrix A = I + 100 L (faer Sparse LLT solves exact system in 1 factorization+solve; IC(0)-PCG stops early at grad machine zero in 90 iters).",
+      "matched_precision": "Same initial perturbation norm 1e-3; NeDO inference uses native f32 MLP + f32 accumulation, classical solvers run f64 reference precision.",
+      "baseline_metrics": {
+        "nedo_pure_med_ms": 1230.47,
+        "nedo_pure_cv_pct": 5.0,
+        "nedo_pure_r10": 0.002449,
+        "nedo_pure_r30": 0.0008485,
+        "nedo_pure_r100": 5.74e-05,
+        "nedo_pure_grad_rms": 9.019e-06,
+        "nedo_pure_energy_inc_steps": 1,
+        "nedo_verify_fallback_med_ms": 1214.622,
+        "nedo_verify_fallback_r100": 2.065e-07,
+        "nedo_verify_fallback_grad_rms": 6.453e-07,
+        "nedo_verify_fallback_steps": 1,
+        "nedo_macs_per_vert_iter": 102531
+      },
+      "candidate_metrics": {
+        "cg_med_ms": 4.617,
+        "cg_r100": 8.048e-13,
+        "cg_grad_rms": 3.225e-09,
+        "jacobi_pcg_med_ms": 4.66,
+        "jacobi_pcg_r100": 1.263e-12,
+        "ic0_pcg_iters": 90,
+        "ic0_pcg_med_ms": 6.09,
+        "ic0_pcg_r100": 1.029e-25,
+        "lbfgs_m10_med_ms": 14.267,
+        "lbfgs_m10_r100": 1.506e-10,
+        "chebyshev_gs_med_ms": 5.568,
+        "chebyshev_gs_r100": 0.01863,
+        "arma_nedo15_to_jpcg_med_ms": 16.197,
+        "arma_nedo15_to_jpcg_r100": 1.349e-10,
+        "faer_sparse_llt_med_ms": 2.426,
+        "faer_sparse_llt_r100": 1.557e-25,
+        "faer_sparse_llt_grad_rms": 2.559e-15
+      },
+      "losing_cases": [
+        "Pure NeDO loses wall-clock by 266.5x vs CG (1230.470 ms vs 4.617 ms), 264.0x vs Jacobi-PCG (4.660 ms), 202.0x vs IC(0)-PCG (6.090 ms), 86.2x vs L-BFGS (14.267 ms), and 507.2x vs faer Sparse LLT (2.426 ms).",
+        "Pure NeDO incurs 1 energy-increasing step and converges only to r100=5.740e-5 vs CG 8.048e-13 and IC(0)-PCG 1.029e-25 (late stagnation plateau).",
+        "Chebyshev-GS (without multi-coloring or Chebyshev eigenvalue tuning to max_deg) only reaches r100=1.863e-2 at 100 iters, losing accuracy to PCG/NeDO despite 221x faster wall-clock."
+      ],
+      "verdict": "LOSS_CPU_VS_CLASSICAL"
+    },
+    {
+      "comparator": "Greg E0 Case 2: Unit/Scale Sensitivity (tri_grid_30x30_k100_scale_1.0 vs scale_1e-3)",
+      "matched_work": "100 iterations on identical A = I + 100 L mesh with initial perturbation norm 1.0 vs 1e-3.",
+      "matched_precision": "Same f32 NeDO network weights and solver config vs f64 classical baselines.",
+      "baseline_metrics": {
+        "nedo_pure_scale1_med_ms": 1220.873,
+        "nedo_pure_scale1_r10": 0.0001786,
+        "nedo_pure_scale1_r30": 3.667e-06,
+        "nedo_pure_scale1_r100": 1.736e-07,
+        "nedo_pure_scale1e_3_r100": 5.74e-05
+      },
+      "candidate_metrics": {
+        "cg_med_ms": 4.619,
+        "cg_r100": 8.048e-13,
+        "ic0_pcg_iters": 97,
+        "ic0_pcg_med_ms": 6.492,
+        "ic0_pcg_r100": 2.17e-31,
+        "lbfgs_m10_med_ms": 14.165,
+        "lbfgs_m10_r100": 1.506e-10,
+        "faer_sparse_llt_med_ms": 2.551,
+        "faer_sparse_llt_r100": 1.557e-31
+      },
+      "losing_cases": [
+        "Pure NeDO exhibits ~330.6x energy-ratio sensitivity to unit scaling (r100=5.740e-5 at scale=1e-3 vs 1.736e-7 at scale=1.0), whereas linear CG/PCG/L-BFGS are scale-invariant (identical r100=8.048e-13).",
+        "At scale=1.0 NeDO still plateaus at r100=1.736e-7 and loses wall-clock by 264.3x vs CG (4.619 ms) and 478.6x vs faer LLT (2.551 ms)."
+      ],
+      "verdict": "LOSS_SCALE_SENSITIVITY"
+    },
+    {
+      "comparator": "Greg E0 Cases 3 & 4: High-Stiffness (k=1000) & Heterogeneous (1..1e3) Tri-Grid Quadratics (900v)",
+      "matched_work": "100 iterations on 30x30 triangular mesh with A = I + 1000 L and heterogeneous edge weights 1..1000.",
+      "matched_precision": "Same initial perturbation norm 1e-3; f32 NeDO vs f64 classical solvers.",
+      "baseline_metrics": {
+        "k1000_nedo_pure_med_ms": 1215.825,
+        "k1000_nedo_pure_r100": 0.0001471,
+        "k1000_nedo_pure_inc_steps": 1,
+        "k1000_nedo_vf_r100": 8.336e-07,
+        "k1000_nedo_vf_fallbacks": 1,
+        "hetero_nedo_pure_med_ms": 1221.715,
+        "hetero_nedo_pure_r100": 7.586e-05,
+        "hetero_nedo_vf_r100": 1.973e-07
+      },
+      "candidate_metrics": {
+        "k1000_cg_med_ms": 4.615,
+        "k1000_cg_r100": 1.909e-09,
+        "k1000_ic0_pcg_med_ms": 6.738,
+        "k1000_ic0_pcg_r100": 2.954e-25,
+        "k1000_lbfgs_med_ms": 14.478,
+        "k1000_lbfgs_r100": 1.003e-07,
+        "k1000_faer_llt_med_ms": 2.328,
+        "k1000_faer_llt_r100": 2.317e-25,
+        "hetero_jacobi_pcg_med_ms": 4.611,
+        "hetero_jacobi_pcg_r100": 1.237e-08,
+        "hetero_ic0_pcg_med_ms": 6.679,
+        "hetero_ic0_pcg_r100": 2.338e-25,
+        "hetero_faer_llt_med_ms": 2.581,
+        "hetero_faer_llt_r100": 4.073e-25
+      },
+      "losing_cases": [
+        "On k=1000 and heterogeneous 1..1e3, pure NeDO increases energy on 1 step, plateaus at 1.471e-4 / 7.586e-5 (vs IC(0)-PCG 2.954e-25 / 2.338e-25), and runs 180x-524x slower on CPU than PCG / L-BFGS / faer LLT.",
+        "Chebyshev-GS converges slowly under heavy stiffness/heterogeneity (r100=8.512e-2 and 4.027e-1 at 100 iters)."
+      ],
+      "verdict": "LOSS_STIFF_HETERO"
+    },
+    {
+      "comparator": "Greg E0 Cases 5, 6, 7: Off-Domain Heavy-Tailed Graph & X-vs-Y Axis Anisotropy (900v)",
+      "matched_work": "100 iterations on non-mesh heavy-tailed random graph (900v, 4008e) and x-only vs y-only perturbed 30x30 tri-grid.",
+      "matched_precision": "Same initial perturbation norm 1e-3; f32 NeDO vs f64 classical solvers.",
+      "baseline_metrics": {
+        "heavy_nedo_pure_med_ms": 1232.976,
+        "heavy_nedo_pure_r100": 0.0001342,
+        "heavy_nedo_pure_grad_rms": 8.967e-05,
+        "heavy_nedo_pure_inc_steps": 1,
+        "heavy_nedo_vf_r100": 4.234e-06,
+        "heavy_nedo_vf_fallbacks": 11,
+        "axis_x_nedo_pure_r100": 5.419e-05,
+        "axis_x_nedo_pure_inc_steps": 3,
+        "axis_y_nedo_pure_r100": 3.822e-05,
+        "axis_y_nedo_pure_inc_steps": 3
+      },
+      "candidate_metrics": {
+        "heavy_jacobi_pcg_med_ms": 5.918,
+        "heavy_jacobi_pcg_r100": 7.859e-24,
+        "heavy_ic0_pcg_iters": 73,
+        "heavy_ic0_pcg_med_ms": 6.595,
+        "heavy_ic0_pcg_r100": 7.746e-24,
+        "heavy_faer_llt_med_ms": 10.241,
+        "heavy_faer_llt_r100": 9.337e-24,
+        "axis_x_cg_r100": 5.979e-13,
+        "axis_y_cg_r100": 1.218e-12
+      },
+      "losing_cases": [
+        "On heavy-tailed off-domain graphs, pure NeDO requires 11 fallback interventions under Verify/Fallback (11/100 rejected steps) and stalls at 1.342e-4 (pure) / 4.234e-6 (VF), whereas Jacobi-PCG reaches 7.859e-24 in 5.918 ms (208x faster and 1e19x tighter).",
+        "Pure NeDO exhibits non-monotone behavior on coordinate-aligned perturbations (3 energy-increasing steps on both Axis X and Axis Y, 1.42x X/Y r100 asymmetry in this 30x30 seed; Greg observed 5x on his 128-iter seed)."
+      ],
+      "verdict": "LOSS_OFFDOMAIN_ANISOTROPY"
+    },
+    {
+      "comparator": "Nonlinear MeshFairingProblem (16x16, 32x32, 64x64; Stiffness 1:1 & 100:1) vs PR-NCG, L-BFGS, Newton+faer LLT, GN+Jacobi-PCG, GN+Chebyshev-GS",
+      "matched_work": "Up to 120 outer iterations (tol grad_rms < 1e-7; Newton+faer LLT takes 3-8 outer damped Gauss-Newton steps) across 5 independent timing repetitions.",
+      "matched_precision": "Identical vertex rest/initial perturbation meshes; f32 NeDO (102,531 MACs/vert-iter) vs f64 strong classical comparators (21-81 MACs/vert-iter).",
+      "baseline_metrics": {
+        "fairing_16x16_1_nedo_ms": 416.644,
+        "fairing_16x16_1_nedo_grad": 2.835e-07,
+        "fairing_32x32_100_nedo_ms": 1668.88,
+        "fairing_32x32_100_nedo_energy": 221.202286,
+        "fairing_32x32_100_nedo_grad": 0.004071,
+        "fairing_64x64_1_nedo_ms": 6673.888,
+        "fairing_64x64_1_nedo_energy": 6.065474,
+        "fairing_64x64_1_nedo_grad": 0.000141,
+        "fairing_64x64_100_nedo_ms": 6733.254,
+        "fairing_64x64_100_nedo_energy": 216.053986,
+        "fairing_64x64_100_nedo_grad": 0.01024,
+        "fairing_64x64_nedo_inc_steps": 1
+      },
+      "candidate_metrics": {
+        "fairing_16x16_1_pr_ncg_ms": 0.671,
+        "fairing_16x16_1_lbfgs_ms": 1.554,
+        "fairing_16x16_1_newton_llt_ms": 6.357,
+        "fairing_32x32_100_pr_ncg_ms": 8.766,
+        "fairing_32x32_100_pr_ncg_grad": 8.73e-05,
+        "fairing_32x32_100_lbfgs_ms": 19.796,
+        "fairing_32x32_100_lbfgs_grad": 6.922e-05,
+        "fairing_32x32_100_newton_llt_ms": 87.54,
+        "fairing_32x32_100_newton_llt_energy": 221.199187,
+        "fairing_32x32_100_newton_llt_grad": 1.107e-07,
+        "fairing_64x64_1_pr_ncg_ms": 35.841,
+        "fairing_64x64_1_pr_ncg_grad": 1.085e-06,
+        "fairing_64x64_1_lbfgs_ms": 79.774,
+        "fairing_64x64_1_newton_llt_ms": 123.915,
+        "fairing_64x64_1_newton_llt_grad": 1.256e-13,
+        "fairing_64x64_100_pr_ncg_ms": 35.943,
+        "fairing_64x64_100_pr_ncg_grad": 0.002557,
+        "fairing_64x64_100_lbfgs_ms": 79.506,
+        "fairing_64x64_100_lbfgs_energy": 215.728649,
+        "fairing_64x64_100_lbfgs_grad": 0.001673,
+        "fairing_64x64_100_newton_llt_ms": 244.095,
+        "fairing_64x64_100_newton_llt_energy": 215.726039,
+        "fairing_64x64_100_newton_llt_grad": 6.434e-08
+      },
+      "losing_cases": [
+        "NeDO loses on ALL 6 fairing configurations (16x16, 32x32, 64x64 at 1:1 and 100:1) in BOTH wall-clock time AND final accuracy against PR-NCG (186x-621x faster), L-BFGS m=10 (84x-268x faster), and Newton+faer LLT (19x-65.5x faster, up to 159,000x lower gradient).",
+        "Refutes Stage 6 narrative that NeDO wins mesh fairing on CPU: that impression arose only from comparing against un-preconditioned unit-stepped CG / undamped Gauss-Newton+Jacobi-PCG (which stalls at E=334.34 on 64x64 100:1), not strong L-BFGS / PR-NCG / sparse Newton."
+      ],
+      "verdict": "LOSS_FAIRING_ALL_SIZES"
+    },
+    {
+      "comparator": "FEM Linear Statics (DirectFactor faer Cholesky vs NeDO 60it) & Soft-Body RTX 4050 wgpu vs CPU PureXPBD / 4-Color Chebyshev-GS",
+      "matched_work": "Exact FEM cantilever linear static problem (DirectFactor vs 60-iter NeDO) in --release fem::fem test; RTX 4050 Vulkan soft-body cloth/tet parity and Stage 6 RTX 4050 timing breakdown.",
+      "matched_precision": "Linear statics: f64 faer Cholesky vs f32/f64 NeDO; Soft-body: RTX 4050 PortableF32/F16Subgroup vs CPU PureXPBD & Chebyshev-GS.",
+      "baseline_metrics": {
+        "fem_linear_nedo_60it_ms": 53.138,
+        "fem_linear_nedo_grad_ratio": 0.00423,
+        "fem_nonlinear_stvk_grad_ratio": 0.9537,
+        "rtx4050_gpu_nedo_10it_cloth_45k_ms": 17.863
+      },
+      "candidate_metrics": {
+        "fem_linear_direct_ms": 1.432,
+        "fem_linear_direct_rel_err": 5.27e-15,
+        "rtx4050_4color_chebyshev_gs_ms": 4.75,
+        "cpu_pure_xpbd_cloth_45k_ms": 4.2
+      },
+      "losing_cases": [
+        "FEM linear statics: NeDO loses 37.1x in wall-clock (53.138 ms vs 1.432 ms) and 1e12x in residual (4.23e-3 vs 5.27e-15) against faer DirectFactor.",
+        "FEM nonlinear StVK (5x stiffness): NeDO only achieves 0.9537 grad_ratio in the single-run smoke test and has not yet beaten a damped Newton-Raphson + sparse LLT comparator.",
+        "Soft-body RTX 4050 Vulkan (no WMMA CooperativeMatrix): 10-iteration GPU NeDO (17.863 ms) loses 3.76x to 4-color Chebyshev-GS (4.75 ms) and loses to CPU PureXPBD on 1K-45K cloth meshes."
+      ],
+      "verdict": "MIXED_NARROW_DOMAIN"
+    },
     {
       "comparator": "SymplecticEuler Serial AoS Baseline vs SoA, RcmSoA, ParallelColored (ThreadPool, 8 threads), and Auto",
       "matched_work": "Identical dt=0.0002s/0.01s substeps, forces, gravity=9.81, and physics trajectories across W1 (8n/28b, 500 steps), W2 (320n/1509b, 1000 steps), W3 (1920n/9954b, 400 steps), W4 (9000n/49570b, 150 steps), 5 reps after 1 warmup.",
@@ -121,22 +369,22 @@
         "w1_serial_cv_pct": 6.29,
         "w2_serial_med_s": 0.011858,
         "w2_serial_cv_pct": 7.51,
-        "w3_serial_med_s": 0.029520,
+        "w3_serial_med_s": 0.02952,
         "w3_serial_cv_pct": 2.73,
-        "w4_serial_med_s": 0.054620,
+        "w4_serial_med_s": 0.05462,
         "w4_serial_cv_pct": 1.99
       },
       "candidate_metrics": {
         "w1_soa_med_s": 0.002441,
-        "w1_rcm_soa_med_s": 0.001940,
+        "w1_rcm_soa_med_s": 0.00194,
         "w1_parallel_colored_med_s": 0.088132,
-        "w1_auto_med_s": 0.002190,
+        "w1_auto_med_s": 0.00219,
         "w2_soa_med_s": 0.016269,
         "w2_rcm_soa_med_s": 0.016604,
         "w2_parallel_colored_med_s": 0.066197,
         "w3_soa_med_s": 0.041782,
         "w3_rcm_soa_med_s": 0.049306,
-        "w3_parallel_colored_med_s": 0.094640,
+        "w3_parallel_colored_med_s": 0.09464,
         "w4_soa_med_s": 0.079922,
         "w4_rcm_soa_med_s": 0.098795,
         "w4_parallel_colored_med_s": 0.136212
@@ -145,7 +393,8 @@
         "ParallelColored loses across ALL tested beam counts 28..49,570 (W1: 0.032x, W2: 0.179x, W3: 0.312x, W4: 0.401x) because per-substep serial work at 49,570 beams is only ~0.364 ms/substep, which is smaller than two foundation::jobs::ThreadPool condvar barrier dispatches plus per-step task slice mutex setup.",
         "SoA and RcmSoA win on L1d-resident W1 (28 beams: 1.163x SoA, 1.463x RcmSoA) but lose on W2..W4 (SoA 0.729x/0.707x/0.683x; RcmSoA 0.714x/0.599x/0.553x) because AoS Vec3 keeps (x,y,z) in one cache line while SoA accesses 9 separate vectors per beam plus per-substep AoS<->SoA copy overhead.",
         "SymplecticEuler::default() stays on Serial AoS so zero production workloads regress and frozen Stage 6/7 outputs remain bit-identical."
-      ]
+      ],
+      "verdict": "MIXED_SERIAL_WINS_OVER_PARALLEL"
     },
     {
       "comparator": "ImplicitEuler Jacobi-PCG (sparse::pcg) vs faer Sparse Cholesky (numerics::sparse::CsrMatrix::cholesky_solve_faer)",
@@ -153,10 +402,10 @@
       "matched_precision": "IEEE-754 f64; max nodal position delta between Jacobi-PCG and faer Sparse Cholesky <= 1.088e-15 m across all three workloads.",
       "baseline_metrics": {
         "i1_576dof_pcg_med_s": 0.095626,
-        "i1_576dof_pcg_cv_pct": 2.80,
+        "i1_576dof_pcg_cv_pct": 2.8,
         "i1_576dof_cg_iters": 1550,
         "i2_1620dof_pcg_med_s": 0.218378,
-        "i2_1620dof_pcg_cv_pct": 2.90,
+        "i2_1620dof_pcg_cv_pct": 2.9,
         "i2_1620dof_cg_iters": 3919,
         "i3_4500dof_pcg_med_s": 0.554389,
         "i3_4500dof_pcg_cv_pct": 1.76,
@@ -164,7 +413,7 @@
       },
       "candidate_metrics": {
         "i1_576dof_faer_med_s": 0.131988,
-        "i1_576dof_faer_cv_pct": 8.30,
+        "i1_576dof_faer_cv_pct": 8.3,
         "i1_576dof_faer_speedup": 0.725,
         "i1_576dof_dp": 5.705e-16,
         "i2_1620dof_faer_med_s": 0.086567,
@@ -172,15 +421,823 @@
         "i2_1620dof_faer_speedup": 2.523,
         "i2_1620dof_dp": 6.661e-16,
         "i3_4500dof_faer_med_s": 0.227998,
-        "i3_4500dof_faer_cv_pct": 1.60,
+        "i3_4500dof_faer_cv_pct": 1.6,
         "i3_4500dof_faer_speedup": 2.432,
         "i3_4500dof_dp": 1.088e-15
       },
       "losing_cases": [
         "I1_soft_576dof (k=1e5): FaerCholesky loses 0.725x (0.131988 s vs 0.095626 s PCG) because the well-conditioned 576-DOF system converges in ~34 Jacobi-PCG iterations per Newton step, cheaper than repeating sparse symbolic+numeric Cholesky across 46 Newton steps.",
         "Crossover favors FaerCholesky once stiffness/conditioning drives PCG iteration counts high (I2 1620 DOF: 2.523x win; I3 4500 DOF: 2.432x win)."
+      ],
+      "verdict": "MIXED_STIFF_CROSSOVER_WIN"
+    },
+    {
+      "comparator": "M6a Harness Suite vs Stage 7 Baseline Monolithic Run (cargo test -p broadsword)",
+      "matched_work": "Full broadsword crate unit + integration test suite on identical 6C/12T host + Tier-0 --lib fast loop",
+      "matched_precision": "Exact process exit 0 and zero failed/ignored tests",
+      "baseline_metrics": {
+        "wall_s": 4737.79,
+        "queue_rs_s": 1482.56,
+        "passed": 1031
+      },
+      "candidate_metrics": {
+        "wall_s": 3218.47,
+        "queue_rs_s": 663.43,
+        "tier0_warm_s": 38.9,
+        "passed": 938
+      },
+      "verdict": "PASS_WITH_CAVEATS",
+      "losing_cases": [
+        "tests/jobs.rs sideflood peaked at 212 MB working set when pre-truncation sleep was cut to 2s instead of 4s; 4s pre-truncation delay retained for correctness while marker polling eliminated blind waits",
+        "At 1fbac28 baseline, non-M6a test_roadmap_status & test_shadow_canary had pre-existing drift (later fixed in M6b c9c2f1e and Repair R1 a0c7b1a)"
+      ]
+    },
+    {
+      "comparator": "MSVC link.exe vs Sysroot rust-lld.exe on std-only broadsword",
+      "matched_work": "Clean isolated --bin broadsword (3 reps) and --no-run 31 test binaries",
+      "matched_precision": "Same rustc 1.100.0 dev profile and identical 5,635,072-byte PE output",
+      "baseline_metrics": {
+        "bin_median_s": 12.911,
+        "tests_norun_s": 25.886,
+        "bin_target_mib": 186.33,
+        "tests_norun_mib": 687.7
+      },
+      "candidate_metrics": {
+        "bin_median_s": 12.923,
+        "tests_norun_s": 29.754,
+        "bin_target_mib": 186.84,
+        "tests_norun_mib": 688.14
+      },
+      "verdict": "MIXED_LOSS_ON_NORUN",
+      "losing_cases": [
+        "rust-lld.exe lost on clean --no-run 31 test binaries (+3.868s / +14.94% slower) and tied within noise on single --bin (+0.012s / +0.09%)"
+      ]
+    },
+    {
+      "comparator": "Shared build/ + buildsrc/ vs Isolated Per-Worktree target/",
+      "matched_work": "Warm check vs clean isolated broadsword build/test compile under 20 GB disk floor",
+      "matched_precision": "Same cargo 1.100.0 dev target",
+      "baseline_metrics": {
+        "clean_isolated_bin_s": 12.911,
+        "isolated_tests_norun_mib": 687.7
+      },
+      "candidate_metrics": {
+        "shared_warm_check_s": 0.925,
+        "shared_build_mib": 48506.77,
+        "disk_free_gb": 41.99
+      },
+      "verdict": "PASS_WITH_CAVEATS",
+      "losing_cases": [
+        "Shared build/ serializes concurrent Cargo writes under build.lock across active worktrees (mitigated by per-worktree target avoidance saving ~47 GiB x N disk)"
+      ]
+    },
+    {
+      "comparator": "Forge Default Release vs [profile.release] (lto='thin', codegen-units=1) on broadsword-studio + crash-sim bench",
+      "matched_work": "Identical workspace crates and 5 runs each of crash-sim bench --case box and --case car",
+      "matched_precision": "IEEE-754 f64 release binaries compiled with rustc 1.100.0",
+      "baseline_metrics": {
+        "build_wall_s": 293.647,
+        "broadsword_studio_bytes": 14519808,
+        "bench_exe_bytes": 2783744,
+        "box_median_ms": 5.681,
+        "box_mad_ms": 0.369,
+        "car_median_ms": 39.783,
+        "car_mad_ms": 2.312
+      },
+      "candidate_metrics": {
+        "build_wall_s": 414.423,
+        "broadsword_studio_bytes": 12579328,
+        "bench_exe_bytes": 2771968,
+        "box_median_ms": 4.088,
+        "box_mad_ms": 0.173,
+        "car_median_ms": 38.599,
+        "car_mad_ms": 0.648
+      },
+      "verdict": "PASS_WITH_CAVEATS",
+      "losing_cases": [
+        "Thin-LTO + codegen-units=1 increased Forge release build wall time by +120.776s (+41.1%: 414.423s vs 293.647s) and broadsword CLI release build time by 3.11x (78.844s vs 25.363s), making it unsuitable for dev/CI loops despite -13.36% studio binary size and 1.39x/1.03x runtime gains"
       ]
     }
   ],
-  "notes": "Stage 7 Wave 7G-2 / M5b-2 ADR 0005 modular split and empirical parallel solver + faer sparse Cholesky evaluation. 64 workspace crates verified with 0 DAG violations and 0 unallowlisted duplicates; truck-*, ezpz, ruststep, sha2, serde_json, and derive_more 0.99 eliminated from crash-sim. Note: prior M3 NeDO benchmark evidence is archived in docs/stage7/NEDO_CORRECTED_ASSESSMENT.md."
+  "records": [
+    {
+      "schema_version": "broadsword-evidence-v1",
+      "claim_or_gate_id": "STAGE7-M3-NEDO-STRONG-COMPARATOR-BENCHMARK",
+      "timestamp_utc": "2026-12-11T20:30:00Z",
+      "verdict": "PASS_WITH_CAVEATS",
+      "revisions": {
+        "broadsword_root": "f6c928ed99bad69d764514a407949c3a76b8bbcb",
+        "forge": "c3697827dc697031d3854fff28d85c508e56b160",
+        "ll_quarantined_readonly": "93aa30c3ca1bd18bc70b66520897517d745bcaa8",
+        "dirty_files": []
+      },
+      "environment": {
+        "os": "Windows 11 Home 10.0.26300",
+        "cpu": "AMD Ryzen 7 7445HS (6C/12T)",
+        "ram_gb": 15.27,
+        "gpu": null,
+        "related_gpu_adapter_soft_body": "NVIDIA GeForce RTX 4050 Laptop GPU (Vulkan / wgpu 24.0.5, no WMMA CooperativeMatrix)",
+        "is_software_fallback": false,
+        "rustc_version": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+        "python_version": "Python 3.13.15",
+        "cargo_profile": "release"
+      },
+      "command": [
+        ".\\build\\bin\\broadsword.exe",
+        "run",
+        "forge",
+        "--",
+        "cargo",
+        "run",
+        "--offline",
+        "--release",
+        "-p",
+        "numerics",
+        "--features",
+        "nedo",
+        "--example",
+        "nedo_fairing_bench"
+      ],
+      "companion_commands": [
+        ".\\build\\bin\\broadsword.exe run forge -- cargo test --offline -p numerics --features nedo --test nedo",
+        ".\\build\\bin\\broadsword.exe run forge -- cargo test --offline -p numerics",
+        ".\\build\\bin\\broadsword.exe run forge -- cargo check --offline --workspace --all-targets",
+        ".\\build\\bin\\broadsword.exe run forge -- cargo test --offline --release -p fem --test fem -- --nocapture",
+        ".\\build\\bin\\broadsword.exe run forge -- cargo test --offline --release -p soft-body --test nedo_soft_body -- --nocapture"
+      ],
+      "repetitions": 5,
+      "counts": {
+        "passed": 36,
+        "failed": 0,
+        "ignored": 0,
+        "skipped": 0,
+        "suite_breakdown": {
+          "numerics_default_no_nedo": "19 passed, 0 failed (acq_adversarial 3 + numerics 5 + provenance 3 + ref_suite 8)",
+          "numerics_nedo_feature": "5 passed, 0 failed",
+          "fem_release": "8 passed, 0 failed",
+          "soft_body_nedo_release": "4 passed, 0 failed"
+        }
+      },
+      "metrics": {
+        "wall_s": 288.7,
+        "min_repetitions": 5,
+        "nedo_macs_per_vert_iter": 102531,
+        "sparse_matvec_macs_per_vert_grid": 21,
+        "arithmetic_overhead_ratio_vs_sparse_matvec": 4882.4,
+        "nedo_fairing_64x64_100to1_wall_ms": 6733.254,
+        "pr_ncg_fairing_64x64_100to1_wall_ms": 35.943,
+        "lbfgs_fairing_64x64_100to1_wall_ms": 79.506,
+        "newton_faer_llt_fairing_64x64_100to1_wall_ms": 244.095,
+        "fem_linear_direct_ms": 1.432,
+        "fem_linear_nedo_60it_ms": 53.138,
+        "cv_pct": 1.1,
+        "max_nedo_fairing_cv_pct": 2.3
+      },
+      "artifact_hashes_sha256": {
+        "projects/forge/core/numerics/assets/nedo/nedo_2026_12_05_f16.bin": "04219c0ea4559d1c098a0237053e4678325a8afb328c463952fb0e13d49d5503",
+        "projects/forge/core/numerics/assets/nedo/nedo_2026_12_05_f32.bin": "23462c774866ccaff66584130f6e306aecc15d9bf6435c5c58730c0de48cd0ac",
+        "projects/forge/core/numerics/assets/nedo/nedo_2026_12_05_vecs.bin": "12fb41c172a0276d26bb028f14740e85f958229b64928d7c224cbac590ced458",
+        "projects/forge/core/numerics/examples/nedo_fairing_bench.rs": "f015e3b2d764148e0e786b9d5193b5f547a503bb9897ae032e1a8c6d28282424",
+        "projects/forge/core/numerics/src/nedo/pilot.rs": "e8696f3357ea8f98bc0f3552d1dc8cea34595531a46be946f43d44dab985c014"
+      },
+      "greg_audit_reference": {
+        "file": "GREG_REVIEW/nedo_assessment/NEDO_ASSESSMENT.greg-review.md (read-only external LL repo @ 93aa30c3ca1bd18bc70b66520897517d745bcaa8)",
+        "sha256": "ba4b781b081c91ca47f9f86413f8034f64c6e77bf2c08a81209af5be40af7189",
+        "verified_discrepancies": [
+          "Released network.py and 2026-12-05.pt / 2026-12-08.pt weights use k_his=1 (9 input channels, 113,574 params) rather than paper-stated k_his=3 (21 channels, 114,726 params).",
+          "Official README reports 48m47s training on RTX 4090 vs 98 min cited in paper/page.",
+          "Upstream solver.py performs fixed unconditional iterate->accept without energy verification; nedo-strix physics.wgsl uses 3x3 diagonal-Hessian block-Newton gating (propose_vertex)."
+        ]
+      },
+      "comparator_results": [
+        {
+          "comparator": "Greg E0/E1 Case 1: CG / Jacobi-PCG / IC(0)-PCG / L-BFGS / faer Sparse LLT on 30x30 SPD Quadratic (k=100, scale=1e-3, 900v)",
+          "matched_work": "100 outer iterations on identical 900-vertex 2581-edge 3D-block SPD matrix A = I + 100 L (faer Sparse LLT solves exact system in 1 factorization+solve; IC(0)-PCG stops early at grad machine zero in 90 iters).",
+          "matched_precision": "Same initial perturbation norm 1e-3; NeDO inference uses native f32 MLP + f32 accumulation, classical solvers run f64 reference precision.",
+          "baseline_metrics": {
+            "nedo_pure_med_ms": 1230.47,
+            "nedo_pure_cv_pct": 5.0,
+            "nedo_pure_r10": 0.002449,
+            "nedo_pure_r30": 0.0008485,
+            "nedo_pure_r100": 5.74e-05,
+            "nedo_pure_grad_rms": 9.019e-06,
+            "nedo_pure_energy_inc_steps": 1,
+            "nedo_verify_fallback_med_ms": 1214.622,
+            "nedo_verify_fallback_r100": 2.065e-07,
+            "nedo_verify_fallback_grad_rms": 6.453e-07,
+            "nedo_verify_fallback_steps": 1,
+            "nedo_macs_per_vert_iter": 102531
+          },
+          "candidate_metrics": {
+            "cg_med_ms": 4.617,
+            "cg_r100": 8.048e-13,
+            "cg_grad_rms": 3.225e-09,
+            "jacobi_pcg_med_ms": 4.66,
+            "jacobi_pcg_r100": 1.263e-12,
+            "ic0_pcg_iters": 90,
+            "ic0_pcg_med_ms": 6.09,
+            "ic0_pcg_r100": 1.029e-25,
+            "lbfgs_m10_med_ms": 14.267,
+            "lbfgs_m10_r100": 1.506e-10,
+            "chebyshev_gs_med_ms": 5.568,
+            "chebyshev_gs_r100": 0.01863,
+            "arma_nedo15_to_jpcg_med_ms": 16.197,
+            "arma_nedo15_to_jpcg_r100": 1.349e-10,
+            "faer_sparse_llt_med_ms": 2.426,
+            "faer_sparse_llt_r100": 1.557e-25,
+            "faer_sparse_llt_grad_rms": 2.559e-15
+          },
+          "losing_cases": [
+            "Pure NeDO loses wall-clock by 266.5x vs CG (1230.470 ms vs 4.617 ms), 264.0x vs Jacobi-PCG (4.660 ms), 202.0x vs IC(0)-PCG (6.090 ms), 86.2x vs L-BFGS (14.267 ms), and 507.2x vs faer Sparse LLT (2.426 ms).",
+            "Pure NeDO incurs 1 energy-increasing step and converges only to r100=5.740e-5 vs CG 8.048e-13 and IC(0)-PCG 1.029e-25 (late stagnation plateau).",
+            "Chebyshev-GS (without multi-coloring or Chebyshev eigenvalue tuning to max_deg) only reaches r100=1.863e-2 at 100 iters, losing accuracy to PCG/NeDO despite 221x faster wall-clock."
+          ],
+          "verdict": "LOSS_CPU_VS_CLASSICAL"
+        },
+        {
+          "comparator": "Greg E0 Case 2: Unit/Scale Sensitivity (tri_grid_30x30_k100_scale_1.0 vs scale_1e-3)",
+          "matched_work": "100 iterations on identical A = I + 100 L mesh with initial perturbation norm 1.0 vs 1e-3.",
+          "matched_precision": "Same f32 NeDO network weights and solver config vs f64 classical baselines.",
+          "baseline_metrics": {
+            "nedo_pure_scale1_med_ms": 1220.873,
+            "nedo_pure_scale1_r10": 0.0001786,
+            "nedo_pure_scale1_r30": 3.667e-06,
+            "nedo_pure_scale1_r100": 1.736e-07,
+            "nedo_pure_scale1e_3_r100": 5.74e-05
+          },
+          "candidate_metrics": {
+            "cg_med_ms": 4.619,
+            "cg_r100": 8.048e-13,
+            "ic0_pcg_iters": 97,
+            "ic0_pcg_med_ms": 6.492,
+            "ic0_pcg_r100": 2.17e-31,
+            "lbfgs_m10_med_ms": 14.165,
+            "lbfgs_m10_r100": 1.506e-10,
+            "faer_sparse_llt_med_ms": 2.551,
+            "faer_sparse_llt_r100": 1.557e-31
+          },
+          "losing_cases": [
+            "Pure NeDO exhibits ~330.6x energy-ratio sensitivity to unit scaling (r100=5.740e-5 at scale=1e-3 vs 1.736e-7 at scale=1.0), whereas linear CG/PCG/L-BFGS are scale-invariant (identical r100=8.048e-13).",
+            "At scale=1.0 NeDO still plateaus at r100=1.736e-7 and loses wall-clock by 264.3x vs CG (4.619 ms) and 478.6x vs faer LLT (2.551 ms)."
+          ],
+          "verdict": "LOSS_SCALE_SENSITIVITY"
+        },
+        {
+          "comparator": "Greg E0 Cases 3 & 4: High-Stiffness (k=1000) & Heterogeneous (1..1e3) Tri-Grid Quadratics (900v)",
+          "matched_work": "100 iterations on 30x30 triangular mesh with A = I + 1000 L and heterogeneous edge weights 1..1000.",
+          "matched_precision": "Same initial perturbation norm 1e-3; f32 NeDO vs f64 classical solvers.",
+          "baseline_metrics": {
+            "k1000_nedo_pure_med_ms": 1215.825,
+            "k1000_nedo_pure_r100": 0.0001471,
+            "k1000_nedo_pure_inc_steps": 1,
+            "k1000_nedo_vf_r100": 8.336e-07,
+            "k1000_nedo_vf_fallbacks": 1,
+            "hetero_nedo_pure_med_ms": 1221.715,
+            "hetero_nedo_pure_r100": 7.586e-05,
+            "hetero_nedo_vf_r100": 1.973e-07
+          },
+          "candidate_metrics": {
+            "k1000_cg_med_ms": 4.615,
+            "k1000_cg_r100": 1.909e-09,
+            "k1000_ic0_pcg_med_ms": 6.738,
+            "k1000_ic0_pcg_r100": 2.954e-25,
+            "k1000_lbfgs_med_ms": 14.478,
+            "k1000_lbfgs_r100": 1.003e-07,
+            "k1000_faer_llt_med_ms": 2.328,
+            "k1000_faer_llt_r100": 2.317e-25,
+            "hetero_jacobi_pcg_med_ms": 4.611,
+            "hetero_jacobi_pcg_r100": 1.237e-08,
+            "hetero_ic0_pcg_med_ms": 6.679,
+            "hetero_ic0_pcg_r100": 2.338e-25,
+            "hetero_faer_llt_med_ms": 2.581,
+            "hetero_faer_llt_r100": 4.073e-25
+          },
+          "losing_cases": [
+            "On k=1000 and heterogeneous 1..1e3, pure NeDO increases energy on 1 step, plateaus at 1.471e-4 / 7.586e-5 (vs IC(0)-PCG 2.954e-25 / 2.338e-25), and runs 180x-524x slower on CPU than PCG / L-BFGS / faer LLT.",
+            "Chebyshev-GS converges slowly under heavy stiffness/heterogeneity (r100=8.512e-2 and 4.027e-1 at 100 iters)."
+          ],
+          "verdict": "LOSS_STIFF_HETERO"
+        },
+        {
+          "comparator": "Greg E0 Cases 5, 6, 7: Off-Domain Heavy-Tailed Graph & X-vs-Y Axis Anisotropy (900v)",
+          "matched_work": "100 iterations on non-mesh heavy-tailed random graph (900v, 4008e) and x-only vs y-only perturbed 30x30 tri-grid.",
+          "matched_precision": "Same initial perturbation norm 1e-3; f32 NeDO vs f64 classical solvers.",
+          "baseline_metrics": {
+            "heavy_nedo_pure_med_ms": 1232.976,
+            "heavy_nedo_pure_r100": 0.0001342,
+            "heavy_nedo_pure_grad_rms": 8.967e-05,
+            "heavy_nedo_pure_inc_steps": 1,
+            "heavy_nedo_vf_r100": 4.234e-06,
+            "heavy_nedo_vf_fallbacks": 11,
+            "axis_x_nedo_pure_r100": 5.419e-05,
+            "axis_x_nedo_pure_inc_steps": 3,
+            "axis_y_nedo_pure_r100": 3.822e-05,
+            "axis_y_nedo_pure_inc_steps": 3
+          },
+          "candidate_metrics": {
+            "heavy_jacobi_pcg_med_ms": 5.918,
+            "heavy_jacobi_pcg_r100": 7.859e-24,
+            "heavy_ic0_pcg_iters": 73,
+            "heavy_ic0_pcg_med_ms": 6.595,
+            "heavy_ic0_pcg_r100": 7.746e-24,
+            "heavy_faer_llt_med_ms": 10.241,
+            "heavy_faer_llt_r100": 9.337e-24,
+            "axis_x_cg_r100": 5.979e-13,
+            "axis_y_cg_r100": 1.218e-12
+          },
+          "losing_cases": [
+            "On heavy-tailed off-domain graphs, pure NeDO requires 11 fallback interventions under Verify/Fallback (11/100 rejected steps) and stalls at 1.342e-4 (pure) / 4.234e-6 (VF), whereas Jacobi-PCG reaches 7.859e-24 in 5.918 ms (208x faster and 1e19x tighter).",
+            "Pure NeDO exhibits non-monotone behavior on coordinate-aligned perturbations (3 energy-increasing steps on both Axis X and Axis Y, 1.42x X/Y r100 asymmetry in this 30x30 seed; Greg observed 5x on his 128-iter seed)."
+          ],
+          "verdict": "LOSS_OFFDOMAIN_ANISOTROPY"
+        },
+        {
+          "comparator": "Nonlinear MeshFairingProblem (16x16, 32x32, 64x64; Stiffness 1:1 & 100:1) vs PR-NCG, L-BFGS, Newton+faer LLT, GN+Jacobi-PCG, GN+Chebyshev-GS",
+          "matched_work": "Up to 120 outer iterations (tol grad_rms < 1e-7; Newton+faer LLT takes 3-8 outer damped Gauss-Newton steps) across 5 independent timing repetitions.",
+          "matched_precision": "Identical vertex rest/initial perturbation meshes; f32 NeDO (102,531 MACs/vert-iter) vs f64 strong classical comparators (21-81 MACs/vert-iter).",
+          "baseline_metrics": {
+            "fairing_16x16_1_nedo_ms": 416.644,
+            "fairing_16x16_1_nedo_grad": 2.835e-07,
+            "fairing_32x32_100_nedo_ms": 1668.88,
+            "fairing_32x32_100_nedo_energy": 221.202286,
+            "fairing_32x32_100_nedo_grad": 0.004071,
+            "fairing_64x64_1_nedo_ms": 6673.888,
+            "fairing_64x64_1_nedo_energy": 6.065474,
+            "fairing_64x64_1_nedo_grad": 0.000141,
+            "fairing_64x64_100_nedo_ms": 6733.254,
+            "fairing_64x64_100_nedo_energy": 216.053986,
+            "fairing_64x64_100_nedo_grad": 0.01024,
+            "fairing_64x64_nedo_inc_steps": 1
+          },
+          "candidate_metrics": {
+            "fairing_16x16_1_pr_ncg_ms": 0.671,
+            "fairing_16x16_1_lbfgs_ms": 1.554,
+            "fairing_16x16_1_newton_llt_ms": 6.357,
+            "fairing_32x32_100_pr_ncg_ms": 8.766,
+            "fairing_32x32_100_pr_ncg_grad": 8.73e-05,
+            "fairing_32x32_100_lbfgs_ms": 19.796,
+            "fairing_32x32_100_lbfgs_grad": 6.922e-05,
+            "fairing_32x32_100_newton_llt_ms": 87.54,
+            "fairing_32x32_100_newton_llt_energy": 221.199187,
+            "fairing_32x32_100_newton_llt_grad": 1.107e-07,
+            "fairing_64x64_1_pr_ncg_ms": 35.841,
+            "fairing_64x64_1_pr_ncg_grad": 1.085e-06,
+            "fairing_64x64_1_lbfgs_ms": 79.774,
+            "fairing_64x64_1_newton_llt_ms": 123.915,
+            "fairing_64x64_1_newton_llt_grad": 1.256e-13,
+            "fairing_64x64_100_pr_ncg_ms": 35.943,
+            "fairing_64x64_100_pr_ncg_grad": 0.002557,
+            "fairing_64x64_100_lbfgs_ms": 79.506,
+            "fairing_64x64_100_lbfgs_energy": 215.728649,
+            "fairing_64x64_100_lbfgs_grad": 0.001673,
+            "fairing_64x64_100_newton_llt_ms": 244.095,
+            "fairing_64x64_100_newton_llt_energy": 215.726039,
+            "fairing_64x64_100_newton_llt_grad": 6.434e-08
+          },
+          "losing_cases": [
+            "NeDO loses on ALL 6 fairing configurations (16x16, 32x32, 64x64 at 1:1 and 100:1) in BOTH wall-clock time AND final accuracy against PR-NCG (186x-621x faster), L-BFGS m=10 (84x-268x faster), and Newton+faer LLT (19x-65.5x faster, up to 159,000x lower gradient).",
+            "Refutes Stage 6 narrative that NeDO wins mesh fairing on CPU: that impression arose only from comparing against un-preconditioned unit-stepped CG / undamped Gauss-Newton+Jacobi-PCG (which stalls at E=334.34 on 64x64 100:1), not strong L-BFGS / PR-NCG / sparse Newton."
+          ],
+          "verdict": "LOSS_FAIRING_ALL_SIZES"
+        },
+        {
+          "comparator": "FEM Linear Statics (DirectFactor faer Cholesky vs NeDO 60it) & Soft-Body RTX 4050 wgpu vs CPU PureXPBD / 4-Color Chebyshev-GS",
+          "matched_work": "Exact FEM cantilever linear static problem (DirectFactor vs 60-iter NeDO) in --release fem::fem test; RTX 4050 Vulkan soft-body cloth/tet parity and Stage 6 RTX 4050 timing breakdown.",
+          "matched_precision": "Linear statics: f64 faer Cholesky vs f32/f64 NeDO; Soft-body: RTX 4050 PortableF32/F16Subgroup vs CPU PureXPBD & Chebyshev-GS.",
+          "baseline_metrics": {
+            "fem_linear_nedo_60it_ms": 53.138,
+            "fem_linear_nedo_grad_ratio": 0.00423,
+            "fem_nonlinear_stvk_grad_ratio": 0.9537,
+            "rtx4050_gpu_nedo_10it_cloth_45k_ms": 17.863
+          },
+          "candidate_metrics": {
+            "fem_linear_direct_ms": 1.432,
+            "fem_linear_direct_rel_err": 5.27e-15,
+            "rtx4050_4color_chebyshev_gs_ms": 4.75,
+            "cpu_pure_xpbd_cloth_45k_ms": 4.2
+          },
+          "losing_cases": [
+            "FEM linear statics: NeDO loses 37.1x in wall-clock (53.138 ms vs 1.432 ms) and 1e12x in residual (4.23e-3 vs 5.27e-15) against faer DirectFactor.",
+            "FEM nonlinear StVK (5x stiffness): NeDO only achieves 0.9537 grad_ratio in the single-run smoke test and has not yet beaten a damped Newton-Raphson + sparse LLT comparator.",
+            "Soft-body RTX 4050 Vulkan (no WMMA CooperativeMatrix): 10-iteration GPU NeDO (17.863 ms) loses 3.76x to 4-color Chebyshev-GS (4.75 ms) and loses to CPU PureXPBD on 1K-45K cloth meshes."
+          ],
+          "verdict": "MIXED_NARROW_DOMAIN"
+        }
+      ],
+      "notes": "Stage 7 Wave 7C / M3 independent reproduction and strong-comparator evaluation. Feature gate `nedo` (default = []) verified in numerics; default feature build excludes ~700 KB weight blobs cleanly (19/19 tests pass). Verify-then-fallback boundary (`minimize_energy_verified`) verified to catch off-domain overshoot and enforce energy descent without altering pure `step` PyTorch parity oracle."
+    },
+    {
+      "schema_version": "broadsword-evidence-v1",
+      "claim_or_gate_id": "STAGE7-M5B2-CRASH-SPLIT-AND-PARALLEL-SOLVER-BENCHMARK",
+      "timestamp_utc": "2026-12-12T00:57:00Z",
+      "verdict": "PASS_WITH_CAVEATS",
+      "revisions": {
+        "broadsword_root": "d6c03912e4ce07b051380d5fbc314c1780a427e2",
+        "forge": "39a53fca6218ae84c24d1d459b9d897355b8fd85",
+        "ll_quarantined_readonly": "93aa30c3ca1bd18bc70b66520897517d745bcaa8",
+        "dirty_files": []
+      },
+      "environment": {
+        "os": "Windows 11 Home 10.0.26300",
+        "cpu": "AMD Ryzen 7 7445HS (6C/12T)",
+        "ram_gb": 15.27,
+        "gpu": null,
+        "is_software_fallback": false,
+        "rustc_version": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+        "python_version": "Python 3.13.15",
+        "cargo_profile": "release"
+      },
+      "command": [
+        ".\\build\\bin\\broadsword.exe",
+        "run",
+        "forge",
+        "--",
+        "cargo",
+        "run",
+        "--offline",
+        "--release",
+        "-p",
+        "crash-sim-core",
+        "--example",
+        "bench_parallel_solver"
+      ],
+      "companion_commands": [
+        "python -I -B scripts/forge_merge.py check-deps",
+        ".\\build\\bin\\broadsword.exe run forge -- cargo test --offline -p crash-sim-core -p crash-sim-io -p crash-sim -p crash-race -p agent-api -p desktop-studio",
+        ".\\build\\bin\\broadsword.exe run forge -- cargo tree --offline -p crash-sim -e normal",
+        ".\\build\\bin\\broadsword.exe run forge -- cargo tree --offline -i syn@1.0.109"
+      ],
+      "repetitions": 5,
+      "counts": {
+        "passed": 1077,
+        "failed": 0,
+        "ignored": 2,
+        "skipped": 0,
+        "suite_breakdown": {
+          "agent_api": "11 passed, 0 failed, 0 ignored",
+          "crash_race": "126 passed, 0 failed, 0 ignored",
+          "crash_sim_core": "20 passed, 0 failed, 0 ignored (17 unit + 3 parallel_solver_parity)",
+          "crash_sim_io": "3 passed, 0 failed, 0 ignored",
+          "crash_sim": "746 passed, 0 failed, 0 ignored (incl. validation_files 11/11, structural_validation 6/6, lsdyna_pipeline 3/3, thin_shell_components 3/3, cora_baseline 1/1, pipeline 1/1, replay 4/4)",
+          "desktop_studio": "171 passed, 0 failed, 2 pre-existing ignored (derby::a_stopped_car_is_out_and_the_round_finishes, pre_follow_capture::capture_pre_follow_fixtures)"
+        }
+      },
+      "metrics": {
+        "wall_s": 37.9,
+        "min_repetitions": 5,
+        "threads": 8,
+        "w1_cube_serial_med_s": 0.002838,
+        "w1_cube_rcm_soa_med_s": 0.00194,
+        "w1_cube_rcm_soa_speedup": 1.463,
+        "w4_xlarge_serial_med_s": 0.05462,
+        "w4_xlarge_soa_med_s": 0.079922,
+        "w4_xlarge_parallel_colored_med_s": 0.136212,
+        "i1_soft_576dof_pcg_med_s": 0.095626,
+        "i1_soft_576dof_faer_med_s": 0.131988,
+        "i2_stiff_1620dof_pcg_med_s": 0.218378,
+        "i2_stiff_1620dof_faer_med_s": 0.086567,
+        "i2_stiff_1620dof_faer_speedup": 2.523,
+        "i3_stiff_4500dof_pcg_med_s": 0.554389,
+        "i3_stiff_4500dof_faer_med_s": 0.227998,
+        "i3_stiff_4500dof_faer_speedup": 2.432,
+        "cv_pct": 2.85,
+        "max_w4_cv_pct": 3.17,
+        "dag_crates": 63,
+        "dag_violations": 0,
+        "dag_unallowlisted_duplicates": 0
+      },
+      "artifact_hashes_sha256": {
+        "projects/forge/domains/physics/crash-sim-core/src/solver.rs": "12dc0f6973c44e438496c612c46a16713f2dae46bd8d554c9ead336e21bfcac2",
+        "projects/forge/domains/physics/crash-sim-core/src/solver_implicit.rs": "79118fbc641f1eb6eed6c4cd3ef9608f0c1d6c6804f6cdf4fc063eaa18ade3f3",
+        "projects/forge/domains/physics/crash-sim-core/examples/bench_parallel_solver.rs": "98585cd56c6bf44d5cb9fec643ae6bc0455903b226443df024b7cc4c366cd5e5",
+        "projects/forge/domains/physics/crash-sim-core/tests/parallel_solver_parity.rs": "466c1f9edb122373091bc9f41b80287b867e575e543e22780cb68274e71e3c5c",
+        "projects/forge/domains/physics/crash-sim/Cargo.toml": "c4a622cfa41cbaabf6c3913d9bb09106fb5293c3024fb2de3d5e4fa768a3e088",
+        "projects/forge/domains/game/crash-race/Cargo.toml": "84f9325e1abaeae580ea50b2c2a10a1492d4a2be4d7ac8696b80bc3d2af61a30",
+        "projects/forge/host/desktop-studio/src/crash_cad.rs": "0153829bb9af9f27afa761e3e4d7b7d63f163df76285037a768cb3c26c2689b4"
+      },
+      "comparator_results": [
+        {
+          "comparator": "SymplecticEuler Serial AoS Baseline vs SoA, RcmSoA, ParallelColored (ThreadPool, 8 threads), and Auto",
+          "matched_work": "Identical dt=0.0002s/0.01s substeps, forces, gravity=9.81, and physics trajectories across W1 (8n/28b, 500 steps), W2 (320n/1509b, 1000 steps), W3 (1920n/9954b, 400 steps), W4 (9000n/49570b, 150 steps), 5 reps after 1 warmup.",
+          "matched_precision": "IEEE-754 f64 scalar vs bounds-hoisted SoA/RCM/graph-colored parallel f64; verified max nodal position divergence dp <= 2.135e-12 m (Auto on W1 dp = 0.000e0).",
+          "baseline_metrics": {
+            "w1_serial_med_s": 0.002838,
+            "w1_serial_cv_pct": 6.29,
+            "w2_serial_med_s": 0.011858,
+            "w2_serial_cv_pct": 7.51,
+            "w3_serial_med_s": 0.02952,
+            "w3_serial_cv_pct": 2.73,
+            "w4_serial_med_s": 0.05462,
+            "w4_serial_cv_pct": 1.99
+          },
+          "candidate_metrics": {
+            "w1_soa_med_s": 0.002441,
+            "w1_rcm_soa_med_s": 0.00194,
+            "w1_parallel_colored_med_s": 0.088132,
+            "w1_auto_med_s": 0.00219,
+            "w2_soa_med_s": 0.016269,
+            "w2_rcm_soa_med_s": 0.016604,
+            "w2_parallel_colored_med_s": 0.066197,
+            "w3_soa_med_s": 0.041782,
+            "w3_rcm_soa_med_s": 0.049306,
+            "w3_parallel_colored_med_s": 0.09464,
+            "w4_soa_med_s": 0.079922,
+            "w4_rcm_soa_med_s": 0.098795,
+            "w4_parallel_colored_med_s": 0.136212
+          },
+          "losing_cases": [
+            "ParallelColored loses across ALL tested beam counts 28..49,570 (W1: 0.032x, W2: 0.179x, W3: 0.312x, W4: 0.401x) because per-substep serial work at 49,570 beams is only ~0.364 ms/substep, which is smaller than two foundation::jobs::ThreadPool condvar barrier dispatches plus per-step task slice mutex setup.",
+            "SoA and RcmSoA win on L1d-resident W1 (28 beams: 1.163x SoA, 1.463x RcmSoA) but lose on W2..W4 (SoA 0.729x/0.707x/0.683x; RcmSoA 0.714x/0.599x/0.553x) because AoS Vec3 keeps (x,y,z) in one cache line while SoA accesses 9 separate vectors per beam plus per-substep AoS<->SoA copy overhead.",
+            "SymplecticEuler::default() stays on Serial AoS so zero production workloads regress and frozen Stage 6/7 outputs remain bit-identical."
+          ],
+          "verdict": "MIXED_SERIAL_WINS_OVER_PARALLEL"
+        },
+        {
+          "comparator": "ImplicitEuler Jacobi-PCG (sparse::pcg) vs faer Sparse Cholesky (numerics::sparse::CsrMatrix::cholesky_solve_faer)",
+          "matched_work": "Identical ImplicitEuler Newton-Raphson outer iterations (46 on I1, 12 on I2, 8 on I3) at h=0.002s, newton_rtol=1e-10, cg_rtol=1e-12, 5 reps after 1 warmup.",
+          "matched_precision": "IEEE-754 f64; max nodal position delta between Jacobi-PCG and faer Sparse Cholesky <= 1.088e-15 m across all three workloads.",
+          "baseline_metrics": {
+            "i1_576dof_pcg_med_s": 0.095626,
+            "i1_576dof_pcg_cv_pct": 2.8,
+            "i1_576dof_cg_iters": 1550,
+            "i2_1620dof_pcg_med_s": 0.218378,
+            "i2_1620dof_pcg_cv_pct": 2.9,
+            "i2_1620dof_cg_iters": 3919,
+            "i3_4500dof_pcg_med_s": 0.554389,
+            "i3_4500dof_pcg_cv_pct": 1.76,
+            "i3_4500dof_cg_iters": 3508
+          },
+          "candidate_metrics": {
+            "i1_576dof_faer_med_s": 0.131988,
+            "i1_576dof_faer_cv_pct": 8.3,
+            "i1_576dof_faer_speedup": 0.725,
+            "i1_576dof_dp": 5.705e-16,
+            "i2_1620dof_faer_med_s": 0.086567,
+            "i2_1620dof_faer_cv_pct": 2.85,
+            "i2_1620dof_faer_speedup": 2.523,
+            "i2_1620dof_dp": 6.661e-16,
+            "i3_4500dof_faer_med_s": 0.227998,
+            "i3_4500dof_faer_cv_pct": 1.6,
+            "i3_4500dof_faer_speedup": 2.432,
+            "i3_4500dof_dp": 1.088e-15
+          },
+          "losing_cases": [
+            "I1_soft_576dof (k=1e5): FaerCholesky loses 0.725x (0.131988 s vs 0.095626 s PCG) because the well-conditioned 576-DOF system converges in ~34 Jacobi-PCG iterations per Newton step, cheaper than repeating sparse symbolic+numeric Cholesky across 46 Newton steps.",
+            "Crossover favors FaerCholesky once stiffness/conditioning drives PCG iteration counts high (I2 1620 DOF: 2.523x win; I3 4500 DOF: 2.432x win)."
+          ],
+          "verdict": "MIXED_STIFF_CROSSOVER_WIN"
+        }
+      ],
+      "notes": "Stage 7 Wave 7G-2 / M5b-2 ADR 0005 modular split and empirical parallel solver + faer sparse Cholesky evaluation. Workspace updated to 63 crates post-M6b (studio-shell merged into desktop-studio) with 0 DAG violations and 0 unallowlisted duplicates; truck-*, ezpz, ruststep, sha2, serde_json, and derive_more 0.99 eliminated from crash-sim."
+    },
+    {
+      "schema_version": "broadsword-evidence-v1",
+      "claim_or_gate_id": "STAGE7-M6A-DEV-EFFICIENCY-AND-BUILD-INFRA-BENCHMARK",
+      "timestamp_utc": "2026-12-12T02:10:00Z",
+      "verdict": "PASS_WITH_CAVEATS",
+      "revisions": {
+        "broadsword_root": "1fbac288fc18a1f748329972c64dbc4753079d70",
+        "forge": "7ee414ba8634e26373b74546e8c84ba86889b7dc",
+        "dirty_files": []
+      },
+      "environment": {
+        "os": "Windows 11 Home 10.0.26300",
+        "cpu": "AMD Ryzen 7 7445HS (6C/12T)",
+        "ram_gb": 15.27,
+        "gpu": null,
+        "is_software_fallback": false,
+        "rustc_version": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+        "python_version": "Python 3.13.15",
+        "cargo_profile": "release"
+      },
+      "command": [
+        "cargo",
+        "test",
+        "--offline",
+        "--locked",
+        "-p",
+        "broadsword"
+      ],
+      "companion_commands": [
+        "cargo test --offline --locked -p broadsword --lib",
+        "python -I -B scripts/verify_swarm.py --tier tier-0",
+        "python -I -B scripts/housekeeping.py audit",
+        "cargo build --offline --locked --release -p broadsword --bin broadsword"
+      ],
+      "repetitions": 3,
+      "counts": {
+        "passed": 938,
+        "failed": 0,
+        "ignored": 0,
+        "skipped": 0,
+        "suite_breakdown": {
+          "broadsword_lib_tier0": "419 passed, 0 failed, 0 ignored (38.90s warm / 58.82s cold)",
+          "broadsword_full_32_targets": "938 passed, 0 failed, 0 ignored (3218.47s vs 4737.79s baseline)",
+          "housekeeping_and_infra_checks": "10 passed, 0 failed, 0 ignored"
+        }
+      },
+      "metrics": {
+        "wall_s": 3218.47,
+        "min_repetitions": 3,
+        "tier0_cold_s": 58.82,
+        "tier0_warm_s": 38.9,
+        "tier0_swarm_s": 68.4559,
+        "tier0_speedup": 121.7941,
+        "full_suite_baseline_s": 4737.79,
+        "full_suite_speedup": 1.4721,
+        "queue_rs_baseline_s": 1482.56,
+        "queue_rs_s": 663.43,
+        "shared_warm_check_s": 0.925,
+        "isolated_bin_msvc_median_s": 12.911,
+        "isolated_bin_lld_median_s": 12.923,
+        "tests_norun_msvc_s": 25.886,
+        "tests_norun_lld_s": 29.754,
+        "release_default_s": 25.363,
+        "release_thinlto_s": 78.844,
+        "shared_build_mib": 48506.77,
+        "disk_free_gb": 41.99
+      },
+      "artifact_hashes_sha256": {
+        "crates/broadsword/build.rs": "1e557458f113a2e72a53f56cee5b8e93c404f1798f89d69d9cec0766f4049d9e",
+        "crates/broadsword/src/mcp.rs": "50590623d0aee06b66527bf0a574cbea82243e40ff4efb543575387b24ec0d9d",
+        "crates/broadsword/src/slot_gate.rs": "b0e7a4a4c7ad137da79649700e536f6a99e492afcae8cc5ceff41462cbbdd1b4",
+        "scripts/verify_swarm.py": "f9c67746e28d79469b2d41f11123f5fcd44444689a8b5a176a17950628f17167",
+        "scripts/housekeeping.py": "4b8476b4ceed5856a119b4ee91c90815768ccaf355b52f802f5451c017e3db37",
+        "clients/openai_review.py": "cdc742db269a45f8ba994aee572cb44db70f9a2ac74701b20b48bcb5dfcee18b"
+      },
+      "comparator_results": [
+        {
+          "comparator": "M6a Harness Suite vs Stage 7 Baseline Monolithic Run (cargo test -p broadsword)",
+          "matched_work": "Full broadsword crate unit + integration test suite on identical 6C/12T host + Tier-0 --lib fast loop",
+          "matched_precision": "Exact process exit 0 and zero failed/ignored tests",
+          "baseline_metrics": {
+            "wall_s": 4737.79,
+            "queue_rs_s": 1482.56,
+            "passed": 1031
+          },
+          "candidate_metrics": {
+            "wall_s": 3218.47,
+            "queue_rs_s": 663.43,
+            "tier0_warm_s": 38.9,
+            "passed": 938
+          },
+          "verdict": "PASS_WITH_CAVEATS",
+          "losing_cases": [
+            "tests/jobs.rs sideflood peaked at 212 MB working set when pre-truncation sleep was cut to 2s instead of 4s; 4s pre-truncation delay retained for correctness while marker polling eliminated blind waits",
+            "At 1fbac28 baseline, non-M6a test_roadmap_status & test_shadow_canary had pre-existing drift (later fixed in M6b c9c2f1e and Repair R1 a0c7b1a)"
+          ]
+        },
+        {
+          "comparator": "MSVC link.exe vs Sysroot rust-lld.exe on std-only broadsword",
+          "matched_work": "Clean isolated --bin broadsword (3 reps) and --no-run 31 test binaries",
+          "matched_precision": "Same rustc 1.100.0 dev profile and identical 5,635,072-byte PE output",
+          "baseline_metrics": {
+            "bin_median_s": 12.911,
+            "tests_norun_s": 25.886,
+            "bin_target_mib": 186.33,
+            "tests_norun_mib": 687.7
+          },
+          "candidate_metrics": {
+            "bin_median_s": 12.923,
+            "tests_norun_s": 29.754,
+            "bin_target_mib": 186.84,
+            "tests_norun_mib": 688.14
+          },
+          "verdict": "MIXED_LOSS_ON_NORUN",
+          "losing_cases": [
+            "rust-lld.exe lost on clean --no-run 31 test binaries (+3.868s / +14.94% slower) and tied within noise on single --bin (+0.012s / +0.09%)"
+          ]
+        },
+        {
+          "comparator": "Shared build/ + buildsrc/ vs Isolated Per-Worktree target/",
+          "matched_work": "Warm check vs clean isolated broadsword build/test compile under 20 GB disk floor",
+          "matched_precision": "Same cargo 1.100.0 dev target",
+          "baseline_metrics": {
+            "clean_isolated_bin_s": 12.911,
+            "isolated_tests_norun_mib": 687.7
+          },
+          "candidate_metrics": {
+            "shared_warm_check_s": 0.925,
+            "shared_build_mib": 48506.77,
+            "disk_free_gb": 41.99
+          },
+          "verdict": "PASS_WITH_CAVEATS",
+          "losing_cases": [
+            "Shared build/ serializes concurrent Cargo writes under build.lock across active worktrees (mitigated by per-worktree target avoidance saving ~47 GiB x N disk)"
+          ]
+        }
+      ],
+      "notes": "Consolidated M6a dev-efficiency and build-infrastructure measurements; sccache and cargo-nextest absent on host PATH and reported honestly without fabrication."
+    },
+    {
+      "schema_version": "broadsword-evidence-v1",
+      "claim_or_gate_id": "STAGE7-M6C-RELEASE-THIN-LTO-BENCHMARK",
+      "timestamp_utc": "2026-12-12T03:00:00Z",
+      "verdict": "PASS_WITH_CAVEATS",
+      "revisions": {
+        "broadsword_root": "2e3be5ba4cb2b2ebcc23d4bf9d292d414b46bf2e",
+        "forge": "9dbfbd5d301706675684e43c927d58643a99c4e6",
+        "dirty_files": []
+      },
+      "environment": {
+        "os": "Windows 11 Home 10.0.26300",
+        "cpu": "AMD Ryzen 7 7445HS (6C/12T)",
+        "ram_gb": 15.27,
+        "gpu": null,
+        "is_software_fallback": false,
+        "rustc_version": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+        "python_version": "Python 3.13.15",
+        "cargo_profile": "release"
+      },
+      "command": [
+        "cargo",
+        "build",
+        "--manifest-path",
+        "projects/forge/Cargo.toml",
+        "--offline",
+        "--locked",
+        "--release",
+        "-p",
+        "crash-sim",
+        "--example",
+        "bench",
+        "-p",
+        "desktop-studio",
+        "--bin",
+        "broadsword-studio"
+      ],
+      "companion_commands": [
+        "build/release/examples/bench.exe --runs 5 --case box",
+        "build/release/examples/bench.exe --runs 5 --case car",
+        "cargo build --offline --locked --release -p broadsword --bin broadsword"
+      ],
+      "repetitions": 5,
+      "counts": {
+        "passed": 2,
+        "failed": 0,
+        "ignored": 0,
+        "skipped": 0,
+        "suite_breakdown": {
+          "crash_sim_bench_box_and_car_5_runs": "2 passed, 0 failed, 0 ignored"
+        }
+      },
+      "metrics": {
+        "wall_s": 414.423,
+        "min_repetitions": 5,
+        "forge_release_build_baseline_s": 293.647,
+        "forge_release_build_thinlto_s": 414.423,
+        "forge_release_build_slowdown_pct": 41.13,
+        "broadsword_studio_baseline_bytes": 14519808,
+        "broadsword_studio_thinlto_bytes": 12579328,
+        "broadsword_studio_size_reduction_pct": 13.36,
+        "bench_exe_baseline_bytes": 2783744,
+        "bench_exe_thinlto_bytes": 2771968,
+        "crash_box_baseline_ms": 5.681,
+        "crash_box_thinlto_ms": 4.088,
+        "crash_box_speedup": 1.3897,
+        "crash_car_baseline_ms": 39.783,
+        "crash_car_thinlto_ms": 38.599,
+        "crash_car_speedup": 1.0307,
+        "broadsword_bin_release_baseline_s": 25.363,
+        "broadsword_bin_release_thinlto_s": 78.844,
+        "broadsword_bin_baseline_bytes": 3975168,
+        "broadsword_bin_thinlto_bytes": 3894784
+      },
+      "artifact_hashes_sha256": {
+        "projects/forge/Cargo.toml": "0460a3a08b65d9bf9d873877ab8f1dc0023ed543feabdf33370fb98bf2feff1a",
+        "projects/forge/domains/physics/crash-sim/examples/bench.rs": "174ed950be8e47293b36ce31ff1d9e3cbdca1e7a0ffb34dec1690d0c9708f987"
+      },
+      "comparator_results": [
+        {
+          "comparator": "Forge Default Release vs [profile.release] (lto='thin', codegen-units=1) on broadsword-studio + crash-sim bench",
+          "matched_work": "Identical workspace crates and 5 runs each of crash-sim bench --case box and --case car",
+          "matched_precision": "IEEE-754 f64 release binaries compiled with rustc 1.100.0",
+          "baseline_metrics": {
+            "build_wall_s": 293.647,
+            "broadsword_studio_bytes": 14519808,
+            "bench_exe_bytes": 2783744,
+            "box_median_ms": 5.681,
+            "box_mad_ms": 0.369,
+            "car_median_ms": 39.783,
+            "car_mad_ms": 2.312
+          },
+          "candidate_metrics": {
+            "build_wall_s": 414.423,
+            "broadsword_studio_bytes": 12579328,
+            "bench_exe_bytes": 2771968,
+            "box_median_ms": 4.088,
+            "box_mad_ms": 0.173,
+            "car_median_ms": 38.599,
+            "car_mad_ms": 0.648
+          },
+          "verdict": "PASS_WITH_CAVEATS",
+          "losing_cases": [
+            "Thin-LTO + codegen-units=1 increased Forge release build wall time by +120.776s (+41.1%: 414.423s vs 293.647s) and broadsword CLI release build time by 3.11x (78.844s vs 25.363s), making it unsuitable for dev/CI loops despite -13.36% studio binary size and 1.39x/1.03x runtime gains"
+          ]
+        }
+      ],
+      "notes": "M6c Forge [profile.release] thin-LTO + codegen-units=1 empirical measurement from BUILD_INFRASTRUCTURE_COMPARISON.md section 7."
+    }
+  ],
+  "notes": "Unified Stage 7 benchmark results aggregating all 4 SPEC.md \u00a73.1.4 empirical families: (1) M3 NeDO vs L-BFGS / PR-NCG / CG / Jacobi-PCG / IC(0)-PCG / Chebyshev-GS / faer LLT / FEM / Soft-Body, (2) M5b-2 Crash-Sim serial AoS vs SoA / RcmSoA / ParallelColored and Jacobi-PCG vs faer Sparse Cholesky (63 crates post-M6b), (3) M6a Broadsword Tier-0 / full-suite speedups, shared build/ vs isolated target/, and MSVC link.exe vs rust-lld.exe, and (4) M6c Forge [profile.release] thin-LTO + codegen-units=1 compile-time vs binary-size/runtime tradeoff. Every sub-record in `records` is also individually schema-valid `broadsword-evidence-v1`."
 }

@@ -64,7 +64,7 @@
   - `prompt_holds_brief_check_and_diff_only` & `scan_diff_directives_flags_reviewer_injection_patterns` (unit), plus `review::high_risk_without_mechanical_donecheck_is_blocked_before_calling_reviewer`, `review::prompt_injection_directives_in_diff_are_fenced_and_flagged`, and `review::high_risk_gating_and_shadow_disagreement_blocks_merge` (`4/4` queue tests passed, `24.75s`).
 
 ### 2.4 S6 & S11 — Rolling-Tail / Multiline Secret Redaction & Env Allowlist (`crates/broadsword/src/scrub.rs`, `tests/scrub.rs`)
-- **S6 Cross-Boundary Redaction:** Added `Secrets::max_secret_len`, `redact_split_across_newlines` (redacting secrets split across `\n` and `\r\n`), and `RollingRedactor` (`rolling_redactor()` / `redact_chunks()`) in `scrub.rs`, preserving at least `max_secret_len - 1` non-newline bytes (plus trailing/embedded line breaks and partial credential/token prefixes up to 256 bytes) across arbitrary UTF-8 chunk boundaries. Note: `job/child.rs::tee` currently still calls line-buffered `secrets.redact(&text)` (`read_until(b'\n')`) pending streaming `RollingRedactor` wiring into live child output pipes.
+- **S6 Cross-Boundary & Streaming Redaction:** Added `Secrets::max_secret_len`, `redact_split_across_newlines` (redacting secrets split across `\n` and `\r\n`), and `RollingRedactor` (`rolling_redactor()` / `redact_chunks()`) in `scrub.rs`, preserving at least `max_secret_len - 1` non-newline bytes (plus trailing/embedded line breaks and partial credential/token prefixes up to 256 bytes) across arbitrary UTF-8 and CRLF chunk boundaries. In Repair Round 1 (`a0c7b1a`), `RollingRedactor` was wired live into `donecheck.rs::pump`, `job/child.rs::tee`, and `job/recorded.rs` (removing `#[allow(dead_code)]`), URL credential scrubbing was expanded to `http://`, `https://`, `ftp://`, and `socks5://`, and `reviewer.rs` (`scrub::command`) env scrubbing was verified intact.
 - **S11 Allowlist:** `allowed_env_name` exempts `SSH_AUTH_SOCK`, `GIT_AUTHOR_*`, and `GIT_COMMITTER_*` from `_AUTH` scrubbing while retaining scrubbing for `GITHUB_AUTH_TOKEN`, `MY_AUTH`, `NPM_AUTH_HEADER`, `BASIC_AUTH`, and `MY_AUTH_SECRET`.
 - **Verification:** `allowlists_ssh_auth_sock_and_git_author_committer_while_dropping_other_auth`, `rolling_tail_and_multiline_redaction_catch_split_secrets`, and integration test `ssh_auth_sock_and_git_author_committer_are_preserved_in_child_env` all pass.
 
@@ -214,7 +214,7 @@
       },
       "verdict": "PASS",
       "losing_cases": [
-        "job/child.rs::tee remains line-buffered pending streaming RollingRedactor wiring; M1c Codex template restoration tracked in sibling evidence block"
+        "At initial M1a commit (ad23eca) job/child.rs::tee remained line-buffered before Repair R1 (a0c7b1a) wired streaming RollingRedactor across donecheck::pump, job/child::tee, and job/recorded.rs; M1c Codex template restoration tracked in sibling evidence block"
       ]
     }
   ],

@@ -42,7 +42,7 @@ At Stage 7 baseline (`ARCHITECTURAL_BASELINE.md`), `broadsword test broadsword` 
 - **Dynamic Review Routing, Tail Budgeting & Loop Breaking (`src/queue/review/gate.rs`, `src/queue/review.rs`):**
   - Added `gate::routing_tier(risk, diff_bytes)` (`fast-low` <= 16 KiB, `standard-low`, `high-escalated`) recorded on queue entries.
   - Added `trim_check_tail` trimming oversized non-diff `check_tail` logs to head + tail on line boundaries (never cutting diffs).
-  - Added `repeated_blocking_findings` loop-breaker detection recording `loop_breaker` metadata and appending escalation diagnostics across recurring rejections.
+  - Added `repeated_blocking_findings` loop-breaker detection recording `loop_breaker` metadata and appending escalation diagnostics across recurring rejections. In Repair Round 1 (`a0c7b1a`), `prev_blocking` / `loop_breaker` propagation was wired end-to-end through `queue/add.rs`, `queue/mod.rs`, and `queue/review.rs` across subsequent queue submissions.
 - **Atomic Pre-Call Spend Reservation & Context Compaction (`clients/openai_review.py`, `clients/openai_mcp.py`, `clients/codex_coder.py`):**
   - Closed `REV-PY-04` race: added `reserve_gate` / `release_reservation` writing `<day>.reservations.json` under `day.lock` with live-PID + TTL (`1800s`) pruning and releasing atomically inside `record_spend`.
   - Wired `reserve_gate` and `compact_history` (keeping system + initial prompt + recent turns within `max_total_chars`) into `openai_mcp.py::run_agent`.
@@ -51,7 +51,7 @@ At Stage 7 baseline (`ARCHITECTURAL_BASELINE.md`), `broadsword test broadsword` 
   - Added `broadsword.paused` check in `scripts/auto_agent.py::check`.
   - Windows `clients/test_openai*.py`: `121 passed, 0 failed, 0 skipped`; `test_codex_coder.py` targeted check `3/3 OK`.
   - WSL `Ubuntu` `clients` discovery: `217 ran -> OK (19 Windows-only skipped)`.
-  - Windows updated `scripts`: `test_fresh_clone_check` (`25/25`), `test_forge_merge` (`20/20`), `test_native_deps` (`16/16`), `test_housekeeping` (`12/12`), `test_verify_swarm` (`15/15`), `test_dev_metrics`, `test_baseline`, `test_auto_agent`, `test_cold_move`, `test_start_driver`, `test_reapply` all `OK` (note: pre-existing non-M6a Windows failures in `test_roadmap_status::test_real_roadmap_passes` due to M5b-2 `crash-sim/src/solver.rs` split and `test_shadow_canary` 2 prompt-sync checks vs M1a `reviewer.rs` remain flagged for `M6b`/`M7`).
+  - Windows updated `scripts`: `test_fresh_clone_check` (`25/25`), `test_forge_merge` (`20/20`), `test_native_deps` (`16/16`), `test_housekeeping` (`12/12`), `test_verify_swarm` (`15/15`), `test_dev_metrics`, `test_baseline`, `test_auto_agent`, `test_cold_move`, `test_start_driver`, and `test_reapply` all `OK`. Subsequent M6b (`c9c2f1e`) and Repair Round 1 (`a0c7b1a`) fixes also resolved the earlier M6a-time Windows drift so `test_roadmap_status.py`, `test_shadow_canary.py`, and `test_housekeeping.py` now all pass cleanly (`exit 0`, zero failures).
   - WSL `Ubuntu` `test_fresh_clone_check` + `test_housekeeping`: `37 ran -> OK (2 skipped)`.
 
 ## 4. Verification Tiers 0–4 & LARE-Compatible Experiment Ledger
@@ -158,7 +158,7 @@ At Stage 7 baseline (`ARCHITECTURAL_BASELINE.md`), `broadsword test broadsword` 
       },
       "losing_cases": [
         "Tests/jobs.rs sideflood peaked at 212 MB working set when pre-truncation sleep was cut to 2s instead of 4s; 4s pre-truncation delay retained for correctness while marker polling eliminated the 14s blind wait on test b",
-        "Pre-existing non-M6a Windows checks in scripts/test_roadmap_status.py (M5b-2 solver.rs split) and scripts/test_shadow_canary.py (bench/reviewer/run.py pre-M1a prompt) still fail until M6b/M7"
+        "At 1fbac28 snapshot, non-M6a checks in scripts/test_roadmap_status.py (M5b-2 solver.rs split) and scripts/test_shadow_canary.py failed until M6b (c9c2f1e) and Repair R1 (a0c7b1a), after which test_roadmap_status.py, test_shadow_canary.py, and test_housekeeping.py all pass cleanly"
       ]
     }
   ],

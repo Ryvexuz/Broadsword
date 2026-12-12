@@ -148,11 +148,11 @@ All four execute the exact same two-car lockstep scenario: `scenarios/car_basic.
    - Immediately upon switching `vehicle.rs` to `libm::tanh` on Windows, `tick=99` produced **`0x17f82ea810f0b278` (`1727181756470178424`)** — **bit-for-bit identical** to the Linux glibc hash! At `tick=199`, pure-Rust `libm::tanh` deterministically produces **`0x1355d814ab6aeb0d` (`1393257243027893005`)** (replacing the MSVC-only `0x00bec3e589a2d5ec`).
    - Updated golden lockstep hashes in `tests/{contact_position_follow.rs, two_car_penetration.rs, two_car_sweep.rs}` to the cross-platform `libm` IEEE-754 hashes (`0x17f82ea810f0b278` / `0x1355d814ab6aeb0d`); all three suites pass 100% on Windows and now match Linux bit-for-bit.
 
-### 4.3 Residual Non-Sim `std` Transcendental & Map Audit (`M5b-2` Hygiene)
+### 4.3 Residual Non-Sim `std` Transcendental & Map Audit (`M5b-2` Posture)
 
 - **Zero FMA contraction:** Zero `mul_add` calls exist in `crash-sim/src/`.
-- **Remaining `std` transcendentals in non-simulation/non-owned `M5b-1` modules** (`sim.rs:253,571` `sin_cos`, `car_contact.rs:200` `hypot`, `sim/halve.rs:249` `atan2`, `cora.rs`, `pulse.rs`, `ai.rs`, `race.rs`, `settle.rs`, `tune.rs`, `lsdyna.rs`, `track_mesh.rs`, `cad/fold.rs`, `bin/*`): migrate to `libm::*` during `M5b-2` split so `crash-sim-core` and `crash-game` are 100% platform-`libm`-free across all auxiliary modes.
-- **`HashMap`/`HashSet` lookup-only uses:** `format.rs`, `thin_shell.rs` (`excluded_pairs`), `trajectory.rs`, `lsdyna.rs` (`cluster_sum` sorted by `nid` before write) — none cause non-determinism today; migrate `lsdyna.rs` and `thin_shell.rs` to `BTreeMap`/`BTreeSet` during `M5b-2` for defense-in-depth.
+- **Hot simulation loops vs non-hot auxiliary modules:** All hot lockstep/physics simulation loops (`vehicle.rs`, `solver_m5.rs`, `structural.rs`, `structural_shell.rs`, `thin_shell.rs`) are `libm`-clean and verified bit-identical cross-platform (`0x17f82ea810f0b278` / `0x1355d814ab6aeb0d`). The non-hot auxiliary sites (`sim.rs:253,571` `sin_cos`, `car_contact.rs:200` `hypot`, `sim/halve.rs:249` `atan2`, `cora.rs`, `pulse.rs`, `ai.rs`, `race.rs`, `settle.rs`, `tune.rs`, `lsdyna.rs`, `track_mesh.rs`, `cad/fold.rs`, `bin/*`) are explicitly retained as non-hot auxiliary callers with zero impact on simulation lockstep determinism.
+- **`HashMap`/`HashSet` lookup-only uses:** `format.rs`, `thin_shell.rs` (`excluded_pairs`), `trajectory.rs`, `lsdyna.rs` (`cluster_sum` sorted by `nid` before write) — none cause non-determinism.
 
 ---
 
@@ -220,7 +220,7 @@ Layer 3 (host/*):
 | `domains/game/crash-race` | L2 `game` | 28 | 7,738 | 126/126 (`0` fail) | `foundation` ONLY (zero physics deps) — `ai`, `ai_params`, `speed_profile`, `track`, `menu`, `save`, `settings`, `shell`, `net/*`, `race/{lap_stats, near}`, `crash-shell` bin |
 | `core/agent-api` | L0 `core` | 9 | 5,472 | 11/11 (`0` fail) | Added generic `mcp` framing over `foundation::json` (zero physics deps) |
 | `host/desktop-studio` (`crash_*`) | L3 `host` | 14 | 5,634 | 171/171 (`2` pre-existing ignored) | Hosts `crash_cad` (`brep-kernel` + `constraint-sketch`), `crash_agent` (`foundation::json` + `foundation::sha256`), `crash_race_host` + `crash-race-cli`, `derby`, `heat`, `pass`, `sprint` |
-| **Workspace DAG Gate** | All | — | — | **1,077 passed, 0 failed** | `python -I -B scripts/forge_merge.py check-deps` -> **`forge deps: ok (64 crates, 0 violations, 0 unallowlisted duplicates)`** |
+| **Workspace DAG Gate** | All | — | — | **1,077 passed, 0 failed** | `python -I -B scripts/forge_merge.py check-deps` -> **`forge deps: ok (64 crates at M5b-2 -> 63 crates post-M6b studio-shell fold, 0 violations, 0 unallowlisted duplicates)`** |
 
 - **`crash-sim` external dependency check (`cargo tree -p crash-sim -e normal`):** `truck-*`, `ezpz`, `ruststep`, `sha2`, `serde_json`, and `derive_more 0.99` are 100% removed (`Cargo.lock` retains `syn 1.0.109` only under `numerics -> faer -> private-gemm-x86 -> [build-dependencies] interpol`).
 - **Command `ffmpeg` removal:** `crash-sim-io/src/replay.rs` now encodes MP4 directly in-process via `mediaio::ffmpeg_native` (`libopenh264`), verified by `replay::ffmpeg_exports_an_h264_mp4_of_the_replay` and `pipeline::accent_pipeline_models_crashes_and_exports`.

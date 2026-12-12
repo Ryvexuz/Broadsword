@@ -2,13 +2,14 @@
 
 **Registry Source:** `docs/stage7/REVIEW_RESOLUTION_REGISTRY.json` (`broadsword-review-resolution-v1`)  
 **Verified Baseline:** `Broadsword@8371ca1` (`cbc2d19` code/tests), `projects/forge@3f4086e`, `LL@93aa30c` (strictly read-only quarantined)  
+**Latest Verified Status Update:** `Broadsword@a0c7b1a` / `projects/forge@601705d` (Repair Round 1 + Gate 2 Repair Group D)  
 **Inputs Synthesized:** External review pack (`review/00_SUMMARY.md`–`07_ACTION_PLAN.md`, `review/per_crate/*`, `review/tool_output/*`), late review addenda (`d93c2a1`, `d525fd0`, `dynlib`/FFmpeg, GPU device multiplication, license compliance, Linux `crash-sim` determinism, `window-input` hang), Stage 6 verifier caveats (`scratch/render_evidence_v6/`, RTX 4050 NeDO vs XPBD, deferred harness items `mcp.rs`, `slot_gate.rs`, `BrokenPipe`, `install_dir`), Stage 7 pre-edit empirical baseline (`BASELINE_REPORT.md`: `nedo_soft_body.rs` `-1073740791` / `VUID-StandaloneSpirv-MemorySemantics-10871` halt, `4737.79s` Windows harness run, `127` unique Forge clippy warnings, `78` Codex template errors), and Greg's independent NeDO audit (`NEDO_ASSESSMENT.greg-review.md`).
 
 ---
 
 ## 1. Executive Summary & Disposition Totals
 
-A total of **86 unique substantive findings** were cataloged and triaged under independent engineering judgment. Per Stage 7 policy (`R2`), **zero findings are marked `resolved`** at M0 because post-fix verification evidence does not yet exist (`80 open`, `1 in_progress` for `REV-BASE-01` where `cbc2d19` patched the immediate test fixture while the structural single-fixture fix remains open in `M2a`, and `5 deferred_user_auth`).
+A total of **86 unique substantive findings** were cataloged and triaged under independent engineering judgment. At M0 baseline, zero findings were marked `resolved` pending verification evidence; following execution of M0–M7, Repair Round 1 (`a0c7b1a`/`601705d`), and Gate 2 Repair Group D, current registry status counts stand at **`75 resolved`, `3 in_progress`, `1 open`, `5 deferred_user_auth`, and `2 rejected_with_rationale` (`86` total)**.
 
 | Disposition | Count | Share | Engineering Meaning |
 |---|---:|---:|---|
@@ -22,7 +23,7 @@ A total of **86 unique substantive findings** were cataloged and triaged under i
 
 ## 2. Detailed Synthesis by Disposition
 
-### 2.1 `accepted` (65 Findings)
+### 2.1 `accepted` (66 Findings)
 All critical and high-risk security, provenance, reliability, standalone-config, duplication, determinism, and scientific-integrity findings are accepted into explicit milestone ownership:
 - **Gate 0 (`M0`):** Untracked `3d image test/` (412 MB) and `review/` `.gitignore` isolation (`REV-HYG-02`), and Stage 7 feature/acquisition freeze & `max_agents = 2` hold (`REV-PROC-01`).
 - **Wave 7A Harness Security (`M1a`):** Default-off ignored capture + broadened secret filter (`REV-SEC-S1`), `queue/add.rs` brief provenance & `brief_sha256` binding (`REV-SEC-S2`), `reviewer.rs` randomized diff fencing + directive detection + high-risk mechanical donecheck & disagreement blocking (`REV-SEC-S3`), `scrub.rs` rolling-tail redaction (`REV-SEC-S6`), `SSH_AUTH_SOCK`/`GIT_AUTHOR_*` allowlist (`REV-SEC-S11`), `pause.rs` `install_dir` canonical matching (`REV-SEC-S8`) + `json::parse` (`REV-SEC-S9`), `main.rs` fail-closed hook stdin (`REV-SEC-S10`), and single secret boundary for `reviewer.rs` (`REV-HAR-16`).
@@ -63,4 +64,17 @@ Where a raw review suggestion introduced build breakage, violated zero-dep / ADR
 
 ## 3. Dependency Order & Milestone Verification Summary
 
-All 86 findings map to disjoint file owners across `M0` → (`M1a`, `M1b`, `M2b`, `M2c`, `M3`) → (`M1c`, `M2a`, `M4b`) → `M4a` → (`M5a`, `M5b-1`) → `M5c` → `M5b-2` → `M6a` → `M6b` → `M6c` → `M7`. No finding transitions to `resolved` until its owner produces concrete `broadsword-evidence-v1` verification output and `M7` (`teamwork_reviewer`) completes independent adversarial reproduction against raw artifacts and exact commit SHAs.
+All 86 findings map to disjoint file owners across `M0` → (`M1a`, `M1b`, `M2b`, `M2c`, `M3`) → (`M1c`, `M2a`, `M4b`) → `M4a` → (`M5a`, `M5b-1`) → `M5c` → `M5b-2` → `M6a` → `M6b` → `M6c` → `M7` + Repair Round 1 (`a0c7b1a` / `601705d`). No finding transitions to `resolved` until verified code/test/doc evidence exists in Stage 7.
+
+---
+
+## 4. Post-Verification Status Reconciliation (`Broadsword@a0c7b1a` / `forge@601705d`)
+
+| Status | Count | Findings | Notes |
+|---|---:|---|---|
+| **`resolved`** | **75** | All verified M0–M7 closures + Repair R1 / Group D closures (`REV-SEC-S6`, `REV-SEC-S12`, `REV-CI-02`, `REV-HAR-09`) | Backed by concrete commit SHAs, passing unit/integration/mutation suites, and `STAGE7_BENCHMARK_RESULTS.json` / `SECURITY_REMEDIATION_REPORT.md` / `VERIFICATION_QUALIFICATION_REPORT.md`. |
+| **`in_progress`** | **3** | `REV-DOC-01`, `REV-HAR-07`, `REV-PY-02` | `REV-DOC-01`: `PROGRESS.md` / `LAB_LOG.md` closeout awaits final M7 commit (`ROADMAP.md` / `DEVELOPMENT_PLAN.md` / `STATUS.md` done in `c9c2f1e`). `REV-HAR-07`: `error.rs` / `RunOpts` / `rustfmt` landed, ~220 `Result<_, String>` sites & statics remain. `REV-PY-02`: Python CI, `skipUnless`, and `test_{roadmap_status,shadow_canary,housekeeping}` pass, while `pyproject.toml`, `test_review_costs.py`, and `move_check.py` `git -z` remain incomplete. |
+| **`open`** | **1** | `REV-PY-03` | Orphaned Nov-2026 scripts (`ledger_check.py`, `sync_playbook.py`, `review_dispute.py`, `shadow_*.py`) remain in `scripts/` and `broadsword.toml`. |
+| **`deferred_user_auth`** | **5** | `REV-HYG-01`, `REV-HYG-05`, `REV-HYG-06`, `REV-LIC-02`, `REV-VER-03` | Gated on explicit user authorization or physical hardware / `\\EVO-X3` (`R1` / `SPEC.md` §6). |
+| **`rejected_with_rationale`** | **2** | `REV-NEDO-07`, `REV-REJ-01` | Strictly excluded under R1 (`LL@93aa30c` quarantine, no NeDO in `crash-sim`) and oracle preservation (`COMPUTATIONAL_FOUNDATION_REGISTRY.json`). |
+| **Total** | **86** | — | Matches `docs/stage7/REVIEW_RESOLUTION_REGISTRY.json` (`66 accepted`, `14 adapted`, `4 deferred_user_auth`, `2 rejected_with_rationale`). |

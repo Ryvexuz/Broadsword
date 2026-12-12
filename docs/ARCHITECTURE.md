@@ -66,3 +66,11 @@ Layer 0: core/* (9 crates; acyclic core/* only)
 4. Walk-up fallback to `broadsword.toml` **only** when `FORGE_ALLOW_HARNESS_CONFIG=1` is explicitly injected by the harness.
 
 All DLL/shared-library loads pass through fail-closed `foundation::dynlib::DynLib` (canonical regular paths + `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS` on Windows; zero `LoadLibraryW` bare-name fallbacks).
+
+---
+
+## 5. Git Push & Checkpoint Ref Hygiene (`REV-SEC-S12`)
+
+- **Local-Only Operational Refs:** Checkpoint refs under `refs/broadsword/*` (`refs/broadsword/checkpoints/*`, `refs/broadsword/checkpoints-ignored/*`) are strictly local operational state and must never be pushed to remote repositories.
+- **No Unbounded Mirror Pushes:** `git push --mirror` (and any refspec publishing `refs/broadsword/*`) is prohibited without explicit user authorization.
+- **Remote Push Gate:** All `git push`, `--force`, or remote CI actions require explicit user authorization; `M1a` also keeps ignored-file checkpoint capture disabled by default unless project-explicitly allowlisted.
