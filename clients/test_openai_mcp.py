@@ -181,7 +181,7 @@ class EndToEnd(RootCase):
         self.assertIn("turns=2 tool_calls=2", r.stdout)
         self.assertIn("prompt_tokens=50 completion_tokens=11 total_tokens=61", r.stdout)
         log = self.mcp_log().splitlines()[before:]
-        self.assertTrue(any("tools/call status -> exit 0" in l for l in log), log)
+        self.assertTrue(any("tools/call status (read-only) -> exit 0" in l for l in log), log)
         self.assertTrue(any("tools/call check -> exit 0" in l for l in log), log)
         # the second request carries both tool results, and the real key was what the API received
         msgs = fake.tool_messages(1)

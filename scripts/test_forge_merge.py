@@ -263,8 +263,10 @@ class TestDepRules(unittest.TestCase):
     @unittest.skipUnless(shutil.which("cargo") is not None, "requires cargo CLI")
     def test_live_forge_passes_check_deps(self):
         forge_dir = Path(__file__).resolve().parent.parent / "projects" / "forge"
-        if (forge_dir / "groups").is_dir() and not (forge_dir / "domains").is_dir():
-            self.skipTest("projects/forge is still on pre-M3 groups/*/* layout; live ADR 0005 check runs in M3")
+        self.assertTrue(
+            (forge_dir / "domains").is_dir(),
+            f"expected post-M3 ADR 0005 domains/ layout in {forge_dir}",
+        )
         rc = forge_merge.main(["check-deps", "--forge", str(forge_dir)])
         self.assertEqual(rc, 0)
 
