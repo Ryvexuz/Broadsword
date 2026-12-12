@@ -1,7 +1,7 @@
-# Crash-Sim Architectural Report & M5b-1 Gate (`CRASH_ARCHITECTURE_REPORT.md`)
+# Crash-Sim Architectural Report (`CRASH_ARCHITECTURE_REPORT.md`)
 
-**Milestone:** `M5b-1` (Analysis Gate, Linux Determinism Fix, Frozen Baseline Preservation & Numerical Failure Audit)  
-**Target Crate:** `projects/forge/domains/physics/crash-sim` (following `forge` `M4a` @ `c58d398`, `M4b` @ `c369782`, `M3` @ `91cfa23`, `M5a` @ `d82aff9`)  
+**Milestones:** `M5b-1` (committed `854b301`/`6054050`: Analysis Gate, Linux Determinism Fix, Numerical Failure Audit) & `M5b-2` (Modular ADR 0005 Split & Parallel Solver Benchmark)  
+**Target Workspace Crates:** `domains/physics/{crash-sim-core, crash-sim-io, crash-sim}`, `domains/game/crash-race`, `core/agent-api`, `host/desktop-studio`  
 **Cross-Crate Numerical Audit Scope:** `crash-sim`, `core/numerics`, `domains/sim/fem`, `domains/physics/soft-body`, `domains/physics/rigid-body`
 
 ---
@@ -208,7 +208,22 @@ Layer 3 (host/*):
 5. **Agent/MCP & CAD Extraction (Eliminates `truck-*`, `ezpz`, `ruststep`, `serde_json`, `sha2`):**
    - **Agent (`src/agent/*`, 2,343 lines):** Extract JSON-RPC/MCP server scaffolding into `core/agent-api` (using `foundation::json` + `foundation::sha256`), and register crash-sim MCP tools as `CapabilityProvider` implementations in `host/desktop-studio` (L3).
    - **CAD (`src/cad/{mod, rail, sketch}.rs`, 917 lines):** Delete `truck-*`, `ezpz`, and `ruststep` from `crash-sim`. Compose plate/rail/sketch CAD generation at Layer 3 (`host/desktop-studio`) calling `domains/cad/{brep-kernel, constraint-sketch}` and emitting `.bsn` strings to `crash-sim-io`.
-   - **Cargo.lock cleanup:** Dropping `truck-{meshalgo, modeling, polymesh, stepio}`, `ezpz`, and `ruststep` eliminates the `syn 1.0` + `derive_more 0.99` legacy proc-macro tail flagged in `review/03` §A6.
+   - **Cargo.lock cleanup:** Dropping `truck-{meshalgo, modeling, polymesh, stepio}`, `ezpz`, and `ruststep` eliminates `derive_more 0.99` and `crash-sim`'s `syn 1.0` proc-macro dependency tail flagged in `review/03` §A6 (the only remaining `syn 1.0.109` in the workspace is `[build-dependencies] interpol <- private-gemm-x86 <- faer <- numerics`).
+
+### 5.3 Realized `M5b-2` Crate Split & Verification Metrics
+
+| Target Crate / Module | Layer | `.rs` Files | `.rs` Lines | Verified Tests | Key Dependencies & Role |
+|---|---|---:|---:|---:|---|
+| `domains/physics/crash-sim-core` | L2 `physics` | 39 | 20,756 | 20/20 (`0` fail) | `foundation`, `libm`, `numerics` — solvers, `Sim`, FEA (`structural*`, `thin_shell`), `vehicle`, `car_contact`, `cora`, `pulse`, pure `cad/{rail, fold}`, `ls_deck` IR |
+| `domains/physics/crash-sim-io` | L2 `physics` | 13 | 6,774 | 3/3 (`0` fail) | `foundation`, `libm`, `mediaio`, `crash-sim-core` — `.bsn`/`.bsm`/`.rpl`/`.input`/`.k` I/O (`foundation::sha256`), `gltf_export`, in-process `mediaio` MP4 (`libopenh264`), `studio`, `pipeline` |
+| `domains/physics/crash-sim` | L2 `physics` | 102 | 37,920 | 746/746 (`0` fail) | `foundation`, `libm`, `numerics`, `crash-sim-core`, `crash-sim-io`, `rapier3d` — compatibility facade, `RapierSoftSolver`, `rapier_voronoi`, single-car/pulse CLI, frozen tests & examples |
+| `domains/game/crash-race` | L2 `game` | 28 | 7,738 | 126/126 (`0` fail) | `foundation` ONLY (zero physics deps) — `ai`, `ai_params`, `speed_profile`, `track`, `menu`, `save`, `settings`, `shell`, `net/*`, `race/{lap_stats, near}`, `crash-shell` bin |
+| `core/agent-api` | L0 `core` | 9 | 5,472 | 11/11 (`0` fail) | Added generic `mcp` framing over `foundation::json` (zero physics deps) |
+| `host/desktop-studio` (`crash_*`) | L3 `host` | 14 | 5,634 | 171/171 (`2` pre-existing ignored) | Hosts `crash_cad` (`brep-kernel` + `constraint-sketch`), `crash_agent` (`foundation::json` + `foundation::sha256`), `crash_race_host` + `crash-race-cli`, `derby`, `heat`, `pass`, `sprint` |
+| **Workspace DAG Gate** | All | — | — | **1,077 passed, 0 failed** | `python -I -B scripts/forge_merge.py check-deps` -> **`forge deps: ok (64 crates, 0 violations, 0 unallowlisted duplicates)`** |
+
+- **`crash-sim` external dependency check (`cargo tree -p crash-sim -e normal`):** `truck-*`, `ezpz`, `ruststep`, `sha2`, `serde_json`, and `derive_more 0.99` are 100% removed (`Cargo.lock` retains `syn 1.0.109` only under `numerics -> faer -> private-gemm-x86 -> [build-dependencies] interpol`).
+- **Command `ffmpeg` removal:** `crash-sim-io/src/replay.rs` now encodes MP4 directly in-process via `mediaio::ffmpeg_native` (`libopenh264`), verified by `replay::ffmpeg_exports_an_h264_mp4_of_the_replay` and `pipeline::accent_pipeline_models_crashes_and_exports`.
 
 ---
 
@@ -229,6 +244,24 @@ Layer 3 (host/*):
 1. **Workloads:** `W1` Small/Frozen (cube & `validation_wall.bsn` — expected serial wins over thread barrier); `W2` Medium (`VehicleShellSim` Accent ~1.5k–3k elements); `W3` Large Scaling (`10,000` & `50,000` beams, 1,000 substeps; `1,000` & `10,000` DOF stiffness sweep for `faer` vs Jacobi-PCG).
 2. **Evidence rules (`broadsword-evidence-v1`):** Release profile, pinned `dt` & `substeps`, `>= 5` repetitions, median/min/max/CV%, RSS, thread count, exact git SHA, explicitly reporting all losing cases (including `W1` small-mesh barrier overhead).
 3. **Mandatory parity gates:** Default serial `W1` byte-identical CSV & statehash; parallel/SoA/RCM/`faer` pulse metrics within `<= 1e-6` relative, `ISO 18571 >= 0.75`, energy defect `<= 2%`.
+
+### 6.3 `M5b-2` Empirical Release Benchmark Results (`bench_parallel_solver`, 5 Reps, `broadsword-evidence-v1`)
+
+Measured on idle Windows 11 host (`AMD Ryzen 7 7445HS 6C/12T`, `8` worker threads for `ThreadPool`, `--release`, 1 warmup + 5 timed repetitions; raw record in `docs/stage7/STAGE7_BENCHMARK_RESULTS.json`):
+
+| Workload | Baseline (`Serial` / `PCG`) | Candidate | Candidate Median (CV%) | Speedup | Max Pos Delta `dp` (m) | Outcome & Root Cause |
+|---|---:|---|---:|---:|---:|---|
+| `W1_cube_28beams` (500 steps) | `0.002838 s` (6.29%) | `SoA` | `0.002441 s` (28.12%) | `1.163x` | `0.000e0` | L1d-resident win from hoisted bounds checks |
+| `W1_cube_28beams` (500 steps) | `0.002838 s` (6.29%) | `RcmSoA` | `0.001940 s` (10.78%) | `1.463x` | `2.135e-12` | L1d-resident win |
+| `W1_cube_28beams` (500 steps) | `0.002838 s` (6.29%) | `ParallelColored` | `0.088132 s` (2.11%) | **`0.032x`** | `4.418e-14` | **Loser:** `ThreadPool` barriers dominate 5.7 us/step |
+| `W2_medium_1500b` (320n / 1509b, 1000 steps) | `0.011858 s` (7.51%) | `SoA` / `RcmSoA` / `Parallel` | `0.016269 s` / `0.016604 s` / `0.066197 s` | **`0.729x` / `0.714x` / `0.179x`** | `<= 3.67e-15` | **Loser:** 9-array cache pressure + AoS<->SoA copy + barrier overhead |
+| `W3_large_10200b` (1920n / 9954b, 400 steps) | `0.029520 s` (2.73%) | `SoA` / `RcmSoA` / `Parallel` | `0.041782 s` / `0.049306 s` / `0.094640 s` | **`0.707x` / `0.599x` / `0.312x`** | `<= 3.67e-15` | **Loser:** same cache + dispatch bottleneck |
+| `W4_xlarge_50400b` (9000n / 49570b, 150 steps) | `0.054620 s` (1.99%) | `SoA` / `RcmSoA` / `Parallel` | `0.079922 s` / `0.098795 s` / `0.136212 s` | **`0.683x` / `0.553x` / `0.401x`** | `<= 1.78e-15` | **Loser:** 0.364 ms/step serial still beats 2x thread barriers |
+| `I1_soft_576dof` (`k=1e5`, 10 steps, 46 Newton) | `0.095626 s` (`1550` CG) | `FaerCholesky` | `0.131988 s` (8.30%) | **`0.725x`** | `5.705e-16` | **Loser:** ~34 CG iters/Newton beats Cholesky factorization |
+| `I2_stiff_1620dof` (`k=5e7` 10:1, 5 steps, 12 Newton) | `0.218378 s` (`3919` CG) | `FaerCholesky` | `0.086567 s` (2.85%) | **`2.523x`** | `6.661e-16` | **Winner:** ill-conditioned stiff mesh favors direct LLT |
+| `I3_stiff_4500dof` (`k=5e7` 10:1, 3 steps, 8 Newton) | `0.554389 s` (`3508` CG) | `FaerCholesky` | `0.227998 s` (1.60%) | **`2.432x`** | `1.088e-15` | **Winner:** direct sparse Cholesky scales cleanly |
+
+**Conclusion from `M5b-2` benchmark:** `SymplecticEuler::default()` remains `BeamExecMode::Serial` (AoS `Vec3` keeps `(x,y,z)` in one cache line and stays `100%` bit-identical with zero barrier regression up to 50K beams), while `ImplicitEuler` gains **`2.43x–2.52x`** on stiff multi-scale meshes via `LinearSolver::FaerCholesky` (`numerics::sparse::CsrMatrix::cholesky_solve_faer`).
 
 ---
 
@@ -276,3 +309,10 @@ All verification runs executed offline under `broadsword.exe run forge` (debug p
   - `solver_m5`: 11/11
   - `solver_nan`: 5/5
   - `stage6_rapier`: 10/10
+
+### 7.4 `M5b-2` Post-Split Full Verification Summary
+
+- **`python -I -B scripts/forge_merge.py check-deps`**: `forge deps: ok (64 crates, 0 violations, 0 unallowlisted duplicates)`.
+- **`cargo test --offline -p crash-sim-core -p crash-sim-io -p crash-sim -p crash-race -p agent-api -p desktop-studio`**: **1,077 passed, 0 failed, 2 pre-existing ignored** (`agent-api` 11, `crash-race` 126, `crash-sim-core` 20, `crash-sim-io` 3, `crash-sim` 746, `desktop-studio` 171 + 2 ignored in `derby` & `pre_follow_capture`).
+- **Frozen & Camry readiness suites:** `validation_files` **11/11**, `structural_validation` **6/6**, `lsdyna_pipeline` **3/3**, `thin_shell_components` **3/3**, `cora_baseline` **1/1**, `parallel_solver_parity` **3/3**, `two_car_penetration` **2/2**, `two_car_sweep` **2/2**, `contact_position_follow` **9/9**, `contact_position_follow_lockstep` **1/1**, `oval_pinch` **2/2**, `crash_cad` **3/3**, `crash_agent` **16/16**.
+- **`python -I -B scripts/brief_lint.py --verify-evidence docs/stage7/STAGE7_BENCHMARK_RESULTS.json --require-comparators`**: verified (`PASS evidence`).
