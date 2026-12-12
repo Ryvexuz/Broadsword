@@ -2,14 +2,14 @@
 
 **Registry Source:** `docs/stage7/REVIEW_RESOLUTION_REGISTRY.json` (`broadsword-review-resolution-v1`)  
 **Verified Baseline:** `Broadsword@8371ca1` (`cbc2d19` code/tests), `projects/forge@3f4086e`, `LL@93aa30c` (strictly read-only quarantined)  
-**Latest Verified Status Update:** `Broadsword@a0c7b1a` / `projects/forge@601705d` (Repair Round 1 + Gate 2 Repair Group D)  
+**Latest Verified Status Update:** `Broadsword@6c6dab6` + M7 Final Closeout / `projects/forge@ab17c48` (Repair Rounds 1 & 2)  
 **Inputs Synthesized:** External review pack (`review/00_SUMMARY.md`–`07_ACTION_PLAN.md`, `review/per_crate/*`, `review/tool_output/*`), late review addenda (`d93c2a1`, `d525fd0`, `dynlib`/FFmpeg, GPU device multiplication, license compliance, Linux `crash-sim` determinism, `window-input` hang), Stage 6 verifier caveats (`scratch/render_evidence_v6/`, RTX 4050 NeDO vs XPBD, deferred harness items `mcp.rs`, `slot_gate.rs`, `BrokenPipe`, `install_dir`), Stage 7 pre-edit empirical baseline (`BASELINE_REPORT.md`: `nedo_soft_body.rs` `-1073740791` / `VUID-StandaloneSpirv-MemorySemantics-10871` halt, `4737.79s` Windows harness run, `127` unique Forge clippy warnings, `78` Codex template errors), and Greg's independent NeDO audit (`NEDO_ASSESSMENT.greg-review.md`).
 
 ---
 
 ## 1. Executive Summary & Disposition Totals
 
-A total of **86 unique substantive findings** were cataloged and triaged under independent engineering judgment. At M0 baseline, zero findings were marked `resolved` pending verification evidence; following execution of M0–M7, Repair Round 1 (`a0c7b1a`/`601705d`), and Gate 2 Repair Group D, current registry status counts stand at **`75 resolved`, `3 in_progress`, `1 open`, `5 deferred_user_auth`, and `2 rejected_with_rationale` (`86` total)**.
+A total of **86 unique substantive findings** were cataloged and triaged under independent engineering judgment. At M0 baseline, zero findings were marked `resolved` pending verification evidence; following execution of M0–M7, Repair Rounds 1 & 2 (`a0c7b1a`/`6c6dab6` root, `601705d`/`ab17c48` Forge), and M7 final closeout (`PROGRESS.md` & `LAB_LOG.md` updated), current registry status counts stand at **`76 resolved`, `2 in_progress`, `1 open`, `5 deferred_user_auth`, and `2 rejected_with_rationale` (`86` total)**.
 
 | Disposition | Count | Share | Engineering Meaning |
 |---|---:|---:|---|
@@ -68,12 +68,12 @@ All 86 findings map to disjoint file owners across `M0` → (`M1a`, `M1b`, `M2b`
 
 ---
 
-## 4. Post-Verification Status Reconciliation (`Broadsword@a0c7b1a` / `forge@601705d`)
+## 4. Post-Verification Status Reconciliation (`Broadsword@6c6dab6` + M7 / `forge@ab17c48`)
 
 | Status | Count | Findings | Notes |
 |---|---:|---|---|
-| **`resolved`** | **75** | All verified M0–M7 closures + Repair R1 / Group D closures (`REV-SEC-S6`, `REV-SEC-S12`, `REV-CI-02`, `REV-HAR-09`) | Backed by concrete commit SHAs, passing unit/integration/mutation suites, and `STAGE7_BENCHMARK_RESULTS.json` / `SECURITY_REMEDIATION_REPORT.md` / `VERIFICATION_QUALIFICATION_REPORT.md`. |
-| **`in_progress`** | **3** | `REV-DOC-01`, `REV-HAR-07`, `REV-PY-02` | `REV-DOC-01`: `PROGRESS.md` / `LAB_LOG.md` closeout awaits final M7 commit (`ROADMAP.md` / `DEVELOPMENT_PLAN.md` / `STATUS.md` done in `c9c2f1e`). `REV-HAR-07`: `error.rs` / `RunOpts` / `rustfmt` landed, ~220 `Result<_, String>` sites & statics remain. `REV-PY-02`: Python CI, `skipUnless`, and `test_{roadmap_status,shadow_canary,housekeeping}` pass, while `pyproject.toml`, `test_review_costs.py`, and `move_check.py` `git -z` remain incomplete. |
+| **`resolved`** | **76** | All verified M0–M7 closures (`REV-DOC-01` closed at M7 alongside `PROGRESS.md` & `LAB_LOG.md`) + Repair R1/R2 closures (`REV-SEC-S6`, `REV-SEC-S12`, `REV-CI-02`, `REV-HAR-09`) | Backed by concrete commit SHAs, passing unit/integration/mutation suites, and `STAGE7_BENCHMARK_RESULTS.json` / `SECURITY_REMEDIATION_REPORT.md` / `VERIFICATION_QUALIFICATION_REPORT.md` / `STAGE7_INDEPENDENT_REVIEW.md`. |
+| **`in_progress`** | **2** | `REV-HAR-07`, `REV-PY-02` | `REV-HAR-07`: `error.rs` / `RunOpts` / `rustfmt` landed, ~220 `Result<_, String>` sites & statics remain. `REV-PY-02`: Python CI, `skipUnless`, and `test_{roadmap_status,shadow_canary,housekeeping}` pass, while `pyproject.toml`, `test_review_costs.py`, and `move_check.py` `git -z` remain incomplete. |
 | **`open`** | **1** | `REV-PY-03` | Orphaned Nov-2026 scripts (`ledger_check.py`, `sync_playbook.py`, `review_dispute.py`, `shadow_*.py`) remain in `scripts/` and `broadsword.toml`. |
 | **`deferred_user_auth`** | **5** | `REV-HYG-01`, `REV-HYG-05`, `REV-HYG-06`, `REV-LIC-02`, `REV-VER-03` | Gated on explicit user authorization or physical hardware / `\\EVO-X3` (`R1` / `SPEC.md` §6). |
 | **`rejected_with_rationale`** | **2** | `REV-NEDO-07`, `REV-REJ-01` | Strictly excluded under R1 (`LL@93aa30c` quarantine, no NeDO in `crash-sim`) and oracle preservation (`COMPUTATIONAL_FOUNDATION_REGISTRY.json`). |

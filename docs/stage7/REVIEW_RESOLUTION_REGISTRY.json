@@ -10,7 +10,7 @@
     "review_snapshot_forge": "fa52449 / d93c2a1 / d525fd0"
   },
   "policy": {
-    "status_rule": "Every status reflects verified code/test/artifact evidence on Broadsword@a0c7b1a / forge@601705d plus Gate 2 Repair Group D docs. Findings with remaining code/doc gaps remain in_progress or open.",
+    "status_rule": "Every status reflects verified code/test/artifact evidence on Broadsword@6c6dab6 + M7 closeout / forge@ab17c48. Findings with remaining code/script gaps stay honestly in_progress or open.",
     "dispositions": [
       "accepted",
       "adapted",
@@ -265,7 +265,7 @@
       "baseline_revision": "Broadsword@8371ca1",
       "severity": "high",
       "reproduction": "Inspect root Markdown files and compare numbering in DEVELOPMENT_PLAN, ROADMAP, ROADMAP_V2, and PROGRESS.",
-      "status": "in_progress",
+      "status": "resolved",
       "root_cause": "Each stage/wave appended new planning docs without consolidating or retiring prior structures.",
       "remediation": "Consolidate to 1 authoritative ROADMAP.md, 1 authoritative DEVELOPMENT_PLAN.md (absorbing relevant IDEAS.md items), and 1 generated STATUS.md; retire/archive overlapping ROADMAP_V2.md, CAPABILITY_ROADMAP.md, and IDEAS.md without erasing historical evidence; keep PROGRESS.md and LAB_LOG.md factual.",
       "dependencies": [
@@ -277,7 +277,7 @@
       "owner": "M6b",
       "independent_reviewer": "M7 / teamwork_reviewer",
       "disposition": "accepted",
-      "verification_evidence_ref": "in_progress: ROADMAP.md, DEVELOPMENT_PLAN.md, STATUS.md consolidated in Broadsword@c9c2f1e (M6b); PROGRESS.md & LAB_LOG.md final closeout awaits M7 final commit"
+      "verification_evidence_ref": "Broadsword@c9c2f1e (M6b) + M7 final closeout: ROADMAP.md, DEVELOPMENT_PLAN.md, STATUS.md, PROGRESS.md, LAB_LOG.md, and STAGE7_FINAL_REPORT.md updated through Stage 7"
     },
     {
       "id": "REV-DOC-02",
@@ -2537,16 +2537,16 @@
       "verification_evidence_ref": "Broadsword@05ec1fc..a0c7b1a; max_agents=2 upheld, R1 feature freeze upheld, Stage 7 reports scoped cleanly under docs/stage7/"
     }
   ],
-  "updated_utc": "2026-12-12T07:55:00Z",
+  "updated_utc": "2026-12-12T10:00:00Z",
   "evaluated_revisions": {
-    "broadsword_root": "a0c7b1aa0c516e0c030baa2e63e9c5a8c563a7d4",
-    "forge": "601705d75e20080c31bf270b72db2d058b15ed3b",
+    "broadsword_root": "6c6dab620cd45b1f63aa87dfedeb81b97d442f41",
+    "forge": "ab17c483ceb446dd46c2f6e8df073df28fc26fad",
     "dinnerbell_ll_quarantined": "93aa30c3ca1bd18bc70b66520897517d745bcaa8"
   },
   "status_counts": {
-    "resolved": 75,
+    "resolved": 76,
     "deferred_user_auth": 5,
-    "in_progress": 3,
+    "in_progress": 2,
     "open": 1,
     "rejected_with_rationale": 2
   }

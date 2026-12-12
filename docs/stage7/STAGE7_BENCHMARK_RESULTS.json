@@ -4,8 +4,8 @@
   "timestamp_utc": "2026-12-12T07:50:00Z",
   "verdict": "PASS_WITH_CAVEATS",
   "revisions": {
-    "broadsword_root": "a0c7b1aa0c516e0c030baa2e63e9c5a8c563a7d4",
-    "forge": "601705d75e20080c31bf270b72db2d058b15ed3b",
+    "broadsword_root": "6c6dab620cd45b1f63aa87dfedeb81b97d442f41",
+    "forge": "ab17c483ceb446dd46c2f6e8df073df28fc26fad",
     "ll_quarantined_readonly": "93aa30c3ca1bd18bc70b66520897517d745bcaa8",
     "dirty_files": []
   },
