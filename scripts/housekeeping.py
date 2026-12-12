@@ -81,6 +81,8 @@ PROTECTED_ROOT_NAMES = frozenset({
     "LAB_LOG.md",
     "PROGRESS.md",
     "README.md",
+    "THIRD_PARTY_NOTICES.md",
+    "LICENSE.PENDING_USER_AUTH.md",
 })
 
 MIN_DISK_FLOOR_GB = 20.0

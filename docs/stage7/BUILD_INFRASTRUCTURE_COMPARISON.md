@@ -171,3 +171,15 @@ Measured on the local Windows workstation (AMD Ryzen 7 7445HS 6C/12T, 15.27 GiB 
   "verdict": "PASS"
 }
 ```
+
+## 7. M6c Forge `[profile.release]` (`lto = "thin"`, `codegen-units = 1`) Addendum
+
+Applied `[profile.release]` (`lto = "thin"`, `codegen-units = 1`) in `projects/forge/Cargo.toml` and measured on the same build and benchmark workload (`cargo build --manifest-path projects/forge/Cargo.toml --offline --locked --release -p crash-sim --example bench -p desktop-studio --bin broadsword-studio`, plus `bench.exe --runs 5 --case box` and `--case car` from `projects/forge/domains/physics/crash-sim`):
+
+| Metric | Baseline (`default release`) | Candidate (`lto = "thin"`, `codegen-units = 1`) | Delta |
+|---|---:|---:|---:|
+| Release build wall time (`broadsword-studio` + `bench`) | `293.647s` (`4m 53s`) | `414.423s` (`6m 54s`) | `+120.776s` (`+41.1%` slower — **losing case**) |
+| `build/release/broadsword-studio.exe` size | `14,519,808 B` | `12,579,328 B` | `-1,940,480 B` (`-13.36%`) |
+| `build/release/examples/bench.exe` size | `2,783,744 B` | `2,771,968 B` | `-11,776 B` (`-0.42%`) |
+| `crash-sim` `bench --runs 5 --case box` median | `5.681 ms` (MAD `0.369`) | `4.088 ms` (MAD `0.173`) | `-28.04%` (`1.39x` faster) |
+| `crash-sim` `bench --runs 5 --case car` median | `39.783 ms` (MAD `2.312`) | `38.599 ms` (MAD `0.648`) | `-2.98%` (`1.03x` faster) |
