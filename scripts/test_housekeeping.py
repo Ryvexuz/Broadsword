@@ -543,7 +543,11 @@ class HousekeepingTests(unittest.TestCase):
         for rel in protected_files:
             self.assertTrue((self.root / "scratch" / rel).is_file(), f"protected scratch entry deleted: {rel}")
             with self.assertRaises(hk.SafetyError):
-                hk.validate_clean_path(self.root, self.root / "scratch" / rel, hk.ConfigValues())
+                hk.validate_clean_path(
+                    self.root,
+                    self.root / "scratch" / rel,
+                    (self.root / "scratch", self.root / "build"),
+                )
 
     def test_enforces_20gb_floor_and_protects_custom_install_dir(self) -> None:
         (self.root / "broadsword.toml").write_text(

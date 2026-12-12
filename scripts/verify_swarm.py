@@ -1034,7 +1034,37 @@ VALID_VERDICTS: tuple[str, ...] = ("PASS", "PASS_WITH_CAVEATS", "FAIL")
 VALID_CARGO_PROFILES: tuple[str, ...] = ("dev", "release")
 _HEX40_RE = re.compile(r"^[0-9a-f]{40}$")
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+_PLACEHOLDER_RE = re.compile(r"<[^>]+>|REPLACE_WITH_|\b(?:TBD|TODO|XXX)\b", re.I)
+_COMPARATOR_VERDICT_RE = re.compile(r"^(?:PASS|FAIL|MIXED|LOSS|EQUAL)(?:_[A-Z0-9]+)*$")
+_PERF_CLAIM_RE = re.compile(
+    r"\b(?:perf(?:ormance)?|bench(?:mark)?|speedup|optimi[sz](?:e|ation)|nedo|solver|render|accuracy|throughput|latency|headroom|compar(?:e|ator))\b",
+    re.I,
+)
+_PERF_METRIC_KEYS = frozenset({
+    "speedup",
+    "throughput",
+    "iterations",
+    "flops",
+    "cv_pct",
+    "regression_pct",
+    "tier0_speedup",
+    "size_reduction_pct",
+})
+_SW_FALLBACK_GPU_RE = re.compile(
+    r"(?:microsoft\s+basic\s+render\s+driver|\bllvmpipe\b|\bswiftshader\b|\bwarp\b|software[-_\s]emulation|software[-_\s]fallback|cpu[-_\s]fallback)",
+    re.I,
+)
+_HW_GPU_METRIC_RE = re.compile(r"^(?:hardware_gpu_.*|gpu_hardware_.*|gpu_speedup)$", re.I)
+_TAUTOLOGY_RE = re.compile(
+    r"\b(?:tautolog\w*|mock[_\s-]*vs[_\s-]*mock|self[_\s-]*comparison|unwrap_or_default|skip[_\s-]*assert\w*|fake[_\s-]*pass|mock\s+test\s+only|always\s+pass)\b|assert!\(\s*true\s*\)",
+    re.I,
+)
+_MD_JSON_FENCE_RE = re.compile(r"```json\s*\n(.*?)\n```", re.DOTALL | re.IGNORECASE)
 _MIN_DISK_FLOOR_GB = 20.0
+
+
+def _has_placeholder(val: object) -> bool:
+    return not isinstance(val, str) or not val.strip() or bool(_PLACEHOLDER_RE.search(val))
 
 
 def _is_finite_number(val: object) -> bool:
@@ -1043,6 +1073,17 @@ def _is_finite_number(val: object) -> bool:
 
 def _is_nonneg_int(val: object) -> bool:
     return isinstance(val, int) and not isinstance(val, bool) and val >= 0
+
+
+def _iter_strings(obj: object) -> Iterable[str]:
+    if isinstance(obj, str):
+        yield obj
+    elif isinstance(obj, Mapping):
+        for v in obj.values():
+            yield from _iter_strings(v)
+    elif isinstance(obj, (list, tuple)):
+        for item in obj:
+            yield from _iter_strings(item)
 
 
 def _is_safe_rel_path(rel_path: object) -> bool:
@@ -1386,8 +1427,11 @@ def validate_evidence_record(
         )
 
     cgid = record.get("claim_or_gate_id")
-    if not isinstance(cgid, str) or not cgid.strip():
-        errors.append("claim_or_gate_id must be a non-empty string")
+    if _has_placeholder(cgid):
+        errors.append("claim_or_gate_id must be a non-empty string without placeholders")
+        cgid_str = ""
+    else:
+        cgid_str = str(cgid)
 
     ts = record.get("timestamp_utc")
     if not isinstance(ts, str) or not ts.strip():
@@ -1424,15 +1468,17 @@ def validate_evidence_record(
             errors.append("revisions.dirty_files must be a list of non-empty strings")
 
     env = record.get("environment")
+    sw_fallback = False
+    sw_token_found = False
     if not isinstance(env, Mapping):
         errors.append("environment must be an object")
     else:
         for k in ("os", "cpu", "rustc_version", "python_version"):
             val = env.get(k)
-            if not isinstance(val, str) or not val.strip():
-                errors.append(f"environment.{k} must be a non-empty string")
+            if _has_placeholder(val):
+                errors.append(f"environment.{k} must be a non-empty string without placeholders")
         gpu = env.get("gpu", "__MISSING__")
-        if gpu == "__MISSING__" or (gpu is not None and (not isinstance(gpu, str) or not gpu.strip())):
+        if gpu == "__MISSING__" or (gpu is not None and _has_placeholder(gpu)):
             errors.append("environment.gpu must be null or a non-empty string")
         ram_gb = env.get("ram_gb")
         if not _is_finite_number(ram_gb) or float(ram_gb) <= 0.0:
@@ -1440,10 +1486,32 @@ def validate_evidence_record(
         prof = env.get("cargo_profile")
         if prof not in VALID_CARGO_PROFILES:
             errors.append(f"environment.cargo_profile must be one of {VALID_CARGO_PROFILES}, got {prof!r}")
+        if "is_software_fallback" in env:
+            if not isinstance(env["is_software_fallback"], bool):
+                errors.append("environment.is_software_fallback must be boolean")
+            else:
+                sw_fallback = env["is_software_fallback"]
+
+        # Software GPU / renderer token detection across environment + hardware metadata
+        for src_label, src_val in (("environment", env), ("hardware", record.get("hardware"))):
+            for s in _iter_strings(src_val):
+                if _SW_FALLBACK_GPU_RE.search(s):
+                    sw_token_found = True
+                    break
+        if sw_token_found:
+            if "is_software_fallback" not in env or env.get("is_software_fallback") is not True:
+                errors.append(
+                    "software-emulation GPU/renderer detected: environment.is_software_fallback must be explicitly true"
+                )
+            sw_fallback = True
 
     cmd = record.get("command")
-    if not isinstance(cmd, list) or not cmd or not all(isinstance(x, str) and bool(x) for x in cmd):
+    if not isinstance(cmd, list) or not cmd or not all(isinstance(x, str) and bool(x.strip()) for x in cmd):
         errors.append("command must be a non-empty list of non-empty strings")
+    else:
+        joined_cmd = " ".join(cmd).strip().lower()
+        if joined_cmd in {"true", "echo ok", "cmd /c echo ok", "powershell -c true"}:
+            errors.append(f"command {cmd!r} is a trivial no-op, not real verification")
 
     reps = record.get("repetitions")
     if not _is_nonneg_int(reps) or int(reps) < 1:
@@ -1458,16 +1526,33 @@ def validate_evidence_record(
                 errors.append(f"counts.{ck} must be a non-negative integer")
 
     metrics = record.get("metrics")
+    metrics_ok: Mapping = {}
     if not isinstance(metrics, Mapping) or not metrics:
         errors.append("metrics must be a non-empty object")
     else:
+        metrics_ok = metrics
         if not _is_finite_number(metrics.get("wall_s")) or float(metrics["wall_s"]) < 0.0:
             errors.append("metrics.wall_s must be a finite number >= 0")
         for mk, mv in metrics.items():
             if not isinstance(mk, str) or not mk:
                 errors.append("metrics keys must be non-empty strings")
+                continue
+            if isinstance(mv, str) and _SW_FALLBACK_GPU_RE.search(mv):
+                sw_token_found = True
+                if not isinstance(env, Mapping) or env.get("is_software_fallback") is not True:
+                    errors.append(
+                        f"metrics.{mk} references software emulation ({mv!r}) without environment.is_software_fallback=true"
+                    )
+                sw_fallback = True
             elif not _is_finite_number(mv):
                 errors.append(f"metrics.{mk} must be a finite number")
+
+    if sw_fallback or sw_token_found:
+        hw_metrics = [k for k in metrics_ok if _HW_GPU_METRIC_RE.match(str(k))]
+        if hw_metrics:
+            errors.append(
+                f"software-fallback environment cannot claim hardware GPU acceleration metrics: {', '.join(sorted(hw_metrics))}"
+            )
 
     hashes = record.get("artifact_hashes_sha256")
     if not isinstance(hashes, Mapping):
@@ -1492,43 +1577,127 @@ def validate_evidence_record(
                         errors.append(f"artifact SHA-256 mismatch for {rel}: recorded {digest}, actual {actual}")
 
     comps = record.get("comparator_results")
+    is_perf_claim = (
+        require_comparators
+        or bool(_PERF_CLAIM_RE.search(cgid_str))
+        or any(k in metrics_ok for k in _PERF_METRIC_KEYS)
+    )
     if not isinstance(comps, list):
         errors.append("comparator_results must be a list")
     else:
-        if require_comparators and not comps:
-            errors.append("comparator_results must contain at least one comparator entry")
+        if is_perf_claim and not comps:
+            errors.append(
+                "performance/optimization/benchmark/comparator claim requires non-empty comparator_results"
+            )
         for idx, item in enumerate(comps):
             if not isinstance(item, Mapping):
                 errors.append(f"comparator_results[{idx}] must be an object")
                 continue
-            cname = item.get("comparator") or item.get("name")
-            if not isinstance(cname, str) or not cname.strip():
-                errors.append(f"comparator_results[{idx}] missing non-empty comparator/name")
-            cmetrics = item.get("metrics")
-            if cmetrics is not None:
-                if not isinstance(cmetrics, Mapping) or not cmetrics or not all(
-                    isinstance(k, str) and _is_finite_number(v) for k, v in cmetrics.items()
-                ):
-                    errors.append(f"comparator_results[{idx}].metrics must be a non-empty object of finite numbers")
-            elif not _is_finite_number(item.get("wall_s")):
-                errors.append(f"comparator_results[{idx}] must provide metrics or finite wall_s")
-            cverdict = item.get("verdict") or item.get("status") or item.get("outcome")
-            if not isinstance(cverdict, str) or not cverdict.strip():
-                errors.append(f"comparator_results[{idx}] missing non-empty verdict/status/outcome")
+            cname = item.get("comparator")
+            if _has_placeholder(cname):
+                errors.append(f"comparator_results[{idx}].comparator must be a non-empty string without placeholders")
+            elif cgid_str and str(cname).strip().lower() == cgid_str.strip().lower():
+                errors.append(
+                    f"comparator_results[{idx}].comparator ({cname!r}) cannot equal claim_or_gate_id (self-comparison)"
+                )
+
+            eq_basis = item.get("equivalence_basis")
+            mw = item.get("matched_work")
+            mp = item.get("matched_precision")
+            has_eq = isinstance(eq_basis, str) and not _has_placeholder(eq_basis)
+            has_matched = (
+                isinstance(mw, str)
+                and not _has_placeholder(mw)
+                and isinstance(mp, str)
+                and not _has_placeholder(mp)
+            )
+            if not (has_eq or has_matched):
+                errors.append(
+                    f"comparator_results[{idx}] must declare non-empty equivalence_basis or both matched_work and matched_precision"
+                )
+
+            for mkey in ("baseline_metrics", "candidate_metrics"):
+                mval = item.get(mkey)
+                if not isinstance(mval, Mapping) or not mval:
+                    errors.append(f"comparator_results[{idx}].{mkey} must be a non-empty metrics object")
+                else:
+                    for k, v in mval.items():
+                        if not isinstance(k, str) or not k or not _is_finite_number(v):
+                            errors.append(
+                                f"comparator_results[{idx}].{mkey}[{k!r}] must be a finite number"
+                            )
+                    if (sw_fallback or sw_token_found) and any(_HW_GPU_METRIC_RE.match(str(k)) for k in mval):
+                        errors.append(
+                            f"comparator_results[{idx}].{mkey} cannot report hardware GPU acceleration under software fallback"
+                        )
+
+            cverdict = item.get("verdict")
+            if cverdict is None:
+                cverdict = item.get("status") or item.get("outcome")
+            if not isinstance(cverdict, str) or not _COMPARATOR_VERDICT_RE.fullmatch(cverdict.strip()):
+                errors.append(
+                    f"comparator_results[{idx}].verdict must be PASS/FAIL/MIXED/LOSS/EQUAL (got {cverdict!r})"
+                )
+
+            if "losing_cases" not in item or not isinstance(item["losing_cases"], list) or any(
+                not isinstance(x, str) for x in item["losing_cases"]
+            ):
+                errors.append(
+                    f"comparator_results[{idx}].losing_cases must be a list of strings (use [] if none)"
+                )
 
     verdict = record.get("verdict")
     if verdict not in VALID_VERDICTS:
         errors.append(f"verdict must be one of {VALID_VERDICTS}, got {verdict!r}")
-    elif isinstance(counts, Mapping) and verdict == "PASS":
-        if _is_nonneg_int(counts.get("failed")) and int(counts["failed"]) > 0:
-            errors.append("verdict cannot be PASS when counts.failed > 0")
-        if not allow_known_ignored:
-            if _is_nonneg_int(counts.get("ignored")) and int(counts["ignored"]) > 0:
-                errors.append("verdict cannot be PASS when counts.ignored > 0")
-            if _is_nonneg_int(counts.get("skipped")) and int(counts["skipped"]) > 0:
-                errors.append("verdict cannot be PASS when counts.skipped > 0")
+    elif isinstance(counts, Mapping):
+        if verdict == "PASS":
+            if _is_nonneg_int(counts.get("failed")) and int(counts["failed"]) > 0:
+                errors.append("verdict cannot be PASS when counts.failed > 0")
+            if not allow_known_ignored:
+                if _is_nonneg_int(counts.get("ignored")) and int(counts["ignored"]) > 0:
+                    errors.append("verdict cannot be PASS when counts.ignored > 0")
+                if _is_nonneg_int(counts.get("skipped")) and int(counts["skipped"]) > 0:
+                    errors.append("verdict cannot be PASS when counts.skipped > 0")
+        if verdict in ("PASS", "PASS_WITH_CAVEATS") and _is_nonneg_int(counts.get("passed")) and int(counts["passed"]) == 0:
+            is_bench_only = record.get("benchmark_only") is True and isinstance(comps, list) and len(comps) > 0
+            if not is_bench_only:
+                errors.append(
+                    "counts.passed == 0 cannot pass unless benchmark_only=true with non-empty comparator_results"
+                )
+
+    # Anti-tautology marker scan
+    scan_blobs = [cgid_str]
+    if isinstance(cmd, list):
+        scan_blobs.extend(str(x) for x in cmd)
+    for key in ("notes", "summary", "assertion", "assertions"):
+        if key in record:
+            scan_blobs.append(json.dumps(record[key]))
+    if isinstance(comps, list):
+        scan_blobs.append(json.dumps(comps))
+    for blob in scan_blobs:
+        m = _TAUTOLOGY_RE.search(blob)
+        if m:
+            errors.append(f"tautological test/assertion marker detected: {m.group(0)!r}")
+            break
 
     return errors
+
+
+def load_evidence_payloads(path: Path) -> object:
+    """Load JSON evidence file, or extract `broadsword-evidence-v1` JSON fences from a Markdown report."""
+    raw = path.read_text(encoding="utf-8")
+    if path.suffix.lower() != ".md":
+        return json.loads(raw)
+    extracted: list[object] = []
+    for match in _MD_JSON_FENCE_RE.finditer(raw):
+        block = match.group(1).strip()
+        if EVIDENCE_SCHEMA_VERSION not in block:
+            continue
+        parsed = json.loads(block)
+        extracted.append(parsed)
+    if not extracted:
+        raise ValueError(f"no `{EVIDENCE_SCHEMA_VERSION}` JSON code blocks found in {path}")
+    return extracted if len(extracted) > 1 else extracted[0]
 
 
 def validate_evidence_bundle(
@@ -1726,9 +1895,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true", help="Plan and emit telemetry without running commands")
     p.add_argument("--json-out", type=Path, default=None, help="Write structured telemetry JSON to path")
     p.add_argument("--evidence-out", type=Path, default=None, help="Write broadsword-evidence-v1 JSON to path")
-    p.add_argument("--verify-evidence", type=Path, default=None, help="Validate an existing broadsword-evidence-v1 JSON file and exit")
+    p.add_argument(
+        "--verify-evidence",
+        action="store_true",
+        help="Validate one or more broadsword-evidence-v1 JSON or Markdown files and exit",
+    )
+    p.add_argument(
+        "--allow-historical-sha",
+        action="store_true",
+        help="Allow historical commit SHAs / artifact hashes when validating archival Stage 7 reports",
+    )
     p.add_argument("--headroom-spec", type=Path, default=None, help="Optional headroom gate spec JSON to enforce")
     p.add_argument("--require-comparators", action="store_true", help="Require non-empty comparator_results during evidence validation")
+    p.add_argument("files", nargs="*", type=Path, help="Evidence JSON or Markdown file(s) for --verify-evidence")
     return p
 
 
@@ -1736,19 +1915,41 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    if args.verify_evidence is not None:
-        root_path = (args.root or repo_root()).resolve()
-        try:
-            payload = json.loads(args.verify_evidence.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            print(f"verify_swarm: failed reading evidence {args.verify_evidence}: {exc}", file=sys.stderr)
+    if args.verify_evidence:
+        if not args.files:
+            print("verify_swarm: --verify-evidence requires at least one evidence file path", file=sys.stderr)
             return 2
-        errs = validate_evidence_bundle(
-            payload,
-            root=root_path,
-            allow_known_ignored=args.allow_known_ignored,
-            require_comparators=args.require_comparators,
-        )
+        root_path = (args.root or repo_root()).resolve()
+        exp_bs = None
+        exp_fg = None
+        if not args.allow_historical_sha:
+            try:
+                revs = collect_revisions(root_path)
+                exp_bs = revs["broadsword_root"]
+                exp_fg = revs["forge"]
+            except ValueError as exc:
+                print(
+                    f"verify_swarm: cannot resolve current git HEAD ({exc}); pass --allow-historical-sha for archival records",
+                    file=sys.stderr,
+                )
+                return 1
+        all_errs: list[str] = []
+        for ev_path in args.files:
+            try:
+                payload = load_evidence_payloads(ev_path)
+            except (OSError, json.JSONDecodeError, ValueError) as exc:
+                print(f"verify_swarm: failed reading evidence {ev_path}: {exc}", file=sys.stderr)
+                return 2
+            errs = validate_evidence_bundle(
+                payload,
+                root=None if args.allow_historical_sha else root_path,
+                expected_broadsword_sha=exp_bs,
+                expected_forge_sha=exp_fg,
+                allow_known_ignored=args.allow_known_ignored,
+                require_comparators=args.require_comparators,
+            )
+            for e in errs:
+                all_errs.append(f"{ev_path}: {e}")
         if args.headroom_spec is not None:
             try:
                 hr_spec = json.loads(args.headroom_spec.read_text(encoding="utf-8"))
@@ -1756,13 +1957,16 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"verify_swarm: failed reading headroom spec {args.headroom_spec}: {exc}", file=sys.stderr)
                 return 2
             disk_free_gb = shutil.disk_usage(root_path).free / float(1024**3)
-            errs.extend(validate_headroom_gate(hr_spec, disk_free_gb=disk_free_gb))
-        if errs:
-            for e in errs:
+            all_errs.extend(validate_headroom_gate(hr_spec, disk_free_gb=disk_free_gb))
+        if all_errs:
+            for e in all_errs:
                 print(f"EVIDENCE GATE FAILED: {e}", file=sys.stderr)
             return 1
         print("verify_swarm: evidence OK")
         return 0
+    if args.files:
+        print(f"verify_swarm: unexpected positional file arguments without --verify-evidence: {args.files}", file=sys.stderr)
+        return 2
 
     try:
         selected_lanes = args.lanes if args.lanes is not None else (list(lanes_for_tier(args.tier)) if args.tier else None)

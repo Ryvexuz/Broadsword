@@ -450,15 +450,26 @@ impl Tail {
     }
 }
 
-/// Read `src` line by line into `tail`, each line redacted BEFORE it is kept. Memory is bounded whatever the command prints: of a
-/// line, at most `2 * line_cap` bytes are ever held (the rest, up to its newline, is read and thrown away), and a line longer
-/// than `line_cap` keeps only its first `line_cap` bytes, followed by a note saying it was cut and how long it was: never cut
-/// silently. A line held whole is redacted whole (`Secrets::redact`); a cut line's kept part goes through `Secrets::redact_cut`,
-/// the one rule for cut text, which also masks any part of a secret the cut split (and all of it when a secret is longer).
+/// Read `src` line by line into `tail`, streaming normal lines through `RollingRedactor` so secrets split
+/// across `\n` / `\r\n` boundaries are caught BEFORE being kept. Memory is bounded whatever the command prints:
+/// of a line, at most `2 * line_cap` bytes are ever held (the rest, up to its newline, is read and thrown away),
+/// and a line longer than `line_cap` keeps only its first `line_cap` bytes, followed by a note saying it was cut
+/// and how long it was: never cut silently. A cut line's kept part goes through `Secrets::redact_cut`.
 fn pump(src: impl Read, tail: Arc<Mutex<Tail>>, secrets: Arc<Secrets>, line_cap: usize) {
     let mut r = BufReader::new(src);
     let window = line_cap.saturating_mul(2);
     let mut buf: Vec<u8> = Vec::new();
+    let mut redactor = secrets.rolling_redactor();
+    let mut pending_out = String::new();
+    let drain_lines = |pending: &mut String, tail: &Arc<Mutex<Tail>>| {
+        while let Some(pos) = pending.find('\n') {
+            let line = pending[..pos].trim_end_matches('\r').to_string();
+            pending.drain(..=pos);
+            if let Ok(mut t) = tail.lock() {
+                t.push(line);
+            }
+        }
+    };
     loop {
         buf.clear();
         let mut total = 0usize; // bytes of this line, newline included
@@ -504,21 +515,49 @@ fn pump(src: impl Read, tail: Arc<Mutex<Tail>>, secrets: Arc<Secrets>, line_cap:
         let raw = text.trim_end_matches(['\n', '\r']);
         // the line's own length, without its line ending
         let len = total - usize::from(ended) - usize::from(ended && cr);
-        let line = if len > line_cap {
+        if len > line_cap {
+            pending_out.push_str(&redactor.finish());
+            redactor = secrets.rolling_redactor();
+            drain_lines(&mut pending_out, &tail);
+            if !pending_out.is_empty() {
+                let rem = std::mem::take(&mut pending_out);
+                if let Ok(mut t) = tail.lock() {
+                    t.push(rem.trim_end_matches('\r').to_string());
+                }
+            }
             let mut keep = line_cap.min(raw.len());
             while !raw.is_char_boundary(keep) {
                 keep -= 1;
             }
             // cut RAW, then made safe by the one rule for cut text: no part of a secret the cut split can show
-            format!("{} [line cut: {len} bytes, only the first {line_cap} kept (reviewer_check_tail_kb)]", secrets.redact_cut(&raw[..keep]))
+            let line = format!(
+                "{} [line cut: {len} bytes, only the first {line_cap} kept (reviewer_check_tail_kb)]",
+                secrets.redact_cut(&raw[..keep])
+            );
+            if let Ok(mut t) = tail.lock() {
+                t.push(line);
+            }
         } else {
-            secrets.redact(raw) // held whole: every secret in it is whole too
-        };
-        if let Ok(mut t) = tail.lock() {
-            t.push(line);
+            let chunk = if ended {
+                format!("{raw}\n")
+            } else {
+                raw.to_string()
+            };
+            pending_out.push_str(&redactor.push(&chunk));
+            drain_lines(&mut pending_out, &tail);
         }
         if eof {
             break;
+        }
+    }
+    pending_out.push_str(&redactor.finish());
+    drain_lines(&mut pending_out, &tail);
+    if !pending_out.is_empty() {
+        let rem = pending_out.trim_end_matches('\r').to_string();
+        if !rem.is_empty() {
+            if let Ok(mut t) = tail.lock() {
+                t.push(rem);
+            }
         }
     }
 }
@@ -1314,6 +1353,24 @@ mod tests {
             ),
             (vec!["after"], 1)
         );
+        drop(t);
+
+        // Regression: pump streams via RollingRedactor so a secret split across `\r\n` lines is redacted before entering Tail.
+        let secrets = Arc::new(Secrets::collect(
+            Path::new("no-such-root"),
+            &[("DC_SPLIT_TOKEN".to_string(), "ABCDEFGH".to_string())],
+            6,
+        ));
+        let t = tail(20, 4096);
+        pump(
+            std::io::Cursor::new(b"prefix ABCDEFG\r\nH suffix\n"),
+            Arc::clone(&t),
+            secrets,
+            4096,
+        );
+        let t = t.lock().unwrap();
+        let joined = t.lines.iter().cloned().collect::<Vec<_>>().join("\n");
+        assert!(!joined.contains("ABCDEFG") && joined.contains("prefix [REDACTED]"), "{joined}");
         drop(t);
 
         // many ordinary lines: the kept ones stay within the byte cap (the line cap alone would allow 40 x 1000 bytes)

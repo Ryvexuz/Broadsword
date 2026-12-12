@@ -1037,6 +1037,7 @@ def valid_perf_evidence():
             "matched_precision": "f64",
             "baseline_metrics": {"wall_s": 0.38},
             "candidate_metrics": {"wall_s": 0.42},
+            "verdict": "LOSS",
             "losing_cases": ["high-aspect-ratio beam mesh: 0.42s vs 0.38s"],
         }
     ]
@@ -1105,6 +1106,30 @@ class VerificationEvidenceAndPolicyTests(unittest.TestCase):
         sw_gpu["environment"]["is_software_fallback"] = False
         self.assertIn("E3", [r for r, _, _ in bl.verify_evidence(sw_gpu)])
 
+        sw_gpu_omitted = valid_evidence()
+        del sw_gpu_omitted["environment"]["is_software_fallback"]
+        sw_gpu_omitted["environment"]["gpu"] = "WARP software-emulation"
+        self.assertIn("E3", [r for r, _, _ in bl.verify_evidence(sw_gpu_omitted)])
+
+        sw_hw_metric = valid_evidence()
+        sw_hw_metric["environment"]["gpu"] = "llvmpipe"
+        sw_hw_metric["environment"]["is_software_fallback"] = True
+        sw_hw_metric["metrics"]["hardware_gpu_ms"] = 1.5
+        sw_hw_metric["verdict"] = "PASS_WITH_CAVEATS"
+        self.assertIn("E7", [r for r, _, _ in bl.verify_evidence(sw_hw_metric)])
+
+        zero_passed = valid_evidence()
+        zero_passed["counts"]["passed"] = 0
+        self.assertIn("E4", [r for r, _, _ in bl.verify_evidence(zero_passed)])
+
+        empty_hashes = valid_evidence()
+        empty_hashes["artifact_hashes_sha256"] = {}
+        self.assertIn("E5", [r for r, _, _ in bl.verify_evidence(empty_hashes)])
+
+        missing_comp_verdict = valid_perf_evidence()
+        del missing_comp_verdict["comparator_results"][0]["verdict"]
+        self.assertIn("E6", [r for r, _, _ in bl.verify_evidence(missing_comp_verdict)])
+
         bad_verdict = valid_evidence()
         bad_verdict["counts"]["failed"] = 1
         self.assertIn("E4", [r for r, _, _ in bl.verify_evidence(bad_verdict)])
@@ -1171,6 +1196,20 @@ class VerificationEvidenceAndPolicyTests(unittest.TestCase):
             "**Done check:**\n1. `python -I scripts/test_a.py`\n"
         )
         self.assertEqual({r for r, _, _ in bl.verification_checks(high_no_v4)}, {"V4"})
+
+        # NOT RUN / manual-only in verification/donecheck fails V1 even with backtick commands present
+        not_run_bypass = brief(
+            "`scripts/a.py`",
+            "- reject invalid input (`test_neg`)\n- emit broadsword-evidence-v1",
+            done="`python -I scripts/test_a.py` passes; NOT RUN (manual)",
+        )
+        self.assertIn("V1", {r for r, _, _ in bl.verification_checks(not_run_bypass)})
+
+        plain_not_run = brief(
+            "`scripts/a.py`",
+            "- reject invalid input (`test_neg`)\n- emit broadsword-evidence-v1\n- status: NOT RUN",
+        )
+        self.assertIn("V1", {r for r, _, _ in bl.verification_checks(plain_not_run)})
 
 
 if __name__ == "__main__":

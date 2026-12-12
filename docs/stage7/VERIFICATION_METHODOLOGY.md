@@ -71,6 +71,7 @@ All structured verification outputs, `STAGE7_BENCHMARK_RESULTS.json` entries, `v
       "matched_precision": "string (e.g. f64 / f32)",
       "baseline_metrics": { "wall_s": 0.0 },
       "candidate_metrics": { "wall_s": 0.0 },
+      "verdict": "PASS | FAIL | MIXED | LOSS | EQUAL",
       "losing_cases": ["string (explicit losing/failing cases, or [] if none)"]
     }
   ],
@@ -80,13 +81,15 @@ All structured verification outputs, `STAGE7_BENCHMARK_RESULTS.json` entries, `v
 
 ### Schema Validation Rules (Fail-Closed)
 1. **No Placeholders or Missing Revisions:** Both `revisions.broadsword_root` and `revisions.forge` MUST be valid 40-hex commit SHAs. Placeholder strings (`<...>`, `TBD`, `REPLACE_...`) are rejected.
-2. **Exact Counts & Verdict Consistency:**
+2. **Exact Counts, Non-Empty Hashes & Verdict Consistency:**
    - If `counts.failed > 0`, `verdict` MUST be `"FAIL"`.
    - If `counts.ignored > 0` or `counts.skipped > 0`, `verdict` CANNOT be `"PASS"` (must be `"PASS_WITH_CAVEATS"` or `"FAIL"`, and zero-skip suites fail outright).
+   - `counts.passed == 0` CANNOT pass unless `benchmark_only: true` AND non-empty `comparator_results` are present.
+   - `artifact_hashes_sha256` MUST be non-empty (`>= 1` entry) with valid 64-hex SHA-256 digests; live `HEAD` and disk hashes are enforced by default unless `--allow-historical-sha` is explicitly passed for archival reports.
    - `repetitions` MUST be an integer `>= 1` (`>= 3` for suite timings, `>= 5` for micro-benchmarks).
 3. **Finite Raw Metrics & Path-Safe Hashes:** Every numeric value in `metrics` MUST be finite (`NaN` and `±Inf` rejected), with `wall_s >= 0.0`. Every key in `artifact_hashes_sha256` MUST be a relative path without `..` traversal and map to a 64-hex SHA-256 digest.
-4. **Hardware vs Software Explicitness:** If `environment.gpu` names a software rasterizer (`Microsoft Basic Render Driver`, `llvmpipe`, `swiftshader`, `WARP`, `CPU`) or `is_software_fallback` is `true`, hardware GPU acceleration MUST NOT be claimed.
-5. **Mandatory Comparators on Performance/Optimization/Quality Claims:** Any evidence record whose `claim_or_gate_id` or metrics represent performance, speedup, optimization, solver, rendering, or accuracy claims MUST provide a non-empty `comparator_results` list with distinct comparator names, matched work/precision metadata, baseline vs candidate metrics, and an explicit `losing_cases` array.
+4. **Hardware vs Software Explicitness:** If `environment.gpu` or any renderer/hardware/metrics field names a software rasterizer (`Microsoft Basic Render Driver`, `llvmpipe`, `swiftshader`, `WARP`, `software-emulation`), `environment.is_software_fallback` MUST be explicitly `true` (never `false` or omitted), and hardware GPU acceleration metrics (`hardware_gpu_*`, `gpu_hardware_*`, `gpu_speedup`) MUST NOT be claimed.
+5. **Mandatory Comparators on Performance/Optimization/Quality Claims:** Any evidence record whose `claim_or_gate_id` or metrics represent performance, speedup, optimization, solver, rendering, or accuracy claims MUST provide a non-empty `comparator_results` list with distinct comparator names, matched work/precision metadata (`equivalence_basis` or `matched_work` + `matched_precision`), `baseline_metrics`, `candidate_metrics`, `verdict` (`PASS`/`FAIL`/`MIXED`/`LOSS`/`EQUAL`), and an explicit `losing_cases` array.
 
 ---
 

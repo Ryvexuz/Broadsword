@@ -39,7 +39,7 @@ use crate::json::{self, J};
 use crate::sys;
 use std::io::{Read, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -559,14 +559,11 @@ impl ReviewBackend for ClaudeCli {
         if !effort.is_empty() {
             args.extend(["--effort".to_string(), effort.to_string()]);
         }
-        let env: Vec<(String, String)> = std::env::vars().collect();
-        let remove =
-            Secrets::collect(&cfg.root, &env, cfg.redact_min_chars as usize).scrub_names(&env);
         let out = run_cli(
+            cfg,
             &cli.path,
             &args,
             &cwd,
-            &remove,
             &[],
             prompt,
             Duration::from_secs(cfg.reviewer_timeout_seconds),
@@ -745,7 +742,6 @@ pub fn call_gpt(
     let env: Vec<(String, String)> = std::env::vars().collect();
     let secrets = Secrets::collect(&cfg.root, &env, cfg.redact_min_chars as usize);
     let caller = review_caller(call_type, task_id, &secrets)?;
-    let remove = secrets.scrub_names(&env);
     let cwd = cfg.scratch_dir.join("review-cwd");
     std::fs::create_dir_all(&cwd)
         .map_err(|e| CallError::Start(format!("cannot create {}: {e}", cwd.display())))?;
@@ -769,10 +765,10 @@ pub fn call_gpt(
         .map(|s| s.to_string()),
     );
     let out = run_cli(
+        cfg,
         python,
         &args,
         &cwd,
-        &remove,
         &[(CALL_TYPE_ENV, call_type), (CALLER_ENV, &caller)],
         prompt,
         Duration::from_secs(timeout_s),
@@ -813,27 +809,24 @@ pub struct CliOut {
     pub stderr: String,
 }
 
-/// Run `program args` in `cwd` with `remove` variables dropped from its environment, `stdin` fed to it, killed (with its
-/// whole process tree) after `timeout`.
+/// Run `program args` in `cwd` via `scrub::command` (`env_clear` + scrubbed env), `stdin` fed to it,
+/// killed (with its whole process tree) after `timeout`.
 pub fn run_cli(
+    cfg: &Config,
     program: &str,
     args: &[String],
     cwd: &Path,
-    remove: &[String],
     set: &[(&str, &str)],
     stdin: &str,
     timeout: Duration,
 ) -> Result<CliOut, CallError> {
     const PIPE_GRACE: Duration = Duration::from_millis(200);
-    let mut cmd = Command::new(program);
+    let mut cmd = crate::scrub::command(cfg, program);
     cmd.args(args)
         .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    for k in remove {
-        cmd.env_remove(k);
-    }
     for (k, v) in set {
         cmd.env(k, v);
     }

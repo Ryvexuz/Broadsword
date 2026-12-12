@@ -15,8 +15,8 @@ pub struct StepRun {
 
 pub(super) type Log = Arc<Mutex<std::fs::File>>;
 
-/// Every line is redacted (every `.env` value becomes `[REDACTED]`) before it reaches the terminal, the job log or the kept
-/// output. Per line: a secret split across two lines is a known limit.
+/// Stream `src` through `RollingRedactor` so every secret (including secrets split across chunk or line boundaries)
+/// becomes `[REDACTED]` before it reaches the terminal, the job log, or the kept output.
 fn tee(
     src: impl Read,
     to_stderr: bool,
@@ -27,38 +27,42 @@ fn tee(
 ) {
     let mut r = std::io::BufReader::new(src);
     let mut buf = Vec::new();
+    let mut redactor = secrets.rolling_redactor();
+    let emit_bytes = |bytes: &[u8]| {
+        if bytes.is_empty() {
+            return;
+        }
+        if !echo {
+            // machine output (cargo's JSON): kept for the caller only, never echoed or logged
+        } else if to_stderr {
+            let _ = std::io::stderr().write_all(bytes);
+        } else {
+            let _ = std::io::stdout().write_all(bytes);
+            let _ = std::io::stdout().flush();
+        }
+        if echo {
+            if let Ok(mut f) = log.lock() {
+                let _ = f.write_all(bytes);
+            }
+        }
+        if let Some(k) = &keep {
+            if let Ok(mut k) = k.lock() {
+                k.extend_from_slice(bytes);
+            }
+        }
+    };
     loop {
         buf.clear();
         match r.read_until(b'\n', &mut buf) {
             Ok(0) | Err(_) => break,
             Ok(_) => {}
         }
-        {
-            let text = String::from_utf8_lossy(&buf);
-            let red = secrets.redact(&text);
-            if red != text {
-                buf = red.into_bytes();
-            }
-        }
-        if !echo {
-            // machine output (cargo's JSON): kept for the caller only, never echoed or logged
-        } else if to_stderr {
-            let _ = std::io::stderr().write_all(&buf);
-        } else {
-            let _ = std::io::stdout().write_all(&buf);
-            let _ = std::io::stdout().flush();
-        }
-        if echo {
-            if let Ok(mut f) = log.lock() {
-                let _ = f.write_all(&buf);
-            }
-        }
-        if let Some(k) = &keep {
-            if let Ok(mut k) = k.lock() {
-                k.extend_from_slice(&buf);
-            }
-        }
+        let text = String::from_utf8_lossy(&buf);
+        let out = redactor.push(&text);
+        emit_bytes(out.as_bytes());
     }
+    let tail = redactor.finish();
+    emit_bytes(tail.as_bytes());
 }
 
 pub(super) fn kill_tree(child: &mut std::process::Child) {
@@ -285,5 +289,32 @@ mod tests {
         assert!(matches!(run.outcome, Outcome::Exited(Some(0))));
         assert_eq!(run.stdout.trim_end(), "hi");
         assert_eq!(log.trim_end(), "hi");
+    }
+
+    #[test]
+    fn tee_redacts_split_secret_across_crlf_line_boundary() {
+        let root = crate::scrub::planted::config_root("child-tee-split");
+        let log_path = root.join("tee.log");
+        let log = Arc::new(Mutex::new(std::fs::File::create(&log_path).unwrap()));
+        let keep = Arc::new(Mutex::new(Vec::new()));
+        let secrets = Arc::new(Secrets::collect(
+            Path::new("no-such-root"),
+            &[("TEE_SPLIT_TOKEN".to_string(), "ABCDEFGH".to_string())],
+            6,
+        ));
+        tee(
+            std::io::Cursor::new(b"leak=ABCDEFG\r\nH done\n"),
+            false,
+            true,
+            Arc::clone(&log),
+            Some(Arc::clone(&keep)),
+            secrets,
+        );
+        drop(log);
+        let kept = String::from_utf8(keep.lock().unwrap().clone()).unwrap();
+        let logged = std::fs::read_to_string(&log_path).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(!kept.contains("ABCDEFG") && kept.contains("leak=[REDACTED]"), "{kept:?}");
+        assert!(!logged.contains("ABCDEFG") && logged.contains("leak=[REDACTED]"), "{logged:?}");
     }
 }

@@ -330,7 +330,13 @@ fn claim(
         e.set("status", RUNNING);
     }
     if !resumed {
-        // a fresh attempt: forget what the last attempt learned (its log and review file stay)
+        let prior_blocking = if !e.get("blocking").is_empty() {
+            e.get("blocking").to_string()
+        } else {
+            e.get("prev_blocking").to_string()
+        };
+        // a fresh attempt: forget what the last attempt learned (its log and review file stay),
+        // while keeping `prev_blocking` so `loop_breaker` can compare against the prior rejection.
         for k in [
             "train",
             "train_pos",
@@ -366,6 +372,7 @@ fn claim(
             "gate_model_used",
             "verdict",
             "blocking",
+            "loop_breaker",
             "minor",
             "cost_usd",
             "tokens_in",
@@ -387,6 +394,9 @@ fn claim(
         }
         for k in SHADOW_KEYS {
             e.set(k, "");
+        }
+        if !prior_blocking.is_empty() {
+            e.set("prev_blocking", prior_blocking);
         }
         e.set(
             "attempt",

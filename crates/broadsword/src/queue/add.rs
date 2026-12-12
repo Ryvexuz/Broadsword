@@ -4,7 +4,7 @@ use super::merge::trunk_name;
 use super::rebase::{chained_base, left_train_text};
 use super::review::gating_model;
 use super::view::{short, some};
-use super::{EXIT_BAD_INPUT, EXIT_ERROR, EXIT_RETRY, QUEUED};
+use super::{EXIT_BAD_INPUT, EXIT_ERROR, EXIT_RETRY, QUEUED, REJECTED};
 use crate::config::Config;
 use crate::job;
 use crate::record;
@@ -225,6 +225,12 @@ pub fn cmd_add(
             Err(e) => return refuse(e.to_string()),
         }
     }
+    let prev_blocking = all
+        .iter()
+        .rev()
+        .find(|x| x.get("task") == task_id && x.status() == REJECTED && !x.get("blocking").is_empty())
+        .map(|x| x.get("blocking").to_string())
+        .unwrap_or_default();
     let mut e = match record::create_ext(
         &queue_dir(cfg),
         &format!("q-{}", job::file_stamp(now_secs())),
@@ -243,6 +249,9 @@ pub fn cmd_add(
     if !brief_path.is_empty() {
         e.set("brief_path", brief_path);
         e.set("brief_sha256", brief_sha256);
+    }
+    if !prev_blocking.is_empty() {
+        e.set("prev_blocking", prev_blocking);
     }
     e.set("status", QUEUED);
     e.set("attempt", "0");

@@ -9,10 +9,9 @@
 //! - a `.env` value shorter than the `redact_min_chars` setting is not redacted from text (it would blank ordinary words), but a
 //!   variable that EQUALS one is still dropped.
 //!
-//! This file depends only on std and `config.rs`, so a test crate that includes `wtgit.rs` by `#[path]` can include it too.
-//!
-//! Known limit: output is redacted line by line (job logs) or after the whole output is collected (MCP), so a secret split by a
-//! line break inside a job's output is not recognised.
+//! Text redaction (`Secrets::redact`) bridges secrets split across `\n` / `\r\n` line breaks, and `RollingRedactor`
+//! preserves at least `max_secret_len - 1` non-newline bytes (plus trailing/embedded line breaks and partial credential
+//! tokens) across streaming chunk/line boundaries in child logs and done-check output.
 
 use crate::config::{find_config_dir, main_checkout_root, normalize, Config, CONFIG_FILE};
 use crate::error::{Error, Result};
@@ -90,6 +89,10 @@ const DB_SCHEMES: &[&str] = &[
     "amqps://",
     "mssql://",
     "sqlserver://",
+    "http://",
+    "https://",
+    "ftp://",
+    "socks5://",
 ];
 
 fn is_token_byte(b: u8) -> bool {
@@ -382,7 +385,6 @@ impl Secrets {
     }
 
     /// Maximum length in bytes of any known literal secret tracked for text redaction.
-    #[allow(dead_code)]
     pub fn max_secret_len(&self) -> usize {
         self.redact.iter().map(String::len).max().unwrap_or(0)
     }
@@ -403,9 +405,8 @@ impl Secrets {
         redact_patterns(&out)
     }
 
-    /// Create a streaming redactor that preserves a rolling tail of `max_secret_len - 1` bytes
+    /// Create a streaming redactor that preserves at least `max_secret_len - 1` non-newline bytes
     /// across chunk/line boundaries so split secrets cannot slip past boundary reads.
-    #[allow(dead_code)]
     pub fn rolling_redactor(&self) -> RollingRedactor<'_> {
         RollingRedactor {
             secrets: self,
@@ -414,8 +415,7 @@ impl Secrets {
         }
     }
 
-    /// Redact a sequence of chunks/lines using a `max_secret_len - 1` rolling tail across boundaries.
-    #[allow(dead_code)]
+    /// Redact a sequence of chunks/lines using a `max_secret_len - 1` non-newline rolling tail across boundaries.
     pub fn redact_chunks<'a, I>(&self, chunks: I) -> String
     where
         I: IntoIterator<Item = &'a str>,
@@ -957,26 +957,74 @@ pub mod planted {
     }
 }
 
-/// Streaming redactor maintaining a rolling tail of `max_secret_len - 1` bytes across chunk/line boundaries.
-#[allow(dead_code)]
+/// Streaming redactor maintaining at least `max_secret_len - 1` non-newline bytes across chunk/line boundaries.
 pub struct RollingRedactor<'a> {
     secrets: &'a Secrets,
     buf: String,
     tail_bytes: usize,
 }
 
-#[allow(dead_code)]
+fn rolling_cut_index(buf: &str, tail_non_nl: usize) -> usize {
+    let bytes = buf.as_bytes();
+    let mut cut = if tail_non_nl == 0 {
+        bytes.len()
+    } else {
+        let mut non_nl = 0usize;
+        let mut found = None;
+        for (i, &b) in bytes.iter().enumerate().rev() {
+            if b != b'\r' && b != b'\n' {
+                non_nl += 1;
+                if non_nl == tail_non_nl {
+                    found = Some(i);
+                    break;
+                }
+            }
+        }
+        match found {
+            Some(i) => i,
+            None => return 0,
+        }
+    };
+    // Also protect any incomplete URL credential or token pattern at the trailing boundary (bounded <= 256 bytes).
+    let scan_from = bytes.len().saturating_sub(256);
+    let mut token_start = bytes.len();
+    for (i, &b) in bytes[scan_from..].iter().enumerate().rev() {
+        if b.is_ascii_whitespace() || matches!(b, b'"' | b'\'' | b'<' | b'>' | b'=') {
+            token_start = scan_from + i + 1;
+            break;
+        }
+        if scan_from + i == scan_from {
+            token_start = scan_from;
+        }
+    }
+    if token_start < bytes.len() {
+        let tail_tok = buf[token_start..].to_ascii_lowercase();
+        let looks_pattern = DB_SCHEMES.iter().any(|s| tail_tok.starts_with(s) || s.starts_with(tail_tok.as_str()))
+            || tail_tok.starts_with("sk-")
+            || tail_tok.starts_with("ghp_")
+            || tail_tok.starts_with("gho_")
+            || tail_tok.starts_with("ghu_")
+            || tail_tok.starts_with("ghs_")
+            || tail_tok.starts_with("ghr_")
+            || tail_tok.starts_with("github_pat_")
+            || tail_tok.starts_with("akia")
+            || tail_tok.starts_with("aiza")
+            || tail_tok.starts_with("xox");
+        if looks_pattern {
+            cut = cut.min(token_start);
+        }
+    }
+    while cut > 0 && !buf.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    cut
+}
+
 impl<'a> RollingRedactor<'a> {
     pub fn push(&mut self, chunk: &str) -> String {
         self.buf.push_str(chunk);
         self.buf = self.secrets.redact(&self.buf);
-        if self.buf.len() <= self.tail_bytes {
-            return String::new();
-        }
-        let mut cut = self.buf.len() - self.tail_bytes;
-        while cut > 0 && !self.buf.is_char_boundary(cut) {
-            cut -= 1;
-        }
+        let cut = rolling_cut_index(&self.buf, self.tail_bytes);
         if cut == 0 {
             return String::new();
         }
@@ -1386,7 +1434,39 @@ mod tests {
         let chunked = s.redact_chunks(["x sk-split-", "\nsecret-9876543210 y"]);
         assert_eq!(chunked, "x [REDACTED]\n y");
 
+        // Regression: exact length-L secret split across `\r\n` at chunk boundary (`"ABCDEFG\r\n"` + `"H"` for 8-byte `"ABCDEFGH"`)
+        let s8 = one("ABCDEFGH");
+        assert_eq!(s8.max_secret_len(), 8);
+        assert_eq!(s8.redact_chunks(["ABCDEFG\r\n", "H"]), "[REDACTED]\n");
+        assert_eq!(s8.redact_chunks(["pre-ABCDEFG\r\n", "H-post"]), "pre-[REDACTED]\n-post");
+
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn redacts_http_https_ftp_socks5_credentials_and_preserves_clean_urls() {
+        let s = Secrets::default();
+        let msg = concat!(
+            "HTTP_PROXY=http://alice:s3cr3t@proxy.local:8080 ",
+            "HTTPS_PROXY=https://bob:pw99@secure-proxy.local:8443/v1 ",
+            "FTP=ftp://user:ftppass@files.example.com:21/dir ",
+            "SOCKS=socks5://u:p@127.0.0.1:1080 ",
+            "CLEAN=https://example.com/path?x=1&y=2 ",
+            "CLEAN_AT=https://example.com/@handle"
+        );
+        let red = s.redact(msg);
+        assert!(!red.contains("alice") && !red.contains("s3cr3t"), "{red}");
+        assert!(red.contains("http://[REDACTED]@proxy.local:8080"), "{red}");
+        assert!(!red.contains("bob") && !red.contains("pw99"), "{red}");
+        assert!(red.contains("https://[REDACTED]@secure-proxy.local:8443/v1"), "{red}");
+        assert!(!red.contains("ftppass") && red.contains("ftp://[REDACTED]@files.example.com:21/dir"), "{red}");
+        assert!(!red.contains("u:p") && red.contains("socks5://[REDACTED]@127.0.0.1:1080"), "{red}");
+        assert!(red.contains("CLEAN=https://example.com/path?x=1&y=2"), "{red}");
+        assert!(red.contains("CLEAN_AT=https://example.com/@handle"), "{red}");
+
+        // Also across chunk boundary
+        let chunked = s.redact_chunks(["HTTPS_PROXY=https://user:pass", "@proxy.local:8080/ok"]);
+        assert_eq!(chunked, "HTTPS_PROXY=https://[REDACTED]@proxy.local:8080/ok");
     }
 
     #[test]

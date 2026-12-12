@@ -423,6 +423,7 @@ pub fn check_four_layer_metadata(metadata: &str) -> Result<usize, DepRuleError> 
     };
     let mut group_pairs: Vec<(String, String)> = Vec::new();
     let mut foundation_crates: BTreeSet<String> = BTreeSet::new();
+    let mut foundation_deps: Vec<(String, String)> = Vec::new();
     for p in pkgs {
         if !matches!(p.get("source"), Some(J::Null)) {
             continue;
@@ -438,6 +439,22 @@ pub fn check_four_layer_metadata(metadata: &str) -> Result<usize, DepRuleError> 
         if let Some((group, is_foundation)) = layer_group_from_manifest(root, manifest) {
             if is_foundation {
                 foundation_crates.insert(name.to_string());
+                let J::Arr(deps) = p
+                    .get("dependencies")
+                    .ok_or_else(|| bad(&format!("package {name} has no `dependencies`")))?
+                else {
+                    return Err(bad(&format!(
+                        "package {name}: `dependencies` is not an array"
+                    )));
+                };
+                for d in deps {
+                    let dn = d.get("name").and_then(J::str).ok_or_else(|| {
+                        bad(&format!(
+                            "package {name}: a dependency has no string `name`"
+                        ))
+                    })?;
+                    foundation_deps.push((name.to_string(), dn.to_string()));
+                }
             }
             group_pairs.push((name.to_string(), group));
         }
@@ -451,17 +468,22 @@ pub fn check_four_layer_metadata(metadata: &str) -> Result<usize, DepRuleError> 
     check_edges(&crates, &edges, &rules)?;
     if !foundation_crates.is_empty() {
         let mut violations = Vec::new();
-        for (from, to) in &edges {
-            if foundation_crates.contains(from) {
-                violations.push(Violation {
-                    from: from.clone(),
-                    from_group: "core/foundation".to_string(),
-                    to: to.clone(),
-                    to_group: rules
+        for (from, to) in foundation_deps {
+            if foundation_crates.contains(&from) {
+                let to_group = if crates.contains(&to) {
+                    rules
                         .groups
-                        .get(to)
+                        .get(&to)
                         .cloned()
-                        .unwrap_or_else(|| "unknown".to_string()),
+                        .unwrap_or_else(|| "unknown".to_string())
+                } else {
+                    "external".to_string()
+                };
+                violations.push(Violation {
+                    from,
+                    from_group: "core/foundation".to_string(),
+                    to,
+                    to_group,
                 });
             }
         }
@@ -500,5 +522,20 @@ mod tests {
             check_four_layer_metadata(bad_foundation),
             Err(DepRuleError::Forbidden(_))
         ));
+
+        let bad_foundation_ext = r#"{
+            "workspace_root": "/ws",
+            "packages": [
+                {"name": "foundation", "source": null, "manifest_path": "/ws/core/foundation/Cargo.toml", "dependencies": [{"name": "serde"}]},
+                {"name": "timeline", "source": null, "manifest_path": "/ws/platform/timeline/Cargo.toml", "dependencies": []}
+            ]
+        }"#;
+        match check_four_layer_metadata(bad_foundation_ext) {
+            Err(DepRuleError::Forbidden(v)) => {
+                assert_eq!(v.len(), 1);
+                assert_eq!((v[0].from.as_str(), v[0].to.as_str(), v[0].to_group.as_str()), ("foundation", "serde", "external"));
+            }
+            other => panic!("expected Forbidden external dep for foundation, got {other:?}"),
+        }
     }
 }

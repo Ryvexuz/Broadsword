@@ -8,8 +8,10 @@ import sys
 sys.dont_write_bytecode = True
 
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -81,6 +83,14 @@ class CheckLicensesUnitTests(unittest.TestCase):
             )
             errs2 = cl.check_no_unilateral_license(root, forge)
             self.assertTrue(any("must not set `license`" in e for e in errs2), errs2)
+            (forge / "Cargo.toml").write_text('[workspace]\nmembers = []\n', encoding="utf-8")
+
+            # Negative control 3: deeply nested member Cargo.toml (depth 4 under forge)
+            deep = forge / "domains" / "a" / "b" / "deep" / "Cargo.toml"
+            deep.parent.mkdir(parents=True)
+            deep.write_text('[package]\nname = "deep"\nversion = "0.1.0"\nlicense = "MIT"\n', encoding="utf-8")
+            errs3 = cl.check_no_unilateral_license(root, forge)
+            self.assertTrue(any("deep" in str(e) and "must not set `license`" in e for e in errs3), errs3)
 
     def test_missing_crate_or_gpl_crate_in_metadata_rejected(self) -> None:
         fake_meta = {
@@ -98,10 +108,49 @@ class CheckLicensesUnitTests(unittest.TestCase):
         )
         self.assertEqual(count, 2)
         self.assertTrue(any("`bad 0.9.9`" in e and "GPL" in e for e in errs), errs)
-        self.assertTrue(any("missing crate entry `bad` `0.9.9`" in e for e in errs), errs)
+        self.assertTrue(any("missing same-row crate entry `bad` `0.9.9`" in e for e in errs), errs)
+
+    def test_cross_row_crate_version_mismatch_rejected(self) -> None:
+        fake_meta = {
+            "workspace_members": [],
+            "packages": [
+                {"id": "alpha#1.0.0", "name": "alpha", "version": "1.0.0", "license": "MIT"},
+                {"id": "beta#2.0.0", "name": "beta", "version": "2.0.0", "license": "MIT"},
+            ],
+        }
+        swapped_notices = "| `alpha` | `2.0.0` | `MIT` |\n| `beta` | `1.0.0` | `MIT` |\n"
+        errs, _ = cl.check_cargo_metadata_and_notices(
+            "forge",
+            fake_meta,
+            [("forge/THIRD_PARTY_NOTICES.md", swapped_notices)],
+        )
+        self.assertTrue(any("`alpha` `1.0.0`" in e for e in errs), errs)
+        self.assertTrue(any("`beta` `2.0.0`" in e for e in errs), errs)
+
+    def test_symlink_under_shared_native_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            forge = root / "projects" / "forge"
+            evil_link = root / "shared" / "native" / "evil_link"
+            evil_link.mkdir(parents=True)
+            notices = [("root/THIRD_PARTY_NOTICES.md", ""), ("forge/THIRD_PARTY_NOTICES.md", "")]
+            orig_is_symlink = Path.is_symlink
+
+            def fake_is_symlink(p: Path) -> bool:
+                if p == evil_link:
+                    return True
+                return orig_is_symlink(p)
+
+            with (
+                mock.patch.object(cl.native_deps, "verify_manifest", side_effect=cl.native_deps.NativeDepsError("skip")),
+                mock.patch.object(Path, "is_symlink", fake_is_symlink),
+            ):
+                errs, _ = cl.check_native_supply_chain(root, forge, notices)
+            self.assertTrue(any("forbidden symlink" in e and "evil_link" in e for e in errs), errs)
 
 
 class CheckLicensesIntegrationTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("cargo") is not None, "cargo not installed")
     def test_real_workspace_passes_supply_chain_gate(self) -> None:
         res = cl.run_check(ROOT)
         self.assertTrue(res["ok"], f"supply-chain gate failed: {res['errors']}")

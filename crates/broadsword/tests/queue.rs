@@ -477,6 +477,58 @@ fn train_one(r: &Root, file: &str, content: &str) -> (String, String) {
 
 #[path = "queue/review.rs"]
 mod review;
+
+#[test]
+fn loop_breaker_triggers_on_consecutive_identical_rejections_in_live_queue() {
+    let r = Root::new("loopbrk", 30);
+    let id = r.started("src");
+    let buggy = lib_with("\npub fn sub(a: i32, b: i32) -> i32 {\n    a + b // PLANTED_BUG: still wrong\n}\n");
+    r.commit(&r.wt(&id), "src/lib.rs", &buggy, "task: add sub (attempt 1)");
+    let e1 = r.add(&id, "low", "sonnet");
+    let o1 = r.run(&["queue", "run", "--entry", &e1]);
+    assert_eq!(o1.code, 5, "{}{}", o1.stdout, o1.stderr);
+    assert_eq!(r.status(&e1), "rejected");
+    let e1_text = fs::read_to_string(r.entry_file(&e1)).unwrap();
+    assert!(!e1_text.contains("loop_breaker = src/lib.rs"), "first rejection cannot trigger loop_breaker: {e1_text}");
+
+    // Re-queue with the same blocking defect still present in the diff.
+    let still_buggy = lib_with("\npub fn sub(a: i32, b: i32) -> i32 {\n    a + b // PLANTED_BUG: untouched\n}\n");
+    r.commit(&r.wt(&id), "src/lib.rs", &still_buggy, "task: tweak comment (attempt 2)");
+    let e2 = r.add(&id, "low", "sonnet");
+    let e2_queued = fs::read_to_string(r.entry_file(&e2)).unwrap();
+    assert!(
+        e2_queued.contains("prev_blocking = src/lib.rs:1 - planted bug"),
+        "queue add must carry prior blocking into prev_blocking: {e2_queued}"
+    );
+    let o2 = r.run(&["queue", "run", "--entry", &e2]);
+    assert_eq!(o2.code, 5, "{}{}", o2.stdout, o2.stderr);
+    assert_eq!(r.status(&e2), "rejected");
+    let e2_after = fs::read_to_string(r.entry_file(&e2)).unwrap();
+    assert!(
+        e2_after.contains("loop_breaker = src/lib.rs:1 - planted bug"),
+        "consecutive identical rejection must set loop_breaker: {e2_after}"
+    );
+    assert!(
+        r.field(&e2, "reason").contains("loop_breaker: repeated blocking finding(s)"),
+        "{}",
+        r.show(&e2)
+    );
+    assert!(
+        r.show(&e2).contains("loop_breaker: 1 blocking finding(s) recurred"),
+        "{}",
+        r.show(&e2)
+    );
+
+    // Fix the bug, re-queue, and verify loop_breaker clears and the entry merges.
+    let fixed = lib_with("\npub fn sub(a: i32, b: i32) -> i32 {\n    a - b\n}\n");
+    r.commit(&r.wt(&id), "src/lib.rs", &fixed, "task: actually fix sub");
+    let e3 = r.add(&id, "low", "sonnet");
+    let o3 = r.run(&["queue", "run", "--entry", &e3]);
+    assert_eq!(o3.code, 0, "{}{}", o3.stdout, o3.stderr);
+    assert_eq!(r.status(&e3), "merged");
+    let e3_after = fs::read_to_string(r.entry_file(&e3)).unwrap();
+    assert!(!e3_after.contains("loop_breaker = src/lib.rs"), "{e3_after}");
+}
 #[path = "queue/merge.rs"]
 mod merge;
 #[path = "queue/check.rs"]

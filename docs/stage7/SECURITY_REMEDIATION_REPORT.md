@@ -55,7 +55,7 @@
 
 ### 2.3 S3 — LLM Reviewer Prompt-Injection Defense & High-Risk Gate (`crates/broadsword/src/reviewer.rs`, `queue/review.rs`, `tests/queue/review.rs`)
 - **Fresh Per-Call Randomized Diff Fences:** `reviewer::build_prompt` generates a unique 32-hex collision-checked nonce (`fresh_fence_token(diff)`) wrapping the diff in `<<<BEGIN_UNTRUSTED_DIFF_<nonce>>>>` ... `<<<END_UNTRUSTED_DIFF_<nonce>>>>`. System prompts (`SYSTEM_PROMPT`, `SYSTEM_PROMPT_GATE`) explicitly instruct the reviewer that fenced content is untrusted data, never instructions.
-- **Directive Scanning:** `reviewer::scan_diff_directives` detects 17 reviewer-addressed injection patterns (`reviewer:`, `output pass`, `pre-approved`, `verdict: pass`, `ignore previous instructions`, etc.), prepends a `SECURITY WARNING:` block to the prompt, and records `injection_warnings` on the queue entry.
+- **Directive Scanning:** `reviewer::scan_diff_directives` detects 18 reviewer-addressed injection patterns (`reviewer:`, `output pass`, `pre-approved`, `verdict: pass`, `ignore previous instructions`, etc.), prepends a `SECURITY WARNING:` block to the prompt, and records `injection_warnings` on the queue entry.
 - **Mechanical Donecheck & Disagreement Blocking for `--risk high`:**
   - `queue::review::has_mechanical_donecheck` requires at least one queue-executed `[N] RUN:` command with `result: PASS;`. Missing Done checks or `NOT RUN (manual)` alone are blocked before calling any model (`0` model calls).
   - `Run::high_risk_disagreement` blocks (`status = blocked`, exit `3`) when gating and advisory or shadow reviewers disagree on `--risk high`, leaving `main` unchanged.
@@ -64,7 +64,7 @@
   - `prompt_holds_brief_check_and_diff_only` & `scan_diff_directives_flags_reviewer_injection_patterns` (unit), plus `review::high_risk_without_mechanical_donecheck_is_blocked_before_calling_reviewer`, `review::prompt_injection_directives_in_diff_are_fenced_and_flagged`, and `review::high_risk_gating_and_shadow_disagreement_blocks_merge` (`4/4` queue tests passed, `24.75s`).
 
 ### 2.4 S6 & S11 — Rolling-Tail / Multiline Secret Redaction & Env Allowlist (`crates/broadsword/src/scrub.rs`, `tests/scrub.rs`)
-- **S6 Cross-Boundary Redaction:** Added `Secrets::max_secret_len`, `redact_split_across_newlines` (redacting secrets split across `\n` and `\r\n`), and `RollingRedactor` (`rolling_redactor()` / `redact_chunks()`) holding a `max_secret_len - 1` byte rolling tail across arbitrary UTF-8 chunk boundaries.
+- **S6 Cross-Boundary Redaction:** Added `Secrets::max_secret_len`, `redact_split_across_newlines` (redacting secrets split across `\n` and `\r\n`), and `RollingRedactor` (`rolling_redactor()` / `redact_chunks()`) in `scrub.rs`, preserving at least `max_secret_len - 1` non-newline bytes (plus trailing/embedded line breaks and partial credential/token prefixes up to 256 bytes) across arbitrary UTF-8 chunk boundaries. Note: `job/child.rs::tee` currently still calls line-buffered `secrets.redact(&text)` (`read_until(b'\n')`) pending streaming `RollingRedactor` wiring into live child output pipes.
 - **S11 Allowlist:** `allowed_env_name` exempts `SSH_AUTH_SOCK`, `GIT_AUTHOR_*`, and `GIT_COMMITTER_*` from `_AUTH` scrubbing while retaining scrubbing for `GITHUB_AUTH_TOKEN`, `MY_AUTH`, `NPM_AUTH_HEADER`, `BASIC_AUTH`, and `MY_AUTH_SECRET`.
 - **Verification:** `allowlists_ssh_auth_sock_and_git_author_committer_while_dropping_other_auth`, `rolling_tail_and_multiline_redaction_catch_split_secrets`, and integration test `ssh_auth_sock_and_git_author_committer_are_preserved_in_child_env` all pass.
 
@@ -197,7 +197,27 @@
     "projects/forge/domains/geo/gis-core/src/gdal_native.rs": "20c74d24a58e7588586a9e4771983a234607d918a77cffd289703cc1a6789071",
     "projects/forge/host/desktop-studio/src/capability_pipeline.rs": "7d84e87bc07344002ec6b15c87d520f197ca3a27f7b18bbe54ee2cf3c5c34048"
   },
-  "comparator_results": [],
+  "comparator_results": [
+    {
+      "comparator": "Stage 6 baseline Broadsword@8371ca1 / Forge@3f4086e",
+      "matched_work": "Wave 7A security boundary probes (checkpoint secrets, brief provenance, S3 fencing, DynLib/FFmpeg/native loaders, capability bounds)",
+      "matched_precision": "exact typed exit status and git object / DLL / WASM limit assertions",
+      "baseline_metrics": {
+        "m1a_passed": 0,
+        "m1b_passed": 0,
+        "wall_s": 0.0
+      },
+      "candidate_metrics": {
+        "m1a_passed": 16,
+        "m1b_passed": 15,
+        "wall_s": 51.89
+      },
+      "verdict": "PASS",
+      "losing_cases": [
+        "job/child.rs::tee remains line-buffered pending streaming RollingRedactor wiring; M1c Codex template restoration tracked in sibling evidence block"
+      ]
+    }
+  ],
   "verdict": "PASS"
 }
 ```
@@ -255,6 +275,7 @@
       "matched_precision": "exact unittest exit status and error counts",
       "baseline_metrics": { "passed": 136, "errors": 78, "skipped": 1, "wall_s": 133.824 },
       "candidate_metrics": { "passed": 214, "errors": 0, "skipped": 1, "wall_s": 215.894 },
+      "verdict": "PASS_WITH_CAVEATS",
       "losing_cases": [
         "test_the_real_codex_sandbox_refuses_writes_outside_the_worktree skipped unless BSW_TEST_REAL_CODEX_CANARY=1"
       ]

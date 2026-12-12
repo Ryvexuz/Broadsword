@@ -47,6 +47,7 @@
       "candidate_metrics": {
         "wall_s": 0.0
       },
+      "verdict": "FAIL",
       "losing_cases": [
         "explicitly list every workload/regime where candidate loses or fails, or [] if none"
       ]

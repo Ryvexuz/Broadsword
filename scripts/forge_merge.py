@@ -884,7 +884,8 @@ def cmd_merge_batch(args: argparse.Namespace, root: Path) -> int:
             forge_dir=forge_dir,
             headroom_path=Path(args.headroom) if getattr(args, "headroom", None) is not None else None,
             require_comparators=bool(getattr(args, "require_comparators", False)),
-            check_live_revisions=bool(getattr(args, "check_live_revisions", False)),
+            check_live_revisions=not bool(getattr(args, "allow_historical_sha", False)),
+            allow_historical_sha=bool(getattr(args, "allow_historical_sha", False)),
         )
         if errs:
             for e in errs:
@@ -958,19 +959,20 @@ def check_evidence_gate(
     forge_dir: Path | None = None,
     headroom_path: Path | None = None,
     require_comparators: bool = False,
-    check_live_revisions: bool = False,
+    check_live_revisions: bool = True,
+    allow_historical_sha: bool = False,
     allow_known_ignored: bool = False,
 ) -> list[str]:
     """Validate `broadsword-evidence-v1` artifact/revision integrity and optional headroom gate."""
     vs = _load_verify_swarm()
     try:
-        payload = json.loads(evidence_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        payload = vs.load_evidence_payloads(evidence_path)
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
         return [f"cannot read evidence file `{evidence_path}`: {exc}"]
 
     exp_bs = None
     exp_fg = None
-    if check_live_revisions:
+    if check_live_revisions and not allow_historical_sha:
         try:
             revs = vs.collect_revisions(root, forge_dir=forge_dir)
             exp_bs = revs["broadsword_root"]
@@ -980,7 +982,7 @@ def check_evidence_gate(
 
     errs = vs.validate_evidence_bundle(
         payload,
-        root=root,
+        root=None if allow_historical_sha else root,
         expected_broadsword_sha=exp_bs,
         expected_forge_sha=exp_fg,
         require_comparators=require_comparators,
@@ -1010,13 +1012,15 @@ def check_evidence_gate(
 def cmd_verify_evidence(args: argparse.Namespace, root: Path) -> int:
     root_dir = Path(args.root).resolve() if args.root else root
     forge_dir = Path(args.forge).resolve() if args.forge else (root_dir / "projects" / "forge")
+    allow_hist = bool(args.allow_historical_sha)
     errs = check_evidence_gate(
         Path(args.evidence),
         root=root_dir,
         forge_dir=forge_dir,
         headroom_path=Path(args.headroom) if args.headroom else None,
         require_comparators=args.require_comparators,
-        check_live_revisions=args.check_live_revisions,
+        check_live_revisions=not allow_hist,
+        allow_historical_sha=allow_hist,
     )
     if errs:
         for e in errs:
@@ -1062,16 +1066,18 @@ def build_parser(default_forge: Path) -> argparse.ArgumentParser:
     p_mb.add_argument("--evidence", default=None, help="Optional broadsword-evidence-v1 JSON gate file")
     p_mb.add_argument("--headroom", default=None, help="Optional workload headroom gate JSON file")
     p_mb.add_argument("--require-comparators", action="store_true", help="Require non-empty comparator_results")
-    p_mb.add_argument("--check-live-revisions", action="store_true", help="Verify evidence SHAs match live HEAD")
+    p_mb.add_argument("--check-live-revisions", action="store_true", help="Verify evidence SHAs match live HEAD (default)")
+    p_mb.add_argument("--allow-historical-sha", action="store_true", help="Allow archival SHAs/hashes")
     p_mb.add_argument("branches", nargs="+", help="Branches to merge into --base")
 
-    p_ev = sub.add_parser("verify-evidence", help="Validate broadsword-evidence-v1 JSON and optional headroom gate")
-    p_ev.add_argument("evidence", help="Path to evidence JSON file")
+    p_ev = sub.add_parser("verify-evidence", help="Validate broadsword-evidence-v1 JSON/Markdown and optional headroom gate")
+    p_ev.add_argument("evidence", help="Path to evidence JSON or Markdown file")
     p_ev.add_argument("--root", default=None, help="Broadsword repo root for artifact SHA-256 verification")
-    p_ev.add_argument("--forge", default=str(default_forge), help="Path to forge workspace")
+    p_ev.add_argument("--forge", default=None, help="Path to forge workspace (defaults to <root>/projects/forge)")
     p_ev.add_argument("--headroom", default=None, help="Optional headroom gate spec JSON")
     p_ev.add_argument("--require-comparators", action="store_true", help="Require non-empty comparator_results")
-    p_ev.add_argument("--check-live-revisions", action="store_true", help="Verify SHAs match live git HEAD")
+    p_ev.add_argument("--check-live-revisions", action="store_true", help="Verify SHAs match live git HEAD (default)")
+    p_ev.add_argument("--allow-historical-sha", action="store_true", help="Allow archival SHAs/hashes")
 
     return parser
 

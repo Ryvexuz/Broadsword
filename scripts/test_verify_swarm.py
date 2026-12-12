@@ -396,8 +396,12 @@ class EvidenceAndHeadroomGateTests(unittest.TestCase):
                 [
                     {
                         "comparator": "baseline_lbfgs",
-                        "metrics": {"wall_s": 1.80},
+                        "matched_work": "10k DOF fairing mesh, 1e-6 residual",
+                        "matched_precision": "f64",
+                        "baseline_metrics": {"wall_s": 1.80},
+                        "candidate_metrics": {"wall_s": 1.25},
                         "verdict": "PASS",
+                        "losing_cases": [],
                     }
                 ]
                 if with_comparator
@@ -543,6 +547,7 @@ class EvidenceAndHeadroomGateTests(unittest.TestCase):
                 "--root",
                 str(self.root),
                 "--verify-evidence",
+                "--allow-historical-sha",
                 str(ev_file),
                 "--require-comparators",
             ],
@@ -563,6 +568,7 @@ class EvidenceAndHeadroomGateTests(unittest.TestCase):
                 str(ev_file),
                 "--root",
                 str(self.root),
+                "--allow-historical-sha",
                 "--require-comparators",
             ],
             capture_output=True,
@@ -570,6 +576,100 @@ class EvidenceAndHeadroomGateTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(fm_ok.returncode, 0, fm_ok.stderr)
+
+        # Without --allow-historical-sha, non-git root / mismatched SHA must fail closed (exit 1)
+        res_strict = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(SCRIPT),
+                "--root",
+                str(self.root),
+                "--verify-evidence",
+                str(ev_file),
+                "--require-comparators",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res_strict.returncode, 1, res_strict.stdout + res_strict.stderr)
+
+        # Real git repo: matching HEAD + matching disk hash passes; tampered artifact fails closed
+        subprocess.run(["git", "-C", str(self.root), "init", "-b", "main"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(self.root), "config", "user.name", "t"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(self.root), "config", "user.email", "t@e.invalid"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(self.root), "add", "artifacts/raw.json"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(self.root), "commit", "-m", "init"], check=True, capture_output=True)
+        head_sha = subprocess.run(
+            ["git", "-C", str(self.root), "rev-parse", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        forge_dir = self.root / "projects" / "forge"
+        forge_dir.mkdir(parents=True)
+        subprocess.run(["git", "-C", str(forge_dir), "init", "-b", "main"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(forge_dir), "config", "user.name", "t"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(forge_dir), "config", "user.email", "t@e.invalid"], check=True, capture_output=True)
+        (forge_dir / "Cargo.toml").write_text("[workspace]\nmembers = []\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(forge_dir), "add", "Cargo.toml"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(forge_dir), "commit", "-m", "forge init"], check=True, capture_output=True)
+        forge_sha = subprocess.run(
+            ["git", "-C", str(forge_dir), "rev-parse", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+        live_rec = json.loads(json.dumps(rec))
+        live_rec["revisions"]["broadsword_root"] = head_sha
+        live_rec["revisions"]["forge"] = forge_sha
+        live_ev_file = self.root / "live_evidence.json"
+        live_ev_file.write_text(json.dumps(live_rec, indent=2), encoding="utf-8")
+
+        fm_live_ok = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(fm_script),
+                "verify-evidence",
+                str(live_ev_file),
+                "--root",
+                str(self.root),
+                "--require-comparators",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(fm_live_ok.returncode, 0, fm_live_ok.stdout + fm_live_ok.stderr)
+
+        # Stale SHA fails without --allow-historical-sha
+        stale_rec = json.loads(json.dumps(live_rec))
+        stale_rec["revisions"]["broadsword_root"] = "d" * 40
+        stale_ev_file = self.root / "stale_evidence.json"
+        stale_ev_file.write_text(json.dumps(stale_rec, indent=2), encoding="utf-8")
+        res_stale = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(SCRIPT),
+                "--root",
+                str(self.root),
+                "--verify-evidence",
+                str(stale_ev_file),
+                "--require-comparators",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res_stale.returncode, 1, res_stale.stdout + res_stale.stderr)
+        self.assertIn("mismatch", res_stale.stderr)
 
         # Tamper artifact -> forge_merge verify-evidence must fail closed (exit 1)
         self.artifact.write_text('{"tampered": true}\n', encoding="utf-8")
@@ -580,7 +680,7 @@ class EvidenceAndHeadroomGateTests(unittest.TestCase):
                 "-B",
                 str(fm_script),
                 "verify-evidence",
-                str(ev_file),
+                str(live_ev_file),
                 "--root",
                 str(self.root),
                 "--require-comparators",
@@ -591,6 +691,49 @@ class EvidenceAndHeadroomGateTests(unittest.TestCase):
         )
         self.assertEqual(fm_bad.returncode, 1, fm_bad.stdout + fm_bad.stderr)
         self.assertIn("SHA-256 mismatch", fm_bad.stderr)
+
+    def test_negative_challenger_bypasses_software_gpu_zero_passed_and_auto_comparators(self) -> None:
+        # Bypass 1: software GPU tokens with is_software_fallback omitted/false or hardware_gpu_ms metric
+        for gpu_tok in ("Microsoft Basic Render Driver", "WARP", "llvmpipe", "SwiftShader"):
+            rec = self._sample_record(with_comparator=True)
+            rec["environment"]["gpu"] = gpu_tok
+            errs_omitted = VS.validate_evidence_record(rec, root=self.root)
+            self.assertTrue(any("is_software_fallback" in e for e in errs_omitted), (gpu_tok, errs_omitted))
+
+            rec_false = json.loads(json.dumps(rec))
+            rec_false["environment"]["is_software_fallback"] = False
+            errs_false = VS.validate_evidence_record(rec_false, root=self.root)
+            self.assertTrue(any("is_software_fallback" in e for e in errs_false), (gpu_tok, errs_false))
+
+            rec_hw_claim = json.loads(json.dumps(rec))
+            rec_hw_claim["environment"]["is_software_fallback"] = True
+            rec_hw_claim["metrics"]["hardware_gpu_ms"] = 1.2
+            rec_hw_claim["verdict"] = "PASS_WITH_CAVEATS"
+            errs_hw = VS.validate_evidence_record(rec_hw_claim, root=self.root)
+            self.assertTrue(any("hardware GPU" in e for e in errs_hw), (gpu_tok, errs_hw))
+
+        # Bypass 2: counts.passed == 0 rejected unless benchmark_only=true + non-empty comparator_results
+        zero_passed = self._sample_record(with_comparator=True)
+        zero_passed["counts"]["passed"] = 0
+        errs_zero = VS.validate_evidence_record(zero_passed, root=self.root)
+        self.assertTrue(any("counts.passed == 0" in e for e in errs_zero), errs_zero)
+
+        zero_passed["benchmark_only"] = True
+        self.assertEqual(VS.validate_evidence_record(zero_passed, root=self.root), [])
+
+        # Bypass 3: auto-require comparator_results on perf/speedup/benchmark claims without --require-comparators
+        perf_no_comp = self._sample_record(with_comparator=False)
+        perf_no_comp["claim_or_gate_id"] = "perf-solver-speedup"
+        perf_no_comp["metrics"]["speedup"] = 2.5
+        errs_perf = VS.validate_evidence_record(perf_no_comp, root=self.root, require_comparators=False)
+        self.assertTrue(any("comparator_results" in e for e in errs_perf), errs_perf)
+
+        # Unified comparator schema rejects missing baseline_metrics/candidate_metrics/losing_cases/verdict
+        for bad_key in ("baseline_metrics", "candidate_metrics", "losing_cases", "verdict"):
+            bad_comp = self._sample_record(with_comparator=True)
+            del bad_comp["comparator_results"][0][bad_key]
+            errs_comp = VS.validate_evidence_record(bad_comp, root=self.root)
+            self.assertTrue(any(bad_key in e for e in errs_comp), (bad_key, errs_comp))
 
     def test_tiers_unit_lib_and_lare_experiment_projection(self) -> None:
         lanes = VS.default_lanes(self.root)

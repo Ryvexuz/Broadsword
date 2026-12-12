@@ -649,6 +649,11 @@ pub(super) fn run_job_recorded(
                 }
             }
         }
+        let redacted_summary = secrets.redact_chunks(summary.iter().flat_map(|l| [l.as_str(), "\n"]));
+        let summary: Vec<String> = redacted_summary
+            .lines()
+            .map(str::to_string)
+            .collect();
         info.summary = summary.clone();
         println!("--- summary ---");
         for l in &summary {

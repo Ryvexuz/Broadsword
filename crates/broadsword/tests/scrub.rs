@@ -55,12 +55,6 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
         "already scrubbed via scrub::apply (run_child, the MCP tool child)",
     ),
     (
-        "reviewer.rs",
-        "Command::new(program)",
-        1,
-        "run_cli: scrubbed by its callers' remove list (Secrets::scrub_names, the same rule)",
-    ),
-    (
         "sys.rs",
         "Command::new(\"taskkill\")",
         1,

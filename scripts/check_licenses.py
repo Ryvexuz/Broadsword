@@ -28,6 +28,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tomllib
 
@@ -173,6 +174,51 @@ def is_spdx_zero_gpl(expr: str | None) -> tuple[bool, str]:
     return False, f"license {expr!r} is not in PERMISSIVE_SPDX allow-list"
 
 
+def _collect_cargo_manifests(root: Path, forge: Path) -> list[Path]:
+    seen: set[Path] = set()
+    manifests: list[Path] = []
+
+    def _add(p: Path) -> None:
+        if p.is_file():
+            rp = p.resolve()
+            if rp not in seen:
+                seen.add(rp)
+                manifests.append(p)
+
+    _add(root / "Cargo.toml")
+    _add(forge / "Cargo.toml")
+    skip_dirs = frozenset({"target", "build", ".git", "worktrees", "scratch"})
+    for base in (root / "crates", forge):
+        if not base.is_dir():
+            continue
+        for dp, dns, fns in os.walk(base, followlinks=False):
+            dns[:] = sorted(d for d in dns if d not in skip_dirs and not Path(dp, d).is_symlink())
+            if "Cargo.toml" in fns:
+                _add(Path(dp) / "Cargo.toml")
+
+    if shutil.which("cargo") is not None:
+        for top in (root / "Cargo.toml", forge / "Cargo.toml"):
+            if not top.is_file():
+                continue
+            try:
+                res = subprocess.run(
+                    ["cargo", "metadata", "--manifest-path", str(top), "--no-deps", "--format-version", "1", "--offline", "--locked"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    check=False,
+                )
+                if res.returncode == 0:
+                    meta = json.loads(res.stdout)
+                    ws_ids = set(meta.get("workspace_members") or [])
+                    for pkg in meta.get("packages", []):
+                        if pkg.get("id") in ws_ids and isinstance(pkg.get("manifest_path"), str):
+                            _add(Path(pkg["manifest_path"]))
+            except OSError:
+                pass
+    return manifests
+
+
 def check_no_unilateral_license(root: Path, forge: Path) -> list[str]:
     errors: list[str] = []
     for label, base in (("root", root), ("forge", forge)):
@@ -185,9 +231,7 @@ def check_no_unilateral_license(root: Path, forge: Path) -> list[str]:
                     f"{label}: unilateral distribution license file `{forbidden_name}` found (Rule R1 forbids selecting license without user authorization)"
                 )
 
-    manifests = [root / "Cargo.toml", root / "crates" / "broadsword" / "Cargo.toml", forge / "Cargo.toml"]
-    for pat in ("*/*/Cargo.toml", "*/*/*/Cargo.toml"):
-        manifests.extend(sorted(forge.glob(pat)))
+    manifests = _collect_cargo_manifests(root, forge)
 
     for mf in manifests:
         if "target" in mf.parts or not mf.is_file():
@@ -240,11 +284,13 @@ def check_cargo_metadata_and_notices(
         ok, reason = is_spdx_zero_gpl(lic)
         if not ok:
             errors.append(f"{label} crate `{name} {ver}` failed zero-GPL check: {reason}")
-        needle_name = f"`{name}`"
-        needle_ver = f"`{ver}`"
+        row_pat = re.compile(
+            rf"^\s*\|\s*`{re.escape(str(name))}`\s*\|\s*`{re.escape(str(ver))}`\s*\|",
+            re.MULTILINE,
+        )
         for n_label, n_text in notices_texts:
-            if needle_name not in n_text or needle_ver not in n_text:
-                errors.append(f"{n_label}: missing crate entry `{name}` `{ver}`")
+            if not row_pat.search(n_text):
+                errors.append(f"{n_label}: missing same-row crate entry `{name}` `{ver}`")
     return errors, len(ext_pkgs)
 
 
@@ -268,13 +314,28 @@ def check_native_supply_chain(
                     errors.append(f"{n_label}: missing native bundle `{pkg.id}`")
 
     native_dir = root / "shared" / "native"
-    if native_dir.is_dir():
+    if native_dir.is_symlink():
+        errors.append("forbidden symlink at shared/native")
+    elif native_dir.is_dir():
         for dp, dns, fns in os.walk(native_dir, followlinks=False):
-            dns[:] = [d for d in dns if not Path(dp, d).is_symlink()]
+            kept_dns: list[str] = []
+            for d in dns:
+                dp_child = Path(dp, d)
+                if dp_child.is_symlink():
+                    rel = dp_child.relative_to(native_dir).as_posix()
+                    errors.append(f"forbidden symlink directory in shared/native: {rel}")
+                else:
+                    kept_dns.append(d)
+            dns[:] = kept_dns
             for fn in fns:
+                fp = Path(dp, fn)
+                if fp.is_symlink():
+                    rel = fp.relative_to(native_dir).as_posix()
+                    errors.append(f"forbidden symlink file in shared/native: {rel}")
+                    continue
                 low = fn.lower()
                 if any(bad in low for bad in ("libx264", "x264", "libx265", "xvid")):
-                    rel = Path(dp, fn).relative_to(native_dir).as_posix()
+                    rel = fp.relative_to(native_dir).as_posix()
                     errors.append(f"forbidden GPL codec binary present in shared/native: {rel}")
 
         ffmpeg_exe = native_dir / "ffmpeg-lgpl-9.1" / "bin" / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")

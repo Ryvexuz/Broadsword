@@ -189,6 +189,31 @@ mod posix_parse {
         Some((state, start))
     }
 
+    pub(super) fn proc_ppid_pgid(text: &str) -> Option<(u32, u32)> {
+        let close = text.rfind(')')?;
+        let rest = text.get(close + 1..)?.trim_start();
+        let mut fields = rest.split_whitespace();
+        let _state = fields.next()?;
+        let ppid = fields.next()?.parse::<u32>().ok()?;
+        let pgid = fields.next()?.parse::<u32>().ok()?;
+        Some((ppid, pgid))
+    }
+
+    pub(super) fn descendants_from_table(root: u32, pairs: &[(u32, u32)]) -> Vec<u32> {
+        let mut out = Vec::new();
+        let mut queue = std::collections::VecDeque::from([root]);
+        let mut seen = std::collections::HashSet::from([root]);
+        while let Some(cur) = queue.pop_front() {
+            for &(pid, ppid) in pairs {
+                if ppid == cur && pid != 0 && seen.insert(pid) {
+                    out.push(pid);
+                    queue.push_back(pid);
+                }
+            }
+        }
+        out
+    }
+
     pub(super) fn proc_meminfo(text: &str) -> Result<Ram, String> {
         let mut total_kb: Option<u64> = None;
         let mut avail_kb: Option<u64> = None;
@@ -411,6 +436,9 @@ pub fn start_time(pid: u32) -> Option<u64> {
 
 /// Kill a process and everything it started.
 pub fn kill_tree(pid: u32) {
+    if pid == 0 {
+        return;
+    }
     #[cfg(windows)]
     let _ = std::process::Command::new("taskkill")
         .args(["/T", "/F", "/PID", &pid.to_string()])
@@ -418,7 +446,33 @@ pub fn kill_tree(pid: u32) {
         .stderr(std::process::Stdio::null())
         .status();
     #[cfg(not(windows))]
-    run_kill(&["-9", &pid.to_string()]);
+    {
+        for desc in unix_descendants(pid).into_iter().rev() {
+            let _ = run_kill(&["-9", &desc.to_string()]);
+        }
+        let _ = run_kill(&["-9", &format!("-{pid}")]);
+        let _ = run_kill(&["-9", &pid.to_string()]);
+    }
+}
+
+#[cfg(not(windows))]
+fn unix_descendants(root: u32) -> Vec<u32> {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    let mut pairs = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        if let Ok(text) = std::fs::read_to_string(entry.path().join("stat")) {
+            if let Some((ppid, _)) = posix_parse::proc_ppid_pgid(&text) {
+                pairs.push((pid, ppid));
+            }
+        }
+    }
+    posix_parse::descendants_from_table(root, &pairs)
 }
 
 #[cfg(not(windows))]
@@ -716,7 +770,8 @@ pub mod group {
         }
 
         pub fn kill(&self) -> bool {
-            super::run_kill(&["-9", &format!("-{}", self.0)])
+            super::kill_tree(self.0);
+            true
         }
 
         pub fn running(&self) -> Result<u32, String> {
@@ -850,5 +905,9 @@ mod tests {
         let df = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 100000 40000 60000 40% /\n";
         let d = posix_parse::df_pk(df).unwrap();
         assert_eq!((d.total, d.free), (100000 * 1024, 60000 * 1024));
+
+        assert_eq!(posix_parse::proc_ppid_pgid(stat), Some((1, 1234)));
+        let desc = posix_parse::descendants_from_table(10, &[(11, 10), (12, 10), (13, 11), (99, 1)]);
+        assert_eq!(desc, vec![11, 12, 13]);
     }
 }

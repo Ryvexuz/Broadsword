@@ -6,7 +6,7 @@
           {
             "crate_path": "core/asset-db::codec",
             "id": "rkyv_lz4",
-            "is_default": true,
+            "is_default": false,
             "license": "MIT",
             "maturity": "integrated",
             "provider": "rkyv 0.8 + lz4_flex",
@@ -15,7 +15,7 @@
           {
             "crate_path": "core/asset-db",
             "id": "bsdb_v1",
-            "is_default": false,
+            "is_default": true,
             "license": "FirstParty",
             "maturity": "integrated",
             "provider": "AssetDb / DerivedCache",
@@ -116,7 +116,7 @@
           "backend": {
             "crate_path": "core/asset-db",
             "id": "bsdb_v1",
-            "is_default": false,
+            "is_default": true,
             "license": "FirstParty",
             "maturity": "integrated",
             "provider": "AssetDb / DerivedCache",
@@ -186,7 +186,7 @@
           "backend": {
             "crate_path": "core/asset-db::codec",
             "id": "rkyv_lz4",
-            "is_default": true,
+            "is_default": false,
             "license": "MIT",
             "maturity": "integrated",
             "provider": "rkyv 0.8 + lz4_flex",
@@ -748,7 +748,7 @@
           {
             "crate_path": "platform/mediaio::upscale",
             "id": "lanczos3",
-            "is_default": true,
+            "is_default": false,
             "license": "FirstParty",
             "maturity": "integrated",
             "provider": "MediaIO Lanczos3",
@@ -766,7 +766,7 @@
           {
             "crate_path": "platform/mediaio::upscale",
             "id": "edge_directed",
-            "is_default": false,
+            "is_default": true,
             "license": "FirstParty",
             "maturity": "integrated",
             "provider": "MediaIO Edge-Directed",
@@ -866,7 +866,7 @@
           {
             "crate_path": "core/mesh-kernel::spatial",
             "id": "parry3d",
-            "is_default": true,
+            "is_default": false,
             "license": "Apache-2.0",
             "maturity": "integrated",
             "provider": "parry3d 0.31.1",
@@ -884,7 +884,7 @@
           {
             "crate_path": "core/adaptive-geom::optimize",
             "id": "meshopt",
-            "is_default": false,
+            "is_default": true,
             "license": "MIT OR Apache-2.0",
             "maturity": "integrated",
             "provider": "meshopt 0.7.0",
@@ -953,7 +953,7 @@
           "backend": {
             "crate_path": "core/adaptive-geom::optimize",
             "id": "meshopt",
-            "is_default": false,
+            "is_default": true,
             "license": "MIT OR Apache-2.0",
             "maturity": "integrated",
             "provider": "meshopt 0.7.0",
@@ -1046,7 +1046,7 @@
           "backend": {
             "crate_path": "core/mesh-kernel::spatial",
             "id": "parry3d",
-            "is_default": true,
+            "is_default": false,
             "license": "Apache-2.0",
             "maturity": "integrated",
             "provider": "parry3d 0.31.1",
@@ -2854,7 +2854,7 @@
           {
             "crate_path": "domains/render/path-tracer::embree_rt::Embree4Accel",
             "id": "embree4",
-            "is_default": true,
+            "is_default": false,
             "license": "Apache-2.0",
             "maturity": "integrated",
             "provider": "Intel Embree v4.5.0",
@@ -2872,7 +2872,7 @@
           {
             "crate_path": "domains/render/path-tracer::integrator::render_candidate",
             "id": "bvh_reference",
-            "is_default": false,
+            "is_default": true,
             "license": "FirstParty",
             "maturity": "integrated",
             "provider": "Broadsword Bvh Reference",
@@ -2974,7 +2974,7 @@
           "backend": {
             "crate_path": "domains/render/path-tracer::integrator::render_candidate",
             "id": "bvh_reference",
-            "is_default": false,
+            "is_default": true,
             "license": "FirstParty",
             "maturity": "integrated",
             "provider": "Broadsword Bvh Reference",
@@ -3147,7 +3147,7 @@
           "backend": {
             "crate_path": "domains/render/path-tracer::embree_rt::Embree4Accel",
             "id": "embree4",
-            "is_default": true,
+            "is_default": false,
             "license": "Apache-2.0",
             "maturity": "integrated",
             "provider": "Intel Embree v4.5.0",

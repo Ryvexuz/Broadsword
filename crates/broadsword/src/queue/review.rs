@@ -98,7 +98,11 @@ impl<'a> Run<'a> {
         }
         let tier = routing_tier(self.e.get("risk"), diff.len());
         self.e.set("routing_tier", tier);
-        let prev_blocking = self.e.get("blocking").to_string();
+        let prev_blocking = if !self.e.get("prev_blocking").is_empty() {
+            self.e.get("prev_blocking").to_string()
+        } else {
+            self.e.get("blocking").to_string()
+        };
         let brief = with_done_check(self.e.get("brief"), self.e.get("done_check"));
         let tail_budget = (self.cfg.reviewer_check_tail_kb as usize)
             .saturating_mul(1024)
