@@ -636,6 +636,26 @@ def _prompt_tokens_from_messages(rv, messages: list[dict]) -> int:
     return rv.estimate_prompt_tokens(*parts)
 
 
+def compact_history(messages: list[dict], max_total_chars: int = 120_000) -> list[dict]:
+    """Keep system + initial user prompt + most recent turns when history grows past `max_total_chars`."""
+    if max_total_chars <= 0 or len(messages) <= 4:
+        return messages
+    total = sum(len(json.dumps(m, ensure_ascii=False)) for m in messages)
+    if total <= max_total_chars:
+        return messages
+    head = messages[:2]
+    tail = list(messages[2:])
+    while len(tail) > 2:
+        cur = sum(len(json.dumps(m, ensure_ascii=False)) for m in head + tail)
+        if cur <= max_total_chars:
+            break
+        # Drop oldest assistant+tool group cleanly without leaving an orphaned tool message at the front.
+        tail.pop(0)
+        while tail and tail[0].get("role") == "tool":
+            tail.pop(0)
+    return head + [{"role": "system", "content": "[earlier tool turns omitted to stay within context budget]"}] + tail
+
+
 def run_agent(args, key: str, server: McpServer, offered: list[dict], run: Run, messages: list[dict], root: Path | None = None) -> None:
     allowed = {t["name"] for t in offered}
     openai_tools = [to_openai_tool(t) for t in offered]
@@ -646,12 +666,15 @@ def run_agent(args, key: str, server: McpServer, offered: list[dict], run: Run, 
         "OPENAI_REVIEW_CALL_TYPE": os.environ.get("OPENAI_REVIEW_CALL_TYPE") or "mcp",
     }
     for _ in range(args.max_turns):
+        active_messages = compact_history(messages)
+        est_in = _prompt_tokens_from_messages(rv, active_messages)
+        est_usd = rv.estimate_call_cost_usd(spend_root, args.model, est_in)
         try:
-            rv.cap_gate(spend_root, "api")
+            _, _, res_token = rv.reserve_gate(spend_root, "api", est_usd)
         except (rv.Refused, rv.oc.Fail) as e:
             raise Fail(str(e))
         run.turns += 1
-        payload: dict = {"model": args.model, "messages": messages}
+        payload: dict = {"model": args.model, "messages": active_messages}
         if openai_tools:
             payload["tools"] = openai_tools
         try:
@@ -662,18 +685,19 @@ def run_agent(args, key: str, server: McpServer, offered: list[dict], run: Run, 
             used = run.add_usage(usage)
             pt_raw = usage.get("prompt_tokens") if isinstance(usage, dict) else None
             ct_raw = usage.get("completion_tokens") if isinstance(usage, dict) else None
-            tin = int(pt_raw) if isinstance(pt_raw, int) and not isinstance(pt_raw, bool) and pt_raw > 0 else _prompt_tokens_from_messages(rv, messages)
+            tin = int(pt_raw) if isinstance(pt_raw, int) and not isinstance(pt_raw, bool) and pt_raw > 0 else est_in
             tout = int(ct_raw) if isinstance(ct_raw, int) and not isinstance(ct_raw, bool) and ct_raw >= 0 else 0
             resp_model = response.get("model") if isinstance(response.get("model"), str) and response.get("model") else args.model
         except Exception:
-            est_in = _prompt_tokens_from_messages(rv, messages)
             rv.ledger_row(
                 spend_root,
                 ledger_env,
                 args.model,
                 {"is_error": True, "modelUsage": {args.model: {"inputTokens": est_in, "outputTokens": 0}}},
                 "api",
+                reservation_token=res_token,
             )
+            rv.release_reservation(spend_root, res_token)
             raise
         note = rv.ledger_row(
             spend_root,
@@ -681,8 +705,10 @@ def run_agent(args, key: str, server: McpServer, offered: list[dict], run: Run, 
             args.model,
             {"is_error": False, "modelUsage": {resp_model: {"inputTokens": tin, "outputTokens": tout}}},
             "api",
+            reservation_token=res_token,
         )
         if note:
+            rv.release_reservation(spend_root, res_token)
             err(f"warning: {note}")
         messages.append(clean_assistant(message))
         run.events.append({"type": "response", "turn": run.turns, "usage": used, "model": response.get("model"), "finish_reason": choice.get("finish_reason")})

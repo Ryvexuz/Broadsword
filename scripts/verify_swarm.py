@@ -47,6 +47,22 @@ REQUIRED_LANES: tuple[str, ...] = (
     "regression",
 )
 
+VERIFICATION_TIERS: dict[str, tuple[str, ...]] = {
+    "tier-0": ("dag-license", "unit"),
+    "tier-1": ("dag-license", "native-zero-skip", "unit", "security-clients"),
+    "tier-2": ("dag-license", "native-zero-skip", "unit", "integration", "security-clients"),
+    "tier-3": REQUIRED_LANES,
+    "tier-4": REQUIRED_LANES,
+}
+LARE_EXPERIMENT_SCHEMA = "broadsword-lare-experiment-v1"
+
+
+def lanes_for_tier(tier: str) -> tuple[str, ...]:
+    if tier not in VERIFICATION_TIERS:
+        raise ValueError(f"unknown verification tier `{tier}`; expected one of {tuple(VERIFICATION_TIERS)}")
+    return VERIFICATION_TIERS[tier]
+
+
 _RUST_SUMMARY_RE = re.compile(
     r"test result:\s+(?P<status>ok|FAILED)\.\s+"
     r"(?P<passed>\d+)\s+passed;\s+"
@@ -238,7 +254,7 @@ def default_lanes(root: Path) -> dict[str, LaneSpec]:
             depends_on=("dag-license",),
             commands=(
                 CommandSpec(
-                    argv=("cargo", "test", "--offline", "--locked", "-p", "broadsword", "--bin", "broadsword"),
+                    argv=("cargo", "test", "--offline", "--locked", "-p", "broadsword", "--lib"),
                 ),
             ),
             uses_cargo=True,
@@ -1301,6 +1317,54 @@ def swarm_report_to_evidence(
     )
 
 
+def evidence_to_lare_record(
+    evidence: Mapping,
+    *,
+    experiment_id: str,
+    hypothesis: str,
+    metric_name: str = "wall_s",
+    baseline_value: float | None = None,
+    comparator_label: str | None = None,
+) -> dict:
+    """Project a validated `broadsword-evidence-v1` record into a LARE-compatible experiment ledger entry.
+
+    Strictly Broadsword-internal (`quarantine_scope = "broadsword-only"`): preserves `LL@93aa30c` read-only quarantine.
+    """
+    if not isinstance(experiment_id, str) or not experiment_id.strip():
+        raise ValueError("experiment_id must be non-empty")
+    if not isinstance(hypothesis, str) or not hypothesis.strip():
+        raise ValueError("hypothesis must be non-empty")
+    metrics = evidence.get("metrics") if isinstance(evidence.get("metrics"), Mapping) else {}
+    if metric_name not in metrics:
+        raise ValueError(f"metric `{metric_name}` not present in evidence.metrics")
+    val = float(metrics[metric_name])
+    if not math.isfinite(val):
+        raise ValueError(f"metric `{metric_name}` must be finite")
+    delta = (val - float(baseline_value)) if baseline_value is not None else None
+    verdict = str(evidence.get("verdict") or "FAIL")
+    decision = "KEEP" if (verdict == "PASS" and (delta is None or delta <= 0.0)) else ("NEEDS_TRIAGE" if verdict == "PASS" else "DISCARD")
+    return {
+        "schema_version": LARE_EXPERIMENT_SCHEMA,
+        "quarantine_scope": "broadsword-only",
+        "experiment_id": experiment_id.strip(),
+        "hypothesis": hypothesis.strip(),
+        "timestamp_utc": evidence.get("timestamp_utc"),
+        "claim_or_gate_id": evidence.get("claim_or_gate_id"),
+        "revisions": dict(evidence.get("revisions") or {}),
+        "metric": {
+            "name": metric_name,
+            "value": val,
+            "baseline": float(baseline_value) if baseline_value is not None else None,
+            "delta": delta,
+        },
+        "comparator": comparator_label,
+        "verdict": verdict,
+        "decision": decision,
+        "counts": dict(evidence.get("counts") or {}),
+        "artifact_hashes_sha256": dict(evidence.get("artifact_hashes_sha256") or {}),
+    }
+
+
 def validate_evidence_record(
     record: object,
     *,
@@ -1645,6 +1709,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--root", type=Path, default=None, help="Broadsword repo root")
     p.add_argument("--build-dir", type=Path, default=None, help="Shared CARGO_TARGET_DIR (default: <root>/build)")
     p.add_argument("--lanes", nargs="+", default=None, help="Subset of lanes to run")
+    p.add_argument("--tier", choices=tuple(VERIFICATION_TIERS), default=None, help="Verification tier preset (tier-0..tier-4)")
     p.add_argument("--exclude", nargs="+", default=(), help="Lanes to exclude")
     p.add_argument("--max-workers", type=int, default=4, help="Max concurrent verification lanes")
     p.add_argument("--max-cargo-workers", type=int, default=1, help="Max concurrent Cargo lanes")
@@ -1700,10 +1765,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     try:
+        selected_lanes = args.lanes if args.lanes is not None else (list(lanes_for_tier(args.tier)) if args.tier else None)
         report = run_swarm(
             root=args.root,
             build_dir=args.build_dir,
-            selected_lanes=args.lanes,
+            selected_lanes=selected_lanes,
             exclude_lanes=args.exclude,
             max_workers=args.max_workers,
             max_cargo_workers=args.max_cargo_workers,

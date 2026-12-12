@@ -251,7 +251,7 @@ class CoderTests(unittest.TestCase):
         if os.name == "nt":
             (self.bin / "codex.cmd").write_text(f'@"{sys.executable}" -I -B "%~dp0fake_codex.py" %*\r\n', encoding="utf-8")
         else:
-            (self.bin / "codex").write_text(f'#!/bin/sh\nexec "{sys.executable}" -I -B "$(dirname "$0")/fake_codex.py" "$@"\n', encoding="utf-8")
+            (self.bin / "codex").write_text(f'#!/bin/sh\nexec "{sys.executable}" -I -B "{self.bin / "fake_codex.py"}" "$@"\n', encoding="utf-8")
             (self.bin / "codex").chmod(0o755)
 
     def tearDown(self):
@@ -494,7 +494,9 @@ class CoderTests(unittest.TestCase):
     def test_read_only_set_on_an_unclaimed_file_is_a_breach(self):
         res = self.assert_meta_breach("M_ro", "README.md")
         self.assertIn("modified file README.md", res["changed_paths"])
-        self.assertFalse(os.access(self.wt / "README.md", os.W_OK), "left as the coder set it")
+        self.assertFalse(os.stat(self.wt / "README.md").st_mode & stat.S_IWRITE, "write bit cleared")
+        if os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() != 0):
+            self.assertFalse(os.access(self.wt / "README.md", os.W_OK), "left as the coder set it")
 
     @unittest.skipUnless(os.name == "nt", "the hidden attribute exists only on Windows")
     def test_hidden_set_on_an_unclaimed_folder_is_a_breach(self):

@@ -37,6 +37,7 @@ def load_script():
     return module
 
 
+@unittest.skipUnless(sys.platform == "win32", "Windows-only: reapply invokes PowerShell qadd.ps1")
 class ReapplyTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(dir=HERE.parent / SETTINGS["scratch_dir"], prefix="ra-")

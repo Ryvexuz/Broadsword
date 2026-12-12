@@ -1,6 +1,7 @@
 //! End-to-end tests for `broadsword install`: the real binary installing itself into throwaway roots under scratch/.
 
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -98,9 +99,29 @@ fn install_copies_the_running_binary_into_install_dir() {
 fn a_running_copy_is_renamed_aside_and_cleaned_up_by_a_later_install() {
     let r = Root::new("aside", "build/bin");
     assert_eq!(r.run(&r.exe(), &["install"]).status.code(), Some(0));
-    // Run the installed copy as an MCP server: it sits waiting on stdin and holds its own exe open.
-    let mut holder: Child = Command::new(r.target()).arg("mcp").current_dir(&r.dir).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-    std::thread::sleep(Duration::from_millis(500));
+    // Run the installed copy as an MCP server: wait for `initialize` readiness so we know it holds its exe open.
+    let mut holder: Child = Command::new(r.target())
+        .arg("mcp")
+        .current_dir(&r.dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = holder.stdin.as_mut().unwrap();
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-06-18","capabilities":{{}},"clientInfo":{{"name":"t","version":"0"}}}}}}"#
+        )
+        .unwrap();
+        stdin.flush().unwrap();
+    }
+    let mut ready_line = String::new();
+    BufReader::new(holder.stdout.take().unwrap())
+        .read_line(&mut ready_line)
+        .unwrap();
+    assert!(ready_line.contains("protocolVersion"), "holder failed to start: {ready_line}");
     assert!(holder.try_wait().unwrap().is_none());
 
     let o = r.run(&r.exe(), &["install"]);
@@ -134,7 +155,7 @@ fn a_running_copy_is_renamed_aside_and_cleaned_up_by_a_later_install() {
         if r.old_copies().is_empty() {
             break;
         }
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(50));
     }
     assert!(r.old_copies().is_empty(), "old copy not cleaned up: {:?}\n{last}", r.old_copies());
     assert_eq!(fs::read(r.target()).unwrap(), fs::read(bin()).unwrap());
@@ -258,4 +279,17 @@ edition = \"2021\"
         assert!(err.contains("refusing to install") && err.contains(want), "{err}");
         assert!(!r.target().exists(), "nothing was copied");
     }
+}
+
+#[test]
+fn install_outside_build_dir_survives_build_cleanup() {
+    let r = Root::new("toolsbin", "tools/bin");
+    let exe = r.exe();
+    let o = r.run(&exe, &["install"]);
+    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    let installed = r.dir.join("tools/bin").join(format!("broadsword{}", std::env::consts::EXE_SUFFIX));
+    assert!(installed.is_file(), "installed binary must live under tools/bin");
+    // Deleting build/ (simulating `cargo clean`) must leave tools/bin untouched.
+    fs::remove_dir_all(r.dir.join("build")).unwrap();
+    assert!(installed.is_file(), "tools/bin binary must survive build/ cleanup");
 }

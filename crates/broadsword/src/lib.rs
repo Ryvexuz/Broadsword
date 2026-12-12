@@ -3,6 +3,35 @@
 use std::io::{ErrorKind, Read as _};
 use std::process::ExitCode;
 
+/// Build provenance stamped at compile time by `build.rs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuildProvenance {
+    pub version: &'static str,
+    pub git_sha: &'static str,
+    pub git_dirty: &'static str,
+    pub built_at_utc: &'static str,
+}
+
+impl BuildProvenance {
+    pub const CURRENT: Self = Self {
+        version: env!("CARGO_PKG_VERSION"),
+        git_sha: env!("BROADSWORD_GIT_SHA"),
+        git_dirty: env!("BROADSWORD_GIT_DIRTY"),
+        built_at_utc: env!("BROADSWORD_BUILD_TIMESTAMP"),
+    };
+
+    pub fn summary(&self) -> String {
+        format!(
+            "{} ({}, {}, built {})",
+            self.version, self.git_sha, self.git_dirty, self.built_at_utc
+        )
+    }
+}
+
+pub fn build_provenance() -> BuildProvenance {
+    BuildProvenance::CURRENT
+}
+
 /// Write formatted text, ignoring ONLY `ErrorKind::BrokenPipe` (closed reader such as `| head`).
 /// Real output failures (disk full, permission errors, etc.) fail loudly instead of masking loss.
 pub fn write_to<W: std::io::Write>(w: &mut W, label: &str, args: std::fmt::Arguments<'_>) {
@@ -185,5 +214,28 @@ mod lib_tests {
             writeln_to(&mut full, "stdout", format_args!("hello"));
         });
         assert!(res.is_err(), "non-BrokenPipe write error must fail loudly");
+    }
+
+    #[test]
+    fn build_provenance_stamps_sha_dirty_flag_and_utc_timestamp() {
+        let p = build_provenance();
+        assert_eq!(p.version, env!("CARGO_PKG_VERSION"));
+        assert!(
+            p.git_sha == "unknown"
+                || (p.git_sha.len() == 40 && p.git_sha.bytes().all(|b| b.is_ascii_hexdigit())),
+            "unexpected git_sha: {}",
+            p.git_sha
+        );
+        assert!(
+            matches!(p.git_dirty, "clean" | "dirty" | "unknown"),
+            "unexpected git_dirty: {}",
+            p.git_dirty
+        );
+        assert!(
+            p.built_at_utc.len() == 20 && p.built_at_utc.ends_with('Z'),
+            "unexpected built_at_utc: {}",
+            p.built_at_utc
+        );
+        assert!(p.summary().contains(p.git_sha));
     }
 }

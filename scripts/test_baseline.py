@@ -652,6 +652,20 @@ class CompareCliTests(unittest.TestCase):
         res = self.r.run("compare", "a", "b", "--noise", "10")
         self.assertEqual(res.returncode, 2)
 
+    def test_comparison_to_lare_record(self):
+        with scratch_tmp() as d:
+            r = Root(d)
+            r.put_baseline("before", 20, 4.0)
+            r.put_baseline("after", 20, 2.0)
+            before = bl.load_baseline(r.root, "before")
+            after = bl.load_baseline(r.root, "after")
+            rows, overall = bl.compare(before, after, 5, 10.0)
+            lare = bl.comparison_to_lare_record(before, after, rows, overall, experiment_id="m6a-cmp")
+            self.assertEqual(lare["schema_version"], "broadsword-lare-experiment-v1")
+            self.assertEqual(lare["quarantine_scope"], "broadsword-only")
+            self.assertEqual(lare["overall"], overall)
+            self.assertIn(lare["decision"], ("KEEP", "NEEDS_TRIAGE", "DISCARD"))
+
 
 if __name__ == "__main__":
     unittest.main()

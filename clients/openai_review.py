@@ -60,6 +60,7 @@ import subprocess
 import tempfile
 import time
 import tomllib
+import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -559,8 +560,106 @@ def spent_today(ledger: Path) -> float:
 
 
 def cap_gate(root: Path, backend: str) -> tuple:
-    """Returns (credit_usd, plan_calls) for today. Raises Refused for an API call when the credit sum has reached the cap (and writes
-    CAP-REACHED-<date>.txt once); a codex call is never refused for the cap. An unreadable ledger raises oc.Fail for both."""
+    """Returns (credit_usd, plan_calls) for today. Raises Refused for an API call when `ledger + active reservations`
+    has reached the cap (and writes CAP-REACHED-<date>.txt once); a codex call is never refused for the cap.
+    An unreadable ledger raises oc.Fail for both."""
+    total, plans, _ = reserve_gate(root, backend, est_usd=0.0)
+    return total, plans
+
+
+RESERVATION_TTL_SECONDS = 1800.0
+MIN_RESERVATION_USD = 0.05
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        h = k32.OpenProcess(0x1000, False, int(pid))
+        if not h:
+            return ctypes.get_last_error() == 5  # ERROR_ACCESS_DENIED -> alive
+        try:
+            code = ctypes.c_ulong(0)
+            if k32.GetExitCodeProcess(h, ctypes.byref(code)):
+                return code.value == 259  # STILL_ACTIVE
+            return True
+        finally:
+            k32.CloseHandle(h)
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return True
+
+
+def _reservations_path(folder: Path, day: str) -> Path:
+    return folder / f"{day}.reservations.json"
+
+
+def _load_active_reservations(path: Path, now: float) -> dict:
+    if not path.is_file():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    active = {}
+    for tok, info in raw.items():
+        if not isinstance(tok, str) or not isinstance(info, dict):
+            continue
+        ts = info.get("ts")
+        pid = info.get("pid")
+        est = info.get("est_usd")
+        if not isinstance(ts, (int, float)) or not isinstance(pid, int) or isinstance(pid, bool):
+            continue
+        if not isinstance(est, (int, float)) or isinstance(est, bool) or est < 0:
+            continue
+        if (now - float(ts)) > RESERVATION_TTL_SECONDS:
+            continue
+        if not _pid_alive(pid):
+            continue
+        active[tok] = {"pid": pid, "ts": float(ts), "est_usd": float(est)}
+    return active
+
+
+def _save_reservations(path: Path, data: dict) -> None:
+    if not data:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.tmp-{os.getpid()}")
+    tmp.write_text(json.dumps(data), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _drop_reservation_locked(folder: Path, day: str, token: str | None) -> None:
+    if not token:
+        return
+    res_path = _reservations_path(folder, day)
+    active = _load_active_reservations(res_path, time.time())
+    if token in active:
+        active.pop(token, None)
+        _save_reservations(res_path, active)
+
+
+def estimate_call_cost_usd(root: Path, model: str, est_in: int, est_out: int = 500) -> float:
+    pin, pout = model_prices(root, model)
+    return max(MIN_RESERVATION_USD, (max(1, est_in) * pin + max(0, est_out) * pout) / 1e6)
+
+
+def reserve_gate(root: Path, backend: str, est_usd: float = MIN_RESERVATION_USD) -> tuple:
+    """Atomic check-and-reserve under `day.lock`: closes the multi-process spend-cap race window."""
     cap = daily_cap(root)
     day = utc_today()
     folder = spend_dir(root)
@@ -568,18 +667,39 @@ def cap_gate(root: Path, backend: str) -> tuple:
         raise Refused(f"ledger_unwritable: a GPT call today could not be recorded (see LEDGER-FAILED-{day}.txt)")
     with ledger_lock(folder / f"{day}.lock"):
         total, plans = ledger_totals(folder / f"{day}.tsv")
-    if backend == "codex" or total < cap:
-        return total, plans
-    note = folder / f"CAP-REACHED-{day}.txt"
+        res_path = _reservations_path(folder, day)
+        now = time.time()
+        active = _load_active_reservations(res_path, now)
+        reserved = sum(v["est_usd"] for v in active.values())
+        effective = total + reserved
+        if backend != "codex" and effective >= cap:
+            _save_reservations(res_path, active)
+            note = folder / f"CAP-REACHED-{day}.txt"
+            try:
+                with open(note, "x", encoding="utf-8") as f:
+                    f.write(f"GPT daily credit cap reached on {day} (UTC): estimated {effective:.4f} USD of {cap:g} USD of credit spend. No API call is made until the next UTC day "
+                            f"or until gpt_daily_cap_usd is raised; codex plan calls are not capped. Orchestrator: tell Lazlo.\n")
+            except (FileExistsError, OSError):
+                pass
+            raise Refused(f"daily_cap_reached: {effective:.4f} of {cap:g}")
+        token = None
+        if backend != "codex" and est_usd > 0.0:
+            token = f"{os.getpid()}-{uuid.uuid4().hex[:12]}"
+            active[token] = {"pid": os.getpid(), "ts": now, "est_usd": float(est_usd)}
+        _save_reservations(res_path, active)
+    return total, plans, token
+
+
+def release_reservation(root: Path, token: str | None) -> None:
+    if not token:
+        return
+    day = utc_today()
+    folder = spend_dir(root)
     try:
-        with open(note, "x", encoding="utf-8") as f:
-            f.write(f"GPT daily credit cap reached on {day} (UTC): estimated {total:.4f} USD of {cap:g} USD of credit spend. No API call is made until the next UTC day "
-                    f"or until gpt_daily_cap_usd is raised; codex plan calls are not capped. Orchestrator: tell Lazlo.\n")
-    except FileExistsError:
+        with ledger_lock(folder / f"{day}.lock"):
+            _drop_reservation_locked(folder, day, token)
+    except Exception:
         pass
-    except OSError:
-        pass  # the refusal below still holds
-    raise Refused(f"daily_cap_reached: {total:.4f} of {cap:g}")
 
 
 def estimate_prompt_tokens(*parts) -> int:
@@ -588,7 +708,7 @@ def estimate_prompt_tokens(*parts) -> int:
     return max(1, (total_bytes + 2) // 3)
 
 
-def record_spend(root: Path, environ, model: str, result: dict, backend: str) -> None:
+def record_spend(root: Path, environ, model: str, result: dict, backend: str, reservation_token: str | None = None) -> None:
     """Append one ledger row for a call that got past the gates. Uses reported tokens or conservative estimates."""
     tin = tout = 0
     est = 0.0
@@ -613,6 +733,7 @@ def record_spend(root: Path, environ, model: str, result: dict, backend: str) ->
             f.write(row + "\n")
             f.flush()
             os.fsync(f.fileno())
+        _drop_reservation_locked(folder, day, reservation_token)
 
 
 def metered(backend: str, fn):
@@ -623,22 +744,34 @@ def metered(backend: str, fn):
     that day (fail closed, no unrecorded spending)."""
     def inner(args, prompt, environ, *a, **k):
         root = oc.find_main_root(HERE)
-        credits, plans = cap_gate(root, backend)
+        est_in = estimate_prompt_tokens(getattr(args, "system_prompt", None), prompt)
+        est_usd = estimate_call_cost_usd(root, args.model, est_in) if backend != "codex" else 0.0
+        credits, plans, res_token = reserve_gate(root, backend, est_usd)
+        committed = False
         try:
             result = fn(args, prompt, environ, *a, **k)
         except (Refused, _PreCallFail):
+            release_reservation(root, res_token)
             raise
         except Exception:
-            est_in = estimate_prompt_tokens(getattr(args, "system_prompt", None), prompt)
+            committed = True
             ledger_row(
                 root,
                 environ,
                 args.model,
                 {"is_error": True, "modelUsage": {args.model: {"inputTokens": est_in, "outputTokens": 0}}},
                 backend,
+                reservation_token=res_token,
             )
+            release_reservation(root, res_token)
             raise
-        note = ledger_row(root, environ, args.model, result, backend)
+        finally:
+            if not committed:
+                # Reached only on BaseException/KeyboardInterrupt before normal completion.
+                pass
+        note = ledger_row(root, environ, args.model, result, backend, reservation_token=res_token)
+        if note:
+            release_reservation(root, res_token)
         try:  # plan use stays visible: one stderr line per call (not in the result, whose "notes" mean legacy defaults and ledger failures)
             print(f"GPT today before this call: {plans} plan calls, {credits:.4f} USD of credit spend (cap {daily_cap(root):g})", file=sys.stderr)
         except Exception:
@@ -651,10 +784,10 @@ def metered(backend: str, fn):
     return inner
 
 
-def ledger_row(root: Path, environ, model: str, result: dict, backend: str) -> str:
+def ledger_row(root: Path, environ, model: str, result: dict, backend: str, reservation_token: str | None = None) -> str:
     """record_spend, but never raises: returns "" or a note. On a failed write, plants the fail-closed marker."""
     try:
-        record_spend(root, environ, model, result, backend)
+        record_spend(root, environ, model, result, backend, reservation_token=reservation_token)
         return ""
     except Exception as e:
         try:

@@ -618,7 +618,7 @@ class Skips(Fixture):
             self.skipTest("symlinks not permitted here")
         self.approve()
         code, out = self.go(*self.YES, "--class", "evidence")
-        self.assertIn("symlink", out)
+        self.assertTrue("symlink" in out or "contains a link" in out, out)
         self.assertTrue(link.is_symlink())
 
     def test_state_folder_is_never_a_source(self):
@@ -687,6 +687,8 @@ def tree_state(path):
 
 def junction(link, target):
     """Make an NTFS junction (no admin right needed). Returns False when it cannot be made."""
+    if os.name != "nt":
+        return False
     link.parent.mkdir(parents=True, exist_ok=True)
     p = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)],
                        capture_output=True, text=True)
@@ -1097,6 +1099,7 @@ class Quarantine(Fixture):
         self.assertIn("at step remove: leftover kept at", out)
         self.assertIn(str(left), out)
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows file-lock semantics: POSIX allows unlinking open files")
     def test_held_open_file_never_leaves_a_half_deleted_source(self):
         put(self.ev1 / "z.lock", "held open")  # sorts after e.txt: unlinked last
         self.approve(["evidence"])

@@ -99,6 +99,10 @@ pub(super) fn run_job_recorded(
         }
     };
     let me = std::process::id();
+    let prov = crate::build_provenance();
+    rec.set("broadsword_sha", prov.git_sha);
+    rec.set("broadsword_dirty", prov.git_dirty);
+    rec.set("broadsword_built", prov.built_at_utc);
     rec.set("project", name);
     rec.set("kind", kind);
     rec.set("source", source.as_str());

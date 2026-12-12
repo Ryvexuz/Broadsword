@@ -7,8 +7,14 @@ pub struct Disk {
     pub total: u64,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ram {
+    pub avail: u64,
+    pub total: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Commit {
     pub avail: u64,
     pub total: u64,
 }
@@ -24,7 +30,7 @@ pub enum ProcState {
 
 #[cfg(windows)]
 mod imp {
-    use super::{Disk, ProcState, Ram};
+    use super::{Commit, Disk, ProcState, Ram};
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
 
@@ -133,6 +139,31 @@ mod imp {
         })
     }
 
+    pub fn commit() -> Result<Commit, String> {
+        let mut s = MemoryStatusEx {
+            length: std::mem::size_of::<MemoryStatusEx>() as u32,
+            memory_load: 0,
+            total_phys: 0,
+            avail_phys: 0,
+            total_page_file: 0,
+            avail_page_file: 0,
+            total_virtual: 0,
+            avail_virtual: 0,
+            avail_extended_virtual: 0,
+        };
+        // SAFETY: s is a properly sized, initialised MEMORYSTATUSEX.
+        if unsafe { GlobalMemoryStatusEx(&mut s) } == 0 {
+            return Err("GlobalMemoryStatusEx failed".into());
+        }
+        if s.total_page_file == 0 {
+            return Err("GlobalMemoryStatusEx reported 0 commit limit".into());
+        }
+        Ok(Commit {
+            avail: s.avail_page_file.min(s.total_page_file),
+            total: s.total_page_file,
+        })
+    }
+
     /// (idle, busy) cumulative 100ns ticks. Kernel time includes idle time.
     pub fn cpu_times() -> Result<(u64, u64), String> {
         let (mut idle, mut kernel, mut user) = (0u64, 0u64, 0u64);
@@ -146,7 +177,7 @@ mod imp {
 
 #[cfg(any(all(not(windows), unix), test))]
 mod posix_parse {
-    use super::{Disk, Ram};
+    use super::{Commit, Disk, Ram};
 
     pub(super) fn proc_stat(text: &str) -> Option<(char, u64)> {
         let close = text.rfind(')')?;
@@ -189,6 +220,46 @@ mod posix_parse {
             .ok_or_else(|| "MemAvailable/MemFree missing from /proc/meminfo".to_string())?
             .saturating_mul(1024);
         Ok(Ram { avail, total })
+    }
+
+    pub(super) fn proc_commitinfo(text: &str) -> Result<Commit, String> {
+        let mut commit_limit_kb: Option<u64> = None;
+        let mut committed_as_kb: Option<u64> = None;
+        let mut swap_total_kb: u64 = 0;
+        let mut swap_free_kb: u64 = 0;
+        for line in text.lines() {
+            let Some((k, v)) = line.split_once(':') else {
+                continue;
+            };
+            let kb = v
+                .split_whitespace()
+                .next()
+                .and_then(|n| n.parse::<u64>().ok());
+            match (k.trim(), kb) {
+                ("CommitLimit", Some(n)) => commit_limit_kb = Some(n),
+                ("Committed_AS", Some(n)) => committed_as_kb = Some(n),
+                ("SwapTotal", Some(n)) => swap_total_kb = n,
+                ("SwapFree", Some(n)) => swap_free_kb = n,
+                _ => {}
+            }
+        }
+        if let (Some(limit_kb), Some(used_kb)) = (commit_limit_kb, committed_as_kb) {
+            if limit_kb > 0 {
+                let total = limit_kb.saturating_mul(1024);
+                let used = used_kb.saturating_mul(1024);
+                return Ok(Commit {
+                    avail: total.saturating_sub(used),
+                    total,
+                });
+            }
+        }
+        let ram = proc_meminfo(text)?;
+        let total = ram.total.saturating_add(swap_total_kb.saturating_mul(1024));
+        let avail = ram
+            .avail
+            .saturating_add(swap_free_kb.saturating_mul(1024))
+            .min(total);
+        Ok(Commit { avail, total })
     }
 
     pub(super) fn proc_cpu_stat(text: &str) -> Result<(u64, u64), String> {
@@ -239,7 +310,7 @@ mod posix_parse {
 
 #[cfg(all(not(windows), unix))]
 mod imp {
-    use super::{posix_parse, Disk, ProcState, Ram};
+    use super::{posix_parse, Commit, Disk, ProcState, Ram};
     use std::path::Path;
     use std::process::{Command, Stdio};
 
@@ -292,6 +363,12 @@ mod imp {
         posix_parse::proc_meminfo(&text)
     }
 
+    pub fn commit() -> Result<Commit, String> {
+        let text = std::fs::read_to_string("/proc/meminfo")
+            .map_err(|e| format!("cannot read /proc/meminfo: {e}"))?;
+        posix_parse::proc_commitinfo(&text)
+    }
+
     pub fn cpu_times() -> Result<(u64, u64), String> {
         let text = std::fs::read_to_string("/proc/stat")
             .map_err(|e| format!("cannot read /proc/stat: {e}"))?;
@@ -302,7 +379,7 @@ mod imp {
 #[cfg(not(any(windows, unix)))]
 compile_error!("broadsword::sys requires a Windows or Unix target");
 
-pub use imp::{cpu_times, disk, process_state, ram};
+pub use imp::{commit, cpu_times, disk, process_state, ram};
 
 /// Does a recorded (pid, creation time) still name the same running process? A pid that now belongs
 /// to a different process (pid reuse) has a different creation time and counts as gone.
@@ -741,6 +818,8 @@ mod tests {
         assert!(d.total > 0 && d.free <= d.total);
         let r = ram().unwrap();
         assert!(r.total > 0 && r.avail <= r.total);
+        let c = commit().unwrap();
+        assert!(c.total > 0 && c.avail <= c.total);
     }
 
     #[cfg(unix)]
@@ -759,9 +838,11 @@ mod tests {
             "1234 (worker ) 1) S 1 1234 1234 0 -1 4194304 10 0 0 0 1 2 0 0 20 0 1 0 987654 100 10";
         assert_eq!(posix_parse::proc_stat(stat), Some(('S', 987654)));
 
-        let mem = "MemTotal:       16384000 kB\nMemFree:         2000000 kB\nMemAvailable:    8192000 kB\n";
+        let mem = "MemTotal:       16384000 kB\nMemFree:         2000000 kB\nMemAvailable:    8192000 kB\nCommitLimit:    24576000 kB\nCommitted_AS:   12288000 kB\n";
         let r = posix_parse::proc_meminfo(mem).unwrap();
         assert_eq!((r.total, r.avail), (16384000 * 1024, 8192000 * 1024));
+        let c = posix_parse::proc_commitinfo(mem).unwrap();
+        assert_eq!((c.total, c.avail), (24576000 * 1024, 12288000 * 1024));
 
         let cpu = "cpu  100 10 50 1000 40 5 5 10 0 0\ncpu0 50 5 25 500 20 2 3 5 0 0\n";
         assert_eq!(posix_parse::proc_cpu_stat(cpu).unwrap(), (1040, 180));

@@ -200,7 +200,10 @@ fn status_runs_through_mcp() {
     let r = s.tool(2, "status", "{}");
     assert!(!is_error(&r), "{}", r.to_json());
     let t = text(&r);
-    assert!(t.contains("disk:") && t.contains("paused: no") && t.ends_with("exit code: 0"), "{t}");
+    assert!(
+        t.contains("disk:") && t.contains("build:") && t.contains("paused: no") && t.ends_with("exit code: 0"),
+        "{t}"
+    );
     assert_eq!(exit_code(&r), "0");
     assert_eq!(structured(&r).get("truncated"), Some(&J::Bool(false)));
     assert!(structured(&r).get("stdout").and_then(J::str).unwrap().contains("ram:"));
@@ -508,7 +511,17 @@ fn a_cancel_removes_a_queued_call_and_an_unknown_id_is_ignored() {
     s.send(r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"check","arguments":{"project":"p"}}}"#);
     s.send(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":8,"reason":"test"}}"#);
     s.send(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":4242,"reason":"never seen"}}"#);
-    std::thread::sleep(Duration::from_secs(3)); // let the server read all of it while 7 runs
+    let log_path = dir.join("scratch/logs/mcp.log");
+    let wait_start = Instant::now();
+    while wait_start.elapsed() < Duration::from_secs(5) {
+        let log_now = fs::read_to_string(&log_path).unwrap_or_default();
+        if log_now.contains("queued request: removed from the queue")
+            && log_now.contains("unknown id): ignored")
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
     s.send(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}"#);
     assert_eq!(s.rpc(10, "ping", "{}").get("result"), Some(&J::Obj(vec![])));
     assert_eq!(s.finish(), 0);
@@ -522,4 +535,34 @@ fn a_cancel_removes_a_queued_call_and_an_unknown_id_is_ignored() {
     assert!(jobs.iter().all(|n| !n.contains("-check")), "{jobs:?}");
     let recs: Vec<String> = fs::read_dir(dir.join("state/jobs")).into_iter().flatten().flatten().map(|e| fs::read_to_string(e.path()).unwrap_or_default()).collect();
     assert!(recs.iter().all(|r| !r.lines().any(|l| l.trim() == "kind = check")), "no job record for a check: {recs:?}");
+}
+
+#[test]
+fn read_only_tool_responds_while_mutating_call_runs() {
+    let root = Root::new("concurrent-ro", 600, 1024);
+    root.project("p", PASSING, true);
+    let mut s = Server::start(root);
+    s.init("2025-06-18");
+    let t0 = Instant::now();
+    s.send(&format!(
+        r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"run","arguments":{{"project":"p","command":{}}}}}}}"#,
+        slow_command()
+    ));
+    s.send(r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"status","arguments":{}}}"#);
+    let first = s
+        .recv(15)
+        .expect("read-only `status` must answer while mutating `run` is still running");
+    assert_eq!(first.get("id"), Some(&J::Num("8".into())), "{}", first.to_json());
+    assert!(!is_error(&first), "{}", first.to_json());
+    let t = text(&first);
+    assert!(t.contains("disk:") && t.contains("build:"), "{t}");
+    assert!(
+        t0.elapsed() < Duration::from_secs(15),
+        "`status` must not wait for the 40 s `run` command, took {:?}",
+        t0.elapsed()
+    );
+    // Cancel the long mutating call so the test completes quickly and cleanly.
+    s.send(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7,"reason":"test"}}"#);
+    assert_eq!(s.rpc(9, "ping", "{}").get("result"), Some(&J::Obj(vec![])));
+    assert_eq!(s.finish(), 0);
 }

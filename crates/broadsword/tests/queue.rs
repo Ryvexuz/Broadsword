@@ -431,16 +431,16 @@ fn recorded_span_secs(steps: &str, from: &str, to: &str) -> u64 {
     secs(lines[j]) - secs(lines[i])
 }
 
-/// A wait ceiling of `secs` seconds, scaled by `WAIT_CEILING_FACTOR`.
+/// A wait ceiling of `secs` seconds, scaled by `support::wait_ceiling_factor()` (and `WAIT_CEILING_FACTOR`).
 fn ceiling(secs: u64) -> Duration {
-    Duration::from_secs(secs * WAIT_CEILING_FACTOR)
+    Duration::from_secs(secs * support::wait_ceiling_factor().max(WAIT_CEILING_FACTOR / 5))
 }
 
 fn wait_for(what: &str, secs: u64, mut ok: impl FnMut() -> bool) {
     let end = Instant::now() + ceiling(secs);
     while !ok() {
         assert!(Instant::now() < end, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 

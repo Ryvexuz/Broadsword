@@ -43,6 +43,8 @@ pub(super) fn cmd_status(cfg: &Config) -> Result<(), String> {
         cfg.cpu_warn_percent,
         flag(cpu < cfg.cpu_warn_percent as f64)
     );
+    let p = crate::build_provenance();
+    println!("build: {}", p.summary());
     match pause::read_pause(&cfg.root) {
         Some(body) => println!("paused: YES\n{}", body.trim_end()),
         None => println!("paused: no"),

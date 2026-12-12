@@ -95,3 +95,13 @@ pub fn fake_claude() -> &'static str {
         &F,
     )
 }
+
+/// Configurable ceiling multiplier for integration tests (`BROADSWORD_TEST_WAIT_CEILING_FACTOR`, default 5).
+#[allow(dead_code)]
+pub fn wait_ceiling_factor() -> u64 {
+    std::env::var("BROADSWORD_TEST_WAIT_CEILING_FACTOR")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&n| n >= 1)
+        .unwrap_or(5)
+}

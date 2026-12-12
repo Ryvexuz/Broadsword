@@ -77,3 +77,27 @@ pub(crate) fn effort_for<'a>(cfg: &'a Config, risk: &str) -> &'a str {
 pub(super) fn same_model(a: &str, b: &str) -> bool {
     reviewer::model_family(a) == reviewer::model_family(b)
 }
+
+/// Deterministic routing tier metadata from risk level and diff size for review telemetry & prompt budgeting.
+pub(crate) fn routing_tier(risk: &str, diff_bytes: usize) -> &'static str {
+    if risk == "high" {
+        "high-escalated"
+    } else if diff_bytes <= 16 * 1024 {
+        "fast-low"
+    } else {
+        "standard-low"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn routing_tier_classifies_by_risk_and_diff_size() {
+        assert_eq!(routing_tier("low", 4096), "fast-low");
+        assert_eq!(routing_tier("low", 16 * 1024), "fast-low");
+        assert_eq!(routing_tier("low", 16 * 1024 + 1), "standard-low");
+        assert_eq!(routing_tier("high", 512), "high-escalated");
+    }
+}

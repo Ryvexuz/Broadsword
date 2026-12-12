@@ -302,6 +302,13 @@ def check(root: Path, dry_run: bool = False) -> int:
     except (OSError, ValueError) as error:
         say(f"auto_agent: {error}", error=True)
         return 2
+    try:
+        if local_path(root, "broadsword.paused").exists():
+            say("auto_agent: paused (broadsword.paused present); nothing started")
+            return 0
+    except OSError as error:
+        say(f"auto_agent: {error}", error=True)
+        return 2
     now = utc_now()
     try:
         jobs = read_heartbeats(root, now)

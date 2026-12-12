@@ -126,6 +126,12 @@ pub fn print_report(r: &Report) {
     }
 }
 
+/// True when `install_dir` sits inside `build_dir` (like shipped `build/bin`), which means a raw `cargo clean`
+/// would remove it unless protected or moved to a separate folder outside `build_dir` such as `tools/bin`.
+pub fn install_dir_inside_build(cfg: &Config) -> bool {
+    cfg.install_dir == cfg.build_dir || cfg.install_dir.starts_with(&cfg.build_dir)
+}
+
 pub fn cmd_install(cfg: &Config) -> Result<ExitCode, String> {
     let src =
         std::env::current_exe().map_err(|e| format!("cannot find the running binary: {e}"))?;
@@ -271,5 +277,15 @@ mod tests {
         );
         let again = install(&source(&d, "new"), &bin, "s3").unwrap();
         assert_eq!(fs::read_to_string(&again.target).unwrap(), "new");
+    }
+
+    #[test]
+    fn install_dir_inside_build_distinguishes_build_bin_and_tools_bin() {
+        let mut cfg = Config::from_text(&Config::default_test_toml(), Path::new("C:/dummy")).unwrap_or_else(|_| {
+            Config::from_text(&Config::default_test_toml(), Path::new("/tmp/dummy")).unwrap()
+        });
+        assert!(install_dir_inside_build(&cfg));
+        cfg.install_dir = cfg.root.join("tools").join("bin");
+        assert!(!install_dir_inside_build(&cfg));
     }
 }

@@ -68,7 +68,13 @@ def git(cwd, *args):
                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
 
+def py_cmd():
+    return "python" if shutil.which("python") is not None else pathlib.Path(sys.executable).name
+
+
 def doc(cmd, name="README.md"):
+    if cmd.startswith("python "):
+        cmd = f"{py_cmd()} " + cmd[len("python "):]
     return name, f"# fake\n\nOne command: {TICK}{cmd}{TICK}\n"
 
 
@@ -109,7 +115,7 @@ class Run(Base):
         code, out = self.go()
         self.assertEqual(code, 0, out)
         self.assertIn(f"commit tested: {sha}", out)
-        self.assertIn("one command (from README.md): python -I check.py good", out)
+        self.assertIn(f"one command (from README.md): {py_cmd()} -I check.py good", out)
         self.assertIn("built good", out)
         self.assertIn(f"PASS: commit {sha[:12]}", out)
         self.assertEqual(self.leftovers(), [])
@@ -211,7 +217,7 @@ class Run(Base):
         check = (
             "import subprocess, sys, time\n"
             "print('before hang', flush=True)\n"
-            f"g = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+            f"g = subprocess.Popen([sys.executable or '{py_cmd()}', '-c', 'import time; time.sleep(120)'])\n"
             f"open({str(pidfile)!r}, 'w').write(str(g.pid))\n"
             "time.sleep(120)\n"
         )
@@ -377,7 +383,10 @@ class Refusals(Base):
         self.make_repo({n: t, "check.py": "print('ok')\n"})
         build = self.root / "build"
         # job.rs sets CARGO_TARGET_DIR to root.join(build_dir); spelled with .. and mixed case it is still that folder
-        for target in (str(build), str(self.root / "x" / ".." / "build"), str(build).upper()):
+        targets = [str(build), str(self.root / "x" / ".." / "build")]
+        if os.name == "nt":
+            targets.append(str(build).upper())
+        for target in targets:
             code, out = self.go({"CARGO_TARGET_DIR": target})
             self.assertEqual(code, 2, target)
             self.assertIn("shared build folder", out)

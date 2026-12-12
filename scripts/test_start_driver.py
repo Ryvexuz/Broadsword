@@ -21,6 +21,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 POWERSHELL = shutil.which("powershell")
 
 
+@unittest.skipUnless(sys.platform == "win32", "Windows-only PowerShell and Win32_Process driver tests")
 class StartDriverTests(unittest.TestCase):
     def setUp(self):
         self.assertIsNotNone(POWERSHELL, "Windows PowerShell is required")

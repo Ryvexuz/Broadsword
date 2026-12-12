@@ -695,6 +695,13 @@ class AutoAgentTests(unittest.TestCase):
         self.assertIn("auto_agent: heartbeats unreadable or stale", result.stdout)
         self.assertEqual(self.inventory(), before)
 
+    def test_paused_root_refuses_to_start_agents(self):
+        (self.root / "broadsword.paused").write_text("reason: low disk\n", encoding="utf-8")
+        code, out, _, spawn = self.checked()
+        self.assertEqual(code, 0)
+        spawn.assert_not_called()
+        self.assertIn("broadsword.paused", out)
+
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "--worker":

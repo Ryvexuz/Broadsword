@@ -389,7 +389,7 @@ class HousekeepingTests(unittest.TestCase):
         log_file = self.root / "scratch/sweep-args.txt"
         wrapper_py = self.root / "scratch/fake_sweep.py"
         wrapper_py.write_text(
-            f'import os, sys\nopen(r"{log_file}", "a", encoding="utf-8").write(os.environ.get("CARGO_TARGET_DIR", "") + "|" + " ".join(sys.argv[1:]) + "\\n")\nprint("Would clean: 1024 bytes")\n',
+            f'#!/usr/bin/env python3\nimport os, sys\nopen(r"{log_file}", "a", encoding="utf-8").write(os.environ.get("CARGO_TARGET_DIR", "") + "|" + " ".join(sys.argv[1:]) + "\\n")\nprint("Would clean: 1024 bytes")\n',
             encoding="utf-8",
         )
         if os.name == "nt":
@@ -437,9 +437,11 @@ class HousekeepingTests(unittest.TestCase):
             text=True,
             check=False,
         )
-        self.assertEqual(sweep_cli.returncode, 0, sweep_cli.stderr)
+        expected_rc = 0 if real_sweep is not None else 1
+        self.assertEqual(sweep_cli.returncode, expected_rc, sweep_cli.stderr)
         sweep_parsed = json.loads(sweep_cli.stdout)
         self.assertEqual(sweep_parsed["mode"], "dry-run")
+        self.assertEqual(sweep_parsed["available"], real_sweep is not None)
 
     def test_references_evidence_protected_and_prune_cargo_age_respects_active_locks(self):
         # 1. Protected directories inside scratch (`references`, `evidence`, `3d image test`) must survive cleanup.
@@ -542,6 +544,32 @@ class HousekeepingTests(unittest.TestCase):
             self.assertTrue((self.root / "scratch" / rel).is_file(), f"protected scratch entry deleted: {rel}")
             with self.assertRaises(hk.SafetyError):
                 hk.validate_clean_path(self.root, self.root / "scratch" / rel, hk.ConfigValues())
+
+    def test_enforces_20gb_floor_and_protects_custom_install_dir(self) -> None:
+        (self.root / "broadsword.toml").write_text(
+            'disk_floor_gb = 15\n', encoding="utf-8"
+        )
+        with self.assertRaises(hk.SafetyError):
+            hk.load_config(self.root)
+
+        (self.root / "broadsword.toml").write_text(
+            'disk_floor_gb = 20\ninstall_dir = "custom_bin"\n', encoding="utf-8"
+        )
+        cfg = hk.load_config(self.root)
+        self.assertEqual(cfg.disk_floor_gb, 20.0)
+        self.assertEqual(cfg.install_dir, "custom_bin")
+        custom_bin = self.root / "custom_bin/broadsword.exe"
+        custom_bin.parent.mkdir(parents=True, exist_ok=True)
+        custom_bin.write_bytes(b"BIN")
+        with self.assertRaises(hk.SafetyError):
+            hk.validate_clean_path(
+                self.root,
+                custom_bin,
+                (self.root / "scratch", self.root / "build"),
+                protected_paths=(Path(cfg.install_dir),),
+            )
+        with self.assertRaises(hk.SafetyError):
+            hk.validate_clean_path(self.root, Path("tools/bin/broadsword.exe"), (self.root / "scratch",))
 
 
 if __name__ == "__main__":

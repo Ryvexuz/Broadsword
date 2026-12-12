@@ -664,6 +664,25 @@ def compare(before, after, min_samples, noise, metrics=None):
     return rows, overall
 
 
+def comparison_to_lare_record(before, after, rows, overall, *, experiment_id="baseline-compare", hypothesis="process change improves or preserves metrics"):
+    """Project a baseline comparison into a Broadsword-only LARE-compatible experiment decision record."""
+    decision = "KEEP" if overall == "BETTER" else ("NEEDS_TRIAGE" if overall == "NOISE" else "DISCARD")
+    return {
+        "schema_version": "broadsword-lare-experiment-v1",
+        "quarantine_scope": "broadsword-only",
+        "experiment_id": experiment_id,
+        "hypothesis": hypothesis,
+        "before_name": before.get("name"),
+        "after_name": after.get("name"),
+        "overall": overall,
+        "decision": decision,
+        "metrics": [
+            {"name": m, "before": b, "after": a, "change_pct": ch, "verdict": v, "reason": r, "unit": u}
+            for m, b, a, ch, v, r, u in rows
+        ],
+    }
+
+
 def cmd_compare(args):
     root = main_root()
     before, after = load_baseline(root, args.before), load_baseline(root, args.after)

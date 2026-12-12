@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -177,7 +178,7 @@ class ReviewTests(unittest.TestCase):
         if os.name == "nt":
             (d / "codex.cmd").write_text(f'@"{sys.executable}" -I -B "%~dp0fake_codex.py" %*' + "\r\n", encoding="utf-8")
         else:
-            (d / "codex").write_text(f'#!/bin/sh\nexec "{sys.executable}" -I -B "$(dirname "$0")/fake_codex.py" "$@"\n', encoding="utf-8")
+            (d / "codex").write_text(f'#!/bin/sh\nexec "{sys.executable}" -I -B "{d / "fake_codex.py"}" "$@"\n', encoding="utf-8")
             (d / "codex").chmod(0o755)
         (d / "mode").write_text(mode, encoding="utf-8")
         (d / "version").write_text(version, encoding="utf-8")
@@ -1071,6 +1072,39 @@ class RealPriceTests(unittest.TestCase):
         self.m.record_spend(root, {}, "gpt-6.1-sol", result, "api")
         with self.assertRaises(self.m.Refused, msg="a sum exactly at the cap refuses"):
             self.m.cap_gate(root, "api")
+
+    def test_atomic_pre_call_reservation_blocks_concurrent_cap_overshoot_and_prunes_dead_pids(self):
+        root = Path(tempfile.mkdtemp(prefix="reslock-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        (root / "bench").mkdir()
+        shutil.copy(self.real_root / "bench" / "models.json", root / "bench" / "models.json")
+        (root / "broadsword.toml").write_text('state_dir = "state"\ngpt_daily_cap_usd = 0.10\n', encoding="utf-8")
+
+        # First in-flight reservation reserves 0.08 against 0.10 cap; second concurrent check still passes,
+        # bringing active reservations to 0.16 (>= 0.10), so a third concurrent call MUST be refused!
+        _, _, tok1 = self.m.reserve_gate(root, "api", 0.08)
+        _, _, tok2 = self.m.reserve_gate(root, "api", 0.08)
+        self.assertIsNotNone(tok1)
+        self.assertIsNotNone(tok2)
+        with self.assertRaises(self.m.Refused) as cm:
+            self.m.reserve_gate(root, "api", 0.05)
+        self.assertIn("daily_cap_reached: 0.1600 of 0.1", str(cm.exception))
+
+        # Releasing reservations restores headroom cleanly.
+        self.m.release_reservation(root, tok1)
+        self.m.release_reservation(root, tok2)
+        _, _, tok3 = self.m.reserve_gate(root, "api", 0.05)
+        self.m.release_reservation(root, tok3)
+
+        # Dead-PID stale reservation must be pruned automatically under the lock.
+        folder = self.m.spend_dir(root)
+        day = self.m.utc_today()
+        res_file = folder / f"{day}.reservations.json"
+        res_file.write_text(json.dumps({"dead-tok": {"pid": 99999999, "ts": 9999999999.0, "est_usd": 99.0}}), encoding="utf-8")
+        with mock.patch.object(self.m, "_pid_alive", return_value=False):
+            _, _, tok4 = self.m.reserve_gate(root, "api", 0.05)
+        self.assertIsNotNone(tok4)
+        self.m.release_reservation(root, tok4)
 
 
 if __name__ == "__main__":

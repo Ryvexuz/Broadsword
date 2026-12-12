@@ -1,7 +1,7 @@
-//! CPU admission for new coders; queue checks take priority on a busy machine.
+//! Resource admission for new coders: CPU (during queue checks) and RAM/commit headroom.
 
 use crate::config::Config;
-use crate::{record, sys};
+use crate::{pause, record, sys};
 use std::collections::BTreeSet;
 use std::io::{self, BufRead, BufReader, Seek};
 use std::path::Path;
@@ -24,8 +24,77 @@ pub fn cpu_gate(
     Ok(())
 }
 
-/// Sample before scanning so checks that start during the sample are visible.
+/// Derive the commit-charge admission ceiling from `ram_warn_percent`.
+/// When `ram_warn_percent >= 100` (e.g. test defaults disabling memory refusal), commit refusal also relaxes to 100%.
+/// Otherwise commit admission enforces at most `min(98, ram_warn_percent + 5)` (e.g. 95% when `ram_warn_percent = 90`).
+pub fn commit_warn_percent(ram_warn_percent: u64) -> u64 {
+    if ram_warn_percent >= 100 {
+        100
+    } else {
+        ram_warn_percent.saturating_add(5).min(98)
+    }
+}
+
+fn used_percent(avail: u64, total: u64, label: &str) -> Result<f64, String> {
+    if total == 0 {
+        return Err(format!("the OS reported 0 bytes of {label}"));
+    }
+    Ok((total - avail.min(total)) as f64 * 100.0 / total as f64)
+}
+
+/// Refuse new agent slots when physical RAM or OS commit charge is under pressure.
+/// Unreadable, non-finite, or negative readings fail closed.
+pub fn memory_gate(
+    ram_used_percent: f64,
+    ram_avail_bytes: u64,
+    ram_warn_percent: u64,
+    commit_used_percent: f64,
+    commit_avail_bytes: u64,
+    commit_warn_pct: u64,
+) -> Result<(), String> {
+    if !ram_used_percent.is_finite() || ram_used_percent < 0.0 {
+        return Err("RAM could not be read".into());
+    }
+    if !commit_used_percent.is_finite() || commit_used_percent < 0.0 {
+        return Err("commit charge could not be read".into());
+    }
+    if ram_used_percent >= ram_warn_percent as f64 {
+        return Err(format!(
+            "RAM is {ram_used_percent:.1}% used ({} free), at or above ram_warn_percent {ram_warn_percent}%; memory headroom is too low",
+            pause::gb(ram_avail_bytes),
+        ));
+    }
+    if commit_used_percent >= commit_warn_pct as f64 {
+        return Err(format!(
+            "OS commit charge is {commit_used_percent:.1}% used ({} available), at or above commit ceiling {commit_warn_pct}%; memory headroom is too low",
+            pause::gb(commit_avail_bytes),
+        ));
+    }
+    Ok(())
+}
+
+fn sampled_memory_gate(
+    ram: Result<sys::Ram, String>,
+    commit: Result<sys::Commit, String>,
+    ram_warn_percent: u64,
+) -> Result<(), String> {
+    let r = ram.map_err(|e| format!("RAM could not be read: {e}"))?;
+    let c = commit.map_err(|e| format!("commit charge could not be read: {e}"))?;
+    let ram_pct = used_percent(r.avail, r.total, "RAM")?;
+    let commit_pct = used_percent(c.avail, c.total, "commit limit")?;
+    memory_gate(
+        ram_pct,
+        r.avail,
+        ram_warn_percent,
+        commit_pct,
+        c.avail,
+        commit_warn_percent(ram_warn_percent),
+    )
+}
+
+/// Sample memory/commit headroom immediately, then sample CPU before scanning jobs so checks that start during the sample are visible.
 pub fn check_start(cfg: &Config) -> Result<(), String> {
+    sampled_memory_gate(sys::ram(), sys::commit(), cfg.ram_warn_percent)?;
     let cpu = sys::cpu_percent(Duration::from_secs(1));
     sampled_cpu_gate(
         cpu,
@@ -351,6 +420,63 @@ mod tests {
             Path::new("invalid\0jobs"),
             Duration::ZERO
         ));
+    }
+
+    #[test]
+    fn memory_and_commit_gate_enforces_headroom_and_fails_closed() {
+        assert_eq!(commit_warn_percent(90), 95);
+        assert_eq!(commit_warn_percent(100), 100);
+
+        // Both physical RAM and commit below threshold -> admitted.
+        assert!(sampled_memory_gate(
+            Ok(sys::Ram {
+                avail: 4 * 1024 * 1024 * 1024,
+                total: 16 * 1024 * 1024 * 1024,
+            }),
+            Ok(sys::Commit {
+                avail: 8 * 1024 * 1024 * 1024,
+                total: 24 * 1024 * 1024 * 1024,
+            }),
+            90,
+        )
+        .is_ok());
+
+        // Physical RAM ok (75%), commit pressure high (96% >= 95%) -> refused!
+        let err = sampled_memory_gate(
+            Ok(sys::Ram {
+                avail: 4 * 1024 * 1024 * 1024,
+                total: 16 * 1024 * 1024 * 1024,
+            }),
+            Ok(sys::Commit {
+                avail: 1024 * 1024 * 1024,
+                total: 25 * 1024 * 1024 * 1024,
+            }),
+            90,
+        )
+        .unwrap_err();
+        assert!(err.contains("OS commit charge"), "{err}");
+
+        // Unreadable / zero / NaN readings -> fail closed!
+        assert!(sampled_memory_gate(
+            Err("probe".into()),
+            Ok(sys::Commit { avail: 10, total: 100 }),
+            90
+        )
+        .is_err());
+        assert!(sampled_memory_gate(
+            Ok(sys::Ram { avail: 50, total: 100 }),
+            Err("probe".into()),
+            90
+        )
+        .is_err());
+        assert!(sampled_memory_gate(
+            Ok(sys::Ram { avail: 50, total: 0 }),
+            Ok(sys::Commit { avail: 50, total: 100 }),
+            90
+        )
+        .is_err());
+        assert!(memory_gate(f64::NAN, 100, 90, 50.0, 100, 95).is_err());
+        assert!(memory_gate(50.0, 100, 90, f64::INFINITY, 100, 95).is_err());
     }
 
     // The OS liveness implementation is Windows-only (sys::process_state elsewhere is a stub).

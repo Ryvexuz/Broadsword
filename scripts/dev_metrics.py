@@ -37,6 +37,7 @@ Reusable by other scripts: model_rows() (per model and role: runs, seconds, toke
   / window), read_runs(), task_costs().
 """
 import calendar
+import json
 import pathlib
 import statistics
 import subprocess
@@ -149,7 +150,8 @@ def coder_base(src, merged):
 
 
 def main():
-    since =sys.argv[sys.argv.index("--since") + 1] if "--since" in sys.argv else None
+    since = sys.argv[sys.argv.index("--since") + 1] if "--since" in sys.argv else None
+    lare_json = sys.argv[sys.argv.index("--lare-json") + 1] if "--lare-json" in sys.argv else None
     start_of = calendar.timegm(time.strptime(since, "%Y%m%d")) if since else 0
     now = int(time.time())
     tasks = [fields(p) for p in sorted((ROOT / "state" / "tasks").glob("*.task"))]
@@ -222,6 +224,12 @@ def main():
     print(f"jobs        {job_time / window:5.1%}  at least one Broadsword job running")
     models(entries, since, lo, hi, window)
     completion(tasks, entries, read_runs(None))
+    if lare_json:
+        verdicts = read_shadow_verdicts()
+        lare_doc = build_lare_experiment_record(tasks, entries, read_runs(None), verdicts, window_s=window, merged_count=merged, busy_s=busy, job_s=job_time)
+        out_path = pathlib.Path(lare_json)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(lare_doc, indent=2) + "\n", encoding="utf-8")
     print("not recorded: build-lock wait inside a job; the orchestrator's own tokens (see the app's usage card)")
     for w in WARNINGS:
         print(f"warning: {w}")
@@ -439,6 +447,51 @@ def models(entries, since, lo, hi, window):
         print(f"{model:<8} {role:<12} {n:>4} {dur(secs):>8} {tokens:>10} {cost:>8.4f} {secs / window:>6.1%}")
     if not (ROOT / "state" / "agent-runs.tsv").is_file():
         print("(no state/agent-runs.tsv: subagent runs are not logged yet)")
+
+
+def build_lare_experiment_record(
+    tasks,
+    entries,
+    runs,
+    verdicts,
+    *,
+    experiment_id="dev-metrics-window",
+    hypothesis="measure task throughput, review pass rate, and cost-to-completion",
+    window_s=None,
+    merged_count=None,
+    busy_s=None,
+    job_s=None,
+):
+    """Build a LARE-compatible experiment summary strictly inside Broadsword (`broadsword-lare-experiment-v1`)."""
+    by_task = {}
+    for e in entries:
+        by_task.setdefault(e.get("task"), []).append(e)
+    rows = task_costs(tasks, by_task, runs, verdicts)
+    done = [r for r in rows if r["state"] == "done"]
+    walls = [r["wall"] for r in done if r["wall"] is not None]
+    rounds = [r["rounds"] for r in done if r["rounds"]]
+    firsts = [r for r in done if r["first_verdict"]]
+    first_pass = sum(1 for r in firsts if str(r["first_verdict"]).startswith("PASS"))
+    review_usd = sum(r["usd"] for r in done)
+    return {
+        "schema_version": "broadsword-lare-experiment-v1",
+        "quarantine_scope": "broadsword-only",
+        "experiment_id": experiment_id,
+        "hypothesis": hypothesis,
+        "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "metrics": {
+            "tasks_total": len(rows),
+            "tasks_done": len(done),
+            "merged_count": merged_count if merged_count is not None else len(done),
+            "window_s": window_s,
+            "busy_share": (busy_s / window_s) if (busy_s is not None and window_s) else None,
+            "job_share": (job_s / window_s) if (job_s is not None and window_s) else None,
+            "median_wall_s": statistics.median(walls) if walls else None,
+            "median_rounds": statistics.median(rounds) if rounds else None,
+            "first_pass_rate": (first_pass / len(firsts)) if firsts else None,
+            "total_review_usd": round(review_usd, 6),
+        },
+    }
 
 
 if __name__ == "__main__":

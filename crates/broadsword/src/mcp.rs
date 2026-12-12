@@ -8,12 +8,13 @@
 //! command-line arguments (`Tool::to_args`) in the main root. A handler that `println!`s therefore cannot touch
 //! the protocol stream, and a hung tool can be killed with its whole process tree.
 //!
-//! One call at a time: the call runs on the thread that serves the connection. While it runs, a second thread keeps
-//! reading stdin (so the pipe never fills) and this thread watches it: `ping` is answered at once,
-//! `notifications/cancelled` for the running request kills the child and sends no response (as the spec says), and
-//! every other message waits (at most `MAX_PENDING` of them; beyond that the pipe backs up) and is handled, in
-//! order, after the call. End of input during a call does not kill it: the call finishes, is answered, then the
-//! server exits.
+//! One mutating call at a time: a mutating call runs on the thread that serves the connection while a dedicated
+//! concurrent read-only worker can serve `read_only` tools (`status`, `jobs`, `projects`, `tools`, `task_list`,
+//! `task_show`, `task_check`, `worktree_list`, `queue_list`, `queue_show`) without waiting behind long `check`/`build`/`run`
+//! calls. A second thread keeps reading stdin (so the pipe never fills): `ping` is answered at once, `read_only` calls
+//! run on the read-only worker, `notifications/cancelled` for an active mutating, read-only, or queued request kills/drops it
+//! and sends no response (as the spec says), and other messages wait (at most `MAX_PENDING` of them) and are handled in
+//! order. End of input during active calls does not kill them: they finish, are answered, then the server exits.
 //!
 //! Protocol errors (unknown tool, malformed request) are JSON-RPC errors. Everything about running the tool
 //! (bad arguments, refusal, non-zero exit, timeout) is a normal result with `isError: true`.
@@ -29,7 +30,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -58,8 +60,10 @@ const INSTRUCTIONS: &str = "Broadsword is a local development ecosystem: it buil
 guards disk space, takes Git checkpoints and recovers interrupted work. The tools/list result already carries every tool's full \
 description, inputs, exit codes and flags: read it before calling. Every tool except `watch` can be called with tools/call. `watch` \
 never ends, so it is not available over MCP (its _meta.broadsword.mcp_callable is false): start it yourself from a terminal. \
-Calls run one at a time, each as a separate process, and block until the tool ends: a build or check can take minutes, and a call is \
-killed after the mcp_call_timeout_seconds setting (1800 s as shipped). The result's text is the tool's stdout, then a `stderr:` \
+Mutating calls run one at a time, each as a separate process, and block until the tool ends: a build or check can take minutes, \
+and a call is killed after the mcp_call_timeout_seconds setting (1800 s as shipped). Read-only tools (`status`, `projects`, `jobs`, \
+`tools`, `task_list`, `task_show`, `task_check`, `worktree_list`, `queue_list`, `queue_show`) run on a concurrent read-only worker so \
+status queries stay responsive while a mutating call runs. The result's text is the tool's stdout, then a `stderr:` \
 section if there was any, then `exit code: N`; isError is true when the exit code is not 0 (each tool lists its exit codes: for \
 example 3 means refused because Broadsword is paused or the disk is low). From protocol version 2025-06-18 the same data is also in \
 structuredContent as {exit_code, stdout, stderr, truncated}. Output beyond mcp_output_max_kb is cut to its last part and the result \
@@ -723,12 +727,143 @@ enum Flow {
     Stop,
 }
 
+struct ReadOnlySlot {
+    id: J,
+    tool_name: &'static str,
+    cancel: Arc<AtomicBool>,
+    gone: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+struct ReadOnlyDone {
+    id: J,
+    tool_name: &'static str,
+    structured: bool,
+    cap_kb: u64,
+    secrets: Option<Secrets>,
+    outcome: Result<Ran, String>,
+}
+
+fn execute_child(
+    p: &Prepared,
+    cfg: &Config,
+    exe: &std::path::Path,
+    mut step: impl FnMut() -> Side,
+) -> Result<(Ran, Secrets), String> {
+    let mut cmd = Command::new(exe);
+    cmd.args(&p.args)
+        .current_dir(&cfg.root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    scrub::apply(&mut cmd, cfg); // the tool child gets the scrubbed environment (scrub.rs), never the server's own
+    #[cfg(windows)]
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    #[cfg(not(windows))]
+    const CREATE_NO_WINDOW: u32 = 0;
+    let (mut child, group) = sys::group::spawn_contained(
+        &mut cmd,
+        CREATE_NO_WINDOW,
+        &format!(
+            "cannot start `{} {}`",
+            exe.display(),
+            scrub::secrets(cfg).redact_args(&p.args).join(" ")
+        ),
+    )?;
+    let cap = (cfg.mcp_output_max_kb as usize).saturating_mul(1024);
+    let (out_tail, err_tail) = (
+        Arc::new(Mutex::new(Tail::new(cap))),
+        Arc::new(Mutex::new(Tail::new(cap))),
+    );
+    let t_out = child.stdout.take().map(|s| {
+        let t = Arc::clone(&out_tail);
+        std::thread::spawn(move || pump(s, t))
+    });
+    let t_err = child.stderr.take().map(|s| {
+        let t = Arc::clone(&err_tail);
+        std::thread::spawn(move || pump(s, t))
+    });
+    let readers_done = || {
+        t_out.as_ref().is_none_or(|t| t.is_finished())
+            && t_err.as_ref().is_none_or(|t| t.is_finished())
+    };
+    let timeout = Duration::from_secs(cfg.mcp_call_timeout_seconds);
+    let start = Instant::now();
+    let mut exited: Option<(Option<i32>, Instant)> = None;
+    let mut timed_out = false;
+    let kill = |child: &mut std::process::Child| {
+        // The tool starts cargo, rustc and shells: kill via the Windows Job Object first, then tree-kill backstop.
+        if let Some(g) = &group {
+            g.kill();
+        }
+        sys::kill_tree(child.id());
+        let _ = child.kill();
+        let _ = child.wait();
+    };
+    let secrets = scrub::secrets(cfg);
+    loop {
+        if exited.is_none() {
+            match child.try_wait() {
+                Ok(Some(status)) => exited = Some((status.code(), Instant::now())),
+                Ok(None) => {}
+                Err(e) => {
+                    kill(&mut child);
+                    return Err(format!("waiting for the tool failed: {e}"));
+                }
+            }
+        }
+        if let Some((_, at)) = exited {
+            if readers_done() || at.elapsed() >= PIPE_GRACE {
+                break;
+            }
+        } else if start.elapsed() >= timeout {
+            kill(&mut child);
+            timed_out = true;
+            break;
+        }
+        match step() {
+            Side::Nothing => {}
+            Side::Cancel => {
+                kill(&mut child);
+                return Ok((Ran::Cancelled, secrets));
+            }
+            Side::Gone => {
+                kill(&mut child);
+                return Ok((Ran::Gone, secrets));
+            }
+        }
+    }
+    let (stdout, stdout_cut) = out_tail.lock().map(|t| t.text()).unwrap_or_default();
+    let (stderr, stderr_cut) = err_tail.lock().map(|t| t.text()).unwrap_or_default();
+    // Redact after the whole output is collected, so a secret at a chunk boundary is still found.
+    let (stdout, stderr) = (secrets.redact(&stdout), secrets.redact(&stderr));
+    Ok((
+        Ran::Done(Captured {
+            code: if timed_out {
+                None
+            } else {
+                exited.and_then(|(c, _)| c)
+            },
+            stdout,
+            stderr,
+            stdout_cut,
+            stderr_cut,
+            timed_out_after: timed_out.then_some(cfg.mcp_call_timeout_seconds),
+        }),
+        secrets,
+    ))
+}
+
 struct Server<'a, W: Write> {
     out: W,
     log: &'a mut Log,
     ctx: &'a Ctx,
     rx: Receiver<Event>,
     pending: VecDeque<Event>,
+    ro_tx: Sender<ReadOnlyDone>,
+    ro_rx: Receiver<ReadOnlyDone>,
+    ro_slot: Option<ReadOnlySlot>,
+    ro_queue: VecDeque<(J, Prepared)>,
     eof: bool,
     sess: Session,
 }
@@ -746,8 +881,159 @@ impl<W: Write> Server<'_, W> {
         true
     }
 
+    fn shutdown_ro(&mut self) {
+        self.ro_queue.clear();
+        if let Some(mut slot) = self.ro_slot.take() {
+            slot.gone.store(true, Ordering::Release);
+            if let Some(h) = slot.handle.take() {
+                let _ = h.join();
+            }
+        }
+    }
+
+    fn start_read_only(&mut self, id: J, p: Prepared) {
+        let (Some(cfg), Some(exe)) = (self.ctx.cfg.clone(), self.ctx.exe.clone()) else {
+            let m = "cannot run tools: broadsword.toml could not be loaded when the server started (or the server's own binary could not be found); fix it and restart the MCP server";
+            self.log.line(m);
+            let _ = self.send(&result(&id, tool_error(m)));
+            return;
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let gone = Arc::new(AtomicBool::new(false));
+        let c_flag = Arc::clone(&cancel);
+        let g_flag = Arc::clone(&gone);
+        let tx = self.ro_tx.clone();
+        let structured = self.sess.structured();
+        let cap_kb = cfg.mcp_output_max_kb;
+        let tool_name = p.tool.name;
+        let slot_id = id.clone();
+        self.log.line(&format!(
+            "tools/call {tool_name} dispatched to concurrent read-only worker"
+        ));
+        let handle = std::thread::spawn(move || {
+            let res = execute_child(&p, &cfg, &exe, || {
+                if g_flag.load(Ordering::Acquire) {
+                    Side::Gone
+                } else if c_flag.load(Ordering::Acquire) {
+                    Side::Cancel
+                } else {
+                    std::thread::sleep(TICK);
+                    Side::Nothing
+                }
+            });
+            let (secrets, outcome) = match res {
+                Ok((ran, sec)) => (Some(sec), Ok(ran)),
+                Err(e) => (None, Err(e)),
+            };
+            let _ = tx.send(ReadOnlyDone {
+                id,
+                tool_name,
+                structured,
+                cap_kb,
+                secrets,
+                outcome,
+            });
+        });
+        self.ro_slot = Some(ReadOnlySlot {
+            id: slot_id,
+            tool_name,
+            cancel,
+            gone,
+            handle: Some(handle),
+        });
+    }
+
+    fn dispatch_read_only(&mut self, id: J, p: Prepared) {
+        if self.ro_slot.is_none() {
+            self.start_read_only(id, p);
+        } else {
+            self.log.line(&format!(
+                "tools/call {} queued for concurrent read-only worker",
+                p.tool.name
+            ));
+            self.ro_queue.push_back((id, p));
+        }
+    }
+
+    fn finish_ro_done(&mut self, done: ReadOnlyDone) -> Flow {
+        if let Some(mut slot) = self.ro_slot.take() {
+            if let Some(h) = slot.handle.take() {
+                let _ = h.join();
+            }
+        }
+        if let Some(sec) = done.secrets {
+            self.log.set_secrets(sec);
+        }
+        let flow = match done.outcome {
+            Ok(Ran::Done(c)) => {
+                self.log.line(&format!(
+                    "tools/call {} (read-only) -> {}",
+                    done.tool_name,
+                    c.code.map_or("killed".to_string(), |n| format!("exit {n}"))
+                ));
+                let resp = result(&done.id, call_result(&c, done.cap_kb, done.structured));
+                if self.send(&resp) {
+                    Flow::Continue
+                } else {
+                    Flow::Stop
+                }
+            }
+            Ok(Ran::Cancelled) => {
+                self.log.line(&format!(
+                    "tools/call {} (read-only) cancelled by the client: child killed, no response sent",
+                    done.tool_name
+                ));
+                Flow::Continue
+            }
+            Ok(Ran::Gone) => Flow::Stop,
+            Err(m) => {
+                self.log.line(&m);
+                if self.send(&result(&done.id, tool_error(&m))) {
+                    Flow::Continue
+                } else {
+                    Flow::Stop
+                }
+            }
+        };
+        if matches!(flow, Flow::Continue) {
+            if let Some((next_id, next_p)) = self.ro_queue.pop_front() {
+                self.start_read_only(next_id, next_p);
+            }
+        }
+        flow
+    }
+
+    fn drain_ro(&mut self) -> Flow {
+        while let Ok(done) = self.ro_rx.try_recv() {
+            if matches!(self.finish_ro_done(done), Flow::Stop) {
+                return Flow::Stop;
+            }
+        }
+        Flow::Continue
+    }
+
+    fn cancel_ro_or_queued(&mut self, target: &J) -> bool {
+        if let Some(slot) = &self.ro_slot {
+            if &slot.id == target {
+                slot.cancel.store(true, Ordering::Release);
+                self.log.line(&format!(
+                    "notifications/cancelled for concurrent read-only tools/call {}",
+                    slot.tool_name
+                ));
+                return true;
+            }
+        }
+        if let Some(i) = self.ro_queue.iter().position(|(qid, _)| qid == target) {
+            self.ro_queue.remove(i);
+            self.log.line("notifications/cancelled for a queued read-only request: removed from the queue, it will not run, no response sent");
+            return true;
+        }
+        false
+    }
+
     fn process(&mut self, ev: Event) -> io::Result<Flow> {
         let mut what = String::new();
+        let mut parsed_cancel_target: Option<J> = None;
         let handled = match ev {
             Event::Eof => {
                 self.eof = true;
@@ -776,10 +1062,23 @@ impl<W: Write> Server<'_, W> {
                     if text.trim().is_empty() {
                         return Ok(Flow::Continue);
                     }
+                    if let Ok(m) = json::parse(text) {
+                        if m.get("method").and_then(J::str) == Some("notifications/cancelled")
+                            && m.get("id").is_none()
+                        {
+                            parsed_cancel_target =
+                                m.get("params").and_then(|p| p.get("requestId")).cloned();
+                        }
+                    }
                     handle(text, &mut what, &mut self.sess)
                 }
             },
         };
+        if let Some(target) = parsed_cancel_target {
+            if self.cancel_ro_or_queued(&target) {
+                return Ok(Flow::Continue);
+            }
+        }
         match handled {
             Handled::Reply(reply) => {
                 self.log.line(&format!(
@@ -811,8 +1110,7 @@ impl<W: Write> Server<'_, W> {
                 result(id, tool_error(&m))
             }
             Ok(p) => {
-                let ctx = self.ctx;
-                let (Some(cfg), Some(exe)) = (&ctx.cfg, &ctx.exe) else {
+                let (Some(cfg), Some(exe)) = (self.ctx.cfg.clone(), self.ctx.exe.clone()) else {
                     let m = "cannot run tools: broadsword.toml could not be loaded when the server started (or the server's own binary could not be found); fix it and restart the MCP server";
                     self.log.line(m);
                     return if self.send(&result(id, tool_error(m))) {
@@ -821,7 +1119,11 @@ impl<W: Write> Server<'_, W> {
                         Flow::Stop
                     };
                 };
-                match self.run_child(id, &p, cfg, exe) {
+                if p.tool.read_only {
+                    self.dispatch_read_only(id.clone(), p);
+                    return Flow::Continue;
+                }
+                match self.run_child(id, &p, &cfg, &exe) {
                     Ok(Ran::Done(c)) => {
                         self.log.line(&format!(
                             "tools/call {} -> {}",
@@ -855,7 +1157,7 @@ impl<W: Write> Server<'_, W> {
         }
     }
 
-    /// Start the tool as a child process, collect its output and wait for it to end, time out or be cancelled.
+    /// Start a mutating tool as a child process, collect its output and wait for it to end, time out or be cancelled.
     fn run_child(
         &mut self,
         id: &J,
@@ -863,111 +1165,17 @@ impl<W: Write> Server<'_, W> {
         cfg: &Config,
         exe: &std::path::Path,
     ) -> Result<Ran, String> {
-        let mut cmd = Command::new(exe);
-        cmd.args(&p.args)
-            .current_dir(&cfg.root)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        scrub::apply(&mut cmd, cfg); // the tool child gets the scrubbed environment (scrub.rs), never the server's own
-        #[cfg(windows)]
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        #[cfg(not(windows))]
-        const CREATE_NO_WINDOW: u32 = 0;
-        let (mut child, group) = sys::group::spawn_contained(
-            &mut cmd,
-            CREATE_NO_WINDOW,
-            &format!(
-                "cannot start `{} {}`",
-                exe.display(),
-                scrub::secrets(cfg).redact_args(&p.args).join(" ")
-            ),
-        )?;
-        let cap = (cfg.mcp_output_max_kb as usize).saturating_mul(1024);
-        let (out_tail, err_tail) = (
-            Arc::new(Mutex::new(Tail::new(cap))),
-            Arc::new(Mutex::new(Tail::new(cap))),
-        );
-        let t_out = child.stdout.take().map(|s| {
-            let t = Arc::clone(&out_tail);
-            std::thread::spawn(move || pump(s, t))
-        });
-        let t_err = child.stderr.take().map(|s| {
-            let t = Arc::clone(&err_tail);
-            std::thread::spawn(move || pump(s, t))
-        });
-        let readers_done = || {
-            t_out.as_ref().is_none_or(|t| t.is_finished())
-                && t_err.as_ref().is_none_or(|t| t.is_finished())
-        };
-        let timeout = Duration::from_secs(cfg.mcp_call_timeout_seconds);
-        let start = Instant::now();
-        let mut exited: Option<(Option<i32>, Instant)> = None;
-        let mut timed_out = false;
-        let kill = |child: &mut std::process::Child| {
-            // The tool starts cargo, rustc and shells: kill via the Windows Job Object first, then tree-kill backstop.
-            if let Some(g) = &group {
-                g.kill();
-            }
-            sys::kill_tree(child.id());
-            let _ = child.kill();
-            let _ = child.wait();
-        };
-        loop {
-            if exited.is_none() {
-                match child.try_wait() {
-                    Ok(Some(status)) => exited = Some((status.code(), Instant::now())),
-                    Ok(None) => {}
-                    Err(e) => {
-                        kill(&mut child);
-                        return Err(format!("waiting for the tool failed: {e}"));
-                    }
-                }
-            }
-            if let Some((_, at)) = exited {
-                if readers_done() || at.elapsed() >= PIPE_GRACE {
-                    break;
-                }
-            } else if start.elapsed() >= timeout {
-                kill(&mut child);
-                timed_out = true;
-                break;
-            }
-            match self.poll_input(id) {
-                Side::Nothing => {}
-                Side::Cancel => {
-                    kill(&mut child);
-                    return Ok(Ran::Cancelled);
-                }
-                Side::Gone => {
-                    kill(&mut child);
-                    return Ok(Ran::Gone);
-                }
-            }
-        }
-        let (stdout, stdout_cut) = out_tail.lock().map(|t| t.text()).unwrap_or_default();
-        let (stderr, stderr_cut) = err_tail.lock().map(|t| t.text()).unwrap_or_default();
-        // Redact after the whole output is collected, so a secret at a chunk boundary is still found.
-        let secrets = scrub::secrets(cfg);
-        let (stdout, stderr) = (secrets.redact(&stdout), secrets.redact(&stderr));
+        let (ran, secrets) = execute_child(p, cfg, exe, || self.poll_input(id))?;
         self.log.set_secrets(secrets);
-        Ok(Ran::Done(Captured {
-            code: if timed_out {
-                None
-            } else {
-                exited.and_then(|(c, _)| c)
-            },
-            stdout,
-            stderr,
-            stdout_cut,
-            stderr_cut,
-            timed_out_after: timed_out.then_some(cfg.mcp_call_timeout_seconds),
-        }))
+        Ok(ran)
     }
 
-    /// Wait up to one tick for input during a call (this is also the call's sleep). Ping is answered, a cancel of
-    /// the running request ends the call, anything else is queued for after it.
+    /// Wait up to one tick for input during a mutating call. Ping is answered, read-only tool calls run on the
+    /// concurrent read-only worker, a cancel stops the matching running/queued request, and anything else is queued.
     fn poll_input(&mut self, running: &J) -> Side {
+        if matches!(self.drain_ro(), Flow::Stop) {
+            return Side::Gone;
+        }
         if self.eof || self.pending.len() >= MAX_PENDING {
             std::thread::sleep(TICK);
             return Side::Nothing;
@@ -1001,6 +1209,11 @@ impl<W: Write> Server<'_, W> {
                 let target = msg.get("params").and_then(|p| p.get("requestId"));
                 if target == Some(running) {
                     return Side::Cancel;
+                }
+                if let Some(t) = target {
+                    if self.cancel_ro_or_queued(t) {
+                        return Side::Nothing;
+                    }
                 }
                 // A request that is queued but not yet running is removed from the queue; as the spec says, it gets no response.
                 let queued = target.and_then(|t| {
@@ -1038,6 +1251,22 @@ impl<W: Write> Server<'_, W> {
                     _ => Side::Nothing,
                 }
             }
+            (Some("tools/call"), Some(call_id))
+                if msg.get("jsonrpc").and_then(J::str) == Some("2.0")
+                    && id_ok(call_id)
+                    && self.ctx.cfg.is_some()
+                    && self.ctx.exe.is_some()
+                    && self.ro_queue.len() < MAX_PENDING =>
+            {
+                if let Ok(p) = prepare_call(msg.get("params")) {
+                    if p.tool.read_only {
+                        self.dispatch_read_only(call_id.clone(), p);
+                        return Side::Nothing;
+                    }
+                }
+                self.pending.push_back(ev);
+                Side::Nothing
+            }
             _ => {
                 self.pending.push_back(ev);
                 Side::Nothing
@@ -1053,36 +1282,75 @@ pub fn serve(
     log: &mut Log,
     ctx: &Ctx,
 ) -> io::Result<()> {
+    let (ro_tx, ro_rx) = mpsc::channel();
     let mut s = Server {
         out: output,
         log,
         ctx,
         rx: spawn_reader(input),
         pending: VecDeque::new(),
+        ro_tx,
+        ro_rx,
+        ro_slot: None,
+        ro_queue: VecDeque::new(),
         eof: false,
         sess: Session::default(),
     };
-    loop {
+    let res = loop {
+        if matches!(s.drain_ro(), Flow::Stop) {
+            break Ok(());
+        }
         let ev = match s.pending.pop_front() {
-            Some(e) => e,
-            None if s.eof => return Ok(()),
+            Some(e) => Some(e),
+            None if s.eof => {
+                if s.ro_slot.is_none() && s.ro_queue.is_empty() {
+                    break Ok(());
+                }
+                match s.ro_rx.recv() {
+                    Ok(done) => {
+                        if matches!(s.finish_ro_done(done), Flow::Stop) {
+                            break Ok(());
+                        }
+                        continue;
+                    }
+                    Err(_) => break Ok(()),
+                }
+            }
+            None if s.ro_slot.is_some() => match s.rx.recv_timeout(TICK) {
+                Ok(e) => Some(e),
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => {
+                    s.eof = true;
+                    continue;
+                }
+            },
             None => match s.rx.recv() {
-                Ok(e) => e,
-                Err(_) => return Ok(()),
+                Ok(e) => Some(e),
+                Err(_) => {
+                    s.eof = true;
+                    continue;
+                }
             },
         };
-        if let Flow::Stop = s.process(ev)? {
-            return Ok(());
+        if let Some(ev) = ev {
+            match s.process(ev) {
+                Ok(Flow::Stop) => break Ok(()),
+                Ok(Flow::Continue) => {}
+                Err(e) => break Err(e),
+            }
         }
-    }
+    };
+    s.shutdown_ro();
+    res
 }
 
 /// Entry point for `broadsword mcp`. Exit code 0 on EOF or a closed stdout.
 pub fn run(cfg: Option<&Config>) -> std::process::ExitCode {
     let mut log = Log::open(cfg);
     log.line(&format!(
-        "started, version {}, protocol versions {}",
+        "started, version {}, build {}, protocol versions {}",
         env!("CARGO_PKG_VERSION"),
+        crate::build_provenance().summary(),
         SUPPORTED_VERSIONS.join(" ")
     ));
     let ctx = Ctx::new(cfg);

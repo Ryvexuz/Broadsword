@@ -592,6 +592,30 @@ class EvidenceAndHeadroomGateTests(unittest.TestCase):
         self.assertEqual(fm_bad.returncode, 1, fm_bad.stdout + fm_bad.stderr)
         self.assertIn("SHA-256 mismatch", fm_bad.stderr)
 
+    def test_tiers_unit_lib_and_lare_experiment_projection(self) -> None:
+        lanes = VS.default_lanes(self.root)
+        unit_argv = lanes["unit"].commands[0].argv
+        self.assertIn("--lib", unit_argv)
+        self.assertNotIn("--bin", unit_argv)
+        self.assertEqual(VS.lanes_for_tier("tier-0"), ("dag-license", "unit"))
+        self.assertEqual(VS.lanes_for_tier("tier-3"), VS.REQUIRED_LANES)
+        with self.assertRaises(ValueError):
+            VS.lanes_for_tier("tier-99")
+
+        rec = self._sample_record(with_comparator=True)
+        lare = VS.evidence_to_lare_record(
+            rec,
+            experiment_id="m6a-tier0-bench",
+            hypothesis="Tier-0 --lib completes under 90s",
+            metric_name="wall_s",
+            baseline_value=120.0,
+            comparator_label="baseline-monolithic-suite",
+        )
+        self.assertEqual(lare["schema_version"], VS.LARE_EXPERIMENT_SCHEMA)
+        self.assertEqual(lare["quarantine_scope"], "broadsword-only")
+        self.assertEqual(lare["decision"], "KEEP")
+        self.assertLess(lare["metric"]["delta"], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

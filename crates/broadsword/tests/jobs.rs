@@ -1351,7 +1351,7 @@ fn a() {
         assert!(t.elapsed().as_secs() < 60, "b never started beside a");
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    std::thread::sleep(std::time::Duration::from_secs(2));
+    std::thread::sleep(std::time::Duration::from_millis(500));
     std::io::Write::write_all(&mut std::io::stdout(), b"a finished after b died\n").unwrap();
 }
 "#
@@ -1579,8 +1579,9 @@ fn after_a_truncation_a_grandchild_that_keeps_writing_never_grows_the_jobs_memor
     }
     let r = Root::new("sideflood", 1, 0);
     r.set("test_parallel_binaries", "4");
-    // a re-runs its own executable as a grandchild that inherits a's stdout, waits until a's output was cut (wait 2 s), then
-    // writes 400 MB into it; b keeps the job (and its pool) alive meanwhile, so the job's memory can be watched
+    // a re-runs its own executable as a grandchild that inherits a's stdout, waits until a's output was cut (>1 s), then
+    // writes 400 MB into it and signals `done`; b keeps the job (and its pool) alive until `done`, so memory is watched.
+    let flood_done = r.dir.join("scratch/flood.done");
     let a = r#"
 #[test]
 fn a() {
@@ -1599,18 +1600,30 @@ fn flood() {
     let chunk = vec![b'x'; 1 << 16];
     for _ in 0..6400 {
         if std::io::Write::write_all(&mut std::io::stdout(), &chunk).is_err() {
-            return;
+            break;
         }
     }
+    let _ = std::fs::write(r"FLOOD_DONE", "");
 }
-"#;
-    let b = "#[test] fn b() { std::thread::sleep(std::time::Duration::from_secs(14)); }\n";
+"#
+    .replace("FLOOD_DONE", &flood_done.display().to_string());
+    let b = r#"
+#[test]
+fn b() {
+    let t = std::time::Instant::now();
+    let done = std::path::Path::new(r"FLOOD_DONE");
+    while !done.exists() && t.elapsed() < std::time::Duration::from_secs(20) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+"#
+    .replace("FLOOD_DONE", &flood_done.display().to_string());
     bin_project(
         &r,
         "sideflood",
         "0.1.0",
         "pub fn f() {}\n",
-        &[("a.rs", a), ("b.rs", b)],
+        &[("a.rs", &a), ("b.rs", &b)],
     );
     let (so_f, se_f) = (r.dir.join("scratch/so.txt"), r.dir.join("scratch/se.txt"));
     let mut child = r

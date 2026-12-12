@@ -712,6 +712,22 @@ class SpendMetering(RootCase):
         self.assertEqual(rows2[2][4], "0")
         self.assertGreater(float(rows2[2][5]), 0.0)
 
+    def test_compact_history_preserves_initial_prompt_and_recent_turns_under_budget(self):
+        msgs = [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "initial task"},
+            {"role": "assistant", "content": "t1", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "status", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "c1", "content": "A" * 1000},
+            {"role": "assistant", "content": "t2", "tool_calls": [{"id": "c2", "type": "function", "function": {"name": "jobs", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "c2", "content": "B" * 200},
+        ]
+        compacted = oc.compact_history(msgs, max_total_chars=700)
+        self.assertEqual(compacted[0]["content"], "sys")
+        self.assertEqual(compacted[1]["content"], "initial task")
+        self.assertTrue(any("omitted" in str(m.get("content", "")) for m in compacted))
+        self.assertEqual(compacted[-1]["tool_call_id"], "c2")
+        self.assertEqual(oc.compact_history(msgs, max_total_chars=50000), msgs)
+
 
 if __name__ == "__main__":
     unittest.main()

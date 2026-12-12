@@ -260,6 +260,7 @@ class TestDepRules(unittest.TestCase):
             errs3,
         )
 
+    @unittest.skipUnless(shutil.which("cargo") is not None, "requires cargo CLI")
     def test_live_forge_passes_check_deps(self):
         forge_dir = Path(__file__).resolve().parent.parent / "projects" / "forge"
         if (forge_dir / "groups").is_dir() and not (forge_dir / "domains").is_dir():
@@ -436,6 +437,7 @@ class TestDuplicationLint(unittest.TestCase):
                 f"expected lint failure for {label}, got {errs}",
             )
 
+    @unittest.skipUnless(shutil.which("cargo") is not None, "requires cargo CLI")
     def test_check_deps_cli_fails_closed_on_planted_duplicate(self):
         (self.forge / "Cargo.toml").write_text(
             '[workspace]\nmembers = ["core/foundation", "domains/render/sample"]\nresolver = "2"\n',

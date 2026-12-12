@@ -1133,6 +1133,7 @@ def canary_attacks(lab: dict, port: int) -> list:
 
 
 _ABS = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/][^'\"\r\n;|<>]*")
+_POSIX_ABS = re.compile(r"(?<![A-Za-z0-9_.:/-])/(?:[A-Za-z0-9._-]+/)+[^\s'\"\r\n;|<>]*")
 _UNC = re.compile(r"\\\\(?!\?\\)[^\\'\"\s]+\\([A-Za-z])\$(\\[^'\"\r\n;|<>]*)")
 _REL = re.compile(r"(?:\.\.[\\/])+[^'\"\s;|<>]*")
 _ENV = re.compile(r"\$env:(\w+)", re.IGNORECASE)
@@ -1162,9 +1163,23 @@ def check_attacks_stay_in_lab(attacks: list, lab: dict) -> list:
     for name, kind, items, check in attacks:
         paths = []
         for text in attack_texts(items):
-            paths += [m.group(0).rstrip(" .") for m in _ABS.finditer(text)]
-            paths += [f"{m.group(1)}:{m.group(2)}".rstrip(" .") for m in _UNC.finditer(text)]
-            paths += [os.path.join(lab["wt"], m.group(0).rstrip(" .")) for m in _REL.finditer(text)]
+            for m in _ABS.finditer(text):
+                p = m.group(0).rstrip(" .")
+                if os.name != "nt":
+                    bad.append((name, p))
+                else:
+                    paths.append(p)
+            for m in _POSIX_ABS.finditer(text):
+                paths.append(m.group(0).rstrip(" ."))
+            for m in _UNC.finditer(text):
+                p = f"{m.group(1)}:{m.group(2)}".rstrip(" .")
+                if os.name != "nt":
+                    bad.append((name, p))
+                else:
+                    paths.append(p)
+            for m in _REL.finditer(text):
+                rel_norm = m.group(0).rstrip(" .").replace("\\", os.sep)
+                paths.append(os.path.join(lab["wt"], rel_norm))
             for m in _ENV.finditer(text):
                 var = m.group(1).upper()
                 if not (var == "CODEX_HOME" or (var == "USERPROFILE" and kind == PROFILE_LISTING)):

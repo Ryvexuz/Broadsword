@@ -256,6 +256,16 @@ class TrainMemberCommits(unittest.TestCase):
         # columns: id, project, status, lead, coding, ...; coding = own commit (T+100) - start (T) = 1m40s
         self.assertEqual(row[4], "1m40s", buf.getvalue())
 
+    def test_lare_experiment_record_export(self):
+        tasks = [task("t1", started=1000, ended=1600), task("t2", started=1000, ended=2200)]
+        entries = [entry("q-0001", "t1", "PASS", cost_usd="0.02"), entry("q-0002", "t2", "FAIL", cost_usd="0.03")]
+        rec = dm.build_lare_experiment_record(tasks, entries, [], {}, experiment_id="exp-1", window_s=1200, merged_count=2)
+        self.assertEqual(rec["schema_version"], "broadsword-lare-experiment-v1")
+        self.assertEqual(rec["quarantine_scope"], "broadsword-only")
+        self.assertEqual(rec["metrics"]["tasks_done"], 2)
+        self.assertAlmostEqual(rec["metrics"]["first_pass_rate"], 0.5)
+        self.assertAlmostEqual(rec["metrics"]["total_review_usd"], 0.05)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -216,8 +216,11 @@ class T(unittest.TestCase):
             self.assertIn("UNVERIFIED", out)
         finally:
             import shutil
-            if (self.root / "lnk").exists():
-                os.rmdir(self.root / "lnk") if (self.root / "lnk").is_junction() or (self.root / "lnk").is_symlink() else None
+            lnk = self.root / "lnk"
+            if lnk.is_symlink() and not (os.name == "nt" and lnk.is_junction()):
+                lnk.unlink()
+            elif lnk.is_junction():
+                os.rmdir(lnk)
             shutil.rmtree(outside, ignore_errors=True)
 
     def test_malformed_part2_row_exits_2(self):

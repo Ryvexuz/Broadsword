@@ -12,7 +12,9 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -387,6 +389,7 @@ class NativeDepsTests(unittest.TestCase):
             with self.assertRaises(MOD.NativeDepsError):
                 MOD.extract_archive(tar_path, Path(dest), "clap-1.2.11")
 
+    @unittest.skipUnless(os.name == "nt" or shutil.which("zstd") is not None, "requires Windows bsdtar or zstd CLI")
     def test_tar_zst_extraction_include_paths_and_slip_symlink_rejection(self):
         zst_bytes = _make_tar_zst_bytes({
             "clang64/bin/liblzma-5.dll": b"MZ-liblzma",
@@ -424,6 +427,7 @@ class NativeDepsTests(unittest.TestCase):
             with self.assertRaises(MOD.NativeDepsError):
                 MOD.extract_archive(sym_zst, Path(dest), "")
 
+    @unittest.skipUnless(os.name == "nt" or shutil.which("zstd") is not None, "requires Windows bsdtar or zstd CLI")
     def test_conda_extraction_and_info_license_staging(self):
         conda_bytes = _make_conda_bytes(
             {
@@ -458,6 +462,7 @@ class NativeDepsTests(unittest.TestCase):
             with self.assertRaises(MOD.NativeDepsError):
                 MOD.extract_archive(bad_conda, Path(dest), "")
 
+    @unittest.skipUnless(os.name == "nt" or shutil.which("zstd") is not None, "requires Windows bsdtar or zstd CLI")
     def test_bundle_staging_receipt_and_stale_detection(self):
         c1 = _make_conda_bytes(
             {"Library/bin/proj_9.dll": b"MZ-proj"},

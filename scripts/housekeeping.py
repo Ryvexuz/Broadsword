@@ -65,6 +65,7 @@ PROTECTED_ROOT_NAMES = frozenset({
     "clients",
     "bench",
     "templates",
+    "tools",
     "worktrees",
     "LL",
     "LRM",
@@ -84,6 +85,8 @@ PROTECTED_ROOT_NAMES = frozenset({
     "PROGRESS.md",
     "README.md",
 })
+
+MIN_DISK_FLOOR_GB = 20.0
 
 PROTECTED_BUILD_SUBDIRS = frozenset({"bin", "main.bins"})
 PROTECTED_BUILD_ROOT_FILES = frozenset({
@@ -305,6 +308,7 @@ def validate_clean_path(
     root: Path,
     candidate: Path,
     allowed_bases: tuple[Path, ...],
+    protected_paths: tuple[Path, ...] = (),
 ) -> Path:
     """Fail-closed validation for any deletion candidate or path argument.
 
@@ -358,6 +362,11 @@ def validate_clean_path(
         if has_protected_scratch_part(Path(*rel_root.parts[1:])) or rel_root.name == ".gitkeep":
             raise SafetyError(f"protected scratch entry refused: {rel_root}")
 
+    for prot in protected_paths:
+        prot_norm = Path(os.path.normpath(str(prot if prot.is_absolute() else (root_resolved / prot))))
+        if norm == prot_norm or norm.is_relative_to(prot_norm):
+            raise SafetyError(f"configured protected path refused: {rel_root}")
+
     # Must lie strictly inside one of allowed_bases.
     allowed_resolved = [b.resolve() for b in allowed_bases]
     matched = False
@@ -379,11 +388,12 @@ def validate_clean_path(
 
 @dataclass
 class ConfigValues:
-    disk_floor_gb: float = 20.0
+    disk_floor_gb: float = MIN_DISK_FLOOR_GB
     scratch_max_age_hours: float = 24.0
     sweep_older_than_days: float = 7.0
     scratch_dir: str = "scratch"
     build_dir: str = "build"
+    install_dir: str = "build/bin"
     projects_dir: str = "projects"
     state_dir: str = "state"
     worktrees_dir: str = "worktrees"
@@ -399,11 +409,15 @@ def load_config(root: Path) -> ConfigValues:
         data = tomllib.load(f)
     if isinstance(data.get("disk_floor_gb"), (int, float)):
         cfg.disk_floor_gb = float(data["disk_floor_gb"])
+    if cfg.disk_floor_gb < MIN_DISK_FLOOR_GB:
+        raise SafetyError(
+            f"disk_floor_gb ({cfg.disk_floor_gb}) in broadsword.toml cannot be below mandatory floor {MIN_DISK_FLOOR_GB:.0f} GB"
+        )
     if isinstance(data.get("scratch_max_age_hours"), (int, float)):
         cfg.scratch_max_age_hours = float(data["scratch_max_age_hours"])
     if isinstance(data.get("sweep_older_than_days"), (int, float)):
         cfg.sweep_older_than_days = float(data["sweep_older_than_days"])
-    for attr in ("scratch_dir", "build_dir", "projects_dir", "state_dir", "worktrees_dir", "native_dir"):
+    for attr in ("scratch_dir", "build_dir", "install_dir", "projects_dir", "state_dir", "worktrees_dir", "native_dir"):
         val = data.get(attr)
         if isinstance(val, str) and val:
             p = Path(val)
@@ -1445,11 +1459,12 @@ def run_clean(
     pruned_dirs = 0
     errors: list[str] = []
 
+    protected_paths = (Path(cfg.install_dir),)
     if apply:
         for item in candidates:
             fp = Path(item["path"])
             try:
-                validate_clean_path(root, fp, allowed_tuple)
+                validate_clean_path(root, fp, allowed_tuple, protected_paths=protected_paths)
                 try:
                     fp.unlink()
                 except PermissionError:
