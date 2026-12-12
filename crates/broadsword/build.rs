@@ -2,6 +2,16 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+fn resolve_git_root(manifest_dir: &Path) -> PathBuf {
+    if let Some(found) = manifest_dir
+        .ancestors()
+        .find(|dir| dir.join("broadsword.toml").is_file() && dir.join(".git").exists())
+    {
+        return found.to_path_buf();
+    }
+    manifest_dir.to_path_buf()
+}
+
 fn run_git(dir: &Path, args: &[&str]) -> Option<String> {
     let out = Command::new("git")
         .arg("-C")
@@ -47,14 +57,15 @@ fn main() {
     let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
+    let repo_root = resolve_git_root(&manifest_dir);
 
-    if let Some(git_dir_raw) = run_git(&manifest_dir, &["rev-parse", "--git-dir"]) {
+    if let Some(git_dir_raw) = run_git(&repo_root, &["rev-parse", "--git-dir"]) {
         let git_dir = {
             let p = PathBuf::from(&git_dir_raw);
             if p.is_absolute() {
                 p
             } else {
-                manifest_dir.join(p)
+                repo_root.join(p)
             }
         };
         let head_file = git_dir.join("HEAD");
@@ -75,13 +86,13 @@ fn main() {
         }
     }
 
-    let sha = run_git(&manifest_dir, &["rev-parse", "HEAD"])
+    let sha = run_git(&repo_root, &["rev-parse", "HEAD"])
         .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
         .unwrap_or_else(|| "unknown".to_string());
 
     let dirty = match Command::new("git")
         .arg("-C")
-        .arg(&manifest_dir)
+        .arg(&repo_root)
         .args(["status", "--porcelain", "--untracked-files=normal"])
         .output()
     {
