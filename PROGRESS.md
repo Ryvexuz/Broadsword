@@ -2,6 +2,12 @@
 
 Session snapshots, newest first.
 
+## 2026-12-13 — Second [delivery assignment](docs/DELIVERY_PLAN.md#suggested-parallel-assignments) (local Windows)
+
+- **T02.** Broadsword `b4317e7` reports interrupted jobs on running tasks even after a recent start. The [session-end suite](scripts/test_session_end_check.py) passed 25 tests before and 28 after. The live interruption probe resumed once, kept the draft and left a completed result alone. Eight archive tests and four targeted queue tests passed. The reporting change does not reclaim a task or restart a worker.
+- **S01.** Forge `f06adbf` added [six on-demand material checks](projects/forge/host/desktop-studio/examples/material_continuity.rs). Run `cargo run --offline --locked --manifest-path projects/forge/Cargo.toml -p desktop-studio --example material_continuity` from the root. All six still fail with exit 1. Both controls and 21 related Studio tests passed. Fresh loads lost 4,096 pixels, loading over a later edit left 48 incorrect pixels and the automatic preview missed 52.
+- **G01.** Forge `ff84d6a` added [frame controls](projects/forge/domains/game/game-runtime/tests/material_binding.rs). The game-runtime suite passed 16 tests before and 17 after. With a manual binding and explicit sync, the player received the changed metadata and the unrelated crystal stayed unchanged. No rendered pixels changed at 640 × 360 or in the independent 1,280 × 720 Studio paint replay. The armor flash changed 456 and 1,744 player pixels respectively. The rendering path still uses fixed colors. [G02](docs/DELIVERY_PLAN.md#g02) and the Studio integration remain open.
+
 ## 2026-12-13 — First [delivery assignment](docs/DELIVERY_PLAN.md#first-dispatch) (local)
 
 - **T01.** Broadsword `810d7bb` added a task and worktree ownership regression. The suites passed 91 tests before and 92 after. A separate rerun passed the new case. Disabling the overlap check in a disposable build let the colliding task start and failed the regression.
