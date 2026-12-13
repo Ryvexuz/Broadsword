@@ -2,6 +2,14 @@
 
 Session snapshots, newest first.
 
+## 2026-12-13 — Eighth [delivery assignment](docs/DELIVERY_PLAN.md#suggested-parallel-assignments) (local Windows)
+
+- **V02.** Broadsword `c0c5822` and `b0ca2ea` require evidence for explicit comparator and headroom checks and [validate proposed Forge dependencies](scripts/forge_merge.py) before merging. The original rejected an upward dependency after advancing the branch. Replay preserved the original commit, tree and working status and still accepted a valid two-branch batch. All seven evidence controls passed. Claims prevent concurrent starts, but an unclaimed file can still land. A later Git failure can leave a partial batch.
+- **F01.** Forge `8111a51` and `a04c1b5` correct [RK45 stage overflow](projects/forge/core/numerics/src/ode.rs) and pin [solid beam comparisons](projects/forge/domains/sim/fem/tests/beam_references.rs). Two independent callback failures now pass. Numerics passed 46 default and 52 all-feature tests. FEM passed 16 and Studio publication passed 13. Cantilever displacement differed by −0.690%. Legacy supports (+1.489%), pin and roller (+1.493%) and a centered strip (+1.388%) exceeded 1%. Stress convergence remains open.
+- **C01.** Forge `faf7d74` passed 88 CAD tests. The fully constrained 30-equation sketch solved in a median 135 µs in the independent replay. Removing all anchors freed three motions. [STEP fillets](projects/forge/domains/cad/brep-kernel/tests/step_fillet.rs) and a second offset solid retained units, selected corner geometry, volume and topology after OCCT reimport. External exchange remains X04.
+- **H02.** Forge `4e33e15` connects [Model, Paint, Engine and Edit](projects/forge/host/desktop-studio/src/shell_context.rs) through the footer, F1–F4 bindings and host scripts. All 77 relevant tests passed. Three archived failures now pass, including stale clip lists after undo. Four distinct frames shared one material. Engine uses the CPU game preview. Edit uses the Media panel and timeline driver. Physical keys and persistence of the entire workspace history were not tested.
+- Twenty-six of 109 local packages verified through assignment 8. Twelve external items remain pending. Both evidence validators accepted 22 independent records in `review/dispatch-08/`. The 63-crate dependency check, 71-node status check and seven board checks passed. No roadmap milestone changed.
+
 ## 2026-12-13 — Seventh [delivery assignment](docs/DELIVERY_PLAN.md#suggested-parallel-assignments) (local Windows)
 
 - **B01.** Broadsword `102cb48` documents [offline setup](scripts/bootstrap.py). First install and repeat each passed 11 smoke tests with 420 filtered in a disposable two-repository checkout with spaces and Japanese characters in its path. Missing Forge or a missing SDK directory stopped installation. The live executable was unchanged. Only FFmpeg received a runtime SDK check.
