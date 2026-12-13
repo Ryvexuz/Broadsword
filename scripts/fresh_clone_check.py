@@ -2,12 +2,15 @@
 
   python -I scripts/fresh_clone_check.py [--repo DIR] [--root DIR] [--timeout SECONDS]
 
-1. `git clone --no-hardlinks --branch main` of the local repo (default: this checkout) into
+1. `git clone --local --shared --branch main` of the local repo (default: this checkout) into
    scratch/fresh-clone-<utc>/ under the root (never anywhere else).
 2. Reads the clone's documented one command: the first line in README.md, else AGENTS.md, that contains
    the words 'One command:' followed by the command in backticks (case-insensitive). It says which file it came from. A repo that documents no
    such command FAILS the check (exit 2): a command nobody wrote down is not a one-command build.
-3. Runs it from the clone's root with the clone's OWN target folder (CARGO_TARGET_DIR=<clone>/target), so it never
+3. The current two-repo command gets a second local clone of Forge, the main shared build folder
+   and read-only native inputs. No runner in the original repo is replaced. Both clones borrow objects
+   from their local sources and are disposable. Run only against trusted local repositories.
+   LEGACY MARKERS: runs the command from the clone's root with the clone's OWN target folder (CARGO_TARGET_DIR=<clone>/target), so it never
    takes the shared build lock. Output is saved to scratch/fresh-clone-<utc>.txt and printed.
    BOOTSTRAP: when that command runs the installed `<install_dir>/broadsword.exe` and the clone has none (it is built, not
    committed), the check first does what docs/MOVING.md step 4 says, inside the clone, and prints each step: the one
@@ -21,8 +24,7 @@
 
 Exit 0 PASS, 1 FAIL (command failed or timed out), 2 refused or could not run (nothing was judged).
 
-NEVER run this inside a Broadsword job (a nested run deadlocked builds for 15 minutes, PROGRESS.md). Broadsword
-sets no job marker variable. What job.rs does set in every job child is CARGO_TARGET_DIR = the shared build folder
+NEVER run this inside a Broadsword job (a nested run deadlocked builds for 15 minutes, PROGRESS.md). The variable set in every job child is CARGO_TARGET_DIR = the shared build folder
 (build_dir in broadsword.toml, joined to the root). So the script refuses when CARGO_TARGET_DIR resolves to the
 build_dir of the --root, --repo or this checkout, or of the main checkout
 the git common dir of any of them points to (a job in a worktree gets the main root's folder, not the worktree's); a shell that sets CARGO_TARGET_DIR to some other folder is not refused.
@@ -47,6 +49,7 @@ import tomllib
 DOC_FILES = ("README.md", "AGENTS.md")
 COMMAND_RE = re.compile(r"one[ -]command\s*:\s*`([^`]+)`", re.IGNORECASE)
 CLONE_PREFIX = "fresh-clone-"
+BOOTSTRAP = "python -I -B scripts/bootstrap.py"
 
 
 class Refused(Exception):
@@ -268,6 +271,22 @@ def run_command(command, cwd, env, timeout, outfile, append=False):
             return "timeout", f"timed out after {timeout} s; the command and its child processes were killed\n"
 
 
+def provision_forge(repo, root, clone, env):
+    """Borrow tracked objects, never the original worktree's files or runner."""
+    cfg = tomllib.loads((root / "broadsword.toml").read_text(encoding="utf-8"))
+    source = repo / "projects" / "forge"
+    if not (source / ".git").exists():
+        raise Refused(f"missing Forge checkout at {source}. Restore its separate local Git backup under projects/forge.")
+    dst = clone / "projects" / "forge"
+    if not dst.resolve().is_relative_to(clone.resolve()):
+        raise Refused("Forge destination escapes disposable clone")
+    result = run(["git", "clone", "--local", "--shared", "--branch", "main", "--", str(source), str(dst)])
+    if result.returncode:
+        raise Refused(f"cannot clone local Forge main from {source}: " + result.stdout.decode("utf-8", "replace"))
+    env["CARGO_TARGET_DIR"] = str(root / cfg["build_dir"])
+    env["FORGE_NATIVE_ROOT"] = str(root / cfg["native_dir"])
+
+
 def main(argv=None, env=None):
     env = dict(os.environ) if env is None else env
     here_root = pathlib.Path(__file__).resolve().parent.parent
@@ -286,7 +305,7 @@ def main(argv=None, env=None):
         return 2
     scratch = pathlib.Path(args.root) / "scratch"
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    clone = scratch / f"{CLONE_PREFIX}{stamp}"
+    clone = scratch / f"{CLONE_PREFIX}{stamp} rehearsal"
     outfile = scratch / f"{CLONE_PREFIX}{stamp}.txt"
     scratch.mkdir(parents=True, exist_ok=True)
     if clone.exists():
@@ -294,7 +313,10 @@ def main(argv=None, env=None):
         return 2
     code = 2
     try:
-        c = run(["git", "clone", "--no-hardlinks", "--branch", "main", "--", str(args.repo), str(clone)])
+        if not pathlib.Path(args.repo).is_dir():
+            print("fresh_clone_check: git clone failed: supply a local repository directory")
+            return 2
+        c = run(["git", "clone", "--local", "--shared", "--branch", "main", "--", str(args.repo), str(clone)])
         if c.returncode:
             print("fresh_clone_check: git clone failed:\n" + c.stdout.decode("utf-8", "replace"))
             return 2
@@ -326,7 +348,14 @@ def main(argv=None, env=None):
             print(out, end="" if out.endswith("\n") or not out else "\n")
             print(f"FAIL: bootstrap step failed: {boot_failed}; the one command was not run. Output saved to {outfile}")
             return 1
-        child_env["CARGO_TARGET_DIR"] = str(clone / "target")
+        if command == BOOTSTRAP:
+            try:
+                provision_forge(pathlib.Path(args.repo), pathlib.Path(args.root), clone, child_env)
+            except (Refused, OSError, KeyError, ValueError) as exc:
+                print(f"FAIL (nothing judged): {exc}")
+                return 2
+        else:
+            child_env["CARGO_TARGET_DIR"] = str(clone / "target")
         rc, note = run_command(command, clone, child_env, args.timeout, outfile, append=boot_ran)
         out = outfile.read_text(encoding="utf-8", errors="replace") + note
         outfile.write_text(out, encoding="utf-8")
@@ -343,4 +372,6 @@ def main(argv=None, env=None):
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     sys.exit(main())

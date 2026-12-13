@@ -9,22 +9,21 @@ Broadsword is portable by design: every path is relative to the project root, an
    - `broadsword queue list` has no `running` entry.
    - `broadsword jobs` shows nothing `running`.
 2. **Everything committed.**
-   - `git status` is clean in the root, `projects/crash-sim` and `projects/render`.
+   - `git status` is clean in the root and `projects/forge`.
 3. **Backed up.**
-   - Push the three repos (see the commands in `PROGRESS.md`, under Backups).
+   - Keep a verified local backup of both histories, the Cargo cache and staged native SDKs.
    - An external drive is a single copy that travels, so don't skip this.
 
 ## On the new PC (or at the new drive letter)
 
 1. **Install the tools:** Rust (stable, MSVC on Windows), Python 3, Git, and Claude Code.
-2. **Repair the worktrees.** Git stores worktree locations as full paths. In the root, `projects/crash-sim` and `projects/render`, run `git worktree repair`, then `git worktree prune` to drop any that no longer exist.
+2. **Repair the worktrees.** Git stores worktree locations as full paths. In the root and `projects/forge`, run `git worktree repair`, then `git worktree prune` to drop any that no longer exist.
 3. **Point the reviewer at this PC's Claude CLI.** Set `BROADSWORD_REVIEWER_CLI` to its full path. Find it with `where claude` or under `%LOCALAPPDATA%`. It is never written into a file.
-4. **Rebuild and install** from the root:
-   - `cargo build --offline` (the one bootstrap exception to "build through Broadsword");
-   - then copy `build/debug/broadsword.exe` to `scratch/bs-boot.exe`;
-   - then `scratch/bs-boot.exe build broadsword`;
-   - then `build/debug/broadsword.exe install`.
-   - Then run `build/bin/broadsword.exe test broadsword`, which should show all tests passing.
+4. **Bootstrap offline from the root.** Run `python -I -B scripts/bootstrap.py` in a plain terminal. This bootstraps Windows x86_64 MSVC with Git, Python 3.11+, Rust 1.89+, MSVC build tools and Windows SDK. Reviewer tools and accounts are unnecessary for this check.
+   - Restore both repositories including their Git metadata and Cargo.lock, with Forge at `projects/forge`. Supply the local Cargo cache for both lockfiles. No download, registration or automatic cleanup runs.
+   - Restore the SDK trees under `shared/native`, or point `FORGE_NATIVE_ROOT` at that directory. Match `native/manifest.toml` including licenses, required files and staging receipts. Required packages are FFmpeg LGPL, CLAP, LLDB-DAP, OpenColorIO, OpenCASCADE, PROJ/GDAL and OpenUSD fixtures. OpenUSD native, OIDN and Embree are optional for this check. The script checks layout and receipts, without recomputing upstream archive hashes.
+   - The dedicated nonincremental `bootstrap` profile under the shared `build/` folder leaves normal debug and release outputs alone. The script builds the CLI and Forge mediaio, runs JSON, arena and staged FFmpeg version and LGPL tests, and tries the new CLI. It uses a same-volume hard link for a first install in `build/bin`. A pre-existing runner is inventoried and preserved. To upgrade one deliberately, follow the usual build and install procedure separately.
+   - To test local main branches without uncommitted changes, run `python -I -B scripts/fresh_clone_check.py` outside any job. That command borrows Git objects into a scratch path containing spaces and reads the parent’s SDKs. It installs only in that disposable root. Save its timestamped log before scratch expires.
 5. **Restore the playbook.** Run `python -I scripts/sync_playbook.py`. It writes the playbook into this PC's `~/.claude/AI_DEV_PLAYBOOK.md`. Then copy `state/claude-memory/CLAUDE.md` to `~/.claude/CLAUDE.md` if that file doesn't exist yet.
 6. **Restore Claude's notes.** Claude Code keys its project memory to the folder path, so at a new path it starts empty. The notes from the old PC are in `state/claude-memory/`. In the first session, ask Claude to read them and save them into its memory again.
 7. **OpenAI through ChatGPT:** run `npm install -g @openai/codex`, then `codex login` (use `--device-auth` if no browser opens). It is needed for the `codex` reviewer and benchmark backend.

@@ -13,6 +13,14 @@ Broadsword is a Windows-first Rust engineering, simulation, and AI-orchestrated 
 
 ---
 
+## Offline Windows bootstrap
+
+One command: `python -I -B scripts/bootstrap.py`
+
+Run in the root from a terminal with Git, Python 3.11+, Rust 1.89+ for x86_64 Windows MSVC, the MSVC linker and Windows SDK. Restore two Git checkouts (this root and `projects/forge`), their tracked lockfiles, the matching Cargo cache and the pinned native packages under `shared/native` first. See [MOVING.md](docs/MOVING.md) for the required and optional SDKs.
+
+This builds the CLI and Forge mediaio offline, runs the root JSON tests, Forge arena tests and FFmpeg dynamic-library version and LGPL check, and installs the tested CLI at `build/bin/broadsword.exe` only when absent. Existing installations stay untouched. These are smoke tests. Run the wider suites separately. To repeat in disposable clean copies of both local main branches, use `python -I -B scripts/fresh_clone_check.py` directly outside a Broadsword job.
+
 ## Common Commands
 
 All Cargo builds share the root `build/` target directory (`.cargo/config.toml`). Never create per-crate `target/` folders.

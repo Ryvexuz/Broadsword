@@ -146,6 +146,14 @@ class Run(Base):
         self.assertIn("no documented one command", out)
         self.assertEqual(self.leftovers(), [])
 
+    def test_current_bootstrap_needs_forge_before_running_the_documented_command(self):
+        self.make_repo({"README.md": f"One command: {TICK}{fc.BOOTSTRAP}{TICK}\n"})
+        code, out = self.go()
+        self.assertEqual(code, 2, out)
+        self.assertIn("missing Forge checkout", out)
+        self.assertIn("projects/forge", out)
+        self.assertEqual(self.leftovers(), [])
+
     def test_the_clone_gets_its_own_target_folder_and_only_committed_files(self):
         n, t = doc("python -I check.py")
         check = "import os, pathlib\nprint('TARGET=' + os.environ['CARGO_TARGET_DIR'])\nprint('CWD=' + os.getcwd())\n" \
