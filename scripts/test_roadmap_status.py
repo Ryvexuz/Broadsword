@@ -316,6 +316,19 @@ class T(unittest.TestCase):
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 1)
 
+    def test_done_is_historical_even_when_cited_file_changes(self):
+        (self.root / "CAPABILITY_ROADMAP.md").unlink()
+        rows = self.with_row("0.1", status="done", ev="`file:real.txt`; `tag:stage-x-done`")
+        code, out = self.run_script(rows=rows, use_capability=False, extra_args=("--write-status",))
+        self.assertEqual(code, 0, out)
+        (self.root / "real.txt").write_text("changed since the milestone", encoding="utf-8")
+        code, out = self.run_script(rows=rows, use_capability=False, extra_args=("--check-status",))
+        self.assertEqual(code, 0, out)
+        status = (self.root / "STATUS.md").read_text(encoding="utf-8")
+        self.assertIn("`done` records a historical milestone", status)
+        self.assertIn("does not rerun acceptance tests or certify current readiness", status)
+        self.assertNotIn("Verified `done`", status)
+
     def test_standalone_roadmap_and_status_generation(self):
         # Without CAPABILITY_ROADMAP.md, ROADMAP.md validates directly and --write-status/--check-status work deterministically.
         (self.root / "CAPABILITY_ROADMAP.md").unlink()
