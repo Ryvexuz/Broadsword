@@ -8,6 +8,7 @@ import sys
 sys.dont_write_bytecode = True
 
 from concurrent.futures import Future
+from dataclasses import replace
 import importlib.util
 import json
 from pathlib import Path
@@ -48,7 +49,7 @@ class VerifySwarmTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_required_eight_lanes_and_dag_validation(self) -> None:
-        lanes = VS.default_lanes(self.root)
+        lanes = VS.default_lanes(ROOT)
         for req in VS.REQUIRED_LANES:
             self.assertIn(req, lanes)
         dag_argvs = [" ".join(cmd.argv) for cmd in lanes["dag-license"].commands]
@@ -78,6 +79,88 @@ class VerifySwarmTests(unittest.TestCase):
         }
         with self.assertRaises(ValueError):
             VS.validate_lane_graph(cyclic, ["a", "b"])
+
+    def test_license_gate_and_native_targets_are_scheduled(self) -> None:
+        lanes = VS.default_lanes(ROOT)
+        dag = lanes["dag-license"]
+        self.assertTrue(any("scripts/check_licenses.py" in cmd.argv for cmd in dag.commands))
+        native = lanes["native-zero-skip"]
+        self.assertTrue(native.uses_cargo)
+        self.assertEqual(native.commands[0].argv[-3:], ("scripts/native_deps.py", "status", "--strict"))
+        targets = [cmd for cmd in native.commands if "--test" in cmd.argv]
+        self.assertEqual(len(targets), 9)
+        self.assertEqual(sum(cmd.native_min_passed for cmd in targets), 42)
+        for cmd in targets:
+            self.assertTrue(cmd.expect_tests)
+            self.assertIn("--offline", cmd.argv)
+            self.assertIn("--locked", cmd.argv)
+        pairs = {(c.argv[c.argv.index("-p") + 1], c.argv[c.argv.index("--test") + 1]) for c in targets}
+        self.assertEqual(len(pairs), 9)
+
+    def test_license_violation_blocks_native_execution(self) -> None:
+        # Two empty workspaces have no notices or native manifests. Exercise the
+        # real checker on them without changing either checkout.
+        for workspace in (self.root, self.root / "projects/forge"):
+            workspace.mkdir(parents=True, exist_ok=True)
+            (workspace / "Cargo.toml").write_text("[workspace]\nmembers = []\n", encoding="utf-8")
+        lanes = VS.default_lanes(ROOT)
+        dag = lanes["dag-license"]
+        check = next(c for c in dag.commands if "scripts/check_licenses.py" in c.argv)
+        check = replace(check, argv=(*check.argv, "--root", str(self.root)))
+        report = VS.run_swarm(
+            root=ROOT,
+            lanes={dag.name: replace(dag, commands=(check,)), "native-zero-skip": lanes["native-zero-skip"]},
+            executor=VS.subprocess_executor,
+            max_retries=0,
+        )
+        failed, blocked = report["lanes"]
+        self.assertFalse(report["ok"])
+        self.assertEqual(failed["status"], "failed")
+        self.assertIn("LICENSE VIOLATION", failed["error"])
+        self.assertEqual(blocked["status"], "blocked")
+        self.assertEqual(blocked["commands"], [])
+
+    def test_native_inventory_is_required_only_for_native_runs(self) -> None:
+        path = Path("projects/forge/native/integration_suites.json")
+        contents = json.loads((ROOT / path).read_text(encoding="utf-8"))
+        inventory = self.root / path
+        inventory.parent.mkdir(parents=True)
+        VS.run_swarm(root=self.root, selected_lanes=["dag-license"], dry_run=True)
+        with self.assertRaisesRegex(ValueError, "inventory"):
+            VS.default_lanes(self.root)
+        for invalid in (contents[:-1], contents + contents[:1], contents + [["mediaio", "extra", 0]]):
+            inventory.write_text(json.dumps(invalid), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                VS.default_lanes(self.root)
+
+    def test_missing_native_target_fails_the_lane(self) -> None:
+        native = VS.default_lanes(ROOT)["native-zero-skip"]
+        target = next((cmd for cmd in native.commands if "ffmpeg_native" in cmd.argv), None)
+        self.assertIsNotNone(target, "Swarm must execute the FFmpeg integration target")
+        argv = tuple("absent_native_suite" if arg == "ffmpeg_native" else arg for arg in target.argv)
+        lane = replace(native, depends_on=(), commands=(replace(target, argv=argv),))
+        report = VS.run_swarm(
+            root=ROOT, lanes={lane.name: lane}, executor=VS.subprocess_executor, max_retries=0,
+        )
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["lanes_failed"], 1)
+        record = report["lanes"][0]["commands"][0]
+        self.assertEqual(record["returncode"], 101)
+        self.assertIn("absent_native_suite", record["error"])
+        self.assertIn("no test target", record["error"])
+
+    def test_native_gate_rejects_incomplete_and_ambiguous_summaries(self) -> None:
+        self.assertEqual(VS.check_zero_skip(_rust_ok(6), "", native_min_passed=5), (6, 0, None))
+        # A second target cannot make up a shortfall, and the general ignore
+        # switch must not relax the native zero-skip requirement.
+        for output in (
+            "", "Ran 5 tests in 0.1s", "diagnostic: " + _rust_ok(5).splitlines()[1],
+            _rust_ok(4), _rust_ok(5, ignored=1), _rust_ok(5, failed=1),
+            _rust_ok(2) + _rust_ok(3), _rust_ok(5).replace("0 filtered", "1 filtered"),
+        ):
+            with self.subTest(output=output):
+                _, _, error = VS.check_zero_skip(output, "", native_min_passed=5, allow_known_ignored=True)
+                self.assertIsNotNone(error)
 
     def test_dependency_ordering_and_upstream_failure_blocks_downstream(self) -> None:
         events: list[tuple[str, str, float]] = []
@@ -816,7 +899,7 @@ class EvidenceAndHeadroomGateTests(unittest.TestCase):
             self.assertTrue(any(bad_key in e for e in errs_comp), (bad_key, errs_comp))
 
     def test_tiers_unit_lib_and_lare_experiment_projection(self) -> None:
-        lanes = VS.default_lanes(self.root)
+        lanes = VS.default_lanes(ROOT)
         unit_argv = lanes["unit"].commands[0].argv
         self.assertIn("--lib", unit_argv)
         self.assertNotIn("--bin", unit_argv)

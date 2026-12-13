@@ -89,6 +89,7 @@ class CommandSpec:
     env: Mapping[str, str] = field(default_factory=dict)
     expect_tests: bool = True
     require_path: str | None = None
+    native_min_passed: int | None = None
 
 
 @dataclass(frozen=True)
@@ -193,7 +194,40 @@ def _norm_python() -> str:
     return sys.executable or "python"
 
 
-def default_lanes(root: Path) -> dict[str, LaneSpec]:
+def _native_targets(root: Path) -> list[CommandSpec]:
+    inventory = root / "projects/forge/native/integration_suites.json"
+    try:
+        suites = json.loads(inventory.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"cannot read native suite inventory {inventory}: {exc}") from exc
+    if not isinstance(suites, list) or len(suites) < 9:
+        raise ValueError("missing required native suites in inventory")
+
+    targets: list[CommandSpec] = []
+    seen: set[tuple[str, str]] = set()
+    for row in suites:
+        if not isinstance(row, list) or len(row) != 3:
+            raise ValueError(f"invalid native suite entry: {row!r}")
+        package, test, minimum = row
+        if not all(isinstance(s, str) and re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_-]*", s) for s in (package, test)):
+            raise ValueError(f"invalid native suite name: {row!r}")
+        if type(minimum) is not int or minimum < 1 or (package, test) in seen:
+            raise ValueError(f"duplicate native suite or invalid minimum: {row!r}")
+        seen.add((package, test))
+        targets.append(
+            CommandSpec(
+                argv=(
+                    "cargo", "test", "--offline", "--locked",
+                    "--manifest-path", "projects/forge/Cargo.toml", "-p", package, "--test", test,
+                ),
+                env={"FORGE_NATIVE_ROOT": str((root / "shared/native").resolve())},
+                native_min_passed=minimum,
+            )
+        )
+    return targets
+
+
+def default_lanes(root: Path, *, include_native: bool = True) -> dict[str, LaneSpec]:
     py = _norm_python()
     forge_manifest = "projects/forge/Cargo.toml"
     warp_env: dict[str, str] = {}
@@ -217,6 +251,11 @@ def default_lanes(root: Path) -> dict[str, LaneSpec]:
             argv=(py, "-I", "scripts/forge_merge.py", "check-deps"),
             expect_tests=False,
             require_path=forge_manifest,
+        ),
+        CommandSpec(
+            argv=(py, "-I", "scripts/check_licenses.py"),
+            expect_tests=False,
+            require_path="scripts/check_licenses.py",
         ),
         CommandSpec(
             argv=(py, "-I", "scripts/tech_acq.py", "validate"),
@@ -246,8 +285,8 @@ def default_lanes(root: Path) -> dict[str, LaneSpec]:
         "native-zero-skip": LaneSpec(
             name="native-zero-skip",
             depends_on=("dag-license",),
-            commands=tuple(native_cmds),
-            uses_cargo=False,
+            commands=(*native_cmds, *_native_targets(root)) if include_native else (),
+            uses_cargo=True,
         ),
         "unit": LaneSpec(
             name="unit",
@@ -438,9 +477,25 @@ def check_zero_skip(
     *,
     expect_tests: bool = True,
     allow_known_ignored: bool = False,
+    native_min_passed: int | None = None,
 ) -> tuple[int, int, str | None]:
     """Parse Rust libtest / Python unittest output and enforce zero-skip policy."""
     combined = f"{stdout}\n{stderr}"
+    if native_min_passed is not None:
+        # Each invocation selects exactly one Rust test binary. A Python summary
+        # or an aggregate across other binaries cannot satisfy its minimum.
+        summaries = [m for line in stdout.splitlines() if (m := _RUST_SUMMARY_RE.match(line))]
+        if len(summaries) != 1:
+            return 0, 0, f"zero-skip violation: expected one native test summary, got {len(summaries)}"
+        summary = summaries[0]
+        passed, ignored = int(summary["passed"]), int(summary["ignored"])
+        if (
+            summary["status"] != "ok" or passed < native_min_passed or ignored
+            or any(int(summary[key]) for key in ("failed", "measured", "filtered"))
+        ):
+            return passed, ignored, f"zero-skip violation: native minimum {native_min_passed}, {summary[0]}"
+        return passed, ignored, None
+
     passed = 0
     skipped = 0
     saw_summary = False
@@ -726,13 +781,12 @@ def run_swarm(
 
     root_path = (root or repo_root()).resolve()
     target_dir = (build_dir or (root_path / "build")).resolve()
-    lane_map = dict(lanes) if lanes is not None else default_lanes(root_path)
-
     excluded = set(exclude_lanes)
-    if selected_lanes is None:
-        chosen = [n for n in lane_map if n not in excluded]
-    else:
-        chosen = [n for n in selected_lanes if n not in excluded]
+    available = lanes if lanes is not None else REQUIRED_LANES
+    chosen = [n for n in (available if selected_lanes is None else selected_lanes) if n not in excluded]
+    lane_map = dict(lanes) if lanes is not None else default_lanes(
+        root_path, include_native="native-zero-skip" in chosen
+    )
     if not chosen:
         raise ValueError("no lanes selected")
 
@@ -822,6 +876,8 @@ def run_swarm(
                 "tests_passed": 0,
                 "tests_skipped": 0,
             }
+            if cmd.native_min_passed is not None:
+                record["native_min_passed"] = cmd.native_min_passed
             result["commands"].append(record)
             if dry_run:
                 record.update(dry_run=True, returncode=0)
@@ -850,7 +906,11 @@ def run_swarm(
                     res.stderr,
                     expect_tests=cmd.expect_tests,
                     allow_known_ignored=allow_known_ignored,
+                    native_min_passed=cmd.native_min_passed,
                 )
+                if zerr and cmd.native_min_passed is not None:
+                    detail = next((line for line in res.stderr.splitlines() if line.startswith("error:")), "")
+                    zerr = f"{' '.join(cmd.argv)}: {zerr} {detail}".rstrip()
                 cmd_ok = res.returncode == 0 and zerr is None
                 if not cmd_ok and attempt < max_retries and (
                     retry_policy == "always"
