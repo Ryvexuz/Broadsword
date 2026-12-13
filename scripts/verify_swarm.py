@@ -2079,8 +2079,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--artifact-root", type=Path, help="Archived artifact tree for --allow-historical-sha")
     p.add_argument("--schema-only", action="store_true", help="Check record structure without verifying revisions or artifacts")
-    p.add_argument("--headroom-spec", type=Path, default=None, help="Optional headroom gate spec JSON to enforce")
-    p.add_argument("--require-comparators", action="store_true", help="Require non-empty comparator_results during evidence validation")
+    p.add_argument("--headroom-spec", type=Path, default=None, help="Headroom gate spec JSON (requires --verify-evidence)")
+    p.add_argument("--require-comparators", action="store_true", help="Require non-empty comparator_results with --verify-evidence")
     p.add_argument("files", nargs="*", type=Path, help="Evidence JSON or Markdown file(s) for --verify-evidence")
     return p
 
@@ -2089,6 +2089,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
+    if args.require_comparators and not args.verify_evidence:
+        parser.error("--require-comparators requires --verify-evidence")
+    if args.headroom_spec is not None and not args.verify_evidence:
+        parser.error("--headroom-spec requires --verify-evidence")
     if args.schema_only and (not args.verify_evidence or args.allow_historical_sha or args.artifact_root):
         parser.error("--schema-only requires --verify-evidence and cannot verify an archive")
     if args.artifact_root and not (args.verify_evidence and args.allow_historical_sha):

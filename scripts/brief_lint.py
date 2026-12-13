@@ -1256,6 +1256,10 @@ def main(argv):
         else:
             evidence_paths = [x for x in brief_paths if x.lower().endswith(".json")]
             brief_paths = [x for x in brief_paths if not x.lower().endswith(".json")]
+    if a.require_comparators and not evidence_paths:
+        print("brief_lint: --require-comparators requires --verify-evidence with an evidence file "
+              "(.json when also linting briefs)", file=sys.stderr)
+        return 2
     if not brief_paths and not evidence_paths:
         print("brief_lint: provide at least one brief or --verify-evidence <file>", file=sys.stderr)
         return 2

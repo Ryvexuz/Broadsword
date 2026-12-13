@@ -706,6 +706,23 @@ class EvidenceAndHeadroomGateTests(unittest.TestCase):
         errs_tamper = VS.validate_evidence_record(rec, root=self.root)
         self.assertTrue(any("SHA-256 mismatch" in e for e in errs_tamper), errs_tamper)
 
+    def test_explicit_comparator_requires_evidence(self):
+        self.assert_requires_evidence("--require-comparators")
+
+    def test_explicit_headroom_requires_evidence(self):
+        self.assert_requires_evidence("--headroom-spec", "missing.json")
+
+    def assert_requires_evidence(self, *flags):
+        report = self.root / "report.json"
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", str(SCRIPT), "--dry-run", "--lanes", "dag-license",
+             *flags, "--json-out", str(report)],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(f"{flags[0]} requires --verify-evidence", result.stderr)
+        self.assertFalse(report.exists())
+
     def test_negative_missing_or_empty_comparator_rejected(self) -> None:
         rec = self._sample_record(with_comparator=True)
         missing_comp = dict(rec)

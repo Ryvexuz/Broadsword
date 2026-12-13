@@ -729,6 +729,13 @@ class Cli(unittest.TestCase):
     FLAGS = ["--max-lines", "30", "--max-bullets", "8", "--max-files", "2",
              "--max-done-lines", "10"]
 
+    def test_explicit_comparator_requires_evidence(self):
+        brief_path = self.write("task.md", GOOD)
+        for extra in ([], ["--verify-evidence"]):
+            code, out, err = run_cli(self.FLAGS + extra + ["--require-comparators", brief_path])
+            self.assertEqual(code, 2, out)
+            self.assertIn("--require-comparators requires --verify-evidence", err)
+
     def test_good_brief_exit_0(self):
         code, out, _ = run_cli(self.FLAGS + [self.write("g.md", GOOD)])
         self.assertEqual(code, 0, out)

@@ -877,6 +877,12 @@ def cmd_merge_batch(args: argparse.Namespace, root: Path) -> int:
         return 2
     forge_dir = Path(args.forge).resolve()
 
+    if getattr(args, "require_comparators", False) and getattr(args, "evidence", None) is None:
+        print("merge-batch: --require-comparators requires --evidence", file=sys.stderr)
+        return 2
+    if getattr(args, "headroom", None) is not None and getattr(args, "evidence", None) is None:
+        print("merge-batch: --headroom requires --evidence", file=sys.stderr)
+        return 2
     if getattr(args, "evidence", None) is not None:
         errs = check_evidence_gate(
             Path(args.evidence),
@@ -1069,8 +1075,8 @@ def build_parser(default_forge: Path) -> argparse.ArgumentParser:
     p_mb.add_argument("--base", default="main", help="Base branch (HEAD must match; default: main)")
     p_mb.add_argument("--verify", action="store_true", help="Run affected --run once on the merged batch")
     p_mb.add_argument("--evidence", default=None, help="Optional broadsword-evidence-v1 JSON gate file")
-    p_mb.add_argument("--headroom", default=None, help="Optional workload headroom gate JSON file")
-    p_mb.add_argument("--require-comparators", action="store_true", help="Require non-empty comparator_results")
+    p_mb.add_argument("--headroom", default=None, help="Workload headroom gate JSON (requires --evidence)")
+    p_mb.add_argument("--require-comparators", action="store_true", help="Require non-empty comparator_results in --evidence")
     p_mb.add_argument("--check-live-revisions", action="store_true", help="Verify evidence SHAs match live HEAD (default)")
     p_mb.add_argument("--allow-historical-sha", action="store_true", help="Allow older revisions, still verify hashes")
     p_mb.add_argument("--artifact-root", type=Path, help="Archived artifact tree for --allow-historical-sha")

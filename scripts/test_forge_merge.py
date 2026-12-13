@@ -344,6 +344,29 @@ class TestGitPreflightAndMergeBatch(unittest.TestCase):
             raise AssertionError(f"git {args} failed: {res.stderr}\n{res.stdout}")
         return res.stdout.strip()
 
+    def test_explicit_comparator_requires_evidence(self):
+        self.assert_requires_evidence("--require-comparators")
+
+    def test_explicit_headroom_requires_evidence(self):
+        self.assert_requires_evidence("--headroom", "missing.json")
+
+    def assert_requires_evidence(self, *flags):
+        self._git("checkout", "-b", "candidate")
+        (self.repo / "a.txt").write_text("candidate version\n", encoding="utf-8")
+        self._git("commit", "-am", "candidate")
+        self._git("checkout", "main")
+        before = self._git("rev-parse", "HEAD")
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", forge_merge.__file__, "merge-batch",
+             "--forge", str(self.repo), *flags, "candidate"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(self._git("rev-parse", "HEAD"), before, result.stdout)
+        self.assertEqual((self.repo / "a.txt").read_text(encoding="utf-8"), "base a\n")
+        self.assertEqual(self._git("status", "--porcelain"), "")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(f"{flags[0]} requires --evidence", result.stderr)
+
     def test_disjoint_branches_preflight_and_merge_batch(self):
         self._git("checkout", "-b", "feat-a")
         (self.repo / "a.txt").write_text("branch a\n", encoding="utf-8")
