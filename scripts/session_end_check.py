@@ -8,7 +8,7 @@ Gates, in order, one line each: `<name>: ok | FAIL | SKIPPED  <reason>`
   4. main_provenance    scripts/main_provenance.py           commits on main that skipped the queue (nb-10)
   5. sync_playbook      scripts/sync_playbook.py --check     the playbook copy is current
   6. records_updated    PROGRESS.md and LAB_LOG.md changed since --since (committed: commit time; uncommitted: file mtime)
-  7. stale_tasks       no `running` task whose worktree had no commit and no job for longer than --stale-hours
+  7. stale_tasks       running tasks fail on interrupted jobs or no commit or job for longer than --stale-hours
 A child script that is missing is SKIPPED (not installed). shadow_report.py without an `--open` flag counts as not installed
 too. A child that crashes, times out or cannot be started is FAIL. Last line: `session-end: ok`, `session-end: ok (N skipped: names)` or `session-end: N failing[, M skipped]`.
 Exit 0 when nothing fails (SKIPPED does not fail), 1 otherwise, 2 for bad arguments.
@@ -16,7 +16,8 @@ Exit 0 when nothing fails (SKIPPED does not fail), 1 otherwise, 2 for bad argume
 Needs from the caller: --since (session start, UTC: YYYY-MM-DD or YYYY-MM-DDTHH:MM[:SS][Z]), --timeout-seconds (per child),
 --stale-hours, and --max-pending-days (ledger_check requires it). main_provenance's `--since` is the last commit on main
 before --since. Children run with the Broadsword root as working directory. The root is --root (default: this
-script's project); the folders are fixed (state/tasks, state/jobs), not read from broadsword.toml. The only files read are PROGRESS.md, LAB_LOG.md, state/tasks/*.task and state/jobs/*.rec, and git is used read-only.
+script's project); the folders are fixed (state/tasks, state/jobs), not read from broadsword.toml. The local gates read
+PROGRESS.md, LAB_LOG.md, state/tasks/*.task, state/jobs/*.rec, Git history and running jobs' process identities.
 """
 import argparse
 import datetime as dt
@@ -180,12 +181,55 @@ def as_int(v):
         return 0
 
 
+def owner_gone(job):
+    """Mirror the read-only recovery check. Never infer death from denied process access."""
+    pid = as_int(job.get("pid"))
+    start = as_int(job.get("pid_start"))
+    if not 0 < pid <= 0xffffffff:
+        return True
+    if os.name == "nt":
+        import ctypes as c
+        kernel = c.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.restype = c.c_void_p
+        handle = c.c_void_p(kernel.OpenProcess(0x1000, False, pid))  # QUERY_LIMITED_INFORMATION
+        if not handle:
+            return c.get_last_error() == 87  # ERROR_INVALID_PARAMETER for a nonexistent PID
+        try:
+            code = c.c_uint32()
+            if kernel.GetExitCodeProcess(handle, c.byref(code)) and code.value != 259:  # STILL_ACTIVE
+                return True
+            if start:
+                times = [c.c_uint64() for _ in range(4)]
+                if kernel.GetProcessTimes(handle, *map(c.byref, times)):
+                    return times[0].value != start  # Windows creation FILETIME, as recorded by sys.rs
+        finally:
+            kernel.CloseHandle(handle)
+    elif os.name == "posix":
+        try:
+            with open(f"/proc/{pid}/stat", "rb") as f:
+                fields = f.read().rsplit(b") ", 1)[-1].split()  # after comm, fields 3 onward
+            if len(fields) >= 20:
+                return fields[0] in (b"Z", b"X", b"x") or (start > 0 and int(fields[19]) != start)
+        except FileNotFoundError:
+            if os.path.exists("/proc/self/stat"):
+                return True
+        except (OSError, ValueError):
+            pass
+        try:
+            os.kill(pid, 0)  # POSIX existence check, no signal delivered
+        except ProcessLookupError:
+            return True
+        except (OSError, OverflowError):
+            pass
+    return False
+
+
 def gate_stale(root, stale_hours, now):
     tdir = os.path.join(root, "state", "tasks")
     jdir = os.path.join(root, "state", "jobs")
     if not os.path.isdir(tdir):
         return SKIPPED, "no state/tasks folder", []
-    last_job = {}
+    last_job, running_jobs = {}, {}
     if os.path.isdir(jdir):
         for n in os.listdir(jdir):
             if not n.endswith(".rec"):
@@ -194,6 +238,8 @@ def gate_stale(root, stale_hours, now):
             if r and r.get("task"):
                 t = max(as_int(r.get("started")), as_int(r.get("ended")))
                 last_job[r["task"]] = max(last_job.get(r["task"], 0), t)
+                if r.get("status") == "running":
+                    running_jobs.setdefault(r["task"], []).append((n, r))
     stale, errors = [], []
     for n in sorted(os.listdir(tdir)):
         if not n.endswith(".task"):
@@ -205,6 +251,10 @@ def gate_stale(root, stale_hours, now):
         if r.get("status") != "running":
             continue
         tid = r.get("id") or n[:-5]
+        for name, job in running_jobs.get(tid, ()):
+            # A job can publish its result and exit between directory scan and liveness check.
+            if owner_gone(job) and read_kv(os.path.join(jdir, name)) == job:
+                errors.append(f"{tid}: interrupted job {name[:-4]} still marked running")
         last = max(as_int(r.get("started")), as_int(r.get("created")), last_job.get(tid, 0))
         wt = r.get("worktree", "")
         if wt and r.get("base") and not r.get("worktree_removed"):
@@ -219,7 +269,7 @@ def gate_stale(root, stale_hours, now):
         if last == 0 or age_h > stale_hours:
             stale.append(f"{tid} ({r.get('title', '')[:60]}): no commit or job for {age_h:.1f}h")
     if errors:
-        return FAIL, "; ".join(errors), []
+        return FAIL, "; ".join(errors), stale
     if stale:
         return FAIL, f"{len(stale)} running task(s) idle over {stale_hours:g}h", stale
     return OK, "", []

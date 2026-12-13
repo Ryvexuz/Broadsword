@@ -6,6 +6,7 @@ checkout's scratch folder and removes it afterwards. The script under test runs 
 SESSION_END_SCRIPT overrides the script path (used to prove the tests fail against a deliberately broken copy).
 """
 import datetime as dt
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -236,7 +237,6 @@ class Tests(Case):
         self.assertIn("PROGRESS.md", self.line(out, "records_updated"))
 
     def test_hung_git_is_bounded_by_timeout(self):
-        import importlib.util
         spec = importlib.util.spec_from_file_location("sec_mod", SCRIPT)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
@@ -270,6 +270,59 @@ class Tests(Case):
         self.write("state/jobs/j1.rec", f"task = t-old\nstarted = {int(time.time()) - 3600}\nstatus = done\n")
         code, out, _ = self.run_check()
         self.assertEqual(code, 0, out)
+
+    def test_recent_interrupted_job_is_reported_until_recovery(self):
+        self.task("t-worker")
+        worker = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(120)"])
+        try:
+            record = f"task = t-worker\nstarted = {int(time.time())}\npid = {worker.pid}\n"
+            self.write("state/jobs/j-lost.rec", record + "status = running\n")
+            self.assertEqual(self.run_check()[0], 0)
+        finally:
+            worker.kill()
+            worker.wait(timeout=10)
+        code, out, _ = self.run_check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("t-worker", out)
+        self.assertIn("j-lost", out)
+        self.assertIn("interrupted", out)
+        self.write("state/jobs/j-lost.rec", record + "status = resumed\nresumed_as = j-complete\n")
+        self.write("state/jobs/j-complete.rec", record + "status = done\nresumed_from = j-lost\n")
+        self.write("state/jobs/j-shelved.rec", record + "status = abandoned\n")
+        code, out, _ = self.run_check()
+        self.assertEqual(code, 0, out)
+
+    def test_reused_pid_and_missing_owner_cannot_hide_behind_recent_job(self):
+        self.task("t-active")
+        self.task("t-closed", status="done")
+        for job, owner in (("j-reused", f"pid = {os.getpid()}\npid_start = 1"), ("j-missing", "pid =")):
+            self.write(f"state/jobs/{job}.rec", f"task = t-active\nstatus = running\n{owner}\n")
+        self.write("state/jobs/j-prior.rec", "task = t-closed\nstatus = running\npid =\n")
+        code, out, _ = self.run_check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("j-reused", out)
+        self.assertIn("j-missing", out)
+        self.assertNotIn("j-prior", out)
+
+    def test_job_finishing_during_scan_does_not_report_an_interruption(self):
+        self.task("t-finishing")
+        job = "state/jobs/j-final.rec"
+        self.write(job, "task = t-finishing\nstatus = running\npid =\n")
+        spec = importlib.util.spec_from_file_location("sec_race", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        read = mod.read_kv
+
+        def finish_after_read(path):
+            record = read(path)
+            if path.endswith("j-final.rec") and record["status"] == "running":
+                self.write(job, "task = t-finishing\nstatus = done\nexit_code = 0\n")
+            return record
+
+        mod.read_kv = finish_after_read
+        status, reason, _ = mod.gate_stale(self.root, 12, time.time())
+        self.assertEqual(read(os.path.join(self.root, job))["status"], "done")
+        self.assertEqual(status, mod.OK, reason)
 
     def test_recent_commit_in_worktree_keeps_old_task_alive(self):
         wt = os.path.join(self.root, "wt")
