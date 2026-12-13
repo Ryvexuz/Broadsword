@@ -582,6 +582,59 @@ fn a_slow_worktree_creation_does_not_hold_the_board_lock() {
 }
 
 #[test]
+fn parallel_claims_survive_pause_and_owner_turnover() {
+    let r = Root::new("turnover");
+    let a = r.add("p", "src");
+    let b = r.add("p", "docs");
+    let c = r.add("p", "src/draft.txt");
+    let start = |id: &str, owner: &str| r.run(&["task", "start", id, "--owner", owner, "--worktree"]);
+    let run = |id: &str, cmd: &str| r.run(&["run", "p", "--task", id, "--", cmd]);
+
+    // The second worker can finish starting while the first is still creating its worktree.
+    let mut parked = parked_start(&r, &a, "turnover");
+    let o = start(&b, "bob");
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    fs::write(&parked.gate, "go").unwrap();
+    let o = parked.child.take().unwrap().wait_with_output().unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    for (id, dir) in [(&a, "src"), (&b, "docs")] {
+        fs::create_dir(r.wt(id).join(dir)).unwrap();
+        let o = run(id, &format!("echo draft> {dir}/draft.txt"));
+        assert_eq!(o.code, 0, "{}", o.stderr);
+    }
+
+    fs::write(r.dir.join("broadsword.paused"), "test pause").unwrap();
+    let o = run(&a, "echo lost> src/draft.txt");
+    assert_eq!(o.code, 3, "{}", o.stderr);
+    assert!(o.stderr.contains("paused"), "{}", o.stderr);
+    let o = r.run(&["resume"]);
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    let o = run(&b, "echo resumed>> docs/draft.txt");
+    assert_eq!(o.code, 0, "{}", o.stderr);
+
+    let o = start(&c, "carol");
+    assert_eq!(o.code, 3, "{}", o.stderr);
+    assert!(o.stderr.contains("overlap") && o.stderr.contains(&a), "{}", o.stderr);
+    assert_eq!(r.show(&a, "owner").unwrap(), "a");
+    assert_eq!(r.show(&c, "owner").unwrap(), "-");
+    assert!(!r.wt(&c).exists() && !r.branches().contains(&format!("task/{c}")));
+    assert_eq!(run(&c, "echo stolen> src/draft.txt").code, 3);
+
+    // Only explicit cancellation frees the claim. The former worker cannot write via its stale ID.
+    assert_eq!(r.run(&["task", "abandon", &a]).code, 0);
+    let o = start(&c, "carol");
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    assert_eq!(run(&a, "echo stale> src/draft.txt").code, 3);
+    assert_eq!(r.show(&c, "owner").unwrap(), "carol");
+    assert_eq!(r.show(&b, "owner").unwrap(), "bob");
+    assert_eq!(fs::read_to_string(r.wt(&a).join("src/draft.txt")).unwrap().trim(), "draft");
+    assert_eq!(fs::read_to_string(r.wt(&b).join("docs/draft.txt")).unwrap().lines().collect::<Vec<_>>(), ["draft", "resumed"]);
+    for dir in [r.wt(&c), r.p()] {
+        assert!(git(&dir, &["status", "--porcelain"]).is_empty());
+    }
+}
+
+#[test]
 fn a_creation_that_fails_after_the_lock_was_released_rolls_back_and_never_says_running() {
     let r = Root::new("latefail");
     let id = r.add("p", "src");
