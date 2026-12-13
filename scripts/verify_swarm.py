@@ -71,6 +71,8 @@ _RUST_SUMMARY_RE = re.compile(
     r"(?P<measured>\d+)\s+measured;\s+"
     r"(?P<filtered>\d+)\s+filtered out"
 )
+_NATIVE_SUMMARY_RE = re.compile(_RUST_SUMMARY_RE.pattern + r"(?:; finished in \d+(?:\.\d+)?s)?")
+_NATIVE_OUTCOME_RE = re.compile(r"(?:test .+? \.\.\. )?(?:ignored|FAILED|skipped)\b")
 _PY_SUMMARY_RE = re.compile(
     r"^Ran (?P<count>\d+) tests? in [^\r\n]*\r?\n(?:[ \t]*\r?\n)*"
     r"(?P<status>OK|FAILED)(?: \((?P<details>[^)\r\n]*)\))?[ \t]*\r?$",
@@ -561,15 +563,23 @@ def parse_test_counts(
     combined = f"{stdout}\n{stderr}"
     rust = [m for line in combined.splitlines() if (m := _RUST_SUMMARY_RE.match(line))]
     if native_min_passed is not None:
-        # Native invocations must produce a single stdout summary for their target.
-        if len(rust) != 1 or not any(_RUST_SUMMARY_RE.match(line) for line in stdout.splitlines()):
-            return counts, f"zero-skip violation: expected one native test summary, got {len(rust)}"
-        summary = rust[0]
+        # Count every summary marker, including malformed or contradictory repeats.
+        lines = combined.splitlines()
+        markers = [i for i, line in enumerate(lines) if line.lstrip().startswith("test result:")]
+        runs = [i for i, line in enumerate(lines) if line.lstrip().startswith("running ")]
+        if len(markers) != 1 or markers[0] >= len(stdout.splitlines()):
+            return counts, f"zero-skip violation: expected one native test summary, got {len(markers)}"
+        summary = _NATIVE_SUMMARY_RE.fullmatch(lines[markers[0]])
+        if not summary or len(runs) != 1 or runs[0] >= markers[0]:
+            return counts, "zero-skip violation: incomplete native run or malformed summary"
+        declared = re.fullmatch(r"running (\d+) tests?", lines[runs[0]])
         for key in ("passed", "failed", "ignored"):
             counts[key] = int(summary[key])
         if (
             summary["status"] != "ok" or counts["passed"] < native_min_passed
             or any(int(summary[key]) for key in ("failed", "ignored", "measured", "filtered"))
+            or not declared or int(declared[1]) != counts["passed"]
+            or any(_NATIVE_OUTCOME_RE.match(line.lstrip()) for line in lines)
         ):
             return counts, f"zero-skip violation: native minimum {native_min_passed}, {summary[0]}"
         return counts, None

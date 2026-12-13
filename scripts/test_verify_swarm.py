@@ -176,10 +176,21 @@ class VerifySwarmTests(unittest.TestCase):
             "", "Ran 5 tests in 0.1s", "diagnostic: " + _rust_ok(5).splitlines()[1],
             _rust_ok(4), _rust_ok(5, ignored=1), _rust_ok(5, failed=1),
             _rust_ok(2) + _rust_ok(3), _rust_ok(5).replace("0 filtered", "1 filtered"),
+            _rust_ok(8).replace("0 filtered out", "0 filtered out; 1 skipped"),
+            _rust_ok(8).replace("running 8 tests", "running 12 tests"),
+            _rust_ok(8) + "test result: FAILED. 8 passed; 1 failed",
+            _rust_ok(8).splitlines()[1],
+            "running 8 tests\n" + _rust_ok(8),
+            _rust_ok(8) + "test decode ... ignored",
         ):
             with self.subTest(output=output):
                 _, _, error = VS.check_zero_skip(output, "", native_min_passed=5, allow_known_ignored=True)
                 self.assertIsNotNone(error)
+        split = _rust_ok(1).replace("running 1 tests", "running 1 test\ntest decode ... [matroska] warning\nok")
+        self.assertEqual(VS.check_zero_skip(split, "", native_min_passed=1), (1, 0, None))
+        self.assertIsNotNone(VS.check_zero_skip(
+            _rust_ok(8), "test result: FAILED. 8 passed", native_min_passed=8
+        )[2])
 
     def test_dependency_ordering_and_upstream_failure_blocks_downstream(self) -> None:
         events: list[tuple[str, str, float]] = []
