@@ -43,6 +43,8 @@ Broadsword is organized into two local Git repositories:
 
 ## 3. Active Engineering & Infrastructure Backlog
 
+Use the [Broadsword delivery plan](docs/DELIVERY_PLAN.md) to assign root, Forge and integration work. It maps each roadmap goal to proposed work packages, prerequisites, ownership boundaries and acceptance checks. Start with [the first dispatch](docs/DELIVERY_PLAN.md#first-dispatch). Check current behavior before implementing an older backlog entry.
+
 *(Consolidated from retired `IDEAS.md` — resolved Stage 7 M1a–M6b items removed; remaining genuine engineering items retained below.)*
 
 ### Forge Domain & Studio Priorities (`ROADMAP.md` Phases D–F)
