@@ -2,6 +2,11 @@
 
 Session snapshots, newest first.
 
+## 2026-12-13 — Nodegraph reliability (Forge `b6052f8`, local)
+
+- [Node 1.7](docs/nodes/1.7.md) now rejects duplicate subgraph instance keys before serialization. Cutoff and private subgraph inputs preserve signed zero. Connected outputs retain the full port index. Repeated inputs share one evaluation per demand.
+- The original suite passed 79 tests. Seven new regressions failed on the previous revision. All 86 passed after the fixes, along with all 12 review probes. A constant-hash control passed 26 focused tests. Reintroducing faults triggered nine failures. Independent reproduction remains pending.
+
 ## 2026-12-13 — Sim Analysis 3D viewport (Forge `0973cd5` and `6478a09`, local)
 
 - [Node 4.8](docs/nodes/4.8.md) now displays the solved Tet10 surface, a deformation scale, stress legend and support reactions. Studio uses project-authored glyphs for readable labels and units.
