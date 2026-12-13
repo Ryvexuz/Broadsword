@@ -2,7 +2,7 @@
 
 Run: python -I -B -m unittest discover -s bench/reviewer -p "test_replay.py" -v
 """
-import os, pathlib, subprocess, sys, tempfile, unittest
+import os, pathlib, shutil, subprocess, sys, tempfile, unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -13,7 +13,22 @@ def run(args, env_extra):
     env = dict(os.environ, **env_extra)
     env.pop("BENCH_CLAUDE", None)
     env["BENCH_CLAUDE"] = env_extra.get("BENCH_CLAUDE", "no-such-claude-program-for-test")
-    return subprocess.run([sys.executable, "-I", "-B", str(HERE / "replay.py"), *args], capture_output=True, text=True, env=env)
+    if "BENCH_CWD" not in env_extra or env_extra["BENCH_CWD"] == str(HERE):
+        return subprocess.run([sys.executable, "-I", "-B", str(HERE / "replay.py"), *args],
+                              capture_output=True, text=True, env=env)
+    # The temporary directory can itself be inside the checkout. Give the real CLI a
+    # separate project root so prompt validation is independent of the workdir guard.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp) / "project"
+        for name in ("scripts/shadow_canary.py", "clients/openai_review.py", "clients/openai_mcp.py",
+                     "crates/broadsword/src/reviewer.rs", "bench/cli_result.py",
+                     "bench/reviewer/replay.py", "bench/reviewer/replay-rules-2026-11-20.txt"):
+            dest = root / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(HERE.parents[1] / name, dest)
+        runner = root / "bench/reviewer/replay.py"
+        return subprocess.run([sys.executable, "-I", "-B", str(runner), *args],
+                              capture_output=True, text=True, env=env)
 
 
 class Arms(unittest.TestCase):
@@ -34,6 +49,16 @@ class Arms(unittest.TestCase):
 
 
 class Refusals(unittest.TestCase):
+    def test_reviewer_cli_refuses_project_workdir_before_creating_output(self):
+        with tempfile.TemporaryDirectory() as t:
+            out = pathlib.Path(t) / "output"
+            p = subprocess.run([sys.executable, "-I", "-B", str(HERE / "run.py"), str(out), "local", "default"],
+                               capture_output=True, text=True, timeout=10,
+                               env=dict(os.environ, BENCH_CWD=str(HERE), BENCH_CLAUDE=str(out / "absent"), PATH=""))
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn("outside the project", p.stderr)
+            self.assertFalse(out.exists())
+
     def test_missing_prompt_file_stops_before_any_call(self):
         with tempfile.TemporaryDirectory() as t:
             out = pathlib.Path(t) / "out"

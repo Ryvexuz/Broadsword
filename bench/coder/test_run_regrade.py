@@ -35,7 +35,11 @@ class Regrade(unittest.TestCase):
         buf, err = io.StringIO(), io.StringIO()
         try:
             with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
-                run.main()
+                if sys.argv[1] == "regrade":
+                    run.main()
+                else:
+                    pathlib.Path(run.WORKDIR).mkdir(exist_ok=True)
+                    run._run_tasks(*run._parse_request())
         finally:
             sys.argv = old
         return buf.getvalue(), err.getvalue()

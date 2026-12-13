@@ -314,7 +314,6 @@ def take_review(argv):
 
 
 def main():
-    global OPENAI_OPTS
     if len(sys.argv) >= 2 and sys.argv[1] == "adjudicate":
         args, judge = take_review(sys.argv[2:])
         if len(args) != 1 or judge is None:
@@ -324,6 +323,13 @@ def main():
         if len(sys.argv) != 3:
             sys.exit("usage: run.py regrade <out-dir>")
         return regrade(pathlib.Path(sys.argv[2]))
+    request = _parse_request()
+    check_workdir()
+    return _run_tasks(*request)
+
+
+def _parse_request():
+    global OPENAI_OPTS
     sys.argv[1:], reviewer = take_review(sys.argv[1:])
     sys.argv[1:], attempts = take_attempts(sys.argv[1:])
     sys.argv[1:], OPENAI_OPTS = OP.split_options(sys.argv[1:])
@@ -334,13 +340,15 @@ def main():
         sys.exit(f"provider must be one of {sorted(PROVIDERS)}")
     if OPENAI_OPTS and provider != "openai":
         sys.exit("--price-in/--price-out/--max-tokens/--timeout/--http-retries/--backoff/--base-url/--root/--service-tier are for provider openai only")
-    check_workdir()
+    return out, provider, model, effort, attempts, reviewer, sys.argv[5:]
+
+
+def _run_tasks(out, provider, model, effort, attempts, reviewer, want):
     if provider == "openai":
         OP.prepare(model, effort, OPENAI_OPTS, CFG["model_timeout_seconds"])  # settings and key checked before any task
     if provider == "codex":
         OP.prepare_codex(model, effort, CFG["model_timeout_seconds"])  # effort and the codex executable checked before any task
     all_tasks = [d for d in sorted((HERE / "tasks").iterdir()) if d.is_dir()]
-    want = sys.argv[5:]
     tasks = [d for d in all_tasks if not want or d.name in want]
     unknown = set(want) - {d.name for d in all_tasks}
     if unknown:

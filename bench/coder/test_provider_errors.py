@@ -29,7 +29,7 @@ def load_run():
 
 
 def run_task(cli_source, timeout=None):
-    """Runs run.py main() on one task with a fake CLI; returns the result record."""
+    """Run the task loop with a local emitter. The CLI workdir guard is tested separately."""
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
         (tmp / "fake_cli.py").write_text(cli_source, encoding="utf-8")
@@ -42,7 +42,8 @@ def run_task(cli_source, timeout=None):
         old_argv, sys.argv = sys.argv, ["run.py", str(out), "claude", "fake", "default", "01-duration"]
         try:
             with contextlib.redirect_stdout(io.StringIO()):
-                run.main()
+                (tmp / "cwd").mkdir()
+                run._run_tasks(*run._parse_request())
         finally:
             sys.argv = old_argv
         return json.loads(next(out.glob("*__claude__fake__default.json")).read_text(encoding="utf-8"))

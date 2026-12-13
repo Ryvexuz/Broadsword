@@ -35,7 +35,8 @@ class RunTimeout(unittest.TestCase):
             buf = io.StringIO()
             try:
                 with contextlib.redirect_stdout(buf):
-                    run.main()  # an uncaught TimeoutExpired would end the test here
+                    work.mkdir()
+                    run._run_tasks(*run._parse_request())  # an uncaught timeout would end the test here
             finally:
                 sys.argv = old_argv
             results = sorted(out.glob("*__claude__fake__default.json"))

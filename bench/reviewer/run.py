@@ -47,6 +47,8 @@ def build_prompt(brief: str, diff: str) -> str:
 def main():
     if not WORKDIR:
         sys.exit("set BENCH_CWD to a folder outside the project")
+    if pathlib.Path(WORKDIR).resolve().is_relative_to(HERE.parents[1]):
+        sys.exit("BENCH_CWD must be outside the project")
     out = pathlib.Path(sys.argv[1]); model = sys.argv[2]; effort = sys.argv[3]
     want = set(sys.argv[4:])
     cases = json.loads((HERE / "cases.json").read_text(encoding="utf-8"))

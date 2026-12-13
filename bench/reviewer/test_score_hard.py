@@ -193,11 +193,13 @@ class ScoreHard(unittest.TestCase):
         diff = self.built_diff()
         with tempfile.TemporaryDirectory() as d:
             d = pathlib.Path(d)
-            (d / "cases").mkdir()
+            work = d / "work"
+            d = d / "fixture" / "bench" / "reviewer"
+            (d / "cases").mkdir(parents=True)
             (d / "cases" / "hard1.diff").write_text(diff, encoding="utf-8")
             (d / "cases.json").write_text((HERE / "cases.json").read_text(encoding="utf-8"), encoding="utf-8")
             out = d / "out"
-            with mock.patch.object(run, "HERE", d), mock.patch.object(run, "WORKDIR", str(d / "work")),                     mock.patch.object(run.subprocess, "run", return_value=fake),                     mock.patch.object(sys, "argv", ["run.py", str(out), "opus", "high", "hard1"]):
+            with mock.patch.object(run, "HERE", d), mock.patch.object(run, "WORKDIR", str(work)),                     mock.patch.object(run.subprocess, "run", return_value=fake),                     mock.patch.object(sys, "argv", ["run.py", str(out), "opus", "high", "hard1"]):
                 run.main()
             rec = json.loads((out / "hard1__opus__high.json").read_text(encoding="utf-8"))
             for key in ("case", "model", "effort", "wall_s", "exit", "cost_usd", "result"):

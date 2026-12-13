@@ -436,9 +436,25 @@ class RunPy(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def run_py(self, fake, *extra):
+    def test_cli_rejects_project_directory_before_any_provider_starts(self):
+        for provider in ("claude", "codex", "openai"):
+            out = self.tmp / provider
+            opts = ["--root", str(self.tmp / "root"), "--base-url", "http://127.0.0.1:1/v1"] if provider == "openai" else []
+            p = subprocess.run([sys.executable, "-I", "-B", str(HERE / "run.py"), str(out),
+                                provider, "fake", "default", "01-duration", *opts],
+                               capture_output=True, text=True, timeout=10,
+                               env=dict(self.env, BENCH_CWD=str(HERE), BENCH_CLAUDE=str(out / "absent"), PATH=""))
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn("inside a project", p.stderr)
+            self.assertFalse(out.exists())
+
+    def run_py(self, fake, *extra, model="gpt-4o"):
         out = self.tmp / "out"
-        p = subprocess.run([sys.executable, "-I", "-B", str(HERE / "run.py"), str(out), "openai", "gpt-4o", "high",
+        # Run the parser and task loop in a fresh interpreter against the loopback HTTP fixture.
+        self.assertTrue(fake.url.startswith("http://127.0.0.1:"))
+        worker = ("import runpy,sys; sys.argv=sys.argv[1:]; r=runpy.run_path(sys.argv[0]); "
+                  "r['_run_tasks'](*r['_parse_request']())")
+        p = subprocess.run([sys.executable, "-I", "-B", "-c", worker, str(HERE / "run.py"), str(out), "openai", model, "high",
                             "01-duration", "--base-url", fake.url, "--root", str(self.tmp / "root"), "--backoff", "0", *extra],
                            capture_output=True, text=True, timeout=120, env=self.env)
         return p, out
@@ -488,10 +504,7 @@ class RunPy(unittest.TestCase):
     def test_run_py_refuses_a_model_missing_from_models_json_before_any_request(self):
         f = Fake([(200, body())])
         self.addCleanup(f.close)
-        out = self.tmp / "out"
-        p = subprocess.run([sys.executable, "-I", "-B", str(HERE / "run.py"), str(out), "openai", "gpt-not-in-the-table", "high",
-                            "01-duration", "--base-url", f.url, "--root", str(self.tmp / "root")],
-                           capture_output=True, text=True, timeout=120, env=self.env)
+        p, out = self.run_py(f, model="gpt-not-in-the-table")
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("not in models.json", p.stderr)
         self.assertEqual(f.requests, [])
@@ -512,7 +525,7 @@ class RunPy(unittest.TestCase):
             spec.loader.exec_module(run)
             run.OP._state["review"] = op._review()  # the module with the gate seam in place
             try:
-                run.main()
+                run._run_tasks(*run._parse_request())
             except SystemExit as e:
                 code = e.code if isinstance(e.code, int) else 1
                 if not isinstance(e.code, int):
