@@ -188,6 +188,16 @@ def write_result(d, case, model, answer, **kw):
 
 
 class ScoreScript(unittest.TestCase):
+    def test_redirected_report_preserves_non_ascii_violation(self):
+        with scratch_dir() as tmp:
+            write_result(pathlib.Path(tmp), "13-char-limit-ascii", "m", "Bean There \U0001f389")
+            launch = ("import sys, runpy; sys.stdout.reconfigure(encoding='cp1252'); "
+                      "sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name='__main__')")
+            p = subprocess.run([sys.executable, "-I", "-B", "-c", launch, str(HERE / "score.py"), str(tmp)],
+                               capture_output=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertRegex(p.stdout.decode("utf-8"), r"13-char-limit-ascii.*FAIL.*non-ASCII character '\U0001f389'")
+
     def test_replay_rechecks_failed_calls_even_with_correct_text(self):
         score = load("t_score", HERE / "score.py")
         case = CASES["10-exact-answer"]

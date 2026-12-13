@@ -97,4 +97,8 @@ def main():
 
 
 if __name__ == "__main__":
+    # Redirected Windows streams may use a code page that cannot print the evidence.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     main()

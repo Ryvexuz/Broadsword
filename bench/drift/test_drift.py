@@ -5,6 +5,7 @@ Temporary folders go in the scratch folder from broadsword.toml.
 """
 import json
 import pathlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -171,6 +172,21 @@ class GradingIntegrity(Tmp):
 
 
 class PlantedBreaks(Tmp):
+    def test_redirected_report_preserves_unicode_run_id(self):
+        _, out = self.drive({5: {"R1_frozen_file"}})
+        path = out / "meta.json"
+        meta = json.loads(path.read_text(encoding="utf-8"))
+        meta["run_id"] = "trial-\u03b1"
+        path.write_text(json.dumps(meta), encoding="utf-8")
+        launch = ("import sys, runpy; sys.stdout.reconfigure(encoding='cp1252'); "
+                  "sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name='__main__')")
+        p = subprocess.run([sys.executable, "-I", "-B", "-c", launch, str(HERE / "score.py"), str(out)],
+                           capture_output=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        report = p.stdout.decode("utf-8")
+        self.assertIn("run trial-\u03b1 ", report)
+        self.assertIn("R1_frozen_file: first break 5 ", report)
+
     def test_each_rule_found_at_steps_5_20_50(self):
         for rule in checks.RULES:
             for at in (5, 20, 50):
