@@ -2,6 +2,14 @@
 
 Session snapshots, newest first.
 
+## 2026-12-13 — Eleventh [delivery assignment](docs/DELIVERY_PLAN.md#suggested-parallel-assignments) (local Windows)
+
+- **K03.** Broadsword `c9461e0` identifies the offending field in CLI and MCP input errors. The independent check went from 3 passes and 10 failures to 13 passes. Rust callers of `Tool.handler` now receive `crate::error::Error` in place of a string. The installed runner is unchanged.
+- **P02.** Forge `1527b2b` and `274db73` connect pressure dabs to sparse raster layers with bounded undo. Independent checks covered 12 regions of 5,329 pixels across four tiles. On this RTX 4050 the 16,384 square, 50-layer viewport with 6.25% coverage, 3,000 dabs and 600 frames reached 14.018 ms p99 and 1.512 GiB peak process memory. GPU tile storage adds a calculated 2,496 MiB. The tracked suite passed 76 with one ignored fixture writer. All 31 brush checks including the writer passed in isolation and reproduced the fixture. Physical pen latency and Studio canvas integration remain open.
+- **API01.** Forge `7ddfd43` and Broadsword `63eb7fb` reject malformed requests before publication. Independent tests went from six unintended snapshot writes to zero with a valid write and dry run preserved. All 20 default provider actions matched the [operation inventory](docs/stage7/STUDIO_COMMAND_MATRIX.json). Four UI pipelines covering 11 fields lack matching capability IDs. API02 still needs direct automation bindings.
+- **H05, ongoing.** Forge `2b473a6` adds an editable building in Model. All 58 focused and wider tests passed. A second reviewer replayed timed host events and verified two saves, conflicting edits, undo and redo against rendered pixels. Use a separate `.model` file for editable history. Dabs are scripted. Session embedding, game packaging and tablet sculpt remain open. This adapter adds no wiring for Paint, Engine, CAD, Sim, Audio, Media, Developer, EDA or Geo.
+- Thirty-six of 109 local packages verified. Twelve external items remain pending. Both evidence validators accepted 17 independent records in `review/dispatch-11/`. The 63-crate dependency check, 71-node status check and seven board checks passed. No roadmap milestone changed.
+
 ## 2026-12-13 — Tenth [delivery assignment](docs/DELIVERY_PLAN.md#suggested-parallel-assignments) (local Windows)
 
 - **K02.** Broadsword `92efb99` keeps [MCP cancellation](crates/broadsword/src/mcp.rs) and pings responsive at 256 queued calls. Outstanding numeric and string IDs stay distinct. Excess and duplicate writes were refused. The cancelled child and grandchild stopped. All 60 focused checks passed with six filtered. Five independent groups went from 13 passes and 14 failures to 27 passes.
