@@ -1,6 +1,6 @@
 use super::*;
 
-use super::child::shell_command;
+use super::child::{native_command, shell_command};
 use super::projects::low_disk_cleanup;
 use super::python::python_record;
 use super::teststep::refresh_main_bins;
@@ -15,11 +15,36 @@ fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "(no message)".into())
 }
 
+fn prepare_run(
+    cfg: &Config,
+    dir: &Path,
+    source: &str,
+    line: Option<&str>,
+    argv: Option<&[&str]>,
+) -> Result<Vec<String>, String> {
+    // The existing manifest guard consumes shell text. Quote each literal
+    // token for its scanner only, refusing values it cannot represent.
+    let projected;
+    let input = match argv {
+        Some(args) if args.iter().any(|arg| arg.contains("--manifest-path")) => {
+            if args.iter().any(|arg| arg.is_empty() || arg.contains('"')) {
+                return Err("refusing run: ambiguous --manifest-path arguments".into());
+            }
+            projected = format!("\"{}\"", args.join("\" \""));
+            &projected
+        }
+        Some(_) => "",
+        None => line.ok_or("missing run command")?,
+    };
+    buildsrc::prepare_for_run(cfg, dir, source, input)
+}
+
 pub(super) fn run_job_recorded(
     cfg: &Config,
     spec: JobSpec,
     info: &mut JobInfo,
     direct: bool,
+    argv: Option<&[&str]>,
 ) -> u8 {
     let kind = spec.kind.as_str();
     let project_dir = match job_folder(cfg, &spec.name, spec.task.as_deref()) {
@@ -60,8 +85,15 @@ pub(super) fn run_job_recorded(
 
     let secrets = Arc::new(scrub::secrets(cfg));
     // The record comes first: from here on a kill at any moment leaves something to recover from.
-    let command_text = match &spec.command {
-        Some(c) => {
+    let command_text = match (argv, &spec.command) {
+        (Some(args), _) => {
+            // Redact whole arguments before formatting. This is display data
+            // only and never used to construct the child or the manifest check.
+            let parts: Vec<_> = args.iter().map(|s| (*s).to_string()).collect();
+            use crate::json::J;
+            J::Arr(secrets.redact_args(&parts).into_iter().map(J::Str).collect()).to_json()
+        }
+        (None, Some(c)) => {
             let parts: Vec<String> = c.split_whitespace().map(str::to_string).collect();
             let red = secrets.redact_args(&parts);
             if red != parts {
@@ -70,7 +102,7 @@ pub(super) fn run_job_recorded(
                 secrets.redact(c)
             }
         }
-        None => {
+        (None, None) => {
             let mut parts: Vec<String> = steps
                 .iter()
                 .map(|s| format!("cargo {s} --offline"))
@@ -122,6 +154,9 @@ pub(super) fn run_job_recorded(
         (!direct && spec.resumed_from.is_none()).to_string(),
     );
     rec.set("command", command_text);
+    if kind == "run" {
+        rec.set("command_mode", if argv.is_some() { "argv" } else { "shell" });
+    }
     rec.set("status", record::RUNNING);
     rec.set("pid", me.to_string());
     rec.set(
@@ -401,7 +436,7 @@ pub(super) fn run_job_recorded(
                 // The first step this job EXECUTES (whatever step a resumed job starts at: `skip(first_step)` above), so the
                 // lock and the prepare below are never skipped. Clean, record and build are one step across processes: take
                 // the build lock now and keep it while cargo compiles: until this job ends, except that the test step releases it
-                // once it has copied its test executables out of the shared folder (`TestStep`). `run` runs a shell command that may call cargo itself, so it takes the
+                // once it has copied its test executables out of the shared folder (`TestStep`). `run` may call cargo itself, so it takes the
                 // lock too and prepares the same way (a `cargo test` inside it must test THIS folder's code, not the binary
                 // another checkout left), then marks the notes of the folder's packages as `run:<folder>` (before the command, so a
                 // crash cannot leave a note that vouches for what the command builds).
@@ -435,12 +470,7 @@ pub(super) fn run_job_recorded(
                     taken: Instant::now(),
                 });
                 let outcome = if kind == "run" {
-                    buildsrc::prepare_for_run(
-                        cfg,
-                        &project_dir,
-                        &source,
-                        spec.command.as_deref().unwrap_or_default(),
-                    )
+                    prepare_run(cfg, &project_dir, &source, spec.command.as_deref(), argv)
                 } else {
                     buildsrc::prepare(cfg, &project_dir, &source).map(|p| p.lines)
                 };
@@ -474,8 +504,9 @@ pub(super) fn run_job_recorded(
             let step_bins = build_hold
                 .is_some()
                 .then(|| buildsrc::snapshot_main_bins(cfg, &project_dir, &source));
-            let mut cmd = match (&spec.command, *step) {
-                (Some(line), "run") => shell_command(&project_dir, line),
+            let mut cmd = match (argv, &spec.command, *step) {
+                (Some(args), _, "run") => native_command(&project_dir, args),
+                (None, Some(line), "run") => shell_command(&project_dir, line),
                 _ => cargo_command(cfg, &project_dir, step),
             };
             // The one place every job's child gets the shared build folder: cargo steps, and any `cargo ...` inside `run`

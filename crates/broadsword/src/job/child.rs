@@ -210,6 +210,19 @@ pub(super) fn cargo_command(cfg: &Config, project_dir: &Path, sub: &str) -> Comm
     c
 }
 
+/// Bind relative executable paths to the same project directory as the child.
+/// Bare program names use normal executable lookup. No quoting or shell here.
+pub(super) fn native_command(project_dir: &Path, argv: &[&str]) -> Command {
+    let program = Path::new(argv[0]);
+    let mut c = if program.is_relative() && program.components().count() > 1 {
+        Command::new(project_dir.join(program))
+    } else {
+        Command::new(program)
+    };
+    c.args(&argv[1..]).current_dir(project_dir);
+    c
+}
+
 /// An arbitrary command line run through the system shell in `project_dir` (the caller sets the shared build folder).
 pub(super) fn shell_command(project_dir: &Path, line: &str) -> Command {
     #[cfg(windows)]

@@ -148,8 +148,11 @@ const FREE_TEXT: &[(&str, &str, bool)] = &[
 /// so a value starting with `-` (`--all`, `--worktree`) would be read as a flag, and it is refused; so are NUL and line
 /// breaks. The free-text parameters in `FREE_TEXT` are exempt from the `-` rule (they always follow their flag) and, where the
 /// table says so, from the line-break rule. NUL is refused everywhere. Array parameters (the `run` command) are meant to be
-/// arguments and are exempt. The MCP server calls this before `to_args`. Each parameter's description says which rule applies.
+/// arguments and may include dashes, line breaks and empty values after the program name. The MCP server calls this before `to_args`. Each parameter's description says which rule applies.
 pub fn check_string_inputs(tool: &Tool, inputs: &Inputs) -> Result<(), String> {
+    if tool.name == "run" {
+        job::validate_run(&inputs.list("command"))?;
+    }
     for p in tool.params.iter().filter(|p| p.ty == Ty::String) {
         let Some(v) = inputs.str(p.name) else {
             continue;

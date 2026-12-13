@@ -566,3 +566,222 @@ fn read_only_tool_responds_while_mutating_call_runs() {
     assert_eq!(s.rpc(9, "ping", "{}").get("result"), Some(&J::Obj(vec![])));
     assert_eq!(s.finish(), 0);
 }
+
+// A native child captures argv as NUL-delimited UTF-8. No shell, console or
+// command display formatting participates in the measurement.
+fn argv_probe(mcp: bool) {
+    let root = Root::new("argv", 120, 1024);
+    root.project("p", PASSING, true);
+    let dir = root.dir.clone();
+    let project = dir.join("projects/p");
+    fs::write(
+        project.join("src/main.rs"),
+        r#"
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    std::fs::write("actual.argv", args.join("\0")).unwrap();
+}
+"#,
+    )
+    .unwrap();
+    let build = Command::new(bin())
+        .args(["build", "p"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{build:?}");
+    let mut server = if mcp { Some(Server::start(root)) } else { None };
+    if let Some(s) = server.as_mut() {
+        s.init("2025-06-18");
+    }
+    let expected = [
+        "two words",
+        "",
+        "  padded  ",
+        "🧪 café 漢字",
+        "left\"right",
+        r#"a path with space\"#,
+        r#"slash\\\"quoted"#,
+        "--",
+        "%CD%",
+        ">redirected.txt",
+        "--token",
+        "synthetic display control",
+        "",
+    ];
+    let suffix = std::env::consts::EXE_SUFFIX;
+    for (index, name) in ["recorder", "argument recorder"].iter().enumerate() {
+        let exe = format!("{name}{suffix}");
+        fs::copy(
+            dir.join(format!("build/debug/p{suffix}")),
+            project.join(&exe),
+        )
+        .unwrap();
+        let program = format!(".{}{exe}", std::path::MAIN_SEPARATOR);
+        let mut args = vec![program.as_str()];
+        args.extend(expected);
+        if let Some(s) = server.as_mut() {
+            let json = J::Arr(args.iter().map(|v| J::Str((*v).to_string())).collect())
+                .to_json()
+                .replace('🧪', r"\ud83e\uddea");
+            let reply = s.tool(
+                index as i64 + 2,
+                "run",
+                &format!(r#"{{"project":"p","command":{json}}}"#),
+            );
+            assert_eq!(exit_code(&reply), "0", "{}", text(&reply));
+        } else {
+            let output = Command::new(bin())
+                .args(["run", "p", "--"])
+                .args(&args)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        }
+        let actual = fs::read_to_string(project.join("actual.argv")).unwrap();
+        let captured: Vec<_> = actual.split('\0').collect();
+        eprintln!("mcp={mcp} program={program:?} intended={expected:?} received={captured:?}");
+        assert_eq!(captured, expected);
+        assert!(!project.join("redirected.txt").exists());
+        fs::remove_file(project.join("actual.argv")).unwrap();
+
+        // The display is a redacted JSON array. It must not become argv.
+        let mut display = args.clone();
+        let sensitive = display.len() - 2;
+        display[sensitive] = "[REDACTED]";
+        let records: Vec<_> = fs::read_dir(dir.join("state/jobs"))
+            .unwrap()
+            .map(|r| broadsword::record::load(&r.unwrap().path()).unwrap())
+            .filter(|r| r.get("kind") == "run")
+            .collect();
+        assert_eq!(records.len(), index + 1);
+        let shown = J::Arr(display.iter().map(|v| J::Str((*v).to_string())).collect());
+        assert!(
+            records
+                .iter()
+                .any(|r| r.get("command_mode") == "argv"
+                    && parse(r.get("command")).unwrap() == shown)
+        );
+        assert!(
+            records
+                .iter()
+                .all(|r| !r.get("command").contains("synthetic display control"))
+        );
+    }
+    if let Some(s) = server.as_mut() {
+        assert_eq!(s.finish(), 0);
+    }
+}
+
+#[test]
+fn run_argv_through_real_cli() {
+    argv_probe(false);
+}
+
+#[test]
+fn run_argv_through_real_mcp() {
+    argv_probe(true);
+}
+
+#[test]
+fn run_argv_invalid_calls_create_no_job() {
+    let root = Root::new("argv-invalid", 120, 1024);
+    root.project("p", PASSING, true);
+    let dir = root.dir.clone();
+    let mut s = Server::start(root);
+    s.init("2025-06-18");
+    for (n, bad) in [
+        r#"[""]"#,
+        r#"["   ","x"]"#,
+        r#"["echo","a\u0000b"]"#,
+        r#"["echo",null]"#,
+        r#"["echo",9]"#,
+        "[]",
+        r#""echo""#,
+    ]
+    .iter()
+    .enumerate()
+    {
+        let reply = s.tool(
+            2 + n as i64,
+            "run",
+            &format!(r#"{{"project":"p","command":{bad}}}"#),
+        );
+        assert!(is_error(&reply), "{bad}: {}", text(&reply));
+        assert!(
+            result(&reply).get("structuredContent").is_none(),
+            "{bad}: {}",
+            text(&reply)
+        );
+        for path in ["state/jobs", "scratch/logs/jobs"] {
+            let folder = dir.join(path);
+            assert!(
+                !folder.exists() || fs::read_dir(folder).unwrap().next().is_none(),
+                "{bad}"
+            );
+        }
+    }
+    assert_eq!(s.finish(), 0);
+}
+
+#[test]
+fn run_argv_preserves_shell_lines_and_the_manifest_guard() {
+    let root = Root::new("argv-shell", 120, 1024);
+    root.project("p", PASSING, true);
+    let dir = root.dir.join("projects/p");
+    let mut s = Server::start(root);
+    s.init("2025-06-18");
+    let explicit = if cfg!(windows) {
+        r#"["cmd.exe","/C","echo explicit>explicit.txt"]"#
+    } else {
+        r#"["sh","-c","echo explicit>explicit.txt"]"#
+    };
+    for (id, command, name) in [
+        (2, r#"["echo single>single.txt"]"#, "single"),
+        (3, explicit, "explicit"),
+    ] {
+        let reply = s.tool(
+            id,
+            "run",
+            &format!(r#"{{"project":"p","command":{command}}}"#),
+        );
+        assert_eq!(exit_code(&reply), "0", "{}", text(&reply));
+        assert_eq!(
+            fs::read_to_string(dir.join(format!("{name}.txt")))
+                .unwrap()
+                .trim(),
+            name
+        );
+    }
+    if cfg!(windows) {
+        let reply = s.tool(
+            4,
+            "run",
+            r#"{"project":"p","command":["echo","%CARGO_TARGET_DIR%"]}"#,
+        );
+        assert_eq!(exit_code(&reply), "0", "{}", text(&reply));
+        assert!(
+            text(&reply)
+                .lines()
+                .any(|line| line.trim_end().ends_with(r"\build")
+                    && !line.starts_with("build manifest:")),
+            "{}",
+            text(&reply)
+        );
+    }
+    let allowed=s.tool(5,"run",r#"{"project":"p","command":["cargo","metadata","--format-version","1","--offline","--manifest-path","Cargo.toml"]}"#);
+    assert_eq!(exit_code(&allowed), "0", "{}", text(&allowed));
+    let refused = s.tool(
+        6,
+        "run",
+        r#"{"project":"p","command":["cargo","metadata","--manifest-path","Cargo.toml extra"]}"#,
+    );
+    assert_eq!(exit_code(&refused), "1", "{}", text(&refused));
+    assert!(
+        text(&refused).contains("refusing run: cannot resolve --manifest-path"),
+        "{}",
+        text(&refused)
+    );
+    assert_eq!(s.finish(), 0);
+}

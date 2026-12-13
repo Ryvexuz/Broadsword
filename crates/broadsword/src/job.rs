@@ -184,19 +184,46 @@ pub fn cmd_job(cfg: &Config, kind: &str, name: &str, task: Option<&str>) -> Exit
     )
 }
 
+pub(crate) fn validate_run(command: &[&str]) -> Result<(), String> {
+    if command.first().is_none_or(|program| program.trim().is_empty()) {
+        return Err("argument `command` must start with a nonblank program or shell line".into());
+    }
+    if command.iter().any(|arg| arg.contains('\0')) {
+        return Err("argument `command` must not contain a NUL".into());
+    }
+    Ok(())
+}
+
 pub fn cmd_run(cfg: &Config, name: &str, task: Option<&str>, command: &[&str]) -> ExitCode {
-    run_job(
+    if let Err(reason) = validate_run(command) {
+        eprintln!("broadsword: {reason}");
+        return ExitCode::from(2);
+    }
+    // Keep the original shell interface for one line and the documented
+    // Windows built-ins. Neither spaces nor metacharacters select a shell.
+    let shell = command.len() == 1
+        || (cfg!(windows)
+            && (["echo", "type", "dir", "set", "exit"]
+                .iter()
+                .any(|name| command[0].eq_ignore_ascii_case(name))
+                || (matches!(command[0].to_ascii_lowercase().as_str(), "cmd" | "cmd.exe")
+                    && command[1].eq_ignore_ascii_case("/c"))));
+    let spec = JobSpec {
+        kind: "run".into(),
+        name: name.into(),
+        command: shell.then(|| command.join(" ")),
+        first_step: 0,
+        resumed_from: None,
+        resume_count: 0,
+        task: task.map(String::from),
+    };
+    ExitCode::from(run_job_recorded(
         cfg,
-        JobSpec {
-            kind: "run".into(),
-            name: name.into(),
-            command: Some(command.join(" ")),
-            first_step: 0,
-            resumed_from: None,
-            resume_count: 0,
-            task: task.map(String::from),
-        },
-    )
+        spec,
+        &mut JobInfo::default(),
+        true,
+        (!shell).then_some(command),
+    ))
 }
 
 /// The folder a job runs in: the project's main checkout, or (`--task`) the task's worktree. `Err` is the exit code and the
@@ -250,14 +277,14 @@ pub struct JobInfo {
 /// Run a job: `kind` is build, test, check or run. Writes a durable record, takes a Git checkpoint
 /// before the first step (`run` only, and the project must be a Git repo), and runs the steps.
 pub fn run_job(cfg: &Config, spec: JobSpec) -> ExitCode {
-    ExitCode::from(run_job_recorded(cfg, spec, &mut JobInfo::default(), true))
+    ExitCode::from(run_job_recorded(cfg, spec, &mut JobInfo::default(), true, None))
 }
 
 /// Internal queue and performance jobs are agents even when the process has a terminal.
 /// Recovery can resume a terminal job, unless the current invocation is `queue run`.
 /// The code is the one documented for build, test and check.
 pub fn run_job_info(cfg: &Config, spec: JobSpec, info: &mut JobInfo) -> u8 {
-    run_job_recorded(cfg, spec, info, false)
+    run_job_recorded(cfg, spec, info, false, None)
 }
 
 fn queue_invocation(args: impl IntoIterator<Item = std::ffi::OsString>) -> bool {
