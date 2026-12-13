@@ -2,6 +2,13 @@
 
 Session snapshots, newest first.
 
+## 2026-12-13 — Thirteenth [delivery assignment](docs/DELIVERY_PLAN.md#suggested-parallel-assignments) and early D01 (local Windows)
+
+- **W01.** Forge `f6e0ea3` uses exact [viewport export timing](projects/forge/host/desktop-studio/src/media_export.rs) and restores live state. The old 15 fps export showed 14 wrong source frames per tempo. Two alternate-rate H.264 labels still lost detail after the clock fix. Forge `fef034c` sets 4 Mbps. Eight independent API tests and five decodes passed across 150 frames, 270 driver positions and 20 negative probes. The 30-frame reels presented 44,100, 27,563 and 22,072 stereo sample frames at 15, 24 and 30,000/1,001 fps. This covers viewport export with a fresh pattern. Live device sync remains open.
+- **Z01.** Forge `91f8ef1` protects fracture handoff and `45b33ab` checks recorded smoke and SPH worker parity. All 31 rigid, 14 fluid, seven destruction and one image checks passed. Two independent 7,200-step runs of the 1,000-body stack matched byte for byte. Six fragments retained mass, volume and momentum through handoff. Their meshes and transforms survived a scratch glTF round trip. Both dam-break solvers met 10% limits at 0.48–0.57 s. Earlier front errors reached 19.17% for SPH and 19.73% for FLIP. All six smoke images differed. Human visual acceptance remains pending.
+- **D01.** Broadsword `bc84012` reconciles [14 working descriptions](DEVELOPMENT_PLAN.md) with source and evidence. All 53 Python tests, 19 document controls and the independent review passed. The original milestones and historical files are unchanged.
+- Forty-two of 109 local packages verified. N01 remains blocked and N02 waits on it. Twelve external items remain pending. Both validators accepted the eight independent records in `review/dispatch-13/`. All eight board checks, 63-crate dependency check and 71-node status check passed.
+
 ## 2026-12-13 — Native inventory follow-up (local Windows)
 
 **N01 remains open.** Broadsword `4053360` and Forge `e0f912c` verify the extraction recipe and each staged file. The 25 native manager tests and seven bootstrap tests passed. An independent offline ZIP replay improved from eight passes and twelve failures to twenty passes. The nine runtime targets passed 42 tests. A separate required-library replay confirmed Embree 4.5.0. The Kitchen_set fixture contributed no extra target. License checks reported zero findings across ten bundles and 324 external Forge crates.
