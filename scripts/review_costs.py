@@ -5,7 +5,11 @@
 
 Coder tokens are not recorded by Broadsword; the orchestrator notes them from each agent's report.
 """
+import argparse
+import datetime
+import math
 import pathlib
+import re
 import subprocess
 import sys
 from collections import defaultdict
@@ -28,16 +32,25 @@ def main_root() -> pathlib.Path:
 def header(text: str) -> dict:
     out = {}
     for line in text.split("--- raw reviewer output", 1)[0].splitlines():
+        if line in ("blocking:", "minor:"):
+            break
         k, sep, v = line.partition(": ")
         if sep and not line.startswith(" "):
             out[k.strip()] = v.strip()
     return out
 
 
+def _date(text):
+    if not re.fullmatch(r"[0-9]{8}", text):
+        raise argparse.ArgumentTypeError("use YYYYMMDD")
+    datetime.datetime.strptime(text, "%Y%m%d")
+    return text
+
+
 def main() -> int:
-    since = None
-    if "--since" in sys.argv:
-        since = sys.argv[sys.argv.index("--since") + 1]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--since", type=_date, metavar="YYYYMMDD")
+    since = parser.parse_args().since
     root = main_root()
     rows = []
     for f in sorted((root / "state" / "queue").glob("*.review")):
@@ -51,22 +64,29 @@ def main() -> int:
     if not rows:
         print("no real reviews found")
         return 0
-    by = defaultdict(lambda: {"n": 0, "pass": 0, "fail": 0, "cost": 0.0})
+    by = defaultdict(list)
     for h in rows:
-        m = by[h.get("model", "?")]
-        m["n"] += 1
-        verdict = h.get("verdict", "")
-        m["pass" if verdict.startswith("PASS") else "fail"] += 1
-        try:
-            m["cost"] += float(h.get("cost_usd", "0") or 0)
-        except ValueError:
-            pass
-    print(f"{'model':<8} {'reviews':>7} {'pass':>5} {'fail':>5} {'total $':>9} {'avg $':>8}")
-    total = 0.0
-    for model, m in sorted(by.items()):
-        total += m["cost"]
-        print(f"{model:<8} {m['n']:>7} {m['pass']:>5} {m['fail']:>5} {m['cost']:>9.4f} {m['cost'] / m['n']:>8.4f}")
-    print(f"all      {len(rows):>7} {'':>5} {'':>5} {total:>9.4f}")
+        by[h.get("model") or "?"].append(h)
+    print(f"{'model':<8} {'reviews':>7} {'pass':>5} {'fail':>5} {'unknown':>7} {'unpriced':>8} {'known $':>9} {'avg known $':>11}")
+    for model, attempts in [*sorted(by.items()), ("all", rows)]:
+        passed = failed = 0
+        prices = []
+        for h in attempts:
+            verdict = re.fullmatch(r"(PASS|FAIL)(?: \(answer followed the format: yes\))?", h.get("verdict", ""))
+            if verdict:
+                passed += verdict[1] == "PASS"
+                failed += verdict[1] == "FAIL"
+            try:
+                value = float(h.get("cost_usd", ""))
+            except ValueError:
+                continue
+            if math.isfinite(value) and value >= 0:
+                prices.append(value)
+        n = len(attempts)
+        total = math.fsum(prices)
+        amount = f"{total:.4f}" if prices else "n/a"
+        average = f"{total / len(prices):.4f}" if prices else "n/a"
+        print(f"{model:<8} {n:>7} {passed:>5} {failed:>5} {n-passed-failed:>7} {n-len(prices):>8} {amount:>9} {average:>11}")
     return 0
 
 

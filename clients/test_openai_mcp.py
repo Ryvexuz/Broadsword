@@ -671,6 +671,48 @@ class Units(unittest.TestCase):
 
 
 class SpendMetering(RootCase):
+    def test_accounting_retry_records_each_http_attempt_once(self):
+        with FakeOpenAI([http_error(429, "retry", {"Retry-After": "0"}), http_error(503, "busy"),
+                         final("ok", usage=(21, 6))]) as fake:
+            result = self.cli(fake.url)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(fake.requests), 3)
+        rows = self.ledger_rows()
+        self.assertEqual([r[6] for r in rows], ["api-credits-failed", "api-credits-failed", "api-credits"])
+        self.assertEqual(rows[-1][3:5], ["21", "6"])
+        self.assertTrue(all(float(row[5]) > 0 for row in rows))
+
+    def test_accounting_retry_rechecks_budget_before_request(self):
+        self.toml_path.write_text(self.orig_toml + "\ngpt_daily_cap_usd = 0.000001\n", encoding="utf-8")
+        with FakeOpenAI([http_error(500, "busy"), final("unexpected")]) as fake:
+            result = self.cli(fake.url)
+        self.assertEqual(len(fake.requests), 1)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("daily_cap_reached", result.stderr)
+        self.assertEqual([r[6] for r in self.ledger_rows()], ["api-credits-failed"])
+
+    def test_accounting_incomplete_reply_is_charged_as_failed(self):
+        reply = final("partial", usage=(123, 45))
+        reply["body"]["choices"][0]["finish_reason"] = "length"
+        with FakeOpenAI([reply]) as fake:
+            result = self.cli(fake.url)
+        self.assertEqual(result.returncode, 1)
+        row, = self.ledger_rows()
+        self.assertEqual((row[3:5], row[6]), (["123", "45"], "api-credits-failed"))
+
+    def test_accounting_inconsistent_usage_matches_ledger_and_marks_estimate(self):
+        reply = final("ok")
+        reply["body"]["usage"] = {"prompt_tokens": False, "completion_tokens": 4, "total_tokens": -1}
+        with FakeOpenAI([reply]) as fake:
+            result = self.cli(fake.url, "--json-log", str(self.root / "scratch/usage.json"), prompt="a longer prompt than one token")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        row, = self.ledger_rows()
+        self.assertGreater(int(row[3]), 1)
+        usage = json.loads((self.root / "scratch/usage.json").read_text(encoding="utf-8"))["usage"]
+        self.assertEqual(usage, {"prompt_tokens": int(row[3]), "completion_tokens": 4, "total_tokens": int(row[3]) + 4})
+        receipt, = (self.root / "state/gpt-spend").glob("*.receipt.json")
+        self.assertIs(json.loads(receipt.read_text())["estimated_usage"], True)
+
     def setUp(self):
         spend_dir = self.root / "state" / "gpt-spend"
         if spend_dir.exists():

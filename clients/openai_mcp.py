@@ -506,7 +506,8 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_NoRedirect)
 
 
-def chat_completion(base_url: str, key: str, payload: dict, timeout: float, backoff: float, retries: int = 2) -> dict:
+def chat_completion(base_url: str, key: str, payload: dict, timeout: float, backoff: float, retries: int = 2,
+                    *, before_retry=None) -> dict:
     """POST {base}/chat/completions. 429 and 5xx are retried at most `retries` times. Raises Fail with a clear message."""
     url = base_url.rstrip("/") + "/chat/completions"
     data = json.dumps(redact_obj(payload)).encode("utf-8")  # the one place a request body is built
@@ -530,6 +531,8 @@ def chat_completion(base_url: str, key: str, payload: dict, timeout: float, back
                     wait = retry_delay(e.headers, attempt, backoff)
                     err(f"HTTP {status} from the API; retrying in {wait:g} s ({attempt + 1}/{retries})")
                     time.sleep(wait)
+                    if before_retry is not None:
+                        before_retry()
                     continue
                 if status == 429:
                     raise Fail(f"HTTP 429: rate limit or quota reached, still failing after {retries} retries. API message: {api_message(body)}")
@@ -631,7 +634,7 @@ class Run:
         seen = {}
         for k in self.usage:
             v = usage.get(k)
-            seen[k] = v if isinstance(v, int) else 0
+            seen[k] = v if type(v) is int and v >= 0 else 0
             self.usage[k] += seen[k]
         return seen
 
@@ -703,64 +706,77 @@ def run_agent(args, key: str, server: McpServer, offered: list[dict], run: Run, 
         active_messages = compact_history(messages)
         est_in = _prompt_tokens_from_messages(rv, active_messages)
         est_usd = rv.estimate_call_cost_usd(spend_root, args.model, est_in)
-        try:
-            _, _, res_token = rv.reserve_gate(spend_root, "api", est_usd)
-        except (rv.Refused, rv.oc.Fail) as e:
-            raise Fail(str(e))
+        res_token = None
+
+        def reserve_attempt():
+            nonlocal res_token
+            try:
+                _, _, res_token = rv.reserve_gate(spend_root, "api", est_usd)
+            except (rv.Refused, rv.oc.Fail) as e:
+                raise Fail(str(e)) from e
+
+        def settle(failed, model, tin, tout, estimated):
+            nonlocal res_token
+            if res_token is None:
+                return
+            token, res_token = res_token, None
+            note = rv.ledger_row(spend_root, ledger_env, args.model,
+                                 {"is_error": failed, "estimated_usage": estimated,
+                                  "modelUsage": {model: {"inputTokens": tin, "outputTokens": tout}}},
+                                 "api", reservation_token=token)
+            if note:
+                rv.release_reservation(spend_root, token)
+                err(f"warning: {note}")
+            return note
+
+        def before_retry():
+            if settle(True, args.model, est_in, 0, True):
+                raise Fail("cannot retry after a spend ledger failure")
+            reserve_attempt()
+
+        reserve_attempt()
         run.turns += 1
         payload: dict = {"model": args.model, "messages": active_messages}
         if openai_tools:
             payload["tools"] = openai_tools
         try:
-            response = chat_completion(args.base_url, key, payload, args.timeout, args.backoff)
+            response = chat_completion(args.base_url, key, payload, args.timeout, args.backoff, before_retry=before_retry)
             choice = response["choices"][0]
             message = choice["message"]
             usage = response.get("usage")
-            used = run.add_usage(usage)
             pt_raw = usage.get("prompt_tokens") if isinstance(usage, dict) else None
             ct_raw = usage.get("completion_tokens") if isinstance(usage, dict) else None
             tin = int(pt_raw) if isinstance(pt_raw, int) and not isinstance(pt_raw, bool) and pt_raw > 0 else est_in
             tout = int(ct_raw) if isinstance(ct_raw, int) and not isinstance(ct_raw, bool) and ct_raw >= 0 else 0
             resp_model = response.get("model") if isinstance(response.get("model"), str) and response.get("model") else args.model
-        except Exception:
-            rv.ledger_row(
-                spend_root,
-                ledger_env,
-                args.model,
-                {"is_error": True, "modelUsage": {args.model: {"inputTokens": est_in, "outputTokens": 0}}},
-                "api",
-                reservation_token=res_token,
-            )
-            rv.release_reservation(spend_root, res_token)
+        except BaseException:
+            settle(True, args.model, est_in, 0, True)
             raise
-        note = rv.ledger_row(
-            spend_root,
-            ledger_env,
-            args.model,
-            {"is_error": False, "modelUsage": {resp_model: {"inputTokens": tin, "outputTokens": tout}}},
-            "api",
-            reservation_token=res_token,
-        )
-        if note:
-            rv.release_reservation(spend_root, res_token)
-            err(f"warning: {note}")
+        estimated = not (type(pt_raw) is int and pt_raw > 0 and type(ct_raw) is int and ct_raw >= 0)
+        used = run.add_usage({"prompt_tokens": tin, "completion_tokens": tout, "total_tokens": tin + tout})
         run.events.append({"type": "response", "turn": run.turns, "usage": used, "model": response.get("model"), "finish_reason": choice.get("finish_reason")})
-        problem = message_problem(message)
-        if problem:
-            raise Fail(problem)
-        calls = message.get("tool_calls") or []
-        reason = choice.get("finish_reason")
-        if calls:
-            if reason != "tool_calls":
-                raise Fail(f"incomplete tool batch: finish_reason is {reason!r}")
-            validate_calls(calls, allowed, run)
-        messages.append(clean_assistant(message))
+        failed = True
+        try:
+            problem = message_problem(message)
+            if problem:
+                raise Fail(problem)
+            calls = message.get("tool_calls") or []
+            reason = choice.get("finish_reason")
+            if calls:
+                if reason != "tool_calls":
+                    raise Fail(f"incomplete tool batch: finish_reason is {reason!r}")
+                validate_calls(calls, allowed, run)
+            messages.append(clean_assistant(message))
+            if not calls:
+                run.final = message.get("content") or ""
+                if reason != "stop":
+                    raise Fail(f"the model's answer is incomplete: finish_reason is `{reason}`, not `stop` (the partial text is kept in the final answer and the log)")
+                if not run.final.strip():
+                    raise Fail("the model's answer is empty")
+            failed = False
+        finally:
+            settle(failed, resp_model, tin, tout, estimated)
         if not calls:
-            run.final = message.get("content") or ""
-            if reason != "stop":
-                raise Fail(f"the model's answer is incomplete: finish_reason is `{reason}`, not `stop` (the partial text is kept in the final answer and the log)")
-            if not run.final.strip():
-                raise Fail("the model's answer is empty")
             return
         if message.get("content"):
             out(f"[model] {message['content']}")

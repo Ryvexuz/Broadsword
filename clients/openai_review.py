@@ -53,8 +53,10 @@ sys.dont_write_bytecode = True  # never write .pyc files into the repo
 
 import argparse
 import datetime
+import hashlib
 import importlib.util
 import json
+import math
 import os
 import subprocess
 import tempfile
@@ -95,10 +97,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def price(environ, name):
+    raw = environ.get(name, "")
     try:
-        return float(environ.get(name, ""))
-    except ValueError:
+        value = float(raw)
+    except (TypeError, ValueError, OverflowError):
         return None
+    return value if not isinstance(raw, bool) and math.isfinite(value) and value >= 0 else None
 
 
 def error_result(message: str) -> dict:
@@ -488,6 +492,11 @@ def model_prices(root: Path, model: str) -> tuple:
     """(input, output) USD per million tokens. The model's own `price_usd_per_mtok` ({"input": x, "output": y}) in bench/models.json;
     a model without one counts at the HIGHEST input and output price listed for any model, and with no price listed anywhere at
     UNPRICED_USD_PER_MTOK. Never 0, so an unpriced model cannot be used to dodge the cap."""
+    return _price_quote(root, model)[:2]
+
+
+def _price_quote(root: Path, model: str) -> tuple:
+    """Return the rates and whether the model was explicitly priced."""
     listed = {}
     try:
         models = json.loads((root / "bench" / "models.json").read_text(encoding="utf-8")).get("models") or {}
@@ -495,15 +504,15 @@ def model_prices(root: Path, model: str) -> tuple:
             p = entry.get("price_usd_per_mtok") if isinstance(entry, dict) else None
             if isinstance(p, dict):
                 i, o = p.get("input"), p.get("output")
-                if all(isinstance(x, (int, float)) and not isinstance(x, bool) and x > 0 for x in (i, o)):
+                if all(type(x) in (int, float) and 0 < x < math.inf for x in (i, o)):
                     listed[name] = (float(i), float(o))
     except (OSError, ValueError, AttributeError):
         pass
     if model in listed:
-        return listed[model]
+        return *listed[model], True
     if listed:
-        return max(p[0] for p in listed.values()), max(p[1] for p in listed.values())
-    return UNPRICED_USD_PER_MTOK["input"], UNPRICED_USD_PER_MTOK["output"]
+        return max(p[0] for p in listed.values()), max(p[1] for p in listed.values()), False
+    return UNPRICED_USD_PER_MTOK["input"], UNPRICED_USD_PER_MTOK["output"], False
 
 
 class ledger_lock:
@@ -630,21 +639,20 @@ def _load_active_reservations(path: Path, now: float) -> dict:
         return {}
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    except (OSError, ValueError) as e:
+        raise oc.Fail("unreadable GPT spend reservations") from e
     if not isinstance(raw, dict):
-        return {}
+        raise oc.Fail("invalid GPT spend reservations")
     active = {}
     for tok, info in raw.items():
-        if not isinstance(tok, str) or not isinstance(info, dict):
-            continue
+        if not tok or not isinstance(info, dict):
+            raise oc.Fail("invalid GPT spend reservation")
         ts = info.get("ts")
         pid = info.get("pid")
         est = info.get("est_usd")
-        if not isinstance(ts, (int, float)) or not isinstance(pid, int) or isinstance(pid, bool):
-            continue
-        if not isinstance(est, (int, float)) or isinstance(est, bool) or est < 0:
-            continue
+        if (type(ts) not in (int, float) or not 0 < ts < math.inf or type(pid) is not int or not 0 < pid <= 0xffffffff
+                or type(est) not in (int, float) or not 0 < est < math.inf):
+            raise oc.Fail("invalid GPT spend reservation fields")
         if (now - float(ts)) > RESERVATION_TTL_SECONDS:
             continue
         if not _pid_alive(pid):
@@ -683,12 +691,15 @@ def estimate_call_cost_usd(root: Path, model: str, est_in: int, est_out: int = 5
 
 def reserve_gate(root: Path, backend: str, est_usd: float = MIN_RESERVATION_USD) -> tuple:
     """Atomic check-and-reserve under `day.lock`: closes the multi-process spend-cap race window."""
-    cap = daily_cap(root)
+    if type(est_usd) not in (int, float) or not 0 <= est_usd < math.inf:
+        raise oc.Fail("invalid GPT spend estimate")
     day = utc_today()
     folder = spend_dir(root)
-    if (folder / f"LEDGER-FAILED-{day}.txt").is_file():  # a call went unrecorded today: the sum cannot be trusted, so fail closed
-        raise Refused(f"ledger_unwritable: a GPT call today could not be recorded (see LEDGER-FAILED-{day}.txt)")
     with ledger_lock(folder / f"{day}.lock"):
+        cap = daily_cap(root)
+        if (folder / f"LEDGER-FAILED-{day}.txt").is_file():
+            raise Refused(f"ledger_unwritable: a GPT call today could not be recorded (see LEDGER-FAILED-{day}.txt)")
+        _finish_pending(folder, day)
         total, plans = ledger_totals(folder / f"{day}.tsv")
         res_path = _reservations_path(folder, day)
         now = time.time()
@@ -707,7 +718,7 @@ def reserve_gate(root: Path, backend: str, est_usd: float = MIN_RESERVATION_USD)
             raise Refused(f"daily_cap_reached: {effective:.4f} of {cap:g}")
         token = None
         if backend != "codex" and est_usd > 0.0:
-            token = f"{os.getpid()}-{uuid.uuid4().hex[:12]}"
+            token = f"{day}:{uuid.uuid4().hex}"
             active[token] = {"pid": os.getpid(), "ts": now, "est_usd": float(est_usd)}
         _save_reservations(res_path, active)
     return total, plans, token
@@ -716,7 +727,7 @@ def reserve_gate(root: Path, backend: str, est_usd: float = MIN_RESERVATION_USD)
 def release_reservation(root: Path, token: str | None) -> None:
     if not token:
         return
-    day = utc_today()
+    day = _reservation_day(token)
     folder = spend_dir(root)
     try:
         with ledger_lock(folder / f"{day}.lock"):
@@ -731,32 +742,112 @@ def estimate_prompt_tokens(*parts) -> int:
     return max(1, (total_bytes + 2) // 3)
 
 
+def _reservation_day(token: str | None) -> str:
+    """Settle against the UTC day that admitted the request, including retries after midnight."""
+    if token and ":" in token:
+        return datetime.date.fromisoformat(token.partition(":")[0]).isoformat()
+    return utc_today()  # Includes pre-upgrade PID-based reservations.
+
+
+def _receipt(folder: Path, day: str, token: str) -> Path:
+    return folder / f"{day}.{hashlib.sha256(token.encode()).hexdigest()}.receipt.json"
+
+
+def _finish_pending(folder: Path, day: str) -> None:
+    """Complete the one durable append intent under the day lock, including a torn last row."""
+    pending = folder / f"{day}.pending.json"
+    if not pending.exists():
+        return
+    data = json.loads(pending.read_text(encoding="utf-8"))
+    offset, token, row = data["offset"], data["token"], data["row"]
+    if (type(offset) is not int or offset < 0 or not token or _reservation_day(token) != day
+            or "\n" in row or "\r" in row or len(row.split("\t")) != len(LEDGER_COLUMNS)):
+        raise oc.Fail("invalid pending GPT spend entry")
+    receipt = _receipt(folder, day, token)
+    if receipt.exists():
+        raise oc.Fail("conflicting GPT spend receipt")
+    payload = (row + "\n").encode()
+    if hashlib.sha256(payload).hexdigest() != data["sha256"]:
+        raise oc.Fail("corrupt pending GPT spend row")
+    with (folder / f"{day}.tsv").open("r+b") as f:
+        if f.seek(0, os.SEEK_END) < offset:
+            raise oc.Fail("truncated GPT spend ledger")
+        f.seek(offset)
+        tail = f.read()
+        if not payload.startswith(tail):
+            raise oc.Fail("pending GPT spend row conflicts with the ledger")
+        if len(tail) < len(payload):
+            f.write(payload[len(tail):])
+        f.flush()
+        os.fsync(f.fileno())
+    _drop_reservation_locked(folder, day, token)
+    os.replace(pending, receipt)
+
+
 def record_spend(root: Path, environ, model: str, result: dict, backend: str, reservation_token: str | None = None) -> None:
-    """Append one ledger row for a call that got past the gates. Uses reported tokens or conservative estimates."""
+    """Settle one API attempt once per reservation. Preserve the historical eight-column ledger."""
     tin = tout = 0
     est = 0.0
-    mu = result.get("modelUsage") if isinstance(result.get("modelUsage"), dict) else {}
-    for name, v in mu.items():  # every model the result reports, each at its own price
-        if isinstance(v, dict):
-            i, o = int(v.get("inputTokens") or 0), int(v.get("outputTokens") or 0)
-            pin, pout = model_prices(root, str(name))
-            tin, tout, est = tin + i, tout + o, est + (i * pin + o * pout) / 1e6
-    caller = (environ.get("OPENAI_REVIEW_CALLER") or "unlabelled").replace("\t", " ").replace("\n", " ")
-    call_type = " ".join((environ.get("OPENAI_REVIEW_CALL_TYPE") or "").split()) or "unknown"  # one line, one cell, never empty
-    label = ("codex-plan" if backend == "codex" else "api-credits") + ("" if not result.get("is_error") else "-failed")
-    row = "\t".join([datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), caller, model, str(tin), str(tout), f"{est:.6f}", label, call_type])
+    unpriced = []
+    usage = result.get("modelUsage")
+    if not isinstance(usage, dict) or not usage:
+        raise oc.Fail("missing GPT spend usage")
+    for name, v in usage.items():
+        if not isinstance(v, dict) or not isinstance(name, str):
+            raise oc.Fail("invalid GPT spend usage")
+        i, o = v.get("inputTokens"), v.get("outputTokens")
+        if any(type(x) is not int or x < 0 for x in (i, o)):
+            raise oc.Fail("invalid GPT spend token counts")
+        pin, pout, listed = _price_quote(root, name)
+        if not listed:
+            unpriced.append(name)
+        tin, tout, est = tin + i, tout + o, est + (i * pin + o * pout) / 1e6
+    if not math.isfinite(est) or (backend != "codex" and est <= 0):
+        raise oc.Fail("invalid GPT spend charge")
+    caller = " ".join((environ.get("OPENAI_REVIEW_CALLER") or "").split()) or "unlabelled"
+    call_type = " ".join((environ.get("OPENAI_REVIEW_CALL_TYPE") or "").split()) or "unknown"
+    label = ("codex-plan" if backend == "codex" else "api-credits") + ("-failed" if result.get("is_error") else "")
+    amount = f"{est:.6f}" if round(est, 6) == est else f"{est:.15g}"
+    fields = "\t".join([caller, " ".join(model.split()), str(tin), str(tout), amount, label, call_type])
+    usage_source = dict(unpriced_models=sorted(unpriced), estimated_usage=bool(result.get("estimated_usage")),
+                        models={k: [v["inputTokens"], v["outputTokens"]] for k, v in usage.items()})
+    row = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") + "\t" + fields
     folder = spend_dir(root)
-    day = utc_today()
+    day = _reservation_day(reservation_token)
     with ledger_lock(folder / f"{day}.lock"):
+        _finish_pending(folder, day)
         ledger = folder / f"{day}.tsv"
-        new = not ledger.is_file() or ledger.stat().st_size == 0
-        with open(ledger, "a", encoding="utf-8", newline="\n") as f:
-            if new:
-                f.write("\t".join(LEDGER_COLUMNS) + "\n")
-            f.write(row + "\n")
+        if reservation_token:
+            receipt = _receipt(folder, day, reservation_token)
+            if receipt.exists():
+                data = json.loads(receipt.read_text(encoding="utf-8"))
+                with ledger.open("rb") as f:
+                    f.seek(data["offset"])
+                    recorded = f.readline()
+                if (data["token"] != reservation_token or data["row"].partition("\t")[2] != fields
+                        or any(data.get(k) != v for k, v in usage_source.items())
+                        or recorded != (data["row"] + "\n").encode()
+                        or hashlib.sha256(recorded).hexdigest() != data["sha256"]):
+                    raise oc.Fail("conflicting replay of a GPT spend reservation")
+                return
+        with ledger.open("ab") as f:
+            if not f.tell():
+                f.write(("\t".join(LEDGER_COLUMNS) + "\n").encode())
+            offset = f.tell()
+            if not reservation_token:
+                f.write((row + "\n").encode())
             f.flush()
             os.fsync(f.fileno())
-        _drop_reservation_locked(folder, day, reservation_token)
+        if reservation_token:
+            data = dict(token=reservation_token, offset=offset, row=row, **usage_source,
+                        sha256=hashlib.sha256((row + "\n").encode()).hexdigest())
+            tmp = folder / f"{day}.pending.tmp"
+            with tmp.open("w", encoding="utf-8") as f:
+                json.dump(data, f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, folder / f"{day}.pending.json")
+            _finish_pending(folder, day)
 
 
 def metered(backend: str, fn):
@@ -770,28 +861,22 @@ def metered(backend: str, fn):
         est_in = estimate_prompt_tokens(getattr(args, "system_prompt", None), prompt)
         est_usd = estimate_call_cost_usd(root, args.model, est_in) if backend != "codex" else 0.0
         credits, plans, res_token = reserve_gate(root, backend, est_usd)
-        committed = False
         try:
             result = fn(args, prompt, environ, *a, **k)
         except (Refused, _PreCallFail):
             release_reservation(root, res_token)
             raise
-        except Exception:
-            committed = True
+        except BaseException:
             ledger_row(
                 root,
                 environ,
                 args.model,
-                {"is_error": True, "modelUsage": {args.model: {"inputTokens": est_in, "outputTokens": 0}}},
+                {"is_error": True, "estimated_usage": True, "modelUsage": {args.model: {"inputTokens": est_in, "outputTokens": 0}}},
                 backend,
                 reservation_token=res_token,
             )
             release_reservation(root, res_token)
             raise
-        finally:
-            if not committed:
-                # Reached only on BaseException/KeyboardInterrupt before normal completion.
-                pass
         note = ledger_row(root, environ, args.model, result, backend, reservation_token=res_token)
         if note:
             release_reservation(root, res_token)
@@ -816,7 +901,8 @@ def ledger_row(root: Path, environ, model: str, result: dict, backend: str, rese
         try:
             folder = spend_dir(root)
             folder.mkdir(parents=True, exist_ok=True)
-            (folder / f"LEDGER-FAILED-{utc_today()}.txt").write_text(f"A GPT call could not be written to the ledger ({type(e).__name__}). No GPT call is made until this file is removed.\n", encoding="utf-8")
+            day = _reservation_day(reservation_token)
+            (folder / f"LEDGER-FAILED-{day}.txt").write_text(f"A GPT call could not be written to the ledger ({type(e).__name__}). No GPT call is made until this file is removed.\n", encoding="utf-8")
         except Exception:
             pass
         return f"spend ledger NOT written: {oc.redact(type(e).__name__)}"
@@ -959,6 +1045,7 @@ def review_api(args, prompt: str, environ, remaining: float, timeout_total: floa
         "type": "result",
         "is_error": False,
         "result": oc.redact(text),
+        "estimated_usage": not (type(raw_pt) is int and raw_pt > 0 and type(raw_ct) is int and raw_ct >= 0),
         "total_cost_usd": cost,
         "usage": {"input_tokens": tin, "output_tokens": tout},
         "modelUsage": {model: {"inputTokens": tin, "outputTokens": tout}},

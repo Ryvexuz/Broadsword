@@ -1021,6 +1021,110 @@ class RealPriceTests(unittest.TestCase):
         finally:
             sys.path.remove(str(HERE))
 
+    def budget_root(self):
+        root = Path(tempfile.mkdtemp(prefix="accounting-"))
+        self.addCleanup(shutil.rmtree, root)
+        (root / "broadsword.toml").write_text('state_dir = "state"\ngpt_daily_cap_usd = 0.10\n')
+        return root
+
+    def test_accounting_replay_across_midnight_has_one_charge(self):
+        m, root = self.m, self.budget_root()
+        folder = m.spend_dir(root)
+        result = {"modelUsage": {"unlisted": {"inputTokens": 900, "outputTokens": 100}}}
+        with mock.patch.object(m, "utc_today", return_value="2026-01-31"):
+            _, _, token = m.reserve_gate(root, "api")
+            m.record_spend(root, {}, "m", result, "api", token)
+        with mock.patch.object(m, "utc_today", return_value="2026-02-01"):
+            m.record_spend(root, {}, "m", result, "api", token)
+            self.assertEqual(m.cap_gate(root, "api"), (0, 0))
+        self.assertEqual(m.ledger_totals(folder / "2026-01-31.tsv"), (0.039, 0))
+        self.assertEqual(len(list(folder.glob("*.tsv"))), 1)
+        self.assertFalse(list(folder.glob("*.reservations.json")))
+
+    def test_accounting_crash_after_append_recovers_once(self):
+        m, root = self.m, self.budget_root()
+        _, _, token = m.reserve_gate(root, "api")
+        result = {"modelUsage": {"m": {"inputTokens": 2000, "outputTokens": 0}}}
+        with mock.patch.object(m, "_drop_reservation_locked", side_effect=OSError("interrupted cleanup")):
+            with self.assertRaises(OSError):
+                m.record_spend(root, {}, "m", result, "api", token)
+        m.record_spend(root, {}, "m", result, "api", token)
+        self.assertEqual(m.cap_gate(root, "api"), (0.06, 0))
+        self.assertFalse(list(m.spend_dir(root).glob("*.reservations.json")))
+        with self.assertRaises(m.oc.Fail):
+            m.record_spend(root, {}, "m", {"modelUsage": {"m": {"inputTokens": 10, "outputTokens": 2}}}, "api", token)
+
+    def test_accounting_bad_reservations_cannot_restore_credit(self):
+        m, root = self.m, self.budget_root()
+        _, _, token = m.reserve_gate(root, "api")
+        path = next(m.spend_dir(root).glob("*.reservations.json"))
+        data = json.loads(path.read_text())
+        failures = []
+        for bad in ("{", "[]", "null", '{"k":{}}', *(
+                json.dumps({token: dict(data[token], est_usd=x)}) for x in (-1, True, float("nan"), float("inf")))):
+            path.write_text(bad)
+            try:
+                m.reserve_gate(root, "api")
+            except m.oc.Fail:
+                self.assertEqual(path.read_text(), bad)
+            else:
+                failures.append(bad)
+        self.assertEqual(failures, [])
+
+    def test_accounting_invalid_tokens_and_prices(self):
+        m, root = self.m, self.budget_root()
+        for invalid in (float("inf"), float("nan"), -1, True):
+            self.assertIsNone(m.price({"p": invalid}, "p"))
+            with self.assertRaises(m.oc.Fail):
+                m.reserve_gate(root, "api", invalid)
+            with self.assertRaises(m.oc.Fail):
+                m.record_spend(root, {}, "m", {"modelUsage": {"m": {"inputTokens": invalid, "outputTokens": 1}}}, "api")
+        self.assertFalse(list(m.spend_dir(root).glob("*.tsv")))
+
+    def test_accounting_unlisted_price_receipt_and_small_charge(self):
+        m, root = self.m, self.budget_root()
+        (root / "bench").mkdir()
+        (root / "bench/models.json").write_text(json.dumps({"models": {
+            "cheap": {"price_usd_per_mtok": {"input": 0.15, "output": 0.6}},
+            "bad": {"price_usd_per_mtok": {"input": float("inf"), "output": 3}}}}))
+        _, _, token = m.reserve_gate(root, "api")
+        m.record_spend(root, {}, "m", {"modelUsage": {"unknown": {"inputTokens": 1, "outputTokens": 0}}}, "api", token)
+        self.assertAlmostEqual(m.cap_gate(root, "api")[0], 0.00000015, places=10)
+        receipt, = m.spend_dir(root).glob("*.receipt.json")
+        self.assertEqual(json.loads(receipt.read_text())["unpriced_models"], ["unknown"])
+
+    def test_accounting_cap_change_while_waiting_on_lock(self):
+        m, root = self.m, self.budget_root()
+        folder = m.spend_dir(root)
+        waiting = threading.Event()
+        original = m.ledger_lock.__enter__
+
+        def enter(lock):
+            waiting.set()
+            return original(lock)
+
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with m.ledger_lock(folder / f"{m.utc_today()}.lock"):
+                with mock.patch.object(m.ledger_lock, "__enter__", enter):
+                    future = pool.submit(m.reserve_gate, root, "api")
+                    self.assertTrue(waiting.wait(5))
+                    (root / "broadsword.toml").write_text('state_dir = "state"\ngpt_daily_cap_usd = 0\n')
+            with self.assertRaises(m.Refused):
+                future.result(timeout=5)
+        self.assertFalse(list(folder.glob("*.reservations.json")))
+
+    def test_accounting_same_cost_cannot_change_usage_source(self):
+        m, root = self.m, self.budget_root()
+        _, _, token = m.reserve_gate(root, "api")
+        result = {"estimated_usage": True, "modelUsage": {"m": {"inputTokens": 2, "outputTokens": 1}}}
+        m.record_spend(root, {}, "m", result, "api", token)
+        with self.assertRaises(m.oc.Fail):
+            m.record_spend(root, {}, "m", dict(result, estimated_usage=False), "api", token)
+        with self.assertRaises(m.oc.Fail):
+            m.record_spend(root, {}, "m", dict(result, modelUsage={"other": result["modelUsage"]["m"]}), "api", token)
+        self.assertAlmostEqual(m.cap_gate(root, "api")[0], 0.00018)
+
     def test_every_model_in_the_real_models_json_is_priced_at_list(self):
         listed = json.loads((self.real_root / "bench" / "models.json").read_text(encoding="utf-8"))["models"]
         self.assertEqual(set(listed), set(self.LIST), "a model was added or removed: add or remove its list price here")
