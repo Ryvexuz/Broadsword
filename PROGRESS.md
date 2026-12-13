@@ -2,6 +2,12 @@
 
 Session snapshots, newest first.
 
+## 2026-12-13 — Swarm native and license coverage (Broadsword `89de12a`, Forge `89e7b65`, local)
+
+- [Swarm](scripts/verify_swarm.py) and Forge CI use [one inventory](projects/forge/native/integration_suites.json). The DAG lane runs the repository license checker. After the staging check and Python tests, the native lane runs each Rust target separately and enforces its minimum with no ignored or filtered tests.
+- The two selected lanes passed with 42 Rust tests and 66 Python tests. The license checker reported zero violations. All 24 Swarm tests and seven license tests passed, including controls for an absent Cargo target and a failing license check.
+- A local run of the Forge CI verifier scoped to those nine binaries agreed with Swarm and rejected missing, ignored, filtered and undersized summaries. Independent reproduction remains pending.
+
 ## 2026-12-13 — Swarm launch failures and fail-fast (Broadsword `5a49d3d`, local)
 
 - [The scheduler](scripts/verify_swarm.py) now releases worker and Cargo slots after launch errors. The report keeps earlier commands and records the failed command, directory and exception with a null return code when no process started. Fail-fast blocks queued lanes and lets running lanes finish.
