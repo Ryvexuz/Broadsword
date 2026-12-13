@@ -570,6 +570,7 @@ pub fn cmd_run_all(cfg: &Config, project: Option<&str>) -> ExitCode {
     // `approved` with exit 3 rows): it counts for the drain's exit code (`worst_exit`)
     let mut stop_code = 0u8;
     let mut approved: Vec<(Run, std::time::Instant)> = Vec::new();
+    let mut checks = postcheck::DrainChecks::new(cfg);
     let mut shadows = Vec::new();
     if train {
         // entries an earlier drain approved and then died before merging them: they join the trains first (they are the oldest)
@@ -596,7 +597,7 @@ pub fn cmd_run_all(cfg: &Config, project: Option<&str>) -> ExitCode {
             Ok(None) => {
                 // MERGE TRAIN: nothing else to run: every approved entry left (even a single one) goes into a last train
                 if train && !approved.is_empty() {
-                    let code = run_trains(cfg, &mut approved, true, &taken, &mut rows);
+                    let code = run_trains(&mut checks, &mut approved, true, &taken, &mut rows);
                     if code == EXIT_ERROR || code == EXIT_MERGED_BAD {
                         stopped = train_stop_note(code);
                         stop_code = code;
@@ -708,7 +709,7 @@ pub fn cmd_run_all(cfg: &Config, project: Option<&str>) -> ExitCode {
         // main's last merge has had its main check
         let stop = stops_drain(cfg, &id, code);
         if train && start < STEP_MERGE && !approved.is_empty() && !stop {
-            train_code = run_trains(cfg, &mut approved, false, &taken, &mut rows);
+            train_code = run_trains(&mut checks, &mut approved, false, &taken, &mut rows);
         }
         let hard = if stop { code } else { train_code };
         if hard == EXIT_ERROR || hard == EXIT_MERGED_BAD {
@@ -742,7 +743,7 @@ pub fn cmd_run_all(cfg: &Config, project: Option<&str>) -> ExitCode {
             break;
         }
     }
-    let settled = postcheck::settle(cfg, &mut rows, &mut stop_code);
+    let settled = checks.settle(&mut rows, &mut stop_code);
     let worst = worst_exit(
         rows.iter().map(|r| r.code),
         worst_exit([stop_code].into_iter(), settled),

@@ -110,11 +110,12 @@ fn put_back<'a>(
 }
 
 pub(super) fn run_lanes<'a>(
-    cfg: &'a Config,
+    checks: &mut super::super::postcheck::DrainChecks<'a>,
     batch: Batch<'a>,
     approved: &mut Vec<Member<'a>>,
     rows: &mut Vec<Row>,
 ) -> u8 {
+    let cfg = checks.cfg;
     let Batch { groups, order } = batch;
     let mut worst = 0;
     // Recheck the baseline at the execution boundary as well as at selection.
@@ -123,7 +124,7 @@ pub(super) fn run_lanes<'a>(
         if count == 1 || groups.len() > count {
             let mut pending = groups.into_iter();
             while let Some(group) = pending.next() {
-                let code = run_train(cfg, group, rows);
+                let code = run_train(checks, group, rows);
                 if code != 0 {
                     leave_approved(
                         cfg,
@@ -291,7 +292,7 @@ pub(super) fn run_lanes<'a>(
         let dir = chains[0][0].0.dir.clone();
         let trunk = chains[0][0].0.e.get("main_branch").to_string();
         let code = merge_members(
-            cfg,
+            checks,
             &id,
             chains.into_iter().flatten().collect(),
             &tip,
@@ -350,7 +351,7 @@ pub(super) fn run_lanes<'a>(
             // Discard every speculative successor verdict: it included this failed lane.
             // Re-chain/bisect the first failure immediately on the new main, before another round.
             put_back(approved, rest.into_iter().flatten(), &order);
-            run_train(cfg, failed, rows)
+            run_train(checks, failed, rows)
         }
         Some(TrainCheck::Blocked(msg)) => {
             leave_approved(

@@ -764,6 +764,11 @@ pub fn call_gpt(
         .iter()
         .map(|s| s.to_string()),
     );
+    // Both direct gates and deferred shadows pass here. Serialize the client
+    // subprocess across drains in this process. Other processes coordinate
+    // through the client's ledger lock. Parsing needs no permit.
+    static GPT_CALL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let permit = GPT_CALL.lock().unwrap_or_else(|p| p.into_inner());
     let out = run_cli(
         cfg,
         python,
@@ -773,6 +778,7 @@ pub fn call_gpt(
         prompt,
         Duration::from_secs(timeout_s),
     )?;
+    drop(permit);
     let mut rev = parse_claude_output(&out.stdout, out.code, &out.stderr)?;
     check_shadow_model(&mut rev, model);
     check_reported_models(&mut rev, model);
@@ -993,6 +999,84 @@ pub fn check_model(rev: &mut Review, requested: &str) {
 mod tests {
     use super::*;
     use crate::scrub::secret_name;
+
+    #[test]
+    fn gate_and_shadow_serialize_even_across_roots_and_after_errors() {
+        use std::{fs, thread};
+        fn appears(file: &Path, seconds: u64) -> bool {
+            let until = Instant::now() + Duration::from_secs(seconds);
+            while !file.try_exists().unwrap() && Instant::now() < until {
+                thread::sleep(Duration::from_millis(10));
+            }
+            file.is_file()
+        }
+
+        let a = crate::scrub::planted::config_root("review-serialization-a");
+        let b = crate::scrub::planted::config_root("review-serialization-b");
+        let shadow = Config::load_from(&a).unwrap();
+        let gate = Config::load_from(&b).unwrap();
+        let python = ["python", "python3"]
+            .iter()
+            .find_map(|n| find_on_path(n))
+            .unwrap();
+        let script = a.join("overlap.py");
+        // Independent local processes record actual entry and exit order.
+        // Neither produces a verdict. Both must release the permit on error.
+        fs::write(
+            &script,
+            r#"from pathlib import Path
+import os, sys, time
+root = Path(__file__).parent
+role = os.environ["OPENAI_REVIEW_CALL_TYPE"]
+def event(what):
+    with (root / "order").open("a") as out:
+        print(what, role, file=out)
+event("enter")
+(root / role).touch()
+if role == "shadow":
+    deadline = time.monotonic() + 10
+    while not (root / "release").exists():
+        assert time.monotonic() < deadline
+        time.sleep(.01)
+event("leave")
+sys.exit(29 if role == "shadow" else 31)
+"#,
+        )
+        .unwrap();
+        let python = python.to_str().unwrap();
+        let file = script.to_str().unwrap();
+        thread::scope(|scope| {
+            let first = scope.spawn(|| call_shadow(&shadow, python, file, "offline", "a", "one"));
+            assert!(appears(&a.join("shadow"), 10));
+            let (tx, rx) = std::sync::mpsc::channel();
+            let second = scope.spawn(move || {
+                tx.send(()).unwrap();
+                call_gpt(
+                    &gate, python, file, "offline", "local", "b", "gate", "two", 15,
+                )
+            });
+            rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            let collision = appears(&a.join("gate"), 2);
+            fs::write(a.join("release"), "").unwrap();
+            for (out, code) in [
+                (first.join().unwrap(), "29"),
+                (second.join().unwrap(), "31"),
+            ] {
+                assert!(
+                    matches!(out, Err(CallError::Failed(ref s)) if s.contains(code)),
+                    "{out:?}"
+                );
+            }
+            let order = fs::read_to_string(a.join("order")).unwrap();
+            assert_eq!(
+                order.lines().collect::<Vec<_>>(),
+                ["enter shadow", "leave shadow", "enter gate", "leave gate"]
+            );
+            assert!(!collision);
+        });
+        fs::remove_dir_all(a).unwrap();
+        fs::remove_dir_all(b).unwrap();
+    }
 
     #[test]
     fn review_caller_names_the_call_type_and_task_or_unknown() {

@@ -526,17 +526,18 @@ pub(super) fn trunk_name(dir: &Path) -> String {
 /// Fast-forward main to `tip` (the last of `members`, a chain whose tip passed its check), run ONE main check, mark every member
 /// merged. Returns 0, EXIT_ERROR (internal), or EXIT_MERGED_BAD (the main check failed after the fast-forward: loud, main not reset).
 #[allow(clippy::too_many_arguments)]
-pub(super) fn merge_members(
-    cfg: &Config,
+pub(super) fn merge_members<'a>(
+    checks: &mut super::postcheck::DrainChecks<'a>,
     train_id: &str,
-    members: Vec<(Run<'_>, std::time::Instant)>,
+    members: Vec<(Run<'a>, std::time::Instant)>,
     tip: &str,
     head: &str,
     pass: &PassInfo,
     rows: &mut Vec<Row>,
     worst: &mut u8,
 ) -> u8 {
-    let settled = super::postcheck::settle(cfg, rows, worst);
+    let cfg = checks.cfg;
+    let settled = checks.settle(rows, worst);
     let n = members.len();
     if n == 0 {
         return settled;
@@ -656,7 +657,7 @@ pub(super) fn merge_members(
     }
     println!("merge train {train_id}: main fast-forwarded {} -> {} ({n} entr{}, one check, one fast-forward)", short(head), short(tip), if n == 1 { "y" } else { "ies" });
     if super::postcheck::enabled(cfg, members[0].0.e.get("project")) {
-        return super::postcheck::start(cfg, train_id, members, tip, rows, worst);
+        return checks.start(train_id, members, tip, rows, worst);
     }
     // The last entry selects and judges the one planned main job; the others are covered by it.
     let mut bisect = Bisect::new(members.iter().map(|(r, _)| Boundary::of(r)));

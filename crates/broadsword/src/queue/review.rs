@@ -299,7 +299,6 @@ impl<'a> Run<'a> {
                 .take(300)
                 .collect::<String>()
         };
-        let gpt = shadow::gpt_call_lock(); // PARALLEL REVIEW: one GPT call at a time (see `GPT_CALL`)
         let answer = reviewer::call_gpt(
             self.cfg,
             &python,
@@ -311,7 +310,6 @@ impl<'a> Run<'a> {
             self.e.get("task"),
             self.cfg.reviewer_timeout_seconds,
         );
-        drop(gpt);
         Ok(match answer {
             Err(CallError::Timeout(s)) => {
                 Err(format!("no answer within {s} s (reviewer_timeout_seconds)"))

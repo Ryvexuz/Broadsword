@@ -1,6 +1,5 @@
 //! Planned checks of main, settled before another fast-forward or the drain's summary.
 
-use std::sync::Mutex;
 use std::thread::JoinHandle;
 use std::time::Instant;
 
@@ -28,9 +27,51 @@ struct Pending {
     check: JoinHandle<(u8, JobInfo)>,
 }
 
-// The drain owns the run lock. This lock additionally makes the single in-process slot indivisible,
-// including its join and judgment: no second starter can see an empty slot during settlement.
-static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
+/// One asynchronous main check per drain. The borrow binds settlement to the
+/// original configuration, including when a train splits into smaller lanes.
+pub(super) struct DrainChecks<'a> {
+    pub(super) cfg: &'a Config,
+    pending: Option<Pending>,
+}
+
+impl<'a> DrainChecks<'a> {
+    pub(super) fn new(cfg: &'a Config) -> Self {
+        Self { cfg, pending: None }
+    }
+
+    pub(super) fn start(
+        &mut self,
+        train: &str,
+        members: Vec<(Run<'a>, Instant)>,
+        sha: &str,
+        rows: &mut Vec<Row>,
+        worst: &mut u8,
+    ) -> u8 {
+        start_slot(
+            self.cfg,
+            &mut self.pending,
+            train,
+            members,
+            sha,
+            rows,
+            worst,
+        )
+    }
+
+    pub(super) fn settle(&mut self, rows: &mut Vec<Row>, worst: &mut u8) -> u8 {
+        settle_slot(self.cfg, &mut self.pending, rows, worst)
+    }
+}
+
+impl Drop for DrainChecks<'_> {
+    fn drop(&mut self) {
+        // On unwind keep the run lock until the worker stops. The durable
+        // main_check step remains available to a subsequent recovery.
+        if let Some(pending) = self.pending.take() {
+            let _ = pending.check.join();
+        }
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum MainPlan {
@@ -273,18 +314,6 @@ impl Run<'_> {
     }
 }
 
-pub(super) fn start(
-    cfg: &Config,
-    train: &str,
-    members: Vec<(Run<'_>, Instant)>,
-    sha: &str,
-    rows: &mut Vec<Row>,
-    worst: &mut u8,
-) -> u8 {
-    let mut slot = PENDING.lock().unwrap_or_else(|p| p.into_inner());
-    start_slot(cfg, &mut slot, train, members, sha, rows, worst)
-}
-
 fn start_slot(
     cfg: &Config,
     slot: &mut Option<Pending>,
@@ -403,11 +432,6 @@ pub(super) fn barrier_error(
     } else {
         settled
     }
-}
-
-pub(super) fn settle(cfg: &Config, rows: &mut Vec<Row>, worst: &mut u8) -> u8 {
-    let mut slot = PENDING.lock().unwrap_or_else(|p| p.into_inner());
-    settle_slot(cfg, &mut slot, rows, worst)
 }
 
 fn settle_slot(
@@ -816,9 +840,93 @@ mod tests {
     fn settle_with_nothing_pending_returns_0() {
         let mut rows = Vec::new();
         let mut worst = 0;
-        assert_eq!(settle(&config(), &mut rows, &mut worst), 0);
+        assert_eq!(DrainChecks::new(&config()).settle(&mut rows, &mut worst), 0);
         assert!(rows.is_empty());
         assert_eq!(worst, 0);
+    }
+
+    #[test]
+    fn another_drain_cannot_consume_a_pending_check_with_the_same_entry_id() {
+        fn fixture(tag: &str) -> Config {
+            let root = crate::scrub::planted::config_root(tag);
+            let mut cfg = Config::load_from(&root).unwrap();
+            cfg.queue_auto_revert = false;
+            cfg.projects_dir = root.join("projects");
+            let project = cfg.projects_dir.join("p");
+            std::fs::create_dir_all(&project).unwrap();
+            std::fs::write(
+                project.join("Cargo.toml"),
+                "[package]\nname='p'\nversion='0.0.0'\n",
+            )
+            .unwrap();
+            let mut e = record::create_ext(&cfg.state_dir.join("queue"), "same", "entry").unwrap();
+            e.set("project", "p");
+            e.set("main_branch", "main");
+            e.set("step", "main_check");
+            e.set("status", super::super::APPROVED);
+            e.save().unwrap();
+            cfg
+        }
+        let pending = |tip: &str, check| Pending {
+            members: vec![("same".into(), Instant::now())],
+            project: "p".into(),
+            trunk: "main".into(),
+            sha: tip.into(),
+            checked_sha: tip.into(),
+            train: format!("train-{tip}"),
+            full: true,
+            check,
+        };
+        let a = fixture("postcheck-held");
+        let b = fixture("postcheck-failed");
+        let mut first = DrainChecks::new(&a);
+        let mut second = DrainChecks::new(&b);
+        let (release, held) = std::sync::mpsc::channel();
+        first.pending = Some(pending(
+            "tip-a",
+            std::thread::spawn(move || {
+                held.recv_timeout(std::time::Duration::from_secs(10))
+                    .unwrap();
+                panic!("interrupted check")
+            }),
+        ));
+        second.pending = Some(pending(
+            "tip-b",
+            std::thread::spawn(|| {
+                (
+                    31,
+                    JobInfo {
+                        id: Some("job-b".into()),
+                        log: None,
+                        summary: vec!["failed on b".into()],
+                    },
+                )
+            }),
+        ));
+
+        let mut rows = Vec::new();
+        let mut worst = 0;
+        assert_eq!(second.settle(&mut rows, &mut worst), EXIT_MERGED_BAD);
+        assert_eq!(second.settle(&mut rows, &mut worst), 0);
+        assert_eq!(worst, EXIT_MERGED_BAD);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].code, EXIT_MERGED_BAD);
+        let failed = load_entry(&b, "same").unwrap();
+        assert_eq!(failed.status(), MERGED_CHECK_FAILED);
+        assert_eq!(failed.get("main_sha"), "tip-b");
+        assert!(failed.get("reason").contains("exit 31, job job-b"));
+        assert_eq!(
+            load_entry(&a, "same").unwrap().status(),
+            super::super::APPROVED
+        );
+        release.send(()).unwrap();
+        assert_eq!(first.settle(&mut Vec::new(), &mut 0), EXIT_ERROR);
+        let interrupted = load_entry(&a, "same").unwrap();
+        assert_eq!(interrupted.get("step"), "main_check");
+        assert!(interrupted.get("error").contains("thread panicked"));
+        assert_eq!(load_entry(&b, "same").unwrap().get("error"), "");
+        std::fs::remove_dir_all(&a.root).unwrap();
+        std::fs::remove_dir_all(&b.root).unwrap();
     }
 
     #[test]

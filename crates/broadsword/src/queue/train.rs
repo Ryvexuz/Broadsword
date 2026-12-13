@@ -547,12 +547,13 @@ fn short_train_projects(
 /// oldest approved entry waited merge_train_wait_minutes). A short train is exactly a flush train of that project. `taken`: the
 /// entries this drain took. Returns 0, or EXIT_ERROR / EXIT_MERGED_BAD when the drain must stop.
 pub(super) fn run_trains<'a>(
-    cfg: &'a Config,
+    main_checks: &mut super::postcheck::DrainChecks<'a>,
     approved: &mut Vec<(Run<'a>, std::time::Instant)>,
     flush: bool,
     taken: &[String],
     rows: &mut Vec<Row>,
 ) -> u8 {
+    let cfg = main_checks.cfg;
     let max = cfg.merge_train_max as usize;
     let mut hard = 0u8;
     while hard == 0 {
@@ -591,9 +592,9 @@ pub(super) fn run_trains<'a>(
         let count = lanes::lane_count(cfg, group[0].0.e.get("project"));
         hard = if count > 1 {
             let batch = lanes::take_more(group, approved, max, count, order);
-            lanes::run_lanes(cfg, batch, approved, rows)
+            lanes::run_lanes(main_checks, batch, approved, rows)
         } else {
-            run_train(cfg, group, rows)
+            run_train(main_checks, group, rows)
         };
     }
     hard
@@ -636,10 +637,11 @@ fn chain_tip(chain: &[(Run<'_>, std::time::Instant)], i: usize) -> String {
 ///
 /// Returns 0, EXIT_ERROR or EXIT_MERGED_BAD (the drain stops on the last two).
 fn run_train<'a>(
-    cfg: &'a Config,
+    main_checks: &mut super::postcheck::DrainChecks<'a>,
     group: Vec<(Run<'a>, std::time::Instant)>,
     rows: &mut Vec<Row>,
 ) -> u8 {
+    let cfg = main_checks.cfg;
     static TRAIN_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
     let train_id = format!(
         "tr-{}-{}",
@@ -832,7 +834,16 @@ fn run_train<'a>(
         }
         if lo == m {
             // ---- the whole chain passed
-            let c = merge_members(cfg, &train_id, chain, &tip, &head, &good, rows, &mut worst);
+            let c = merge_members(
+                main_checks,
+                &train_id,
+                chain,
+                &tip,
+                &head,
+                &good,
+                rows,
+                &mut worst,
+            );
             if c != 0 {
                 hard = c;
             }
@@ -904,7 +915,14 @@ fn run_train<'a>(
                 if lo > 0 {
                     let tip_good = chain_tip(&chain, lo);
                     let c = merge_members(
-                        cfg, &train_id, chain, &tip_good, &head, &good, rows, &mut worst,
+                        main_checks,
+                        &train_id,
+                        chain,
+                        &tip_good,
+                        &head,
+                        &good,
+                        rows,
+                        &mut worst,
                     );
                     if c != 0 {
                         hard = c;

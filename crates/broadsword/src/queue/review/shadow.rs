@@ -2,14 +2,6 @@ use super::*;
 use crate::queue::{MERGED, MERGED_CHECK_FAILED, entries_lock, load_entry};
 use crate::record::Record;
 
-/// Every call through clients/openai_review.py (the GPT gate and the GPT shadow) of this process holds this lock, so parallel
-/// reviews make their GPT calls one at a time: each call's daily-cap check sees every earlier call's ledger row.
-static GPT_CALL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-pub(super) fn gpt_call_lock() -> std::sync::MutexGuard<'static, ()> {
-    GPT_CALL.lock().unwrap_or_else(|p| p.into_inner())
-}
-
 /// No serialized prompt and no background writer holding an obsolete entry.
 /// Only the original driver can issue this call. A retry never reconstructs it.
 pub(in crate::queue) struct DeferredShadow {
@@ -81,7 +73,6 @@ pub(super) struct Response {
 }
 
 pub(super) fn request(cfg: &Config, task: &str, prompt: &str) -> Response {
-    let _gpt = gpt_call_lock();
     let start = std::time::Instant::now();
     let answer = reviewer::resolve_shadow(cfg)
         .map_err(CallError::Start)
