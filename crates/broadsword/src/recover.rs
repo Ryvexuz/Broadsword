@@ -125,6 +125,19 @@ pub fn blocked_by_interrupted_run(
         .map(|r| (r.id().to_string(), shown_source(&r)))
 }
 
+fn has_checkpoint_details(r: &Record) -> bool {
+    [
+        "checkpoint_commit",
+        "checkpoint_ignored",
+        "index_tree",
+        "ignored_skipped",
+        "ignored_skipped_len",
+        "secret_skipped",
+    ]
+    .iter()
+    .any(|key| !r.get(key).is_empty())
+}
+
 /// A dead `run` whose record still says `checkpoint = pending` never started its command: job.rs saves the checkpoint's
 /// ref into the record before it starts the command (job.rs, the save before the command), so `pending` on disk means no
 /// project file was changed by it. Such a record is marked `rolled_back` in place through the existing rollback path
@@ -153,6 +166,12 @@ fn settle_never_started(cfg: &Config, seen: &Record) -> bool {
             return false;
         }
     };
+    if has_checkpoint_details(&r) {
+        println!(
+            "job {id}: pending checkpoint conflicts with saved checkpoint details, still blocked"
+        );
+        return false;
+    }
     println!("job {id}: run {} was interrupted before its checkpoint was taken (broadsword pid {} is gone), so its command never started", r.get("project"), r.get("pid"));
     kill_orphan(&r);
     let project = r.get("project").to_string();
@@ -541,27 +560,32 @@ pub fn recover_one(cfg: &Config, id: &str) -> ExitCode {
     }
 }
 
-fn rollback_run(cfg: &Config, r: &mut Record, project: &str) -> Result<(), String> {
-    let id = r.id().to_string();
+fn remove_temp_indexes(cfg: &Config, id: &str) {
     for entry in std::fs::read_dir(&cfg.state_dir)
         .into_iter()
         .flatten()
         .flatten()
     {
-        if entry
-            .file_name()
-            .to_string_lossy()
-            .starts_with(&format!("tmp-index-{id}"))
-        {
-            let _ = std::fs::remove_file(entry.path()); // this dead job's leftovers only
+        if git::owns_temp_index(&entry.file_name().to_string_lossy(), id) {
+            let _ = std::fs::remove_file(entry.path());
         }
     }
+}
+
+fn rollback_run(cfg: &Config, r: &mut Record, project: &str) -> Result<(), String> {
+    let id = r.id().to_string();
     let task = Some(r.get("task").to_string()).filter(|t| !t.is_empty());
     // A run that ran in a task's worktree is rolled back THERE: its checkpoint is of that folder, never of the main checkout.
     let dir = job::job_folder(cfg, project, task.as_deref())
         .map_err(|(_, e)| format!("cannot roll back {id}: {e}; record left as running"))?;
     let ckpt = r.get("checkpoint").to_string();
     if ckpt == "pending" {
+        if has_checkpoint_details(r) {
+            return Err(format!(
+                "cannot roll back {id}: pending checkpoint conflicts with saved checkpoint details"
+            ));
+        }
+        remove_temp_indexes(cfg, &id);
         // killed before the checkpoint existed, which is before the command could start: nothing changed
         println!(
             "  no checkpoint was taken yet, so the command never started: nothing to roll back"
@@ -576,6 +600,22 @@ fn rollback_run(cfg: &Config, r: &mut Record, project: &str) -> Result<(), Strin
     }
     let nonempty = |k: &str| Some(r.get(k).to_string()).filter(|t| !t.is_empty());
     let (index_tree, ign) = (nonempty("index_tree"), nonempty("checkpoint_ignored"));
+    let source = job::job_source(cfg, project, task.as_deref())?;
+    if r.get("source") != source {
+        return Err(format!(
+            "cannot roll back {id}: source does not match {source}"
+        ));
+    }
+    let trees = git::verify_checkpoint(
+        &dir,
+        &id,
+        &ckpt,
+        r.get("checkpoint_commit"),
+        ign.as_deref(),
+        index_tree.as_deref(),
+    )
+    .map_err(|e| format!("cannot roll back {id}: {e}"))?;
+    remove_temp_indexes(cfg, &id);
     // Lists in a record are `record::encode_list` values (a name may hold `|` or a line break); old records read the same.
     let lens = record::decode_list(r.get("ignored_skipped_len"));
     let skipped: Vec<(String, u64)> = record::decode_list(r.get("ignored_skipped"))
@@ -585,12 +625,11 @@ fn rollback_run(cfg: &Config, r: &mut Record, project: &str) -> Result<(), Strin
         .filter_map(|(p, n)| n.parse().ok().map(|n| (p, n)))
         .collect();
     println!("  {}", git::ignored_coverage(r.get("checkpoint_ignored")));
-    let rb = git::rollback(
+    let rb = git::rollback_trees(
         &dir,
         &cfg.state_dir,
         &id,
-        &ckpt,
-        ign.as_deref(),
+        trees,
         &skipped,
         index_tree.as_deref(),
         &git::Opts::for_project(cfg, &dir),

@@ -44,6 +44,7 @@ pub const CHECKPOINT_RAW_REFS: &str = "refs/broadsword/checkpoints-raw";
 pub const INTERRUPTED_RAW_REFS: &str = "refs/broadsword/interrupted-raw";
 /// The line of a snapshot commit's message that names the ref holding its exact bytes.
 const RAW_MARK: &str = "exact bytes: ";
+const TREE_MARK: &str = "checkpoint trees: ";
 pub const INTERRUPTED_REFS: &str = "refs/broadsword/interrupted";
 pub const INTERRUPTED_IGNORED_REFS: &str = "refs/broadsword/interrupted-ignored";
 pub const INDEX_REFS: &str = "refs/broadsword/index";
@@ -644,7 +645,8 @@ fn publish_snapshot(
     parent: Option<&str>,
     title: &str,
 ) -> Result<String> {
-    let raw_commit = commit_tree(dir, raw_tree, None, &format!("{title}, exact bytes"))?;
+    let subject = title.lines().next().unwrap_or(title);
+    let raw_commit = commit_tree(dir, raw_tree, None, &format!("{subject}, exact bytes"))?;
     create_ref(dir, raw_ref, &raw_commit)?;
     let commit = commit_tree(
         dir,
@@ -654,6 +656,129 @@ fn publish_snapshot(
     )?;
     create_ref(dir, snapshot_ref, &commit)?;
     Ok(commit)
+}
+
+/// Tree IDs resolved before recovery. Restoring these immutable objects avoids
+/// looking up potentially moved references again during the rollback.
+pub(crate) struct RestoreTrees {
+    files: String,
+    ignored: Option<String>,
+}
+
+fn owned_tree(dir: &Path, name: &str, subject: &str) -> Result<String> {
+    let data = git_text(dir, &["log", "-1", "--format=%s%n%T", name, "--"], None)?;
+    match data.split_once('\n') {
+        Some((owner, tree)) if owner == subject => Ok(tree.to_string()),
+        _ => Err(Error::Protocol(format!(
+            "unexpected checkpoint owner for {name}"
+        ))),
+    }
+}
+
+/// Cross-check the record against the per-job refs before rollback captures or writes files.
+pub(crate) fn verify_checkpoint(
+    dir: &Path,
+    id: &str,
+    checkpoint: &str,
+    commit: &str,
+    ignored: Option<&str>,
+    index: Option<&str>,
+) -> Result<RestoreTrees> {
+    let expected = format!("{CHECKPOINT_REFS}/{id}");
+    if checkpoint != expected {
+        return Err(Error::Protocol(format!("checkpoint must be {expected}")));
+    }
+    let actual = git_text(dir, &["rev-parse", "--verify", &expected], None)?;
+    if actual != commit {
+        return Err(Error::Protocol(format!(
+            "checkpoint_commit does not match {expected}"
+        )));
+    }
+    let ignored_ref = format!("{CHECKPOINT_IGNORED_REFS}/{id}");
+    if ignored != ref_exists(dir, &ignored_ref).then_some(ignored_ref.as_str()) {
+        return Err(Error::Protocol(format!(
+            "checkpoint_ignored disagrees with {ignored_ref}"
+        )));
+    }
+    let index_ref = format!("{INDEX_REFS}/{id}");
+    let stored = if ref_exists(dir, &index_ref) {
+        Some(git_text(
+            dir,
+            &["rev-parse", "--verify", &format!("{index_ref}^{{tree}}")],
+            None,
+        )?)
+    } else {
+        None
+    };
+    if index != stored.as_deref() {
+        return Err(Error::Protocol(format!(
+            "index_tree disagrees with {index_ref}"
+        )));
+    }
+    let message = git_text(dir, &["log", "-1", "--format=%B", &actual, "--"], None)?;
+    let title = format!("broadsword checkpoint {id}");
+    if message.lines().next() != Some(title.as_str()) {
+        return Err(Error::Protocol(format!(
+            "unexpected checkpoint owner for {expected}"
+        )));
+    }
+    let raw_ref = format!("{CHECKPOINT_RAW_REFS}/{id}");
+    let files = match message.lines().find_map(|l| l.strip_prefix(RAW_MARK)) {
+        Some(raw) if raw == raw_ref => owned_tree(dir, raw, &format!("{title}, exact bytes"))?,
+        Some(_) => {
+            return Err(Error::Protocol(format!(
+                "expected raw checkpoint {raw_ref}"
+            )))
+        }
+        // Older checkpoints predate the separate raw snapshot.
+        None => raw_tree_of(dir, &actual)?,
+    };
+    let ignored = ignored
+        .map(|name| {
+            owned_tree(
+                dir,
+                name,
+                &format!("broadsword checkpoint of ignored files {id}"),
+            )
+        })
+        .transpose()?;
+    if let Some(pins) = message.lines().find_map(|l| l.strip_prefix(TREE_MARK)) {
+        if pins != format!("{} {}", files, ignored.as_deref().unwrap_or("-")) {
+            return Err(Error::Protocol(format!(
+                "checkpoint trees disagree with {expected}"
+            )));
+        }
+    }
+    Ok(RestoreTrees { files, ignored })
+}
+
+/// Match the full tag and both numeric suffixes. Job IDs may themselves
+/// have a numeric suffix when several jobs start in the same second.
+pub(crate) fn owns_temp_index(name: &str, id: &str) -> bool {
+    let name = name.strip_suffix(".lock").unwrap_or(name);
+    let Some(stem) = name
+        .strip_prefix("tmp-index-")
+        .and_then(|s| s.strip_prefix(id))
+    else {
+        return false;
+    };
+    let mut parts = stem.rsplitn(3, '-');
+    let numeric = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    parts.next().is_some_and(numeric)
+        && parts.next().is_some_and(numeric)
+        && matches!(
+            parts.next(),
+            Some(
+                "" | "-add"
+                    | "-ign"
+                    | "-idx"
+                    | "-int"
+                    | "-int-add"
+                    | "-int-ign"
+                    | "-int-idx"
+                    | "-rst-idx"
+            )
+        )
 }
 
 fn unique_index(state: &Path, tag: &str) -> PathBuf {
@@ -1043,7 +1168,13 @@ pub fn checkpoint(dir: &Path, state: &Path, id: &str, opts: &Opts) -> Result<Che
     // The exact bytes first (publish_snapshot): a checkpoint ref that exists always has its raw ref (rollback refuses without it).
     let raw_ref = format!("{CHECKPOINT_RAW_REFS}/{id}");
     let ref_name = format!("{CHECKPOINT_REFS}/{id}");
-    let title = format!("broadsword checkpoint {id}");
+    // The record pins this commit. Bind the separate raw and ignored data
+    // to it as well, so retargeted refs cannot change the restore contents.
+    let title = format!(
+        "broadsword checkpoint {id}\n\n{TREE_MARK}{} {}",
+        cap.raw_tree,
+        cap.ignored_tree.as_deref().unwrap_or("-")
+    );
     let commit = publish_snapshot(
         dir,
         &ref_name,
@@ -1434,6 +1565,30 @@ pub fn rollback(
     index_tree: Option<&str>,
     opts: &Opts,
 ) -> Result<Rollback> {
+    let trees = RestoreTrees {
+        files: raw_tree_of(dir, checkpoint_ref)?,
+        ignored: checkpoint_ignored_ref
+            .map(|name| {
+                git_text(
+                    dir,
+                    &["rev-parse", "--verify", &format!("{name}^{{tree}}")],
+                    None,
+                )
+            })
+            .transpose()?,
+    };
+    rollback_trees(dir, state, id, trees, checkpoint_skipped, index_tree, opts)
+}
+
+pub(crate) fn rollback_trees(
+    dir: &Path,
+    state: &Path,
+    id: &str,
+    trees: RestoreTrees,
+    checkpoint_skipped: &[(String, u64)],
+    index_tree: Option<&str>,
+    opts: &Opts,
+) -> Result<Rollback> {
     let cap = capture(dir, state, &format!("{id}-int"), opts)?;
     let parent = head(dir);
     let ignored_commit = match &cap.ignored_tree {
@@ -1481,23 +1636,18 @@ pub fn rollback(
 
     let apply = || -> Result<Rollback> {
         // Rollback compares and restores EXACT bytes only: the checkpoint's raw tree against this attempt's raw tree.
-        let ckpt_tree = raw_tree_of(dir, checkpoint_ref)?;
+        let ckpt_tree = &trees.files;
         // Every secret file in the folder right now (this attempt's capture lists them by name only, before any blob is made:
         // tracked, untracked or ignored, the job's new ones included) is left exactly as it is, and named.
         let mut secret_skipped = cap.secret_skipped.clone();
-        let mut main = changes(dir, &cap.raw_tree, &ckpt_tree, &mut secret_skipped)?;
-        let ignored = match (checkpoint_ignored_ref, &cap.ignored_tree) {
-            (Some(r), now) => {
-                let ckpt_ign = git_text(
-                    dir,
-                    &["rev-parse", "--verify", &format!("{r}^{{tree}}")],
-                    None,
-                )?;
+        let mut main = changes(dir, &cap.raw_tree, ckpt_tree, &mut secret_skipped)?;
+        let ignored = match (&trees.ignored, &cap.ignored_tree) {
+            (Some(ckpt_ign), now) => {
                 let now = match now {
                     Some(t) => t.clone(),
                     None => git_text(dir, &["mktree"], None)?, // empty tree: everything in the checkpoint is "missing"
                 };
-                changes(dir, &now, &ckpt_ign, &mut secret_skipped)?
+                changes(dir, &now, ckpt_ign, &mut secret_skipped)?
             }
             (None, _) => Vec::new(),
         };

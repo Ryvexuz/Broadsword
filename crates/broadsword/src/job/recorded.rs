@@ -278,79 +278,6 @@ pub(super) fn run_job_recorded(
                     // (recover.rs), never rolled back: a checkpoint for them would be used by nothing.
                     rec.set("checkpoint", "none");
                     rec.set("checkpoint_reason", format!("{kind} jobs are resumed or re-run, never rolled back: only `run` takes a checkpoint"));
-                } else if git::is_repo(&project_dir) {
-                    match git::checkpoint(
-                        &project_dir,
-                        &cfg.state_dir,
-                        &job_id,
-                        &git::Opts::for_project(cfg, &project_dir),
-                    ) {
-                        Ok(c) => {
-                            println!(
-                                "checkpoint: {} ({})",
-                                c.ref_name,
-                                &c.commit[..c.commit.len().min(10)]
-                            );
-                            rec.set("checkpoint", c.ref_name);
-                            rec.set("checkpoint_commit", c.commit);
-                            rec.set("checkpoint_ignored", c.ignored_ref.unwrap_or_default());
-                            println!(
-                                "checkpoint: {}",
-                                git::ignored_coverage(rec.get("checkpoint_ignored"))
-                            );
-                            rec.set("index_tree", c.index_tree.unwrap_or_default());
-                            // Names are shown with control characters escaped (a name can hold a line break); the record keeps
-                            // them whole through `record::encode_list`, which `recover` reads back with `decode_list`.
-                            let shown = |names: Vec<&String>| {
-                                names
-                                    .iter()
-                                    .map(|n| n.escape_debug().to_string())
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            };
-                            if !c.secret_skipped.is_empty() {
-                                // names only, never content
-                                println!(
-                                    "checkpoint: secret file(s) not saved (by design): {}",
-                                    shown(c.secret_skipped.iter().collect())
-                                );
-                                rec.set("secret_skipped", record::encode_list(&c.secret_skipped));
-                            }
-                            if !c.skipped.is_empty() {
-                                eprintln!(
-                                "broadsword: warning: {} ignored file(s) were NOT saved in the checkpoint (over the {} MB checkpoint_ignored_max_mb limit): {}",
-                                c.skipped.len(),
-                                cfg.checkpoint_ignored_max_mb,
-                                shown(c.skipped.iter().map(|(p, _)| p).collect())
-                            );
-                                rec.set(
-                                    "ignored_skipped",
-                                    record::encode_list(
-                                        &c.skipped
-                                            .iter()
-                                            .map(|(p, _)| p.as_str())
-                                            .collect::<Vec<_>>(),
-                                    ),
-                                );
-                                rec.set(
-                                    "ignored_skipped_len",
-                                    record::encode_list(
-                                        &c.skipped
-                                            .iter()
-                                            .map(|(_, n)| n.to_string())
-                                            .collect::<Vec<_>>(),
-                                    ),
-                                );
-                            }
-                        }
-                        Err(e) => {
-                            eprintln!("broadsword: refusing to run: cannot take a checkpoint: {e}");
-                            return end(&mut rec, record::REFUSED, EXIT_REFUSED);
-                        }
-                    }
-                } else {
-                    rec.set("checkpoint", "none");
-                    rec.set("checkpoint_reason", "the project is not a Git repository");
                 }
                 if kind == "check" {
                     let mut cached_meta: Option<String> = None;
@@ -478,6 +405,85 @@ pub(super) fn run_job_recorded(
                     _lock: lock,
                     taken: Instant::now(),
                 });
+                if kind == "run" {
+                    // The previous holder may have changed the checkout or died while
+                    // we waited. Recheck before capturing anything or preparing Cargo.
+                    if let Some((id, folder)) =
+                        crate::recover::blocked_by_interrupted_run(cfg, name, spec.task.as_deref())
+                    {
+                        eprintln!("broadsword: interrupted run {id} in {folder} needs recovery before this command can start. Use broadsword recover {id}");
+                        return end(&mut rec, record::REFUSED, EXIT_REFUSED);
+                    }
+                    match git::checkpoint(
+                        &project_dir,
+                        &cfg.state_dir,
+                        &job_id,
+                        &git::Opts::for_project(cfg, &project_dir),
+                    ) {
+                        Ok(c) => {
+                            println!(
+                                "checkpoint: {} ({})",
+                                c.ref_name,
+                                &c.commit[..c.commit.len().min(10)]
+                            );
+                            rec.set("checkpoint", c.ref_name);
+                            rec.set("checkpoint_commit", c.commit);
+                            rec.set("checkpoint_ignored", c.ignored_ref.unwrap_or_default());
+                            println!(
+                                "checkpoint: {}",
+                                git::ignored_coverage(rec.get("checkpoint_ignored"))
+                            );
+                            rec.set("index_tree", c.index_tree.unwrap_or_default());
+                            // Names are shown with control characters escaped (a name can hold a line break); the record keeps
+                            // them whole through `record::encode_list`, which `recover` reads back with `decode_list`.
+                            let shown = |names: Vec<&String>| {
+                                names
+                                    .iter()
+                                    .map(|n| n.escape_debug().to_string())
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            };
+                            if !c.secret_skipped.is_empty() {
+                                // names only, never content
+                                println!(
+                                    "checkpoint: secret file(s) not saved (by design): {}",
+                                    shown(c.secret_skipped.iter().collect())
+                                );
+                                rec.set("secret_skipped", record::encode_list(&c.secret_skipped));
+                            }
+                            if !c.skipped.is_empty() {
+                                eprintln!(
+                                "broadsword: warning: {} ignored file(s) were NOT saved in the checkpoint (over the {} MB checkpoint_ignored_max_mb limit): {}",
+                                c.skipped.len(),
+                                cfg.checkpoint_ignored_max_mb,
+                                shown(c.skipped.iter().map(|(p, _)| p).collect())
+                            );
+                                rec.set(
+                                    "ignored_skipped",
+                                    record::encode_list(
+                                        &c.skipped
+                                            .iter()
+                                            .map(|(p, _)| p.as_str())
+                                            .collect::<Vec<_>>(),
+                                    ),
+                                );
+                                rec.set(
+                                    "ignored_skipped_len",
+                                    record::encode_list(
+                                        &c.skipped
+                                            .iter()
+                                            .map(|(_, n)| n.to_string())
+                                            .collect::<Vec<_>>(),
+                                    ),
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("broadsword: refusing to run: cannot take a checkpoint: {e}");
+                            return end(&mut rec, record::REFUSED, EXIT_REFUSED);
+                        }
+                    }
+                }
                 let outcome = if kind == "run" {
                     prepare_run(cfg, &project_dir, &source, spec.command.as_deref(), argv)
                 } else {

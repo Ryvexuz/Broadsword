@@ -1859,3 +1859,227 @@ fn adversarial_windows_job_object_kills_detached_grandchildren_on_hard_kill_stre
     }
     r.children.clear();
 }
+
+/// Wait for the real build-lock queue so the second process is known to be
+/// contending for the same checkout, without depending on a particular sleep.
+fn overlapping_runs(name: &str) -> (Root, u32, u32) {
+    let mut r = Root::new(name);
+    r.project("", true);
+    fs::write(
+        r.dir.join("driver.py"),
+        r#"
+from pathlib import Path
+import sys, time
+role = sys.argv[1]
+Path('tracked.txt').write_bytes((role + '-partial').encode())
+Path('../../' + role).touch()
+for _ in range(900):
+    if Path('../../finish-' + role).exists():
+        break
+    time.sleep(0.05)
+else:
+    raise TimeoutError(role)
+Path('tracked.txt').write_bytes((role + '-complete').encode())
+"#,
+    )
+    .unwrap();
+    let a = r.spawn(&[
+        "run",
+        "p",
+        "--",
+        "python",
+        "-I",
+        "-B",
+        "../../driver.py",
+        "a",
+    ]);
+    wait_until("first run has changed the file", 30, || {
+        r.dir.join("a").exists()
+    });
+    let b = r.spawn(&[
+        "run",
+        "p",
+        "--",
+        "python",
+        "-I",
+        "-B",
+        "../../driver.py",
+        "b",
+    ]);
+    wait_until("second run is waiting for the build lock", 30, || {
+        r.records().len() == 2
+            && fs::read_dir(r.dir.join("state/build.lock.waiters")).is_ok_and(|entries| {
+                entries.flatten().any(|e| {
+                    fs::File::open(e.path()).is_ok_and(|f| {
+                        matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+                    })
+                })
+            })
+    });
+    assert!(!r.dir.join("b").exists());
+    (r, a, b)
+}
+
+#[test]
+fn recovery_uses_the_handoff_state_after_the_first_run_completes() {
+    let (mut r, _, b) = overlapping_runs("handoff");
+    fs::write(r.dir.join("finish-a"), "").unwrap();
+    assert!(r.children[0].wait().unwrap().success());
+    wait_until("second job started", 30, || r.dir.join("b").exists());
+    kill_hard(b);
+    let (_, second) = r
+        .records()
+        .into_iter()
+        .find(|(_, rec)| Root::field(rec, "pid") == b.to_string())
+        .unwrap();
+    let id = Root::field(&second, "id");
+    let out = r.run(&["recover", &id]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        fs::read(r.project_dir().join("tracked.txt")).unwrap(),
+        b"a-complete"
+    );
+    assert_eq!(
+        git(
+            &r.project_dir(),
+            &[
+                "show",
+                &format!("refs/broadsword/interrupted/{id}/1:tracked.txt")
+            ]
+        ),
+        "b-partial"
+    );
+}
+
+#[test]
+fn waiter_refuses_to_run_over_an_interrupted_predecessor() {
+    let (mut r, a, _) = overlapping_runs("lost-owner");
+    kill_hard(a);
+    wait_until("waiter stopped or incorrectly ran", 25, || {
+        r.dir.join("b").exists() || r.children[1].try_wait().unwrap().is_some()
+    });
+    assert!(!r.dir.join("b").exists());
+    assert_eq!(r.children[1].wait().unwrap().code(), Some(3));
+    assert_eq!(
+        fs::read(r.project_dir().join("tracked.txt")).unwrap(),
+        b"a-partial"
+    );
+    let out = r.run(&["recover", "--all"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        fs::read_to_string(r.project_dir().join("tracked.txt"))
+            .unwrap()
+            .trim(),
+        "original"
+    );
+}
+
+#[test]
+fn recovery_checks_ownership_before_any_restore() {
+    let mut r = Root::new("corrupt-owner");
+    r.project("", true);
+    let pid = r.spawn(&["run", "p", "--", sleepy_change()]);
+    let p = r.project_dir();
+    wait_until("partial change", 30, || p.join("new.txt").exists());
+    kill_hard(pid);
+    let rec = r.only_record();
+    let id = Root::field(&rec, "id");
+    let path = r.dir.join("state/jobs").join(format!("{id}.rec"));
+    let neighbor = r
+        .dir
+        .join("state")
+        .join(format!("tmp-index-{id}-1-add-42-0"));
+    let own = r.dir.join("state").join(format!("tmp-index-{id}-add-42-0"));
+    for file in [&own, &neighbor] {
+        fs::write(file, b"sentinel").unwrap();
+    }
+    let before = git(&p, &["show-ref"]);
+    let bytes = fs::read(p.join("tracked.txt")).unwrap();
+    for (field, value) in [
+        ("checkpoint", "refs/heads/main"),
+        ("checkpoint", "pending"),
+        (
+            "checkpoint_commit",
+            "0000000000000000000000000000000000000000",
+        ),
+        ("source", "projects/other"),
+        ("index_tree", "0000000000000000000000000000000000000000"),
+        ("checkpoint_ignored", "refs/heads/main"),
+    ] {
+        let changed = rec.replace(
+            &format!("{field} = {}\n", Root::field(&rec, field)),
+            &format!("{field} = {value}\n"),
+        );
+        assert_ne!(changed, rec);
+        let changed = if value == "pending" {
+            assert!(!Root::field(&rec, "index_tree").is_empty());
+            changed.replace(
+                &format!(
+                    "checkpoint_commit = {}\n",
+                    Root::field(&rec, "checkpoint_commit")
+                ),
+                "checkpoint_commit = \n",
+            )
+        } else {
+            changed
+        };
+        fs::write(&path, &changed).unwrap();
+        let out = r.run(&["recover", &id]);
+        assert_eq!(out.status.code(), Some(1), "{field}");
+        assert!(text(&out.stderr).contains(field), "{}", text(&out.stderr));
+        assert_eq!(fs::read_to_string(&path).unwrap(), changed);
+        assert_eq!(fs::read(p.join("tracked.txt")).unwrap(), bytes);
+        assert!(p.join("new.txt").exists());
+        assert_eq!(git(&p, &["show-ref"]), before);
+        assert!(own.exists() && neighbor.exists());
+    }
+    fs::write(path, rec).unwrap();
+    let out = r.run(&["recover", &id]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(fs::read(neighbor).unwrap(), b"sentinel");
+    assert!(!own.exists());
+    assert_eq!(
+        fs::read_to_string(p.join("tracked.txt")).unwrap().trim(),
+        "original"
+    );
+}
+
+#[test]
+fn recovery_refuses_retargeted_checkpoint_data_even_with_the_same_subject() {
+    let mut r = Root::new("moved-data");
+    r.project("", true);
+    let p = r.project_dir();
+    let rules = r.dir.join("state/checkpoint-ignored/p.allow");
+    fs::create_dir_all(rules.parent().unwrap()).unwrap();
+    fs::write(rules, "keep.log\n").unwrap();
+    fs::write(p.join("tracked.txt"), b"before").unwrap();
+    fs::write(p.join("keep.log"), b"private fixture").unwrap();
+    let pid = r.spawn(&["run", "p", "--", sleepy_change()]);
+    wait_until("child changed tracked data", 30, || {
+        p.join("new.txt").exists()
+    });
+    kill_hard(pid);
+    fs::write(p.join("keep.log"), b"interrupted").unwrap();
+    let rec = r.only_record();
+    let id = Root::field(&rec, "id");
+    let bytes = fs::read(p.join("tracked.txt")).unwrap();
+    for name in [
+        format!("refs/broadsword/checkpoints-raw/{id}"),
+        Root::field(&rec, "checkpoint_ignored"),
+    ] {
+        let original = git(&p, &["rev-parse", &name]);
+        let title = git(&p, &["log", "-1", "--format=%s", &name]);
+        let wrong = git(&p, &["commit-tree", "HEAD^{tree}", "-m", &title]);
+        git(&p, &["update-ref", &name, &wrong, &original]);
+        let out = r.run(&["recover", &id]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(text(&out.stderr).contains("checkpoint trees"));
+        assert_eq!(r.only_record(), rec);
+        assert_eq!(fs::read(p.join("tracked.txt")).unwrap(), bytes);
+        assert_eq!(fs::read(p.join("keep.log")).unwrap(), b"interrupted");
+        git(&p, &["update-ref", &name, &original, &wrong]);
+    }
+    assert!(r.run(&["recover", &id]).status.success());
+    assert_eq!(fs::read(p.join("tracked.txt")).unwrap(), b"before");
+    assert_eq!(fs::read(p.join("keep.log")).unwrap(), b"private fixture");
+}
