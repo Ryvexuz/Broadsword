@@ -11,7 +11,7 @@ Broadsword is organized into two local Git repositories:
 1. **Broadsword Harness & Sidecar (Root Repository):**
    - `crates/broadsword/` — Windows-first Rust orchestrator (`lib.rs` + thin `main.rs`, stdio MCP server, task board, Git worktrees, fail-closed checkpoints/scrubbing, merge queue with LLM review fencing + `donecheck` + `perfgate`, RAM/CPU `slot_gate`, and shared `build/` target discipline).
    - `scripts/` & `clients/` — Stdlib-only Python governance, verification, benchmarking, and OpenAI/Codex adapters (`forge_merge.py`, `native_deps.py`, `verify_swarm.py`, `roadmap_status.py`, `housekeeping.py`, `check_ci_workflow.py`, `dinnerbell.py`, `tech_acq.py`).
-   - `shared/native/` & `native/manifest.toml` — 10 SHA-256-pinned, zero-GPL `[wrap first]` C/C++ packages (`ffmpeg-lgpl 9.1`, `clap 1.2.11`, `lldb-dap 23.1.7`, `opencolorio 2.6.0`, `occt 8.0.2`, `proj-gdal 3.13.3`, `openusd-fixtures`, `openusd 26.08`, `oidn 2.5.1`, `embree 4.5.0`).
+   - [Native manifest](native/manifest.toml) — ten bundles with pinned archive digests. Nine have runtime or ABI tests. The tenth supplies the OpenUSD Kitchen_set fixture. The [N01 replay](PROGRESS.md) found legacy receipts on all ten installed bundles. Strict status and offline bootstrap require a verified extraction recipe and staged file digests. Runtime success alone cannot establish provenance.
 2. **Forge Product Workspace (`projects/forge/`, 63 crates):**
    - Enforces the strict **ADR 0005 4-Layer Acyclic DAG** (`python -I scripts/forge_merge.py check-deps`):
      - **Layer 0 (`core/*`, 9 crates):** `foundation` (zero dependencies), `adaptive-geom`, `agent-api`, `asset-db`, `live-link`, `mesh-kernel`, `numerics`, `reflect`, `scene`.
@@ -43,18 +43,37 @@ Broadsword is organized into two local Git repositories:
 
 ## 3. Active Engineering & Infrastructure Backlog
 
-Use the [Broadsword delivery plan](docs/DELIVERY_PLAN.md) to assign root, Forge and integration work. It maps each roadmap goal to proposed work packages, prerequisites, ownership boundaries and acceptance checks. Start with [the first dispatch](docs/DELIVERY_PLAN.md#first-dispatch). Check current behavior before implementing an older backlog entry.
+Use the [delivery plan](docs/DELIVERY_PLAN.md) for prerequisites and [progress log](PROGRESS.md) for completed work and remaining limits. The [Stage 7 entry baseline](docs/stage7/ARCHITECTURAL_BASELINE.md) counted 61 crates before consolidation and splitting finished. The current [workspace](projects/forge/Cargo.toml) has 63 crates. Preserve the original measurement with its revision.
 
-*(Consolidated from retired `IDEAS.md` — resolved Stage 7 M1a–M6b items removed; remaining genuine engineering items retained below.)*
+### Proposed corrections to historical node descriptions · 13 December 2026
+
+The following working descriptions preserve the milestone decisions in [ROADMAP.md](ROADMAP.md). The linked node notes include older plans and results. Use the remaining checks below when scheduling new work. The [editor decision](docs/nodes/2.10.md) retired the former second language target on 6 December 2026. Keep it in historical records only.
+
+| Node | Current evidence | Remaining check |
+|---|---|---|
+| [1.7](docs/nodes/1.7.md) | The [shared graph document](projects/forge/platform/nodegraph/src/document.rs) supports edits, nested assets and history. Studio scripts exercise a material subset. | Keep the framework milestone. Check visual authoring and round trips separately. The old 500-node timings describe their fixtures. |
+| [1.10](docs/nodes/1.10.md) | Audio is in progress. [Synthetic duplex tests](projects/forge/platform/audio-device/tests/synthetic.rs) cover latency and continuity. | Measure physical loopback below 10 ms and zero dropouts over one hour (X03). |
+| [1.11](docs/nodes/1.11.md) | [Native OpenColorIO](projects/forge/platform/color/tests/ocio_native.rs) runs alongside the simpler transforms. | Compare one reference image across Studio modes, including display and transfer settings (R02). |
+| [2.10](docs/nodes/2.10.md) | [Editor checks](projects/forge/domains/dev/code-editor/examples/editorcheck/servers.rs) cover Rust completion and shifted definitions. The 100 MB workload passed locally. | Keep Rust as the active language. Verify editor integration separately from the headless server probe. |
+| [3.10](docs/nodes/3.10.md) | [OpenCASCADE](projects/forge/domains/cad/brep-kernel/tests/step_fillet.rs) imports STEP, fillets a selected edge and reopens the export. | Obtain an independent CAD application’s solidity, units and topology results (X04). |
+| [3.11](docs/nodes/3.11.md) | [Feature regeneration](projects/forge/domains/cad/parametric-cad/src/features.rs) already uses B-rep solids and semantic references. | Recheck downstream face resolution, invalidation, suppression, undo and failed dimension edits (C02). |
+| [3.12](docs/nodes/3.12.md) | [Assembly dependencies](projects/forge/domains/cad/assemblies-drawings/Cargo.toml) include foundation. The drawing fixture is separate from the regenerated part. | Drive ten parts from current geometry, test conflicting mates and reimport dimensioned DXF after an edit (C03). |
+| [3.24](docs/nodes/3.24.md) | [PROJ and GDAL](projects/forge/domains/geo/gis-core/tests/proj_gdal_native.rs) exercise transforms, geodesics, rasters and vector data. | Validate a real OSM and elevation pair with independently checked coordinates, units and distances (Y01). |
+| [3.25](docs/nodes/3.25.md) | [LLDB-DAP](projects/forge/domains/dev/debugger-profiler/tests/lldb_dap_e2e.rs) runs breakpoint and variable tests against a compiled C fixture. | Debug a Rust program from the editor and exercise failure and cleanup (DVE02). |
+| [3.26](docs/nodes/3.26.md) | [Tree-sitter extraction](projects/forge/domains/dev/semantic-index/src/cst_index.rs) covers Rust, Python and JSON syntax. | Check project-wide binding identity, rename collisions and dead-code results against compiler or language-service evidence (DVE03). |
+| [5.1](docs/nodes/5.1.md) | The [asset store](projects/forge/core/asset-db/docs/CONTRACT.md) persists verified revisions. The scripted material path reached Game View and DCC. | Exercise larger artist-authored textures, invalidation and reload through both consumers (S05). |
+| [5.2](docs/nodes/5.2.md) | [LiveDocument](projects/forge/core/live-link/src/lib.rs) binds supported CAD parts, analysis records and physical revisions. | Carry the revised part through qualified stress analysis into a running level (F02, G05, H04). |
+| [5.3](docs/nodes/5.3.md) | The [operation inventory](docs/stage7/STUDIO_COMMAND_MATRIX.json) maps providers and exposes UI and parameter gaps. | Implement missing public bindings and build a playable level from a brief through that interface (API02–03). |
+| [5.4](docs/nodes/5.4.md) | [Shell context](projects/forge/host/desktop-studio/src/shell_context.rs) survives Model, Paint, Engine and Edit switches. | Complete the remaining domain adapters and validate the combined workflows in one window (H05–06). |
 
 ### Forge Domain & Studio Priorities (`ROADMAP.md` Phases D–F)
-- **Domain DAG Wiring (`3.11`–`3.26`):** Wire `assemblies-drawings` onto `brep-kernel`/`parametric-cad`; wire `compositor`, `nle`, `motion-graphics`, and `daw` onto `nodegraph`/`timeline`/`mediaio`/`audio-dsp`; wire `sim/*` (`fem`, `cfd`, `multiphysics`, `block-sim`, `matrix-lang`) onto `core/numerics` + `core/mesh-kernel` + `nodegraph`; wire `debugger-profiler`/`semantic-index` into `code-editor`.
+- **Domain integration.** Follow the C, W, L, F and DVE packages. Compose media and audio across domains in the host or through platform interfaces. CFD already uses shared numerical norms. Verify each remaining connection against a real workflow.
 - **Hardware-Blocked Nodes (`1.1`, `1.10`, `2.2`, `3.2` Camry):** Physical stylus pressure/tilt curve calibration (`1.1`, `2.2`), 1-hour physical audio loopback soak (`1.10`), and full CCSA Camry LS-DYNA validation (`\\EVO-X3` network archive) remain explicitly blocked on hardware/archive availability.
 - **Asset & Rendering Quality:** Ingest open-licensed artist `.usd` human assets (`4.3`), address remaining path-tracer glass shadow-halo / 1024spp variance, and evaluate future `wgpu` cooperative-matrix support for `NeDO`.
 
 ### Broadsword Harness & Sidecar Improvements
-- **MCP `run` Argument Boundary & Queue Cancel:** Preserve element boundaries instead of flattening through `cmd /C`, and support cancelling a queued (not-yet-running) MCP call.
-- **Queue Operational Ergonomics:** Add `queue run --all` to drain runnable entries serially without multi-caller `exit 4` races; run the non-gating shadow reviewer asynchronously *after* merge fast-forward rather than holding the merge window; inspect `.gitattributes` via `git diff --attr-source=<tip>` during `wtgit` diffing.
+- **CLI and MCP.** Keep the [native argument and cancellation regressions](crates/broadsword/tests/mcp_call.rs) from K01–02. Single shell lines retain shell semantics. Recheck subprocess containment under contention (J03–04).
+- **Merge queue.** `queue run --all` already drains runnable entries. Keep the [ownership tests](crates/broadsword/tests/queue/locks.rs) and [reviewed-tip attributes](crates/broadsword/src/wtgit.rs). Q02 releases the lane before advisory comparisons. The original driver still waits and interrupted advisory work can remain deferred. Address shared state and selective verification in Q03–04.
 - **Secret Filter Precision:** Narrow `.env*` matching to `.env` / `.env.<name>` where safe so unrelated filenames like `.envoy.yaml` retain checkpoint coverage, and replace `|`-delimited `secret_skipped` serialization with unambiguous escaping.
 - **Bench & Scorer Hygiene:** Forward Claude CLI `stderr` into `bench/reviewer/run.py` `error` JSON, support OpenAI Responses API models cleanly in benchmark runners, and test long-horizon multi-step agent rule adherence.
 - **Unix Done-Check Containment:** Add Linux cgroup / `PR_SET_CHILD_SUBREAPER` process-tree containment for off-Windows `donecheck` execution.
