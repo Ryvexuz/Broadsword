@@ -2,6 +2,13 @@
 
 Session snapshots, newest first.
 
+## 2026-12-13 — Seventeenth [delivery assignment](docs/DELIVERY_PLAN.md#suggested-parallel-assignments) (local Windows)
+
+- **I02.** Root `172974e` reconciles persisted attempt receipts, checks retry identity and reports unpriced and failed reviews. The review, MCP and cost suites passed 76/76, 56/56 and 4/4. Independent checks found a stale budget cap and an accepted change of usage provenance, then passed 12/12 after correction. An interruption before a response is durably recorded can still leave an unknown charge. No live requests ran.
+- **E01.** Forge `c1b5567` rejects invalid PCB exports. Six new regressions failed before the fix. The full suite passed 27/27 afterward. The local file reader recovered all six nets, 38 traces and nine holes on the 50 × 40 mm board. A second board improved from 2/10 to 10/10 with 11/11 decoder checks. Studio editing, outside validation and fabrication remain separate.
+- **P03 remains open at this checkpoint.** Forge `afdd15f` and `b207635` passed 16 texture and two Studio checks. The maximum normal error across 288 samples including 24 seam samples was 0.101391° against 2°. The independent CPU replay passed 3/4. Downsampling black, black and red to one pixel lost the final texel entirely. The tagged opaque material adapter still needs interactive controls.
+- The [local board](review/dispatch-17/index.html) records 51 of 109 verified. N01, R02, R04 and P03 are blocked. All 12 external items remain pending. Both validators accepted the assignment and independent evidence. Eleven board checks, the 63-crate dependency gate and 71-node status check passed.
+
 ## 2026-12-13 — Sixteenth [delivery assignment](docs/DELIVERY_PLAN.md#suggested-parallel-assignments) and early O02 (local Windows)
 
 - **O01.** Broadsword `00e5663`, `6b0205e` and `8faebc8` check benchmark receipts, caches, transcripts, grades and launch directories. The final offline suites passed 80 coder, 71 reviewer, 32 drift and 30 instruction tests with no skips. The independent directory checks detected all three guard mutations. No provider calls or ranking claims.
