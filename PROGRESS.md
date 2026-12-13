@@ -2,6 +2,13 @@
 
 Session snapshots, newest first.
 
+## 2026-12-13 — Tenth [delivery assignment](docs/DELIVERY_PLAN.md#suggested-parallel-assignments) (local Windows)
+
+- **K02.** Broadsword `92efb99` keeps [MCP cancellation](crates/broadsword/src/mcp.rs) and pings responsive at 256 queued calls. Outstanding numeric and string IDs stay distinct. Excess and duplicate writes were refused. The cancelled child and grandchild stopped. All 60 focused checks passed with six filtered. Five independent groups went from 13 passes and 14 failures to 27 passes.
+- **L01.** Forge `6a0c675` and `bf48eec` reject inconsistent audio records and exercise [synthetic duplex transport](projects/forge/platform/audio-device/src/synthetic.rs). All 23 tests passed in debug and release. Seventeen independent tests covered 4,950 timing cases, clock drift, lost probes, underruns, overflow and disconnects. The memory backend measured all 16 injected lags at 77 frames. Inspect, latency and soak refused unassigned endpoints. Physical WASAPI operation and X03 remain open.
+- **A04.** Forge `ceda1b4` binds [physical parts](projects/forge/core/live-link/src/lib.rs), STEP metadata, FEM and a validated game body to one source revision. Six independent cases passed. A 485 × 45 × 62 mm custom alloy box yielded 3.75499125 kg. Editing restitution invalidated its analysis. A locked second output preserved both files, both assets, the part and body. This covers reported I/O errors and supported boxes. Crash recovery between file replacements, stress qualification and running-level integration remain open.
+- Thirty-three of 109 local packages verified. H05 is ongoing as adapters land. Twelve external items remain pending. Both evidence validators accepted 33 independent records under `review/dispatch-10/`. The dependency, roadmap status and seven board checks passed. No roadmap milestone changed.
+
 ## 2026-12-13 — Ninth [delivery assignment](docs/DELIVERY_PLAN.md#suggested-parallel-assignments) (local Windows)
 
 - **I01.** Broadsword `3162aaa` refuses incomplete client turns and invalid tool batches. All 78 [client checks](clients/test_client_contract.py) passed. The same 38 independent offline cases went from 25 failures to zero. No live provider jobs ran.
