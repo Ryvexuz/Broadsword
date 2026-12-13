@@ -831,7 +831,12 @@
       },
       "ModelCommand": {
         "arguments": "(&'static str)",
-        "direct_typed_operation": null,
+        "direct_typed_operation": [
+          "model_agent.create",
+          "model_agent.subdivide",
+          "model_agent.undo",
+          "model_agent.redo"
+        ],
         "named_in_host_lib": true,
         "related_script": null,
         "shared_script_lines": [
@@ -1185,6 +1190,7 @@
     "StudioAction": 11,
     "capabilities": 15,
     "executed_provider_actions": 20,
+    "local_model_actions": 7,
     "modes": 11,
     "presets": 9,
     "registered_provider_actions": 20,
@@ -1198,11 +1204,112 @@
     "actions": "UI event variants and Rust StudioAction helpers. Related scripts can have different targets, arguments and effects.",
     "fields": "Differences compare exact names at the same level. Typed nesting and aggregate descriptors can differ by design.",
     "host": "Desktop Studio with its local AgentSession and CapabilityPipeline",
+    "local_model": "model_agent actions target the live Model panel through ModelAgent. See required fields and host scope. No file commands.",
     "null": "No direct binding identified. Similar workflows may exist through other commands.",
     "provider_calls": "One explicit invoke_backend call per action with default inputs in a fresh session. Availability is local.",
     "response": "AgentResponse.request_id correlates replies. Payload fields identify returned objects, not necessarily durable assets.",
     "scopes": "Declared permission metadata or operation-specific access. Policy enforcement requires separate tests.",
     "scripts": "DesktopStudioApp.run_script_text includes studio_shell.exec_script. Sequential, no transaction or AgentSession permissions."
+  },
+  "local_model": {
+    "actions": {
+      "create": {
+        "editor_command": "model_new",
+        "required_fields": [
+          "version",
+          "request_id",
+          "action"
+        ],
+        "scope": "scene_mutate",
+        "typed_fields": "",
+        "variant": "Create"
+      },
+      "query": {
+        "editor_command": "query model",
+        "required_fields": [
+          "version",
+          "request_id",
+          "action"
+        ],
+        "scope": "read_only",
+        "typed_fields": "",
+        "variant": "Query"
+      },
+      "redo": {
+        "editor_command": "model_redo",
+        "required_fields": [
+          "version",
+          "request_id",
+          "action",
+          "expected_sha256"
+        ],
+        "scope": "scene_mutate",
+        "typed_fields": "",
+        "variant": "Redo"
+      },
+      "set_floors": {
+        "editor_command": "model_set floors {floors}",
+        "required_fields": [
+          "version",
+          "request_id",
+          "action",
+          "expected_sha256",
+          "floors"
+        ],
+        "scope": "scene_mutate",
+        "typed_fields": "(u32)",
+        "variant": "SetFloors"
+      },
+      "set_width": {
+        "editor_command": "model_set width {width}",
+        "required_fields": [
+          "version",
+          "request_id",
+          "action",
+          "expected_sha256",
+          "width"
+        ],
+        "scope": "scene_mutate",
+        "typed_fields": "(f64)",
+        "variant": "SetWidth"
+      },
+      "subdivide": {
+        "editor_command": "model_subdivide {levels}",
+        "required_fields": [
+          "version",
+          "request_id",
+          "action",
+          "expected_sha256",
+          "levels"
+        ],
+        "scope": "scene_mutate",
+        "typed_fields": "(u32)",
+        "variant": "Subdivide"
+      },
+      "undo": {
+        "editor_command": "model_undo",
+        "required_fields": [
+          "version",
+          "request_id",
+          "action",
+          "expected_sha256"
+        ],
+        "scope": "scene_mutate",
+        "typed_fields": "",
+        "variant": "Undo"
+      }
+    },
+    "max_commands": 128,
+    "max_request_bytes": 1024,
+    "receipt_fields": [
+      "request_id",
+      "action",
+      "prior_sha256",
+      "sha256",
+      "triangles",
+      "undo",
+      "redo"
+    ]
   },
   "mode_arguments": {
     "audio": "Audio",
@@ -2184,7 +2291,9 @@
     },
     "model_new": {
       "arguments": "",
-      "direct_typed_operation": null,
+      "direct_typed_operation": [
+        "model_agent.create"
+      ],
       "host_only": true,
       "result": "command_count"
     },
@@ -2196,7 +2305,9 @@
     },
     "model_redo": {
       "arguments": "",
-      "direct_typed_operation": null,
+      "direct_typed_operation": [
+        "model_agent.redo"
+      ],
       "host_only": true,
       "result": "command_count"
     },
@@ -2208,7 +2319,10 @@
     },
     "model_set": {
       "arguments": "width|floors value",
-      "direct_typed_operation": null,
+      "direct_typed_operation": [
+        "model_agent.set_width",
+        "model_agent.set_floors"
+      ],
       "host_only": true,
       "result": "command_count"
     },
@@ -2220,13 +2334,17 @@
     },
     "model_subdivide": {
       "arguments": "count",
-      "direct_typed_operation": null,
+      "direct_typed_operation": [
+        "model_agent.subdivide"
+      ],
       "host_only": true,
       "result": "command_count"
     },
     "model_undo": {
       "arguments": "",
-      "direct_typed_operation": null,
+      "direct_typed_operation": [
+        "model_agent.undo"
+      ],
       "host_only": true,
       "result": "command_count"
     },
@@ -2298,7 +2416,9 @@
     },
     "query model": {
       "arguments": "",
-      "direct_typed_operation": null,
+      "direct_typed_operation": [
+        "model_agent.query"
+      ],
       "host_only": true,
       "result": "query_text"
     },

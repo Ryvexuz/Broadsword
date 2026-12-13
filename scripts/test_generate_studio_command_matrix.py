@@ -35,6 +35,32 @@ class StudioMatrixTests(unittest.TestCase):
         self.assertNotIn("model_set", lines)
         self.assertIsNone(actions["ModeUiAction"]["ImagePaintDrag"]["direct_typed_operation"])
 
+    def test_local_model_commands_and_v1_stay_distinct(self):
+        local = matrix.inventory_model(self.src)
+        self.assertEqual(self.rows["local_model"], local)
+        self.assertEqual(self.rows["counts"]["local_model_actions"], 7)
+        self.assertEqual((local["max_request_bytes"], local["max_commands"]), (1024, 128))
+        self.assertEqual(local["actions"]["query"]["scope"], "read_only")
+        self.assertEqual(local["actions"]["set_floors"]["required_fields"],
+                         ["version", "request_id", "action", "expected_sha256", "floors"])
+        self.assertEqual(self.rows["scripts"]["model_set"]["direct_typed_operation"],
+                         ["model_agent.set_width", "model_agent.set_floors"])
+        self.assertIsNone(self.rows["scripts"]["model_save"]["direct_typed_operation"])
+        panel = self.rows["actions"]["ModeUiAction"]["ModelCommand"]
+        self.assertEqual(panel["direct_typed_operation"], [
+            "model_agent.create", "model_agent.subdivide", "model_agent.undo", "model_agent.redo"])
+        self.assertFalse(set(local["actions"]) & set(self.rows["operations"]))
+
+    def test_model_inventory_rejects_misdirected_commands(self):
+        key = matrix.HOST + "model_agent.rs"
+        for old, new in [('Ok("model_undo"', 'Ok("model_redo"'),
+                         ('"undo" => (ModelAction::Undo', '"undo" => (ModelAction::Redo'),
+                         ('Self::Undo => "undo"', 'Self::Undo => "redo"')]:
+            altered = self.src[key].replace(old, new)
+            self.assertNotEqual(altered, self.src[key])
+            with self.assertRaisesRegex(ValueError, "model binding undo"):
+                matrix.inventory_model({**self.src, key: altered})
+
     def test_new_script_command_requires_classification(self):
         key = matrix.HOST + "studio_shell/script.rs"
         source = self.src[key].replace('"publish_cad" =>', '"new_cad" =>')

@@ -187,3 +187,26 @@ python -I -B scripts/test_generate_studio_command_matrix.py -v
 ```
 
 The default check leaves files unchanged. Inspect differences before repeating with `--write`. The generator requires the live export to match the companion contract and checks command names against current Forge sources. It reads Rust declarations by their current layout, so review the extractor when those declarations change. The transcript itself carries no source attestation. Preserve its revisions and raw output separately for verification.
+
+## Local Model commands
+
+`desktop_studio::model_agent::ModelAgent` edits the model displayed by an existing `DesktopStudioApp`. Its scope and command budget come from the trusted host. Keep the agent handle in the host and pass only the request to the caller interface. A trusted Rust caller with direct application access already has unrestricted editor access. This adapter adds no transport, authentication or file commands.
+
+Call `ModelAgent::new(scope, max_commands)` with `agent_api::PermissionScope::ReadOnly` for queries or `SceneMutate` for all seven actions. Other scopes are denied. Pass `&mut app`, a request and a host-owned `&AtomicBool` to `execute` for a typed `ModelRequest` or `execute_json` for UTF-8 JSON. Each returns a `ModelReceipt` or `ModelAgentError`. The session accepts at most 128 dispatched commands. Queries, stale revisions and editor errors count. Parse failures, denied operations and cancellation before dispatch spend no command. The host checks cancellation again before installing a geometry or history change. An individual mesh calculation can finish before cancellation takes effect.
+
+| Action | Extra fields | Editor effect |
+|---|---|---|
+| `create` | None | Create a default building in an empty Model slot |
+| `query` | None | Read the visible model and history counts |
+| `set_width` | `width` as a number | Set the generator width |
+| `set_floors` | `floors` as a positive integer | Set the floor count |
+| `subdivide` | `levels` as a positive integer | Subdivide within Model limits |
+| `undo`, `redo` | None | Move the editable history cursor |
+
+All JSON requests require integer `version` 1, a nonblank `request_id` up to 64 UTF-8 bytes without control characters, and an `action`. The last four rows also require `expected_sha256` from the latest receipt. Create and query reject that field. A request is limited to 1,024 bytes. IDs correlate replies and do not deduplicate commands. The receipt includes the prior and resulting SHA-256 of the canonical editable model file, including its undo and redo branches, plus the triangle and history counts. Query returns the same hash in both fields. Undo can restore prior geometry while retaining a new redo branch.
+
+```json
+{"version":1,"request_id":"building-1","action":"create"}
+```
+
+Keep the Model panel active, outside playtest. Set generator parameters before subdividing. A host can save the model through the panel or existing script command and compare its bytes with the receipt. Read-only queries do not publish assets. The local bindings in the matrix have the `model_agent.` prefix and remain separate from `AgentRequest` v1 and the Broadsword runner MCP. Four panel controls share these typed actions. File operations, brush dabs, visibility controls, other studios and level authoring remain outside this adapter.

@@ -218,6 +218,53 @@ def inventory_providers(spec, observed):
     return providers, capabilities
 
 
+# This adapter operates on the live Model panel. It does not extend AgentRequest.
+MODEL_ACTIONS = {
+    "Create": ("create", "", "model_new"),
+    "Query": ("query", "", "query model"),
+    "SetWidth": ("set_width", "(f64)", "model_set width {width}"),
+    "SetFloors": ("set_floors", "(u32)", "model_set floors {floors}"),
+    "Subdivide": ("subdivide", "(u32)", "model_subdivide {levels}"),
+    "Undo": ("undo", "", "model_undo"),
+    "Redo": ("redo", "", "model_redo"),
+}
+
+
+def inventory_model(src):
+    source = src[HOST + "model_agent.rs"]
+    typed = variants(source, "ModelAction")
+    names = between(source, "pub fn name(self)", "fn command(self)")
+    mapping = between(source, "fn command(self)", "pub struct ModelRequest")
+    parser = between(source, 'match text("action")?', "for k in fields.keys()")
+    same(typed, MODEL_ACTIONS, "model action variants")
+    same(re.findall(r'^            "(\w+)" =>', parser, re.M),
+         [v[0] for v in MODEL_ACTIONS.values()], "model JSON actions")
+    rows = {}
+    for variant, (name, fields, command) in MODEL_ACTIONS.items():
+        branch = rf'Self::{variant}\b[^=]*=>\s*'
+        require(typed[variant] == fields and re.search(branch + f'"{name}"', names)
+                and re.search(rf'"{name}" => \(\s*ModelAction::{variant}\b', parser)
+                and re.search(branch + r'(?:\{\s*)?Ok\((?:format!\()?"' + re.escape(command) + '"', mapping),
+                f"review model binding {name}")
+        args = ["version", "request_id", "action"]
+        if name not in ("create", "query"):
+            args.append("expected_sha256")
+        args.extend(re.findall(r"\{(\w+)\}", command))
+        rows[name] = {"variant": variant, "typed_fields": fields, "editor_command": command,
+                      "scope": "read_only" if name == "query" else "scene_mutate",
+                      "required_fields": args}
+    receipt = between(source, "pub struct ModelReceipt {", "\n}")
+    return {"actions": rows, "receipt_fields": re.findall(r"pub (\w+):", receipt),
+            "max_commands": int(between(source, "const MAX_COMMANDS: usize = ", ";")),
+            "max_request_bytes": int(between(source, "const MAX_REQUEST_BYTES: usize = ", ";"))}
+
+
+def local_model_ids(cmd):
+    ids = ["model_agent." + name for name, _, command in MODEL_ACTIONS.values()
+           if command == cmd or command.startswith(cmd + " ")]
+    return ids or None
+
+
 def inventory_scripts(src):
     script = src[HOST + "studio_shell/script.rs"]
     wrapper = between(src[HOST + "lib.rs"], "pub fn run_script_text(", "Ok(out)")
@@ -239,7 +286,7 @@ def inventory_scripts(src):
             cmd = "query " + name if query else name
             rows[cmd] = {"arguments": args, "host_only": app_only,
                          "result": "query_text" if query else "command_count",
-                         "direct_typed_operation": None}
+                         "direct_typed_operation": local_model_ids(cmd)}
     rows["attach_fem"]["limitation"] = "Attaches supplied values without solving"
     rows["graph_add"]["result"] = "node_id_as_query_text"
     rows["build_level"]["limitation"] = "Publishes a summary at level://scripted/latest without editable entities"
@@ -283,7 +330,10 @@ def inventory_ui(src, scripts):
                 "arguments": fields, "named_in_host_lib": f"{enum}::{key}" in dispatch,
                 "related_script": RELATED.get(key),
                 "shared_script_lines": commands if key == "ModelCommand" else [],
-                "direct_typed_operation": None,
+                "direct_typed_operation": [
+                    op for command in commands
+                    for op in (local_model_ids(command.split()[0]) or [])
+                ] if key == "ModelCommand" else None,
             }
     same(set(RELATED) & set().union(*actions.values()), RELATED, "related actions")
     return actions
@@ -350,7 +400,7 @@ def sources():
     paths = [CORE + "protocol.rs", CORE + "lib.rs"]
     paths.extend(HOST + name + ".rs" for name in (
         "lib", "modes_ui", "win32_host", "studio_shell/schema", "studio_shell/studios",
-        "studio_shell/shell", "studio_shell/script", "material_graph", "model_editor"))
+        "studio_shell/shell", "studio_shell/script", "material_graph", "model_editor", "model_agent"))
     return {path: (FORGE / path).read_text(encoding="utf-8") for path in paths}
 
 
@@ -359,10 +409,11 @@ def build(text, spec, src):
     providers, caps = inventory_providers(spec, observed)
     scripts = inventory_scripts(src)
     actions = inventory_ui(src, scripts)
+    local_model = inventory_model(src)
     presets, modes = inventory_presets(src)
     operations = inventory_operations(src[CORE + "protocol.rs"], caps)
     fields = inventory_fields(src[HOST + "studio_shell/schema.rs"], ui, caps)
-    # Null bindings below reflect the current absence of direct wire calls.
+    # The local adapter does not add any generic AgentRequest operations.
     for path, source in src.items():
         if path.startswith(HOST):
             require(not re.search(r"\b(?:AgentOperation::|AgentRequest::|execute_agent_request\(|dispatch_backend\()",
@@ -374,6 +425,7 @@ def build(text, spec, src):
             "host": "Desktop Studio with its local AgentSession and CapabilityPipeline",
             "scripts": "DesktopStudioApp.run_script_text includes studio_shell.exec_script. Sequential, no transaction or AgentSession permissions.",
             "actions": "UI event variants and Rust StudioAction helpers. Related scripts can have different targets, arguments and effects.",
+            "local_model": "model_agent actions target the live Model panel through ModelAgent. See required fields and host scope. No file commands.",
             "null": "No direct binding identified. Similar workflows may exist through other commands.",
             "provider_calls": "One explicit invoke_backend call per action with default inputs in a fresh session. Availability is local.",
             "scopes": "Declared permission metadata or operation-specific access. Policy enforcement requires separate tests.",
@@ -384,11 +436,13 @@ def build(text, spec, src):
             **{enum: len(rows) for enum, rows in actions.items()},
             "script_commands": sum(not name.startswith("query ") for name in scripts),
             "script_queries": sum(name.startswith("query ") for name in scripts),
+            "local_model_actions": len(local_model["actions"]),
             "ui_fields": len(ui), "ui_pipelines": len(fields), "wire_operations": len(operations),
             "capabilities": len(caps), "registered_provider_actions": len(providers),
             "executed_provider_actions": sum(row["observed_default_call"]["status"] == "executed" for row in providers),
             "presets": len(presets), "modes": len(modes),
         },
+        "local_model": local_model,
         "actions": actions, "scripts": scripts, "presets": presets, "mode_arguments": modes,
         "ui_pipelines": fields, "operations": operations, "capabilities": caps, "providers": providers,
         "request_fields": re.findall(r'pub (\w+):', between(src[CORE + "protocol.rs"],
