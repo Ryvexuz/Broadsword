@@ -12,12 +12,14 @@ sys.dont_write_bytecode = True
 import argparse
 from collections import defaultdict, deque
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 
 GLOBAL_NAMES = frozenset({
     "cargo.lock",
@@ -782,7 +784,10 @@ def _map_files_to_crates(meta: dict | None, files: list[str]) -> set[str]:
     return touched
 
 
-def _preflight_branches(forge_dir: Path, base: str, branches: list[str]) -> int:
+def _preflight_branches(
+    forge_dir: Path, base: str, branches: list[str],
+) -> tuple[str, list[str], str] | int:
+    """Return the exact base commit, input commits and resulting tree, or a failure code."""
     base_res = _run_git(forge_dir, ["rev-parse", "--verify", f"{base}^{{commit}}"])
     if base_res.returncode != 0:
         print(f"preflight: invalid base ref '{base}': {base_res.stderr.strip()}", file=sys.stderr)
@@ -799,12 +804,14 @@ def _preflight_branches(forge_dir: Path, base: str, branches: list[str]) -> int:
     file_owners: dict[str, list[str]] = defaultdict(list)
     crate_owners: dict[str, list[str]] = defaultdict(list)
 
+    tips: list[str] = []
     for br in branches:
-        chk = _run_git(forge_dir, ["rev-parse", "--verify", f"{br}^{{commit}}"])
+        chk = _run_git(forge_dir, ["rev-parse", "--verify", "--end-of-options", f"{br}^{{commit}}"])
         if chk.returncode != 0:
             print(f"preflight: invalid branch ref '{br}': {chk.stderr.strip()}", file=sys.stderr)
             return 2
-        files = _branch_files(forge_dir, base_commit, br)
+        tips.append(chk.stdout.strip())
+        files = _branch_files(forge_dir, base_commit, tips[-1])
         crates = sorted(_map_files_to_crates(meta, files))
         print(
             f"branch {br}: {len(files)} file(s)"
@@ -823,8 +830,8 @@ def _preflight_branches(forge_dir: Path, base: str, branches: list[str]) -> int:
             print(f"OVERLAP crate {crate}: {', '.join(brs)}")
 
     current_tree = base_commit
-    for idx, br in enumerate(branches, 1):
-        mb_res = _run_git(forge_dir, ["merge-base", base_commit, br])
+    for idx, (br, tip) in enumerate(zip(branches, tips), 1):
+        mb_res = _run_git(forge_dir, ["merge-base", base_commit, tip])
         if mb_res.returncode != 0:
             print(f"preflight: no common merge-base for {base} and {br}", file=sys.stderr)
             return 2
@@ -839,7 +846,7 @@ def _preflight_branches(forge_dir: Path, base: str, branches: list[str]) -> int:
                 "--no-messages",
                 f"--merge-base={merge_base}",
                 current_tree,
-                br,
+                tip,
             ],
             binary=True,
         )
@@ -860,7 +867,59 @@ def _preflight_branches(forge_dir: Path, base: str, branches: list[str]) -> int:
         current_tree = out_parts[0].strip()
 
     print(f"preflight: CLEAN ({len(branches)} branch(es), final tree {current_tree})")
-    return 0
+    return base_commit, tips, current_tree
+
+
+def _materialize_tree(forge: Path, tree: str, dst: Path) -> None:
+    """Read raw Git blobs only. No live files, index, checkout filters or export-ignore rules."""
+    listing = _run_git(forge, ["ls-tree", "-rz", tree], binary=True)
+    if listing.returncode:
+        raise RuntimeError("cannot list prospective merge tree")
+    files = []
+    for row in listing.stdout.split(b"\0"):
+        if not row:
+            continue
+        header, name = row.split(b"\t", 1)
+        mode, kind, oid = header.split()
+        path = (dst / name.decode("utf-8")).resolve()
+        if kind != b"blob" or mode not in (b"100644", b"100755") or not path.is_relative_to(dst):
+            raise RuntimeError(f"cannot safely materialize {name!r} for dependency preflight")
+        files.append((oid, path))
+
+    batch = subprocess.run(
+        ["git", "-C", str(forge), "cat-file", "--batch"],
+        input=b"".join(oid + b"\n" for oid, _ in files), capture_output=True,
+    )
+    if batch.returncode:
+        raise RuntimeError("cannot read prospective merge blobs")
+    data = io.BytesIO(batch.stdout)
+    for oid, path in files:
+        actual, kind, size = data.readline().split()
+        content = data.read(int(size))
+        if actual != oid or kind != b"blob" or len(content) != int(size) or data.read(1) != b"\n":
+            raise RuntimeError(f"invalid Git blob for {path}")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("xb") as f:
+            f.write(content)
+
+
+def _check_candidate(root: Path, forge: Path, tree: str) -> bool:
+    scratch = root / "scratch"
+    try:
+        scratch.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch, prefix="forge-merge-") as tmp:
+            preview = Path(tmp).resolve()
+            _materialize_tree(forge, tree, preview)
+            if not (preview / "Cargo.toml").is_file():
+                raise RuntimeError("missing Cargo.toml in the prospective Forge workspace")
+            meta = _run_cargo_metadata(preview, no_deps=False)
+            violations = check_workspace_deps(meta)
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"merge-batch: dependency preflight failed for {tree}: {exc}", file=sys.stderr)
+        return False
+    for violation in violations:
+        print(f"VIOLATION: {violation}", file=sys.stderr)
+    return not violations
 
 
 def cmd_preflight(args: argparse.Namespace) -> int:
@@ -868,7 +927,8 @@ def cmd_preflight(args: argparse.Namespace) -> int:
         print("preflight: specify at least one branch", file=sys.stderr)
         return 2
     forge_dir = Path(args.forge).resolve()
-    return _preflight_branches(forge_dir, args.base, args.branches)
+    result = _preflight_branches(forge_dir, args.base, args.branches)
+    return result if isinstance(result, int) else 0
 
 
 def cmd_merge_batch(args: argparse.Namespace, root: Path) -> int:
@@ -913,34 +973,44 @@ def cmd_merge_batch(args: argparse.Namespace, root: Path) -> int:
         )
         return 1
 
-    rc = _preflight_branches(forge_dir, args.base, args.branches)
-    if rc != 0:
-        return rc
-
-    old_base = _run_git(forge_dir, ["rev-parse", "HEAD"]).stdout.strip()
-    for br in args.branches:
-        m = _run_git(forge_dir, ["merge", "--no-edit", br])
+    result = _preflight_branches(forge_dir, args.base, args.branches)
+    if isinstance(result, int):
+        return result
+    old_base, tips, tree = result
+    if not _check_candidate(root, forge_dir, tree):
+        return 1
+    current = _run_git(forge_dir, ["rev-parse", "HEAD"])
+    branch = _run_git(forge_dir, ["rev-parse", "--abbrev-ref", "HEAD"])
+    status = _run_git(forge_dir, ["status", "--porcelain", "-uall"])
+    if (current.returncode or branch.returncode or status.returncode or status.stdout.strip()
+            or current.stdout.strip() != old_base or branch.stdout.strip() != args.base):
+        print("merge-batch: checkout changed during dependency preflight", file=sys.stderr)
+        return 1
+    for br, tip in zip(args.branches, tips):
+        m = _run_git(forge_dir, ["merge", "--no-edit", tip])
         if m.returncode != 0:
             _run_git(forge_dir, ["merge", "--abort"])
             print(f"merge-batch: failed merging `{br}`:\n{m.stdout}\n{m.stderr}", file=sys.stderr)
             return 1
         print(f"merged: {br}")
 
-    if (forge_dir / "Cargo.toml").is_file():
-        meta = _run_cargo_metadata(forge_dir, no_deps=False)
-        violations = check_workspace_deps(meta)
-        if violations:
-            for v in violations:
-                print(f"VIOLATION: {v}", file=sys.stderr)
-            return 1
-        print(f"forge deps: ok ({len(meta.get('workspace_members', []))} crates, 0 violations)")
-        if args.verify:
-            changed = _working_tree_and_diff_files(forge_dir, old_base)
-            mode, direct, affected, reasons = select_affected(meta, changed)
-            print(f"batch verify mode: {mode} (direct={direct}, affected={affected})")
-            for reason in reasons:
-                print(f"  - {reason}")
-            return _run_scoped_cargo(root, forge_dir, mode, affected)
+    if _run_git(forge_dir, ["rev-parse", "HEAD^{tree}"]).stdout.strip() != tree:
+        print("merge-batch: merged tree differs from the dependency preflight", file=sys.stderr)
+        return 1
+    meta = _run_cargo_metadata(forge_dir, no_deps=False)
+    violations = check_workspace_deps(meta)
+    if violations:
+        for v in violations:
+            print(f"VIOLATION: {v}", file=sys.stderr)
+        return 1
+    print(f"forge deps: ok ({len(meta.get('workspace_members', []))} crates, 0 violations)")
+    if args.verify:
+        changed = _working_tree_and_diff_files(forge_dir, old_base)
+        mode, direct, affected, reasons = select_affected(meta, changed)
+        print(f"batch verify mode: {mode} (direct={direct}, affected={affected})")
+        for reason in reasons:
+            print(f"  - {reason}")
+        return _run_scoped_cargo(root, forge_dir, mode, affected)
 
     return 0
 
@@ -1070,7 +1140,7 @@ def build_parser(default_forge: Path) -> argparse.ArgumentParser:
     p_pre.add_argument("--base", default="main", help="Base branch/ref (default: main)")
     p_pre.add_argument("branches", nargs="+", help="Branches to simulate merging in order")
 
-    p_mb = sub.add_parser("merge-batch", help="Preflight, sequentially merge, check-deps, and optionally verify")
+    p_mb = sub.add_parser("merge-batch", help="Check the prospective Forge DAG, merge pinned tips, recheck dependencies and optionally verify")
     p_mb.add_argument("--forge", default=str(default_forge), help="Path to forge workspace")
     p_mb.add_argument("--base", default="main", help="Base branch (HEAD must match; default: main)")
     p_mb.add_argument("--verify", action="store_true", help="Run affected --run once on the merged batch")

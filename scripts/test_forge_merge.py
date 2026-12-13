@@ -367,7 +367,75 @@ class TestGitPreflightAndMergeBatch(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn(f"{flags[0]} requires --evidence", result.stderr)
 
+    def workspace(self):
+        (self.repo / "Cargo.toml").write_text(
+            '[workspace]\nresolver = "2"\nmembers = ["core/foundation", "platform/ui"]\n',
+            encoding="utf-8",
+        )
+        for member in ["core/foundation", "platform/ui"]:
+            folder = self.repo / member
+            (folder / "src").mkdir(parents=True)
+            (folder / "src/lib.rs").write_text("pub fn value() -> i32 { 7 }\n", encoding="utf-8")
+            (folder / "Cargo.toml").write_text(
+                f'[package]\nname = "{folder.name}"\nversion = "0.1.0"\nedition = "2021"\n',
+                encoding="utf-8",
+            )
+        subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=self.repo, check=True)
+        self._git("add", ".")
+        self._git("commit", "-m", "valid workspace")
+
+    def assert_refused_before_merge(self, cause):
+        self._git("checkout", "main")
+        before = self._git("rev-parse", "HEAD", "HEAD^{tree}")
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", forge_merge.__file__, "merge-batch",
+             "--forge", str(self.repo), "first", "bad"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(self._git("rev-parse", "HEAD", "HEAD^{tree}"), before, result.stdout)
+        self.assertEqual(self._git("status", "--porcelain"), "")
+        self.assertEqual((self.repo / "a.txt").read_text(encoding="utf-8"), "base a\n")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(cause, result.stderr)
+        self.assertNotIn("merged:", result.stdout)
+
+    def start_second_branch(self):
+        self.workspace()
+        self._git("checkout", "-b", "first")
+        (self.repo / "a.txt").write_text("valid prefix\n", encoding="utf-8")
+        self._git("commit", "-am", "valid first branch")
+        self._git("checkout", "-b", "bad", "main")
+
+    def test_preview_reads_tracked_blobs_without_export_filters_or_ignored_files(self):
+        (self.repo / ".gitignore").write_text("local.txt\n", encoding="utf-8")
+        (self.repo / ".gitattributes").write_text("a.txt export-ignore\n", encoding="utf-8")
+        self._git("add", ".gitignore", ".gitattributes")
+        self._git("commit", "-m", "export rules")
+        tree = self._git("rev-parse", "HEAD^{tree}")
+        (self.repo / "local.txt").write_text("ignored data", encoding="utf-8")
+        (self.repo / "a.txt").write_text("working tree change", encoding="utf-8")
+        preview = self.repo / "fixture-preview"
+        preview.mkdir()
+        forge_merge._materialize_tree(self.repo, tree, preview.resolve())
+        self.assertEqual((preview / "a.txt").read_text(encoding="utf-8"), "base a\n")
+        self.assertFalse((preview / "local.txt").exists())
+
+    def test_dependency_failure_leaves_base_and_valid_prefix_untouched(self):
+        self.start_second_branch()
+        with (self.repo / "core/foundation/Cargo.toml").open("a", encoding="utf-8") as f:
+            f.write('[dependencies]\nui = { path = "../../platform/ui" }\n')
+        subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=self.repo, check=True)
+        self._git("commit", "-am", "illegal upward edge")
+        self.assert_refused_before_merge("forbidden ADR 0005 edge")
+
+    def test_missing_merged_manifest_does_not_bypass_dependency_validation(self):
+        self.start_second_branch()
+        self._git("mv", "Cargo.toml", "Cargo.previous")
+        self._git("commit", "-m", "move workspace manifest")
+        self.assert_refused_before_merge("missing Cargo.toml")
+
     def test_disjoint_branches_preflight_and_merge_batch(self):
+        self.workspace()
         self._git("checkout", "-b", "feat-a")
         (self.repo / "a.txt").write_text("branch a\n", encoding="utf-8")
         self._git("commit", "-am", "edit a")
