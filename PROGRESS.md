@@ -5,7 +5,7 @@ Session snapshots, newest first.
 ## 2026-12-13 — Recovery coverage (review finding 12, local)
 
 - [Recovery help and examples](docs/CONFIG.md#ignored-files-and-run-recovery) now describe default exclusions and per-folder opt-in. Run and recovery report the original ignored-file ref or say no ignored files were saved. Capture policy is unchanged.
-- The two new regression tests failed before the change and caught both injected misstatements in a scratch build. The five integration suites went from 64 to 66 passes. Another 68 CLI, job and MCP call tests and 58 selected unit tests passed. An initial Windows process timing failure passed on rerun, and the no-config test required isolation from the repository configuration. Independent reproduction remains pending.
+- The two new regression tests failed before the change and caught both injected misstatements in a scratch build. The five integration suites went from 64 to 66 passes. Another 68 CLI, job and MCP call tests and 58 selected unit tests passed. The no-config test required isolation from the repository configuration. A recurring Windows timing failure in the interrupted-check test exposed a buffered log signal. The fixture now signals from inside the running test and checks the child is alive before interruption. Independent reproduction remains pending.
 
 ## 2026-12-13 — Swarm evidence integrity (Broadsword `e4773f6`, Forge `546922f`, local)
 

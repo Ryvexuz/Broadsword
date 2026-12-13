@@ -416,8 +416,21 @@ fn kill_mid_run_job_then_recover_rolls_back_and_keeps_partial_work() {
 fn kill_mid_check_job_then_recover_resumes_and_completes() {
     let _permit = support::SandboxPermit::acquire();
     let mut r = Root::new("killcheck");
-    // the test sleeps only while sleep.flag exists, so the resumed run can finish quickly
-    r.project("#[cfg(test)] mod t { #[test] fn slow() { if std::path::Path::new(\"sleep.flag\").exists() { std::thread::sleep(std::time::Duration::from_secs(60)); } } }\n", false);
+    // Short log lines can stay buffered until exit. Signal from inside the running test instead.
+    r.project(
+        r#"#[cfg(test)]
+mod t {
+    #[test]
+    fn slow() {
+        if std::path::Path::new("sleep.flag").exists() {
+            std::fs::write("test.started", "ready").unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        }
+    }
+}
+"#,
+        false,
+    );
     let p = r.project_dir();
     fs::write(p.join("sleep.flag"), "").unwrap();
     let bs_pid = r.spawn(&["check", "p"]);
@@ -426,12 +439,11 @@ fn kill_mid_check_job_then_recover_resumes_and_completes() {
         recs.len() == 1
             && Root::field(&recs[0].1, "step") == "test"
             && !Root::field(&recs[0].1, "child_pid").is_empty()
-            && fs::read_to_string(Root::field(&recs[0].1, "log"))
-                .map(|l| l.contains("running 1 test"))
-                .unwrap_or(false)
+            && fs::read_to_string(p.join("test.started")).is_ok_and(|s| s == "ready")
     });
     let rec = r.only_record();
     let (old_id, child) = (Root::field(&rec, "id"), recorded_child(&rec));
+    assert!(child.alive(), "test child exited before the crash: {child:?}");
     kill_hard(bs_pid);
     #[cfg(windows)]
     wait_until(
@@ -453,6 +465,7 @@ fn kill_mid_check_job_then_recover_resumes_and_completes() {
     #[cfg(not(windows))]
     assert!(so.contains("killing orphaned process tree"), "{so}");
     assert!(so.contains("resuming `check p` from step `test`"), "{so}");
+    assert!(so.contains("running 1 test"), "{so}");
     assert!(so.contains("test: ok"), "{so}");
     assert!(
         !child.alive(),
