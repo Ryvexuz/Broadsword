@@ -11,6 +11,7 @@ from concurrent.futures import Future
 from dataclasses import replace
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -490,6 +491,91 @@ class VerifySwarmTests(unittest.TestCase):
         self.assertTrue(data["ok"])
         self.assertEqual(data["cargo_build_jobs"], 4)
         self.assertEqual(len(data["lanes"]), len(VS.REQUIRED_LANES))
+
+    def _cargo_probe(self, folder: Path, *, poison_dep: bool = False) -> tuple[Path, dict]:
+        # Use Cargo's own reported executable. The test signals execution with a file, even
+        # if the orchestrator later rejects its output or the process fails.
+        folder.mkdir(parents=True)
+        package = f"swarm_provenance_probe_{os.getpid()}"
+        (folder / "Cargo.toml").write_text(
+            f'[workspace]\n[package]\nname = "{package}"\nversion = "0.0.0"\nedition = "2021"\n',
+            encoding="utf-8",
+        )
+        (folder / "src").mkdir()
+        (folder / "src/lib.rs").write_text(
+            r"""
+#[test]
+fn probe() {
+    std::hint::black_box("http://example.com/worktrees/x");
+    std::fs::write("ran", env!("CARGO_MANIFEST_DIR")).unwrap();
+}
+#[test]
+fn must_be_filtered() { panic!("lost the test arguments"); }
+""",
+            encoding="utf-8",
+        )
+        build = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "build")).resolve()
+        args = ("cargo", "test", "--offline", "--lib", "--manifest-path", str(folder / "Cargo.toml"))
+        if poison_dep:
+            args += ("--release",)
+        compile_run = subprocess.run(
+            [*args, "--no-run", "--message-format=json"], cwd=self.root,
+            env={**os.environ, "CARGO_TARGET_DIR": str(build)}, capture_output=True, text=True, check=True,
+        )
+        exe, = [Path(event["executable"]) for line in compile_run.stdout.splitlines()
+                if (event := json.loads(line)).get("executable")]
+        self.assertTrue(exe.is_file() and exe.is_relative_to(build))
+        if poison_dep:
+            dep = exe.with_suffix(".d")
+            original = dep.read_bytes()
+            foreign = self.root / "worktrees" / "other" / "src" / "lib.rs"
+            escaped = str(foreign).replace(" ", "\\ ")
+            dep.write_bytes(original + f"\n{exe}: {folder / 'src/lib.rs'} {escaped}\n".encode())
+        try:
+            # A target-specific runner takes precedence over a generic cfg(all()) runner.
+            host = subprocess.check_output(["rustc", "--print", "host-tuple"], text=True).strip()
+            runner_key = "CARGO_TARGET_" + host.upper().replace("-", "_") + "_RUNNER"
+            command = VS.CommandSpec(
+                (*args, "--", "--exact", "probe"), env={runner_key: "missing-runner"} if not poison_dep else {},
+            )
+            lane = VS.LaneSpec("probe", (), (command,), uses_cargo=True)
+            report = VS.run_swarm(
+                root=self.root, build_dir=build, lanes={"probe": lane}, max_retries=0,
+                executor=VS.subprocess_executor, retain_output=True,
+            )
+        finally:
+            # Do not leave the deliberately contaminated probe in the shared Cargo cache.
+            subprocess.run(
+                ["cargo", "clean", "--offline", "--target-dir", str(build), "-p", package],
+                cwd=folder, capture_output=True, check=True,
+            )
+        return exe, report
+
+    def test_cargo_selected_executable_is_checked_and_arguments_survive(self) -> None:
+        folder = self.root / "active project"
+        exe, report = self._cargo_probe(folder)
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["tests_passed"], 1)
+        self.assertEqual(Path((folder / "ran").read_text()), folder)
+        cmd = report["lanes"][0]["commands"][0]
+        self.assertIn(f"provenance checked: {exe}", cmd["attempts"][0]["stderr"])
+        self.assertEqual(cmd["checked_executables"], [str(exe)])
+
+    def test_cargo_foreign_executable_stops_before_test_code(self) -> None:
+        folder = self.root / "worktrees" / "other"
+        exe, report = self._cargo_probe(folder)
+        self.assertFalse((folder / "ran").exists(), "foreign executable ran")
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["tests_passed"], 0)
+        self.assertIn("artifact provenance", report["lanes"][0]["error"])
+        self.assertIn(str(exe), report["lanes"][0]["error"])
+
+    def test_cargo_stale_dep_info_stops_before_test_code(self) -> None:
+        folder = self.root / "active"
+        exe, report = self._cargo_probe(folder, poison_dep=True)
+        self.assertFalse((folder / "ran").exists(), "stale dependency information was ignored")
+        self.assertFalse(report["ok"])
+        self.assertIn(str(exe.with_suffix(".d")), report["lanes"][0]["error"])
 
     def test_sanitize_foreign_build_artifacts_only_removes_stale_worktree_bins(self) -> None:
         deps = self.root / "build" / "debug" / "deps"

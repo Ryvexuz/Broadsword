@@ -113,7 +113,11 @@ class ExecutionResult:
     peak_rss_mib: float
 
 
-_PATH_RUN_RE = re.compile(rb"(?:[A-Za-z]:[/\\]|[/\\]{2}\?[/\\]|/(?:Users|home|tmp|var|mnt)/)[A-Za-z0-9_./:\\-]{6,}")
+# Do not parse the end of an http:// URL as a Windows drive prefix.
+_PATH_RUN_RE = re.compile(
+    rb"(?:[/\\]{2}\?[/\\])?(?:[A-Za-z]:(?!//)[/\\]|/(?:Users|home|tmp|var|mnt)/)"
+    rb"(?:(?![A-Za-z]:[/\\])[A-Za-z0-9_./\\ +@()\x80-\xff-]){6,}"
+)
 
 
 def _norm_fs_path(raw: str) -> str:
@@ -139,9 +143,63 @@ def _is_foreign_worktree_ref(raw_path: str, active_root_norm: str) -> bool:
     return True
 
 
+def _foreign_source(artifact: Path, active_norm: str) -> str | None:
+    data = artifact.read_bytes()
+    if b"worktrees" not in data.lower():
+        return None
+    if artifact.suffix == ".d":
+        # Split adjacent dependency paths, preserving rustc's backslash-escaped spaces.
+        data = re.sub(rb"(?<!\\)[ \t]+", b"\n", data).replace(b"\\ ", b" ")
+    for match in _PATH_RUN_RE.finditer(data):
+        candidate = match.group().decode("utf-8", errors="replace")
+        if _is_foreign_worktree_ref(candidate, active_norm):
+            return candidate
+    return None
+
+
+@functools.cache
+def _host_target(root: Path) -> str:
+    return subprocess.check_output(["rustc", "--print", "host-tuple"], cwd=root, text=True).strip()
+
+
+def _guarded_test_argv(argv: tuple[str, ...], root: Path) -> tuple[str, ...]:
+    # Cargo supplies the actual executable and libtest arguments to its target runner.
+    # This covers fresh builds, cached artifacts and new output layouts without a second build.
+    runner = [sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--cargo-test-runner", str(root)]
+    # A generic cfg(all()) runner loses to a target-specific runner in Cargo's configuration.
+    config = f"target.{_host_target(root)}.runner=" + json.dumps(runner, ensure_ascii=False)
+    return (*argv[:2], "--config", config, *argv[2:])
+
+
+def _run_checked_test(root: Path, executable: str, *args: str) -> int:
+    exe = Path(executable)
+    try:
+        target = Path(os.environ["CARGO_TARGET_DIR"]).resolve(strict=True)
+        active = _norm_fs_path(str(root.resolve()))
+        for artifact in (exe, exe.with_suffix(".d")):
+            try:
+                resolved = artifact.resolve(strict=True)
+            except FileNotFoundError:
+                if artifact != exe and not artifact.is_symlink():
+                    continue  # some Cargo targets have no companion dep-info
+                raise
+            if not resolved.is_relative_to(target) or not resolved.is_file():
+                raise ValueError(f"unexpected Cargo artifact {artifact} outside {target} or not a file")
+            foreign = _foreign_source(resolved, active)
+            if foreign:
+                raise ValueError(f"{artifact} references a foreign worktree: {foreign}")
+    except (KeyError, OSError, RuntimeError, ValueError) as exc:
+        print(f"error: artifact provenance rejected {exe}: {exc}", file=sys.stderr)
+        return 1
+    print(f"provenance checked: {exe}", file=sys.stderr, flush=True)
+    return subprocess.run([executable, *args]).returncode
+
+
 def sanitize_foreign_build_artifacts(root: Path, target_dir: Path) -> list[str]:
     """Remove only `.exe`/`.d` (and companion `.pdb`) binaries referencing foreign worktrees.
 
+    Limit cleanup to top-level and legacy deps outputs. The Cargo runner checks selected
+    test executables in place, including nested per-unit out directories.
     Never deletes dependencies (`.rlib`), `build/bin/`, or clean binaries compiled from `root`.
     """
     active_norm = _norm_fs_path(str(root.resolve()))
@@ -161,18 +219,9 @@ def sanitize_foreign_build_artifacts(root: Path, target_dir: Path) -> list[str]:
                 if suf not in (".d", ".exe"):
                     continue
                 try:
-                    data = p.read_bytes()
+                    if not _foreign_source(p, active_norm):
+                        continue
                 except OSError:
-                    continue
-                if b"worktrees" not in data.lower():
-                    continue
-                contaminated = False
-                for m in _PATH_RUN_RE.finditer(data):
-                    candidate = m.group(0).decode("utf-8", errors="ignore")
-                    if _is_foreign_worktree_ref(candidate, active_norm):
-                        contaminated = True
-                        break
-                if not contaminated:
                     continue
                 targets = [p]
                 stem = p.stem
@@ -896,8 +945,12 @@ def run_swarm(
 
         for cmd in spec.commands:
             cwd = (root_path / cmd.cwd_rel).resolve()
+            argv = cmd.argv
+            guard = not dry_run and argv[:2] == ("cargo", "test")
+            if guard:
+                argv = _guarded_test_argv(argv, root_path)
             record = {
-                "argv": list(cmd.argv),
+                "argv": list(argv),
                 "cwd": str(cwd),
                 "returncode": None,
                 "duration_s": 0.0,
@@ -921,7 +974,7 @@ def run_swarm(
                 record["retries"] = attempt
                 started = time.monotonic()
                 try:
-                    res = exec_fn(cmd.argv, cwd, env)
+                    res = exec_fn(argv, cwd, env)
                 except BaseException as exc:
                     # No child exit code exists when the launch itself fails.
                     record["duration_s"] = round(time.monotonic() - started, 4)
@@ -942,6 +995,16 @@ def run_swarm(
                 if zerr and cmd.native_min_passed is not None:
                     detail = next((line for line in res.stderr.splitlines() if line.startswith("error:")), "")
                     zerr = f"{' '.join(cmd.argv)}: {zerr} {detail}".rstrip()
+                if guard:
+                    lines = res.stderr.splitlines()
+                    checked = [line.removeprefix("provenance checked: ") for line in lines
+                               if line.startswith("provenance checked: ")]
+                    record["checked_executables"] = checked
+                    rejection = next((line for line in lines if line.startswith("error: artifact provenance")), None)
+                    if rejection:
+                        zerr = rejection
+                    elif res.returncode == 0 and not checked:
+                        zerr = "artifact provenance: Cargo did not use the test runner"
                 if "observed_adapters" in record:
                     record["observed_adapters"] = _observed_adapters(f"{res.stdout}\n{res.stderr}")
                 if retain_output:
@@ -2143,4 +2206,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--cargo-test-runner"]:
+        if len(sys.argv) < 4:
+            raise SystemExit("expected a checkout root and Cargo test executable")
+        raise SystemExit(_run_checked_test(Path(sys.argv[2]), *sys.argv[3:]))
     raise SystemExit(main())

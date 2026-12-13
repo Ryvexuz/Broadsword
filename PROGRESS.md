@@ -2,6 +2,11 @@
 
 Session snapshots, newest first.
 
+## 2026-12-13 — Cargo test provenance (review finding 13, local)
+
+- [Swarm](docs/stage7/VERIFICATION_METHODOLOGY.md) now checks each selected host test executable and its companion dep-info, when present, before launch. This covers Cargo 1.100 unit output paths without scanning every package in the shared cache. The report includes the checked executable paths.
+- The original 30 Swarm tests passed while the new probes reproduced both missed checks with controlled fixtures. All 33 passed after the fix. Removing inspection in a scratch build let both contaminated probes run and failed both regressions. The clean control still passed. Independent reproduction remains pending.
+
 ## 2026-12-13 — Recovery coverage (review finding 12, local)
 
 - [Recovery help and examples](docs/CONFIG.md#ignored-files-and-run-recovery) now describe default exclusions and per-folder opt-in. Run and recovery report the original ignored-file ref or say no ignored files were saved. Capture policy is unchanged.
