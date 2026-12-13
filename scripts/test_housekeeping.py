@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import shutil
@@ -20,6 +21,20 @@ import housekeeping as hk  # noqa: E402
 def _make_old(path: Path, hours: float) -> None:
     ts = time.time() - hours * 3600.0
     os.utime(path, (ts, ts))
+
+
+@contextmanager
+def _held_lock(path: Path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as handle:
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
 
 
 class HousekeepingTests(unittest.TestCase):
@@ -122,6 +137,10 @@ class HousekeepingTests(unittest.TestCase):
             report = hk.run_clean(self.root, apply=True, max_scratch_age_hours=1)
             self.assertGreaterEqual(report["symlinks_skipped"], 1)
             self.assertTrue(secret_file.exists(), "junction target must never be deleted")
+            (self.root / "broadsword.toml").write_text('state_dir = "scratch/test-junction/locks"\n')
+            with self.assertRaises(hk.SafetyError):
+                hk.run_clean(self.root, apply=True, include_reproducible_build=True)
+            self.assertFalse((target_protected / "locks").exists())
         finally:
             if junction.exists() or hk.is_link_or_reparse(junction):
                 if os.name == "nt":
@@ -294,6 +313,45 @@ class HousekeepingTests(unittest.TestCase):
         self.assertTrue((self.root / "build/bin/broadsword.exe").exists())
         self.assertTrue((self.root / "build/main.bins/demo.exe").exists())
 
+    def test_build_clean_defers_while_a_worker_or_cargo_holds_a_lock(self) -> None:
+        artifact = self.root / "build/debug/build/demo/old.rlib"
+        for name in ("state/build.lock", "build/debug/.cargo-build-lock",
+                     "build/custom/.cargo-lock", "build/release/.cargo-artifact-lock",
+                     "build/x86_64-pc-windows-msvc/debug/.cargo-lock"):
+            with _held_lock(self.root / name):
+                artifact.parent.mkdir(parents=True, exist_ok=True)
+                artifact.write_bytes(b"worktree output")
+                _make_old(artifact, 10 * 24)
+                report = hk.run_clean(self.root, apply=True, include_reproducible_build=True, prune_cargo_age=True)
+                self.assertEqual(report["deleted_files"], 0)
+                self.assertEqual(artifact.read_bytes(), b"worktree output")
+                self.assertIn(str(self.root / name), report["errors"][0])
+                self.assertEqual(report["cargo_unit_prune"]["active_locks"], [str(self.root / name)])
+                self.assertIn(str(self.root / name), report["cargo_unit_prune"]["errors"][0])
+            unlocked = hk.run_clean(self.root, apply=True, include_reproducible_build=True)
+            self.assertEqual(unlocked["deleted_files"], 1)
+            self.assertFalse(artifact.exists())
+        self.assertEqual((self.root / "build/bin/broadsword.exe").read_bytes(), b"MZ_BIN")
+
+    def test_invalid_cargo_lock_refuses_cleanup_and_releases_build_lock(self) -> None:
+        marker = self.root / "build/debug/.cargo-build-lock"
+        marker.mkdir()
+        with self.assertRaises(hk.SafetyError):
+            hk.run_clean(self.root, apply=True, include_reproducible_build=True)
+        marker.rmdir()
+        with _held_lock(self.root / "state/build.lock"):
+            report = hk.run_clean(self.root, apply=True, prune_cargo_age=True)
+            self.assertIn("pruning skipped", report["errors"][0])
+
+    def test_dry_run_never_creates_a_build_lock(self) -> None:
+        artifact = self.root / "build/debug/build/demo/old.rlib"
+        artifact.write_bytes(b"old")
+        _make_old(artifact, 10 * 24)
+        report = hk.run_clean(self.root, include_reproducible_build=True, prune_cargo_age=True)
+        self.assertEqual(report["candidate_files"], 1)
+        self.assertEqual(artifact.read_bytes(), b"old")
+        self.assertFalse((self.root / "state/build.lock").exists())
+
     def test_audit_logical_allocated_duplicates_and_stray_target(self) -> None:
         # Identical DLL in two native bundles
         dll_bytes = b"MZ" + b"\xab" * 4094
@@ -329,6 +387,7 @@ class HousekeepingTests(unittest.TestCase):
         # CLI --json smoke check
         cli_proc = subprocess.run(
             [sys.executable, "-I", "-B", str(Path(__file__).resolve().parent / "housekeeping.py"), "audit", "--root", str(self.root), "--json"],
+            env={**os.environ, "USERPROFILE": str(self.root), "HOME": str(self.root)},
             capture_output=True,
             text=True,
             check=False,
@@ -416,6 +475,12 @@ class HousekeepingTests(unittest.TestCase):
         self.assertIn(str(self.root / "build"), recorded)
         self.assertTrue(decoy_rlib.exists())
 
+        with _held_lock(self.root / "build/debug/.cargo-artifact-lock"):
+            busy = hk.run_cargo_sweep(self.root, apply=True, manifests=[self.root], cargo_sweep_bin=wrapper)
+            self.assertFalse(busy["applied"])
+            self.assertEqual(busy["runs"], [])
+            self.assertEqual(log_file.read_text(encoding="utf-8"), recorded)
+
         # If real cargo-sweep is installed, verify real dry-run preserves decoy and apply removes ONLY stale decoy
         real_sweep = hk.find_cargo_sweep()
         if real_sweep is not None:
@@ -473,16 +538,7 @@ class HousekeepingTests(unittest.TestCase):
 
         # Hold build.lock -> prune_cargo_age must skip cleanly with zero deletions.
         build_lock = self.root / "state/build.lock"
-        build_lock.parent.mkdir(parents=True, exist_ok=True)
-        lf = open(build_lock, "a+b")
-        try:
-            if os.name == "nt":
-                import msvcrt
-                lf.seek(0)
-                msvcrt.locking(lf.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(lf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with _held_lock(build_lock):
             locked_res = hk.run_clean(
                 self.root,
                 apply=True,
@@ -492,12 +548,6 @@ class HousekeepingTests(unittest.TestCase):
             )
             self.assertTrue(locked_res["cargo_unit_prune"]["skipped_active_lock"])
             self.assertTrue(old_unit.exists(), "must never prune while build.lock is held")
-        finally:
-            if os.name == "nt":
-                import msvcrt
-                lf.seek(0)
-                msvcrt.locking(lf.fileno(), msvcrt.LK_UNLCK, 1)
-            lf.close()
 
         # Unlock -> apply prunes ONLY the wholly stale unit dir, preserves mixed unit and protected scratch dirs.
         res = hk.run_clean(

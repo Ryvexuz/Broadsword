@@ -113,8 +113,99 @@ pub fn cap_log(path: &Path, max_bytes: u64) -> std::io::Result<u64> {
 /// What `cleanup` says when cargo-sweep is missing: loud, because the build folder was NOT swept.
 pub const SWEEP_MISSING_NOTE: &str = "WARNING: cargo-sweep is NOT installed, so the build folder was NOT swept (install it with `cargo install cargo-sweep`; Broadsword never installs it itself). Scratch files and logs were still cleaned";
 
+fn check_sweep_path(root: &Path, path: &Path) -> std::io::Result<()> {
+    let relative = path.strip_prefix(root).map_err(std::io::Error::other)?;
+    if relative.as_os_str().is_empty()
+        || !relative
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err(std::io::Error::other("invalid cleanup path"));
+    }
+    let mut current = root.to_path_buf();
+    for part in relative {
+        current.push(part);
+        match fs::symlink_metadata(&current) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => return Err(e),
+            Ok(md) => reject_link(&md)?,
+        }
+    }
+    Ok(())
+}
+
+fn reject_link(md: &fs::Metadata) -> std::io::Result<()> {
+    #[cfg(windows)]
+    let linked = std::os::windows::fs::MetadataExt::file_attributes(md) & 0x400 != 0;
+    #[cfg(not(windows))]
+    let linked = md.is_symlink();
+    if linked {
+        return Err(std::io::Error::other("linked cleanup path"));
+    }
+    Ok(())
+}
+
+// Direct Cargo invocations lock the profile directory, including custom profiles
+// and <target>/<profile>. Keep the handles until the sweep process exits.
+fn lock_cargo_outputs(dir: &Path, depth: u8, held: &mut Vec<fs::File>) -> std::io::Result<()> {
+    let entries = match fs::read_dir(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        other => other?,
+    };
+    for entry in entries {
+        let entry = entry?;
+        let kind = entry.metadata()?;
+        reject_link(&kind)?;
+        if matches!(
+            entry.file_name().to_str(),
+            Some(".cargo-lock" | ".cargo-build-lock" | ".cargo-artifact-lock")
+        ) {
+            if !kind.is_file() {
+                return Err(std::io::Error::other("invalid Cargo lock file"));
+            }
+            let file = fs::File::options()
+                .read(true)
+                .write(true)
+                .open(entry.path())?;
+            file.try_lock()?;
+            held.push(file);
+        } else if depth > 0 && kind.is_dir() {
+            lock_cargo_outputs(&entry.path(), depth - 1, held)?;
+        }
+    }
+    Ok(())
+}
+
 /// Sweep the shared build folder. Returns the note and whether the sweep really ran.
 fn sweep(cfg: &Config) -> (String, bool) {
+    for path in [
+        &cfg.build_dir,
+        &cfg.state_dir,
+        &cfg.state_dir.join("build.lock"),
+        &cfg.state_dir.join("build.lock.queue"),
+        &cfg.state_dir.join("build.lock.waiters"),
+    ] {
+        if let Err(e) = check_sweep_path(&cfg.root, path) {
+            return (
+                format!("cargo-sweep skipped ({}: {e})", path.display()),
+                false,
+            );
+        }
+    }
+    // The caller may itself hold the build lock during disk recovery. Never wait.
+    let _build = match crate::lock::acquire_priority(
+        &cfg.state_dir.join("build.lock"),
+        Duration::ZERO,
+        crate::lock::Priority::Agent,
+        &|_| "build lock busy".into(),
+    ) {
+        Ok(guard) => guard,
+        Err(e) => return (format!("cargo-sweep skipped (build lock: {e})"), false),
+    };
+    let mut held = Vec::new();
+    if let Err(e) = lock_cargo_outputs(&cfg.build_dir, 2, &mut held) {
+        return (format!("cargo-sweep skipped (Cargo lock: {e})"), false);
+    }
     let installed = crate::scrub::command(cfg, "cargo")
         .args(["sweep", "--version"])
         .stdout(Stdio::null())
@@ -473,6 +564,7 @@ mod tests {
         // cargo's own profile layout (cargo-sweep 0.8 fails a profile that lacks `build` or `deps`)
         fs::create_dir_all(c.build_dir.join("debug/deps")).unwrap();
         fs::create_dir_all(c.build_dir.join("debug/build")).unwrap();
+        fs::write(c.build_dir.join("debug/.cargo-build-lock"), "").unwrap();
         let decoy = c
             .build_dir
             .join("debug/deps/libdecoy-0123456789abcdef.rlib");
@@ -539,6 +631,85 @@ mod tests {
         assert_eq!(fs::read(&p).unwrap(), b"6789");
         assert_eq!(cap_log(&p, 4).unwrap(), 0);
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn sweep_rejects_malformed_and_linked_lock_paths_before_creation() {
+        let root = tmp("sweep-lock-link");
+        let mut c = cfg(&root);
+        c.state_dir = root.join("other/../locks");
+        assert!(sweep(&c).0.contains("invalid cleanup path"));
+        let target = root.join("retained");
+        fs::create_dir(&target).unwrap();
+        let link = root.join("linked");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let result = std::process::Command::new("cmd")
+                .arg("/c")
+                .raw_arg(format!(
+                    "mklink /J \"{}\" \"{}\"",
+                    link.display(),
+                    target.display()
+                ))
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{result:?}");
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        c.state_dir = link.join("locks");
+        assert!(sweep(&c).0.contains("linked cleanup path"));
+        assert!(!target.join("locks").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn sweep_defers_to_broadsword_and_cargo_without_skipping_the_disk_guard() {
+        let root = tmp("sweep-busy");
+        fs::create_dir(root.join("src")).unwrap();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname='sweepfixture'\nversion='0.0.0'\n[workspace]\n",
+        )
+        .unwrap();
+        fs::write(root.join("src/lib.rs"), "").unwrap();
+        let c = cfg(&root);
+        let scratch = &c.scratch_dir;
+        fs::create_dir_all(scratch.join("evidence")).unwrap();
+        let evidence = scratch.join("evidence/run.log");
+        fs::write(&evidence, "trace").unwrap();
+        age(&evidence, c.scratch_max_age_hours + 1);
+        let floor = c.floor_bytes();
+        for path in [
+            c.state_dir.join("build.lock"),
+            c.build_dir.join("debug/.cargo-build-lock"),
+            c.build_dir.join("release/.cargo-artifact-lock"),
+            c.build_dir.join("target-triplet/custom/.cargo-lock"),
+        ] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let file = File::create(&path).unwrap();
+            file.try_lock().unwrap();
+            let r = cleanup_pass(&c, SystemTime::now(), &mut || floor, true);
+            assert!(
+                !r.swept && r.sweep_note.contains("lock"),
+                "{}",
+                r.sweep_note
+            );
+            assert!(!r.paused_now);
+            assert_eq!(fs::read(&evidence).unwrap(), b"trace");
+        }
+        let active = crate::lock::acquire_priority(
+            &c.state_dir.join("build.lock"),
+            Duration::ZERO,
+            crate::lock::Priority::Agent,
+            &|_| "busy".into(),
+        )
+        .unwrap();
+        let r = cleanup_pass(&c, SystemTime::now(), &mut || floor - 1, true);
+        assert!(!r.swept && r.paused_now && pause::is_paused(&root));
+        drop(active);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

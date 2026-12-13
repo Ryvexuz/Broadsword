@@ -22,6 +22,8 @@ This complements `crates/broadsword/src/cleanup.rs` (`broadsword cleanup` /
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack, contextmanager
+from itertools import chain
 import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass, asdict
@@ -420,7 +422,7 @@ def load_config(root: Path) -> ConfigValues:
         val = data.get(attr)
         if isinstance(val, str) and val:
             p = Path(val)
-            if p.is_absolute() or ".." in p.parts:
+            if p.anchor or not p.parts or ".." in p.parts or any(ord(c) < 32 for c in val):
                 raise SafetyError(f"unsafe relative path in broadsword.toml {attr}={val!r}")
             setattr(cfg, attr, val)
     return cfg
@@ -918,34 +920,38 @@ def run_cargo_sweep(
     # cargo-sweep only supports integer days for --time; clamp sub-day positive values cleanly.
     days_int = int(days) if days >= 1 or days == 0 else 1
 
-    for mdir in manifest_dirs:
-        cmd = [str(exe), "sweep"]
-        if not apply:
-            cmd.append("--dry-run")
-        if max_size is not None:
-            cmd.extend(["--maxsize", max_size.strip()])
+    with _build_cleanup_lock(root, cfg, apply) as busy:
+        if busy:
+            errors.append(f"cargo-sweep skipped, build lock unavailable: {busy}")
         else:
-            cmd.extend(["--time", str(days_int)])
-        cmd.append(str(mdir))
-        proc = subprocess.run(
-            cmd,
-            cwd=str(root),
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
-        run_rec = {
-            "manifest": str(mdir),
-            "command": cmd,
-            "returncode": proc.returncode,
-            "stdout": proc.stdout.strip(),
-            "stderr": proc.stderr.strip(),
-        }
-        runs.append(run_rec)
-        if proc.returncode != 0:
-            errors.append(f"cargo-sweep exited {proc.returncode} for {mdir}: {proc.stderr.strip() or proc.stdout.strip()}")
+            for mdir in manifest_dirs:
+                cmd = [str(exe), "sweep"]
+                if not apply:
+                    cmd.append("--dry-run")
+                if max_size is not None:
+                    cmd.extend(["--maxsize", max_size.strip()])
+                else:
+                    cmd.extend(["--time", str(days_int)])
+                cmd.append(str(mdir))
+                proc = subprocess.run(
+                    cmd,
+                    cwd=str(root),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                    check=False,
+                )
+                run_rec = {
+                    "manifest": str(mdir),
+                    "command": cmd,
+                    "returncode": proc.returncode,
+                    "stdout": proc.stdout.strip(),
+                    "stderr": proc.stderr.strip(),
+                }
+                runs.append(run_rec)
+                if proc.returncode != 0:
+                    errors.append(f"cargo-sweep exited {proc.returncode} for {mdir}: {proc.stderr.strip() or proc.stdout.strip()}")
 
     layout_note = None
     if layout == "build-dir-unit-cache":
@@ -1166,45 +1172,48 @@ def _prune_empty_dirs(
     return pruned
 
 
-def _probe_nonblocking_os_lock(path: Path) -> bool:
-    """Return True if `path` exists and can be locked non-blocking right now (i.e. NOT held by another process)."""
-    if not path.exists():
-        return True
-    if is_link_or_reparse(path) or not path.is_file():
-        return False
-    f = open(path, "r+b")
-    try:
-        if os.name == "nt":
-            import msvcrt
-            f.seek(0)
-            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
-            f.seek(0)
-            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
-        return True
-    except OSError:
-        return False
-    finally:
-        f.close()
+def _cargo_lock_paths(directory: Path, depth: int = 2):
+    # Cargo places locks at <profile> or <target>/<profile>, including custom profiles.
+    for entry in directory.iterdir():
+        if is_link_or_reparse(entry):
+            raise SafetyError(f"linked Cargo output: {entry}")
+        if entry.name in (".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"):
+            yield entry
+        elif depth and entry.is_dir():
+            yield from _cargo_lock_paths(entry, depth - 1)
 
 
-def _active_build_locks(root: Path, cfg: ConfigValues, build_dir: Path) -> list[str]:
-    """Return names of any build/Cargo lock files currently held by another process."""
-    lock_candidates = [
-        root / cfg.state_dir / "build.lock",
-        *(build_dir / name for name in (".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock")),
-    ]
-    held: list[str] = []
-    for lp in lock_candidates:
+@contextmanager
+def _build_cleanup_lock(root: Path, cfg: ConfigValues, enabled: bool):
+    """Hold the same OS locks through selection and deletion. A dry run never creates lock files."""
+    if not enabled:
+        yield None
+        return
+    with ExitStack() as held:
+        path = root / cfg.state_dir / "build.lock"
+        build = root / cfg.build_dir
         try:
-            if lp.exists() and not _probe_nonblocking_os_lock(lp):
-                held.append(str(lp))
+            for directory in (path.parent, build):
+                if (directory == root or not directory.is_relative_to(root)
+                        or directory.resolve() != directory or is_link_or_reparse(directory)):
+                    raise SafetyError(f"unsafe lock directory: {directory}")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            paths = _cargo_lock_paths(build) if build.is_dir() else ()
+            for path in chain((path,), paths):
+                if is_link_or_reparse(path) or (path.exists() and not path.is_file()):
+                    raise SafetyError(f"unsafe lock file: {path}")
+                handle = held.enter_context(path.open("a+b" if path.name == "build.lock" else "r+b"))
+                if os.name == "nt":
+                    import msvcrt
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            held.append(str(lp))
-    return held
+            yield str(path)
+            return
+        yield None
 
 
 def prune_cargo_unit_cache(
@@ -1236,22 +1245,26 @@ def prune_cargo_unit_cache(
             "errors": [],
         }
 
-    held = _active_build_locks(root, cfg, build_dir)
-    if held:
-        return {
-            "mode": "apply" if apply else "dry-run",
-            "skipped_active_lock": True,
-            "active_locks": held,
-            "unit_candidates": 0,
-            "deleted_units": 0,
-            "deleted_files": 0,
-            "logical_bytes": 0,
-            "allocated_bytes": 0,
-            "freed_logical_bytes": 0,
-            "freed_allocated_bytes": 0,
-            "errors": [],
-        }
+    with _build_cleanup_lock(root, cfg, apply) as busy:
+        if busy:
+            return {
+                "mode": "apply",
+                "skipped_active_lock": True,
+                "active_locks": [busy],
+                "unit_candidates": 0,
+                "deleted_units": 0,
+                "deleted_files": 0,
+                "logical_bytes": 0,
+                "allocated_bytes": 0,
+                "freed_logical_bytes": 0,
+                "freed_allocated_bytes": 0,
+                "errors": [f"cargo unit pruning skipped, lock unavailable: {busy}"],
+            }
+        return _prune_units(root, cfg, build_dir, apply, cutoff, preserve_set)
 
+
+def _prune_units(root: Path, cfg: ConfigValues, build_dir: Path, apply: bool,
+                 cutoff: float, preserve_set: set[str]) -> dict:
     allowed_tuple = (build_dir,)
     stale_units: list[dict] = []
     for profile_dir in sorted(build_dir.iterdir(), key=lambda p: p.name):
@@ -1312,75 +1325,20 @@ def prune_cargo_unit_cache(
     errors: list[str] = []
 
     if apply and stale_units:
-        # Hold state/build.lock (when state dir exists) non-blocking across unit deletion to race-guard workers.
-        build_lock_path = root / cfg.state_dir / "build.lock"
-        lock_file = None
-        try:
-            if build_lock_path.parent.is_dir():
-                lock_file = open(build_lock_path, "a+b")
-                if os.name == "nt":
-                    import msvcrt
-                    lock_file.seek(0)
-                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            if lock_file is not None:
-                lock_file.close()
-            return {
-                "mode": "apply",
-                "skipped_active_lock": True,
-                "active_locks": [str(build_lock_path)],
-                "unit_candidates": len(stale_units),
-                "deleted_units": 0,
-                "deleted_files": 0,
-                "logical_bytes": 0,
-                "allocated_bytes": 0,
-                "freed_logical_bytes": 0,
-                "freed_allocated_bytes": 0,
-                "errors": [],
-            }
-        try:
-            held_now = _active_build_locks(root, cfg, build_dir)
-            cargo_held = [h for h in held_now if Path(h) != build_lock_path]
-            if cargo_held:
-                return {
-                    "mode": "apply",
-                    "skipped_active_lock": True,
-                    "active_locks": cargo_held,
-                    "unit_candidates": len(stale_units),
-                    "deleted_units": 0,
-                    "deleted_files": 0,
-                    "logical_bytes": 0,
-                    "allocated_bytes": 0,
-                    "freed_logical_bytes": 0,
-                    "freed_allocated_bytes": 0,
-                    "errors": [],
-                }
-            for u in stale_units:
-                uh = Path(u["path"])
-                try:
-                    validate_clean_path(root, uh, allowed_tuple)
-                    shutil.rmtree(uh)
-                    deleted_units += 1
-                    deleted_files += u["files"]
-                    freed_logical += u["logical_bytes"]
-                    freed_alloc += u["allocated_bytes"]
-                    cd = Path(u["crate_dir"])
-                    if cd.is_dir() and not any(cd.iterdir()):
-                        cd.rmdir()
-                except (OSError, SafetyError) as exc:
-                    errors.append(f"{u['rel']}: {exc}")
-        finally:
-            if lock_file is not None:
-                try:
-                    if os.name == "nt":
-                        import msvcrt
-                        lock_file.seek(0)
-                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
-                finally:
-                    lock_file.close()
+        for u in stale_units:
+            uh = Path(u["path"])
+            try:
+                validate_clean_path(root, uh, allowed_tuple)
+                shutil.rmtree(uh)
+                deleted_units += 1
+                deleted_files += u["files"]
+                freed_logical += u["logical_bytes"]
+                freed_alloc += u["allocated_bytes"]
+                cd = Path(u["crate_dir"])
+                if cd.is_dir() and not any(cd.iterdir()):
+                    cd.rmdir()
+            except (OSError, SafetyError) as exc:
+                errors.append(f"{u['rel']}: {exc}")
 
     return {
         "mode": "apply" if apply else "dry-run",
@@ -1436,66 +1394,67 @@ def run_clean(
             "errors": [],
         }
 
-    plan = collect_cleanup_candidates(
-        root,
-        cfg,
-        now=now,
-        max_scratch_age_hours=scratch_hours,
-        max_build_age_days=build_days,
-        include_reproducible_build=include_reproducible_build,
-        preserve=preserve,
-    )
-    candidates = plan["candidates"]
-    allowed_tuple = plan["allowed_bases"]
-    preserve_set = {p.replace("\\", "/").strip("/") for p in (preserve or []) if p.strip()}
-
-    cand_logical = sum(c["logical_bytes"] for c in candidates)
-    cand_alloc = sum(c["allocated_bytes"] for c in candidates)
-
-    deleted_files = 0
-    freed_logical = 0
-    freed_allocated = 0
-    pruned_dirs = 0
-    errors: list[str] = []
-
-    protected_paths = (Path(cfg.install_dir),)
-    if apply:
-        for item in candidates:
-            fp = Path(item["path"])
-            try:
-                validate_clean_path(root, fp, allowed_tuple, protected_paths=protected_paths)
-                try:
-                    fp.unlink()
-                except PermissionError:
-                    # Git objects in disposable test repos are marked read-only on Windows.
-                    os.chmod(fp, stat.S_IWRITE | stat.S_IREAD)
-                    fp.unlink()
-                deleted_files += 1
-                freed_logical += item["logical_bytes"]
-                freed_allocated += item["allocated_bytes"]
-            except (OSError, SafetyError) as exc:
-                errors.append(f"{item['rel']}: {exc}")
-
-        scratch_dir = root / cfg.scratch_dir
-        pruned_dirs += _prune_empty_dirs(
+    with _build_cleanup_lock(root, cfg, apply and include_reproducible_build) as busy:
+        plan = collect_cleanup_candidates(
             root,
-            scratch_dir,
-            protected_top=PROTECTED_SCRATCH_NAMES,
-            preserve_set=preserve_set,
-            area_name=cfg.scratch_dir,
-            keep_dirs=frozenset({"logs", "character_render"}),
-            only_disposable_scratch=True,
+            cfg,
+            now=now,
+            max_scratch_age_hours=scratch_hours,
+            max_build_age_days=build_days,
+            include_reproducible_build=include_reproducible_build and not busy,
+            preserve=preserve,
         )
-        if include_reproducible_build:
-            build_dir = root / cfg.build_dir
+        candidates = plan["candidates"]
+        allowed_tuple = plan["allowed_bases"]
+        preserve_set = {p.replace("\\", "/").strip("/") for p in (preserve or []) if p.strip()}
+
+        cand_logical = sum(c["logical_bytes"] for c in candidates)
+        cand_alloc = sum(c["allocated_bytes"] for c in candidates)
+
+        deleted_files = 0
+        freed_logical = 0
+        freed_allocated = 0
+        pruned_dirs = 0
+        errors = [f"build cleanup skipped, lock unavailable: {busy}"] if busy else []
+
+        protected_paths = (Path(cfg.install_dir),)
+        if apply:
+            for item in candidates:
+                fp = Path(item["path"])
+                try:
+                    validate_clean_path(root, fp, allowed_tuple, protected_paths=protected_paths)
+                    try:
+                        fp.unlink()
+                    except PermissionError:
+                        # Git objects in disposable test repos are marked read-only on Windows.
+                        os.chmod(fp, stat.S_IWRITE | stat.S_IREAD)
+                        fp.unlink()
+                    deleted_files += 1
+                    freed_logical += item["logical_bytes"]
+                    freed_allocated += item["allocated_bytes"]
+                except (OSError, SafetyError) as exc:
+                    errors.append(f"{item['rel']}: {exc}")
+
+            scratch_dir = root / cfg.scratch_dir
             pruned_dirs += _prune_empty_dirs(
                 root,
-                build_dir,
-                protected_top=PROTECTED_BUILD_SUBDIRS,
+                scratch_dir,
+                protected_top=PROTECTED_SCRATCH_NAMES,
                 preserve_set=preserve_set,
-                area_name=cfg.build_dir,
-                keep_dirs=frozenset({"debug", "release", "tmp"}),
+                area_name=cfg.scratch_dir,
+                keep_dirs=frozenset({"logs", "character_render"}),
+                only_disposable_scratch=True,
             )
+            if include_reproducible_build and not busy:
+                build_dir = root / cfg.build_dir
+                pruned_dirs += _prune_empty_dirs(
+                    root,
+                    build_dir,
+                    protected_top=PROTECTED_BUILD_SUBDIRS,
+                    preserve_set=preserve_set,
+                    area_name=cfg.build_dir,
+                    keep_dirs=frozenset({"debug", "release", "tmp"}),
+                )
 
     if include_cargo_sweep:
         sweep_res = run_cargo_sweep(

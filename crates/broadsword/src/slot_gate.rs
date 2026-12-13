@@ -13,7 +13,7 @@ pub fn cpu_gate(
     cpu_warn_percent: u64,
     merge_check_running: bool,
 ) -> Result<(), String> {
-    if !cpu_percent.is_finite() {
+    if !(0.0..=100.0).contains(&cpu_percent) {
         return Err("CPU could not be read".into());
     }
     if merge_check_running && cpu_percent >= cpu_warn_percent as f64 {
@@ -39,7 +39,10 @@ fn used_percent(avail: u64, total: u64, label: &str) -> Result<f64, String> {
     if total == 0 {
         return Err(format!("the OS reported 0 bytes of {label}"));
     }
-    Ok((total - avail.min(total)) as f64 * 100.0 / total as f64)
+    let used = total
+        .checked_sub(avail)
+        .ok_or_else(|| format!("the OS reported more available {label} than total"))?;
+    Ok(used as f64 * 100.0 / total as f64)
 }
 
 /// Refuse new agent slots when physical RAM or OS commit charge is under pressure.
@@ -420,6 +423,40 @@ mod tests {
             Path::new("invalid\0jobs"),
             Duration::ZERO
         ));
+    }
+
+    #[test]
+    fn sampled_limits_refuse_bad_counters_and_admit_only_with_headroom() {
+        let admit = |avail, commit| {
+            sampled_memory_gate(
+                Ok(sys::Ram { avail, total: 1000 }),
+                Ok(sys::Commit {
+                    avail: commit,
+                    total: 1000,
+                }),
+                90,
+            )
+        };
+        assert!(admit(101, 51).is_ok());
+        assert!(admit(100, 51).unwrap_err().contains("RAM is 90.0%"));
+        assert!(
+            admit(101, 50)
+                .unwrap_err()
+                .contains("commit charge is 95.0%")
+        );
+        assert!(admit(1001, 51).unwrap_err().contains("RAM"));
+        assert!(admit(101, 1001).unwrap_err().contains("commit"));
+    }
+
+    #[test]
+    fn invalid_cpu_percent_cannot_admit_a_coder_during_merge() {
+        for percent in [-1.0, 100.1] {
+            assert_eq!(
+                sampled_cpu_gate(Ok(percent), 90, true),
+                Err("CPU could not be read".into())
+            );
+            assert!(sampled_cpu_gate(Ok(percent), 90, false).is_ok());
+        }
     }
 
     #[test]
