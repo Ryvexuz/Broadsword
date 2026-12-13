@@ -2,6 +2,12 @@
 
 Session snapshots, newest first.
 
+## 2026-12-13 — Native inventory follow-up (local Windows)
+
+**N01 remains open.** Broadsword `4053360` and Forge `e0f912c` verify the extraction recipe and each staged file. The 25 native manager tests and seven bootstrap tests passed. An independent offline ZIP replay improved from eight passes and twelve failures to twenty passes. The nine runtime targets passed 42 tests. A separate required-library replay confirmed Embree 4.5.0. The Kitchen_set fixture contributed no extra target. License checks reported zero findings across ten bundles and 324 external Forge crates.
+
+**Current bootstrap limitation.** All ten installed bundles have legacy receipts without file digests. Strict status exits 1 and bootstrap rejects the first required bundle. The cache contains none of the 82 original archives. Restoring provenance requires independently verified staged backups with matching receipts or verified extraction of the pinned archives. No installed files changed. The earlier B01 result describes its recorded revisions. Both evidence validators accepted 25 records in `review/dispatch-n01/` and 20 in `review/dispatch-n01-replay/`.
+
 ## 2026-12-13 — Twelfth [delivery assignment](docs/DELIVERY_PLAN.md#suggested-parallel-assignments) (local Windows)
 
 - **J01.** Broadsword `5ea40e8` preserves later edits during interrupted rollback and names unresolved paths on restart. Independent Windows replay passed 132 checks across six scenarios. The combined run passed 79 and failed one process audit. Broadsword `9075e33` fixed the three constructor findings. All 12 audit and secrets tests then passed together. J03 remains open. Concurrent index writers and other operating systems remain unqualified. The installed runner is unchanged.
