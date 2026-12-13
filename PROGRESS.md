@@ -2,6 +2,11 @@
 
 Session snapshots, newest first.
 
+## 2026-12-13 — Studio FEM bending accuracy (Forge `7c874ba`, local)
+
+- [Node 3.19](docs/nodes/3.19.md) remains in progress. The default cantilever solid now uses ten-node tetrahedra. Its peak displacement was 6.948827 mm versus 6.997085 mm analytically, a 0.69% difference. The previous result differed by 83.37%.
+- The local FEM and Studio publication suites passed 13 and 10 tests respectively. The simply supported case differed by 1.49% from its beam reference. Peak stress remains sensitive to refinement and independent reproduction is pending.
+
 ## 2026-12-10 — Stage 5: Technology Acquisition, Architectural Consolidation, Physical Fidelity & Scalable Verification (`projects/forge@875d0d4`, root `Broadsword@8098c05` + docs — Stage 5 commits local-only; Stage 4 pushed & CI green)
 - **Stage 4 Remote Push, Exact-SHA CI Green & NTFS Reclamation (`77c2910` / `27bf90d`):**
   - Pushed and verified exact SHAs on GitHub Actions: `Ryvexuz/Broadsword@77c2910783b9b06d35dfce642ded09bfc9a8fa0f` (Run [`48518872096`](https://github.com/Ryvexuz/Broadsword/actions/runs/48518872096), `completed` / `success`, `2247s`), `Ryvexuz/forge@27bf90da4c15eafb6c29ac619f452d057c53b947` (Run [`48518881514`](https://github.com/Ryvexuz/forge/actions/runs/48518881514), `completed` / `success`, `2179s`, 8-suite native zero-skip gate `69s`).
