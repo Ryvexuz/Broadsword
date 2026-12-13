@@ -546,9 +546,11 @@ fn must_be_filtered() { panic!("lost the test arguments"); }
         finally:
             # Do not leave the deliberately contaminated probe in the shared Cargo cache.
             subprocess.run(
-                ["cargo", "clean", "--offline", "--target-dir", str(build), "-p", package],
+                ["cargo", "clean", "--offline", "--target-dir", str(build), "-p", package,
+                 "--profile", "release" if poison_dep else "dev"],
                 cwd=folder, capture_output=True, check=True,
             )
+            self.assertFalse(exe.exists(), f"probe still in shared build directory: {exe}")
         return exe, report
 
     def test_cargo_selected_executable_is_checked_and_arguments_survive(self) -> None:
