@@ -826,3 +826,247 @@ fn run_argv_preserves_shell_lines_and_the_manifest_guard() {
     );
     assert_eq!(s.finish(), 0);
 }
+
+mod cancellation {
+    use super::*;
+    use broadsword::sys;
+
+    fn add(id: &str, title: &str) -> String {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"task_add","arguments":{{"project":"p","title":"{title}","claims":["{title}.txt"]}}}}}}"#
+        )
+    }
+
+    fn cancel(id: u32) -> String {
+        format!(
+            r#"{{"jsonrpc":"2.0","method":"notifications/cancelled","params":{{"requestId":{id}}}}}"#
+        )
+    }
+
+    fn titles(s: &Server) -> Vec<String> {
+        let dir = s._root.dir.join("state/tasks");
+        if !dir.exists() {
+            return vec![];
+        }
+        let mut found: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "task"))
+            .map(|p| {
+                fs::read_to_string(p)
+                    .unwrap()
+                    .lines()
+                    .find_map(|l| l.strip_prefix("title = "))
+                    .expect("task title")
+                    .to_owned()
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    fn replies(s: &Server) -> Vec<J> {
+        s.all
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|line| parse(line).unwrap())
+            .collect()
+    }
+
+    // Use recorded process identities, not a guessed delay or a check for missing output alone.
+    fn running() -> (Server, [(u32, u64); 2]) {
+        let root = Root::new("id-owner", 45, 1024);
+        let p = root.dir.join("projects/p");
+        fs::create_dir_all(&p).unwrap();
+        fs::write(
+            p.join("tree.py"),
+            r#"import os, pathlib, subprocess, sys, time
+if sys.argv[1] == 'parent':
+    subprocess.Popen([sys.executable, '-I', '-B', __file__, 'leaf'])
+pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))
+time.sleep(12)
+pathlib.Path(sys.argv[1] + '-survived').write_text('finished')
+"#,
+        )
+        .unwrap();
+        root.project("p", PASSING, true);
+        let mut s = Server::start(root);
+        s.init("2025-06-18");
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        s.send(&format!(r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"run","arguments":{{"project":"p","command":["{python}","-I","-B","tree.py","parent"]}}}}}}"#));
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let identities = ["parent", "leaf"].map(|name| {
+            loop {
+                if let Some(identity) = fs::read_to_string(p.join(name))
+                    .ok()
+                    .and_then(|raw| raw.parse::<u32>().ok())
+                    .and_then(|pid| sys::start_time(pid).map(|start| (pid, start)))
+                {
+                    break identity;
+                }
+                assert!(Instant::now() < deadline, "{name} did not start");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        (s, identities)
+    }
+
+    fn assert_stopped(s: &Server, ids: [(u32, u64); 2]) {
+        for (pid, start) in ids {
+            assert!(!sys::is_alive(pid, Some(start)), "child {pid} still alive");
+        }
+        for file in ["parent-survived", "leaf-survived"] {
+            assert!(
+                !s._root.dir.join("projects/p").join(file).exists(),
+                "{file}"
+            );
+        }
+        assert!(
+            replies(s)
+                .iter()
+                .all(|v| v.get("id") != Some(&J::Num("7".into())))
+        );
+    }
+
+    #[test]
+    fn k02_active_and_queued_ids_do_not_admit_duplicates() {
+        let (mut s, ids) = running();
+        s.send(&add("8", "queued"));
+        s.send(&add("7", "duplicate-active"));
+        s.send(&add("8", "duplicate-pending"));
+        s.send(r#"{"jsonrpc":"2.0","method":"tools/call","id":7,"params":{"name":"status"}}"#);
+        s.send(r#"{"jsonrpc":"2.0","method":"ping","id":8}"#);
+        s.send(r#"{"jsonrpc":"1.0","method":"ping","id":7}"#);
+        s.send(r#"{"jsonrpc":"2.0","id":8}"#);
+        s.send(r#"{"jsonrpc":"2.0","id":7,"result":{}}"#); // an actual response is ignored
+        s.send(&add(r#""7""#, "string-id"));
+        s.send(&add("9", "wanted"));
+        s.send(&cancel(8));
+        assert_eq!(result(&s.rpc(10, "ping", "{}")), &J::Obj(vec![]));
+        s.send(&cancel(7));
+        let reply = loop {
+            let r = s.recv(20).expect("unrelated task must complete");
+            if r.get("id") == Some(&J::Num("9".into())) {
+                break r;
+            }
+        };
+        assert!(!is_error(&reply));
+        s.send(&cancel(9)); // late, after the result
+        assert_eq!(result(&s.rpc(9, "ping", "{}")), &J::Obj(vec![]));
+        assert_eq!(s.finish(), 0);
+        assert_eq!(titles(&s), ["string-id", "wanted"]);
+        assert_stopped(&s, ids);
+        let all = replies(&s);
+        assert_eq!(
+            all.iter()
+                .filter(|v| v.get("id") == Some(&J::Null) && err_code(v) == "-32600")
+                .count(),
+            6
+        );
+        let answered: Vec<_> = all
+            .iter()
+            .filter_map(|v| v.get("id"))
+            .filter(|id| **id != J::Null)
+            .map(J::to_json)
+            .collect();
+        assert_eq!(answered, ["1", "10", r#""7""#, "9", "9"]);
+    }
+
+    #[test]
+    fn k02_buffered_cancel_beats_handoff_after_active_cancellation() {
+        let (mut s, ids) = running();
+        s.send(&add("8", "pending"));
+        s.send(r#"{"jsonrpc":"1.0","method":"notifications/cancelled","params":{"requestId":7}}"#);
+        assert_eq!(err_code(&s.recv(10).expect("invalid notification")), "-32600");
+        for (pid, start) in ids {
+            assert!(sys::is_alive(pid, Some(start)), "malformed cancellation killed {pid}");
+        }
+        s.send(&[cancel(7), cancel(8)].join("\n"));
+        assert_eq!(result(&s.rpc(9, "ping", "{}")), &J::Obj(vec![]));
+        assert_eq!(s.finish(), 0);
+        assert_stopped(&s, ids);
+        assert!(titles(&s).is_empty());
+        assert_eq!(replies(&s).len(), 3); // initialize, invalid notification, ping
+    }
+
+    #[test]
+    fn k02_read_only_active_and_queued_ids_block_mutating_collisions() {
+        let root = Root::new("ro-id", 60, 1024);
+        root.project("p", PASSING, false);
+        let mut s = Server::start(root);
+        s.init("2025-06-18");
+        let read = |id, name| {
+            format!(
+                r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"{name}","arguments":{{}}}}}}"#
+            )
+        };
+        s.send(
+            &[
+                read(21, "status"),
+                read(22, "projects"),
+                read(23, "task_list"),
+                add("21", "bad-active"),
+                add("22", "bad-pending"),
+                read(22, "projects"),
+                cancel(22),
+                cancel(21),
+            ]
+            .join("\n"),
+        );
+        assert_eq!(result(&s.rpc(24, "ping", "{}")), &J::Obj(vec![]));
+        assert_eq!(s.finish(), 0);
+        assert!(titles(&s).is_empty());
+        let all = replies(&s);
+        assert_eq!(
+            all.iter()
+                .filter(|v| v.get("id") == Some(&J::Null) && err_code(v) == "-32600")
+                .count(),
+            3
+        );
+        assert_eq!(
+            all.iter()
+                .filter(|v| v.get("id") == Some(&J::Num("23".into())) && !is_error(v))
+                .count(),
+            1
+        );
+        assert_eq!(all.len(), 6);
+        let log = fs::read_to_string(s._root.dir.join("scratch/logs/mcp.log")).unwrap();
+        assert!(log.contains("projects queued for"), "{log}");
+        assert!(!log.contains("projects dispatched"), "{log}");
+    }
+
+    #[test]
+    fn k02_full_queue_keeps_control_traffic_and_admitted_order() {
+        let (mut s, ids) = running();
+        for id in 3000..3256 {
+            s.send(&format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"unavailable"}}}}"#));
+        }
+        s.send(r#"{"jsonrpc":"2.0","method":"ping","id":90}"#);
+        s.send(&add("91", "overflow"));
+        s.send(&cancel(3050));
+        s.send(&cancel(7));
+        assert_eq!(result(&s.rpc(92, "ping", "{}")), &J::Obj(vec![]));
+        assert_eq!(s.finish(), 0);
+        let all = replies(&s);
+        assert_eq!(all[1].get("id"), Some(&J::Num("90".into())));
+        assert_eq!(result(&all[1]), &J::Obj(vec![]));
+        assert_eq!(all[2].get("id"), Some(&J::Num("91".into())));
+        assert_eq!(err_code(&all[2]), "-32000");
+        assert!(titles(&s).is_empty());
+        assert_stopped(&s, ids);
+        let queued: Vec<_> = all
+            .iter()
+            .skip(3)
+            .filter(|v| v.get("id") != Some(&J::Num("92".into())))
+            .map(|v| {
+                assert_eq!(err_code(v), "-32602");
+                v.get("id").unwrap().to_json().parse::<i32>().unwrap()
+            })
+            .collect();
+        assert_eq!(
+            queued,
+            (3000..3256).filter(|&id| id != 3050).collect::<Vec<_>>()
+        );
+    }
+}

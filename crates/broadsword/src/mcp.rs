@@ -11,10 +11,11 @@
 //! One mutating call at a time: a mutating call runs on the thread that serves the connection while a dedicated
 //! concurrent read-only worker can serve `read_only` tools (`status`, `jobs`, `projects`, `tools`, `task_list`,
 //! `task_show`, `task_check`, `worktree_list`, `queue_list`, `queue_show`) without waiting behind long `check`/`build`/`run`
-//! calls. A second thread keeps reading stdin (so the pipe never fills): `ping` is answered at once, `read_only` calls
+//! calls. A second thread reads stdin into a bounded channel: `ping` is answered at once, `read_only` calls
 //! run on the read-only worker, `notifications/cancelled` for an active mutating, read-only, or queued request kills/drops it
 //! and sends no response (as the spec says), and other messages wait (at most `MAX_PENDING` of them) and are handled in
-//! order. End of input during active calls does not kill them: they finish, are answered, then the server exits.
+//! order. Overflow is refused with -32000. Outstanding IDs are unique across both lanes. Duplicates receive
+//! -32600 with a null ID, so they cannot be confused with the original reply. End of input drains admitted calls.
 //!
 //! Protocol errors (unknown tool, malformed request) are JSON-RPC errors. Everything about running the tool
 //! (bad arguments, refusal, non-zero exit, timeout) is a normal result with `isError: true`.
@@ -46,8 +47,10 @@ pub const STRUCTURED_FROM: &str = "2025-06-18";
 /// Longest request line accepted, in bytes. Longer lines are refused and skipped, so a hostile client cannot exhaust memory.
 pub const MAX_LINE_BYTES: usize = 1024 * 1024;
 
-/// Messages queued while a call runs. More than this and the reader thread blocks, so the pipe backs up instead of memory growing.
+/// Combined waiting requests across both lanes. Refuse additional work, never controls.
 const MAX_PENDING: usize = 256;
+const READER_CAPACITY: usize = 64;
+const SERVER_BUSY: i64 = -32000;
 
 /// How often a running call looks at its child and at new input.
 const TICK: Duration = Duration::from_millis(20);
@@ -80,6 +83,14 @@ fn id_ok(id: &J) -> bool {
         }
         _ => false,
     }
+}
+
+// JSON numbers retain their spelling in J. Both integer zeros identify the
+// same request, while string and numeric IDs are always distinct.
+fn same_id(a: &J, b: &J) -> bool {
+    a == b
+        || matches!((a, b), (J::Num(x), J::Num(y)) if
+        (x == "-0" && y == "0") || (x == "0" && y == "-0"))
 }
 
 // JSON-RPC 2.0 error codes.
@@ -703,7 +714,7 @@ fn read_line(r: &mut impl BufRead, buf: &mut Vec<u8>) -> io::Result<Result<Optio
 
 /// Read `input` on its own thread, one event per line, through a bounded channel.
 fn spawn_reader(mut input: impl BufRead + Send + 'static) -> Receiver<Event> {
-    let (tx, rx) = mpsc::sync_channel(64);
+    let (tx, rx) = mpsc::sync_channel(READER_CAPACITY);
     std::thread::spawn(move || {
         let mut buf = Vec::new();
         loop {
@@ -859,7 +870,7 @@ struct Server<'a, W: Write> {
     log: &'a mut Log,
     ctx: &'a Ctx,
     rx: Receiver<Event>,
-    pending: VecDeque<Event>,
+    pending: VecDeque<(Option<J>, Event)>,
     ro_tx: Sender<ReadOnlyDone>,
     ro_rx: Receiver<ReadOnlyDone>,
     ro_slot: Option<ReadOnlySlot>,
@@ -868,7 +879,24 @@ struct Server<'a, W: Write> {
     sess: Session,
 }
 
-impl<W: Write> Server<'_, W> {
+impl<'a, W: Write> Server<'a, W> {
+    fn new(out: W, log: &'a mut Log, ctx: &'a Ctx, rx: Receiver<Event>) -> Self {
+        let (ro_tx, ro_rx) = mpsc::channel();
+        Self {
+            out,
+            log,
+            ctx,
+            rx,
+            pending: VecDeque::new(),
+            ro_tx,
+            ro_rx,
+            ro_slot: None,
+            ro_queue: VecDeque::new(),
+            eof: false,
+            sess: Session::default(),
+        }
+    }
+
     /// Write one response line. False means the client is gone.
     fn send(&mut self, line: &str) -> bool {
         if writeln!(self.out, "{line}")
@@ -944,7 +972,7 @@ impl<W: Write> Server<'_, W> {
     }
 
     fn dispatch_read_only(&mut self, id: J, p: Prepared) {
-        if self.ro_slot.is_none() {
+        if self.ro_slot.is_none() && self.ro_queue.is_empty() {
             self.start_read_only(id, p);
         } else {
             self.log.line(&format!(
@@ -960,11 +988,18 @@ impl<W: Write> Server<'_, W> {
             if let Some(h) = slot.handle.take() {
                 let _ = h.join();
             }
+            // The worker may have finished just before it observed the flag.
+            // The connection accepted cancellation before sending the result.
+            if slot.cancel.load(Ordering::Acquire) && !matches!(done.outcome, Ok(Ran::Cancelled)) {
+                self.log
+                    .line("read-only cancellation accepted before reply: response suppressed");
+                return Flow::Continue;
+            }
         }
         if let Some(sec) = done.secrets {
             self.log.set_secrets(sec);
         }
-        let flow = match done.outcome {
+        match done.outcome {
             Ok(Ran::Done(c)) => {
                 self.log.line(&format!(
                     "tools/call {} (read-only) -> {}",
@@ -994,13 +1029,7 @@ impl<W: Write> Server<'_, W> {
                     Flow::Stop
                 }
             }
-        };
-        if matches!(flow, Flow::Continue) {
-            if let Some((next_id, next_p)) = self.ro_queue.pop_front() {
-                self.start_read_only(next_id, next_p);
-            }
         }
-        flow
     }
 
     fn drain_ro(&mut self) -> Flow {
@@ -1014,7 +1043,7 @@ impl<W: Write> Server<'_, W> {
 
     fn cancel_ro_or_queued(&mut self, target: &J) -> bool {
         if let Some(slot) = &self.ro_slot {
-            if &slot.id == target {
+            if same_id(&slot.id, target) {
                 slot.cancel.store(true, Ordering::Release);
                 self.log.line(&format!(
                     "notifications/cancelled for concurrent read-only tools/call {}",
@@ -1023,7 +1052,11 @@ impl<W: Write> Server<'_, W> {
                 return true;
             }
         }
-        if let Some(i) = self.ro_queue.iter().position(|(qid, _)| qid == target) {
+        if let Some(i) = self
+            .ro_queue
+            .iter()
+            .position(|(qid, _)| same_id(qid, target))
+        {
             self.ro_queue.remove(i);
             self.log.line("notifications/cancelled for a queued read-only request: removed from the queue, it will not run, no response sent");
             return true;
@@ -1033,7 +1066,6 @@ impl<W: Write> Server<'_, W> {
 
     fn process(&mut self, ev: Event) -> io::Result<Flow> {
         let mut what = String::new();
-        let mut parsed_cancel_target: Option<J> = None;
         let handled = match ev {
             Event::Eof => {
                 self.eof = true;
@@ -1062,23 +1094,10 @@ impl<W: Write> Server<'_, W> {
                     if text.trim().is_empty() {
                         return Ok(Flow::Continue);
                     }
-                    if let Ok(m) = json::parse(text) {
-                        if m.get("method").and_then(J::str) == Some("notifications/cancelled")
-                            && m.get("id").is_none()
-                        {
-                            parsed_cancel_target =
-                                m.get("params").and_then(|p| p.get("requestId")).cloned();
-                        }
-                    }
                     handle(text, &mut what, &mut self.sess)
                 }
             },
         };
-        if let Some(target) = parsed_cancel_target {
-            if self.cancel_ro_or_queued(&target) {
-                return Ok(Flow::Continue);
-            }
-        }
         match handled {
             Handled::Reply(reply) => {
                 self.log.line(&format!(
@@ -1170,105 +1189,158 @@ impl<W: Write> Server<'_, W> {
         Ok(ran)
     }
 
-    /// Wait up to one tick for input during a mutating call. Ping is answered, read-only tool calls run on the
-    /// concurrent read-only worker, a cancel stops the matching running/queued request, and anything else is queued.
-    fn poll_input(&mut self, running: &J) -> Side {
-        if matches!(self.drain_ro(), Flow::Stop) {
-            return Side::Gone;
+    fn outstanding(&self, id: &J, running: Option<&J>) -> bool {
+        running.is_some_and(|r| same_id(r, id))
+            || self.ro_slot.as_ref().is_some_and(|s| same_id(&s.id, id))
+            || self.ro_queue.iter().any(|(r, _)| same_id(r, id))
+            || self
+                .pending
+                .iter()
+                .any(|(r, _)| r.as_ref().is_some_and(|r| same_id(r, id)))
+    }
+
+    fn wire_reply(&mut self, line: String) -> Side {
+        if self.send(&line) {
+            Side::Nothing
+        } else {
+            Side::Gone
         }
-        if self.eof || self.pending.len() >= MAX_PENDING {
-            std::thread::sleep(TICK);
-            return Side::Nothing;
-        }
-        let ev = match self.rx.recv_timeout(TICK) {
-            Ok(e) => e,
-            Err(RecvTimeoutError::Timeout) => return Side::Nothing,
-            Err(RecvTimeoutError::Disconnected) => {
+    }
+
+    /// The only admission point while any call is outstanding. A queued line
+    /// keeps its parsed ID until popped. It is never validated against itself.
+    fn admit(&mut self, ev: Event, running: Option<&J>) -> Side {
+        let msg = match &ev {
+            Event::Eof => {
                 self.eof = true;
                 return Side::Nothing;
             }
-        };
-        let Event::Line(bytes) = &ev else {
-            if matches!(ev, Event::Eof) {
-                self.eof = true; // the client closed its end: finish this call, answer it, then stop
-            } else {
-                self.pending.push_back(ev);
+            Event::ReadError(_) => {
+                self.eof = true;
+                self.pending.push_back((None, ev));
+                return Side::Nothing;
             }
-            return Side::Nothing;
+            Event::TooLong => None,
+            Event::Line(bytes) => std::str::from_utf8(bytes)
+                .ok()
+                .and_then(|line| json::parse(line.trim_end_matches('\r')).ok()),
         };
-        let parsed = std::str::from_utf8(bytes)
-            .ok()
-            .and_then(|t| json::parse(t.trim()).ok());
-        let Some(msg) = parsed else {
-            self.pending.push_back(ev);
-            return Side::Nothing;
-        };
-        let (method, id) = (msg.get("method").and_then(J::str), msg.get("id"));
-        match (method, id) {
-            (Some("notifications/cancelled"), None) => {
-                let target = msg.get("params").and_then(|p| p.get("requestId"));
-                if target == Some(running) {
+        let method = msg.as_ref().and_then(|m| m.get("method")).and_then(J::str);
+        let id = msg.as_ref().and_then(|m| m.get("id"));
+        let versioned = msg.as_ref().and_then(|m| m.get("jsonrpc")).and_then(J::str) == Some("2.0");
+        let params = msg.as_ref().and_then(|m| m.get("params"));
+        if versioned && method == Some("notifications/cancelled") && id.is_none() {
+            if let Some(target) = params.and_then(|p| p.get("requestId")).filter(|i| id_ok(i)) {
+                if running.is_some_and(|r| same_id(r, target)) {
                     return Side::Cancel;
                 }
-                if let Some(t) = target {
-                    if self.cancel_ro_or_queued(t) {
-                        return Side::Nothing;
-                    }
+                if self.cancel_ro_or_queued(target) {
+                    return Side::Nothing;
                 }
-                // A request that is queued but not yet running is removed from the queue; as the spec says, it gets no response.
-                let queued = target.and_then(|t| {
-                    self.pending.iter().position(|e| {
-                        let Event::Line(b) = e else { return false };
-                        let m = std::str::from_utf8(b)
-                            .ok()
-                            .and_then(|t| json::parse(t.trim()).ok());
-                        m.is_some_and(|m| m.get("method").is_some() && m.get("id") == Some(t))
-                    })
-                });
-                if let Some(i) = queued {
+                if let Some(i) = self
+                    .pending
+                    .iter()
+                    .position(|(id, _)| id.as_ref().is_some_and(|r| same_id(r, target)))
+                {
                     self.pending.remove(i);
                     self.log.line("notifications/cancelled for a queued request: removed from the queue, it will not run, no response sent");
                     return Side::Nothing;
                 }
-                self.log.line("notifications/cancelled for a request that is neither running nor queued (unknown id): ignored");
-                Side::Nothing
             }
-            (Some("ping"), Some(_)) => {
-                let mut what = String::new();
-                let line = std::str::from_utf8(bytes)
-                    .unwrap_or_default()
-                    .trim()
-                    .to_string();
-                match handle(&line, &mut what, &mut self.sess) {
-                    Handled::Reply(Some(r)) => {
-                        self.log.line("ping answered during a tool call");
-                        if self.send(&r) {
-                            Side::Nothing
-                        } else {
-                            Side::Gone
-                        }
-                    }
-                    _ => Side::Nothing,
+            self.log.line("notifications/cancelled for a request that is neither running nor queued (unknown id): ignored");
+            return Side::Nothing;
+        }
+
+        let response = versioned
+            && method.is_none()
+            && msg
+                .as_ref()
+                .is_some_and(|m| m.get("result").is_some() || m.get("error").is_some());
+        if !response && id.is_some_and(|i| self.outstanding(i, running)) {
+            // Never issue an ambiguous second answer under an outstanding ID.
+            self.log
+                .line("invalid request: duplicate outstanding request id");
+            return self.wire_reply(error(
+                &J::Null,
+                INVALID_REQUEST,
+                "Duplicate outstanding request id",
+            ));
+        }
+        let (true, Some(method), Some(id)) = (versioned, method, id.filter(|i| id_ok(i))) else {
+            // Malformed frames, responses and notifications cannot launch work.
+            return match self.process(ev) {
+                Ok(Flow::Continue) => Side::Nothing,
+                _ => Side::Gone,
+            };
+        };
+        if method == "ping" {
+            self.log.line("ping answered during a tool call");
+            return self.wire_reply(result(id, obj(vec![])));
+        }
+
+        let full = self.pending.len() + self.ro_queue.len() >= MAX_PENDING;
+        if method == "tools/call" && self.ctx.cfg.is_some() && self.ctx.exe.is_some() {
+            if let Ok(p) = prepare_call(params) {
+                if p.tool.read_only
+                    && (!full || (self.ro_slot.is_none() && self.ro_queue.is_empty()))
+                {
+                    self.dispatch_read_only(id.clone(), p);
+                    return Side::Nothing;
                 }
             }
-            (Some("tools/call"), Some(call_id))
-                if msg.get("jsonrpc").and_then(J::str) == Some("2.0")
-                    && id_ok(call_id)
-                    && self.ctx.cfg.is_some()
-                    && self.ctx.exe.is_some()
-                    && self.ro_queue.len() < MAX_PENDING =>
-            {
-                if let Ok(p) = prepare_call(msg.get("params")) {
-                    if p.tool.read_only {
-                        self.dispatch_read_only(call_id.clone(), p);
-                        return Side::Nothing;
-                    }
+        }
+        if full {
+            self.log.line("request refused: MCP queue full");
+            return self.wire_reply(error(
+                id,
+                SERVER_BUSY,
+                "MCP queue full; request was not started",
+            ));
+        }
+        self.pending.push_back((Some(id.clone()), ev));
+        Side::Nothing
+    }
+
+    /// Inspect at most one reader buffer before handing off queued work. This
+    /// lets an already-buffered cancellation win without waiting on future
+    /// messages or starving admitted calls under a continuous flood.
+    fn handoff(&mut self, running: Option<&J>) -> Side {
+        if (running.is_none() && !self.pending.is_empty())
+            || (self.ro_slot.is_none() && !self.ro_queue.is_empty())
+        {
+            for _ in 0..READER_CAPACITY {
+                let Ok(ev) = self.rx.try_recv() else { break };
+                match self.admit(ev, running) {
+                    Side::Nothing => {}
+                    side => return side,
                 }
-                self.pending.push_back(ev);
-                Side::Nothing
             }
-            _ => {
-                self.pending.push_back(ev);
+        }
+        if self.ro_slot.is_none() {
+            if let Some((id, p)) = self.ro_queue.pop_front() {
+                self.start_read_only(id, p);
+            }
+        }
+        Side::Nothing
+    }
+
+    fn poll_input(&mut self, running: &J) -> Side {
+        if matches!(self.drain_ro(), Flow::Stop) {
+            return Side::Gone;
+        }
+        match self.handoff(Some(running)) {
+            Side::Nothing => {}
+            side => return side,
+        }
+        if self.eof {
+            std::thread::sleep(TICK);
+            return Side::Nothing;
+        }
+        match self.rx.recv_timeout(TICK) {
+            Ok(ev) => self.admit(ev, Some(running)),
+            Err(RecvTimeoutError::Timeout) => Side::Nothing,
+            Err(RecvTimeoutError::Disconnected) => {
+                self.eof = true;
                 Side::Nothing
             }
         }
@@ -1282,26 +1354,16 @@ pub fn serve(
     log: &mut Log,
     ctx: &Ctx,
 ) -> io::Result<()> {
-    let (ro_tx, ro_rx) = mpsc::channel();
-    let mut s = Server {
-        out: output,
-        log,
-        ctx,
-        rx: spawn_reader(input),
-        pending: VecDeque::new(),
-        ro_tx,
-        ro_rx,
-        ro_slot: None,
-        ro_queue: VecDeque::new(),
-        eof: false,
-        sess: Session::default(),
-    };
+    let mut s = Server::new(output, log, ctx, spawn_reader(input));
     let res = loop {
         if matches!(s.drain_ro(), Flow::Stop) {
             break Ok(());
         }
+        if matches!(s.handoff(None), Side::Gone) {
+            break Ok(());
+        }
         let ev = match s.pending.pop_front() {
-            Some(e) => Some(e),
+            Some((_, ev)) => ev,
             None if s.eof => {
                 if s.ro_slot.is_none() && s.ro_queue.is_empty() {
                     break Ok(());
@@ -1317,7 +1379,12 @@ pub fn serve(
                 }
             }
             None if s.ro_slot.is_some() => match s.rx.recv_timeout(TICK) {
-                Ok(e) => Some(e),
+                Ok(e) => {
+                    if matches!(s.admit(e, None), Side::Gone) {
+                        break Ok(());
+                    }
+                    continue;
+                }
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => {
                     s.eof = true;
@@ -1325,19 +1392,17 @@ pub fn serve(
                 }
             },
             None => match s.rx.recv() {
-                Ok(e) => Some(e),
+                Ok(e) => e,
                 Err(_) => {
                     s.eof = true;
                     continue;
                 }
             },
         };
-        if let Some(ev) = ev {
-            match s.process(ev) {
-                Ok(Flow::Stop) => break Ok(()),
-                Ok(Flow::Continue) => {}
-                Err(e) => break Err(e),
-            }
+        match s.process(ev) {
+            Ok(Flow::Stop) => break Ok(()),
+            Ok(Flow::Continue) => {}
+            Err(e) => break Err(e),
         }
     };
     s.shutdown_ro();
@@ -1969,6 +2034,96 @@ mod tests {
         assert_eq!(r.get("id"), Some(&J::Num("9".into())));
         // deeply nested hostile input is a parse error, not a crash
         assert_eq!(err_code(&call(&"[".repeat(100_000)).unwrap()), "-32700");
+    }
+
+    #[test]
+    fn read_only_and_mutating_requests_share_a_bound_while_controls_still_pass() {
+        let cfg = Config::from_text(
+            &Config::default_test_toml(),
+            &std::env::current_dir().unwrap(),
+        )
+        .unwrap();
+        let ctx = Ctx::new(Some(&cfg));
+        let mut log = Log::none();
+        let (_tx, rx) = mpsc::channel();
+        let mut s = Server::new(Vec::new(), &mut log, &ctx, rx);
+        // Between read-only workers the head is still reserved until handoff.
+        s.ro_queue
+            .push_back((J::Num("0".into()), prep(r#"{"name":"status"}"#).unwrap()));
+        for i in 1..MAX_PENDING {
+            let method = if i % 2 == 1 {
+                "tools/call"
+            } else {
+                "tools/list"
+            };
+            let line = format!(
+                r#"{{"jsonrpc":"2.0","id":{i},"method":"{method}","params":{{"name":"projects"}}}}"#
+            );
+            assert!(matches!(
+                s.admit(Event::Line(line.into_bytes()), None),
+                Side::Nothing
+            ));
+        }
+        assert_eq!((s.pending.len(), s.ro_queue.len()), (127, 129));
+        for line in [
+            r#"{"jsonrpc":"2.0","id":-0,"method":"ping"}"#,
+            r#"{"jsonrpc":"2.0","id":400,"method":"tools/call","params":{"name":"status"}}"#,
+            r#"{"jsonrpc":"2.0","id":"0","method":"ping"}"#,
+            r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":-0}}"#,
+            r#"{"jsonrpc":"2.0","id":400,"method":"tools/call","params":{"name":"status"}}"#,
+        ] {
+            assert!(matches!(
+                s.admit(Event::Line(line.as_bytes().to_vec()), None),
+                Side::Nothing
+            ));
+        }
+        assert_eq!(s.ro_queue.len() + s.pending.len(), MAX_PENDING);
+        assert_eq!(s.ro_queue.back().unwrap().0, J::Num("400".into()));
+        assert_eq!(s.ro_queue.front().unwrap().0, J::Num("1".into()));
+        let replies: Vec<_> = std::str::from_utf8(&s.out)
+            .unwrap()
+            .lines()
+            .map(|l| json::parse(l).unwrap())
+            .collect();
+        assert_eq!(replies.len(), 3);
+        assert_eq!(err_code(&replies[0]), "-32600");
+        assert_eq!(err_code(&replies[1]), "-32000");
+        assert_eq!(replies[2].get("id"), Some(&J::Str("0".into())));
+        assert_eq!(replies[2].get("result"), Some(&J::Obj(vec![])));
+    }
+
+    #[test]
+    fn buffered_ping_flood_yields_after_one_reader_batch() {
+        let (tx, rx) = mpsc::channel();
+        let (mut log, ctx) = (Log::none(), Ctx::none());
+        let mut s = Server::new(Vec::new(), &mut log, &ctx, rx);
+        let line = br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+        assert!(matches!(
+            s.admit(Event::Line(line.to_vec()), None),
+            Side::Nothing
+        ));
+        for id in 2..READER_CAPACITY + 3 {
+            let ping = format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"ping"}}"#);
+            tx.send(Event::Line(ping.into_bytes())).unwrap();
+        }
+        assert!(matches!(s.handoff(None), Side::Nothing));
+        assert_eq!(
+            std::str::from_utf8(&s.out).unwrap().lines().count(),
+            READER_CAPACITY
+        );
+        assert!(matches!(s.rx.try_recv(), Ok(Event::Line(_))));
+        let (_, ev) = s
+            .pending
+            .pop_front()
+            .expect("admitted list retains its turn");
+        assert!(matches!(s.process(ev).unwrap(), Flow::Continue));
+        let last = std::str::from_utf8(&s.out).unwrap().lines().last().unwrap();
+        assert!(json::parse(last)
+            .unwrap()
+            .get("result")
+            .unwrap()
+            .get("tools")
+            .is_some());
     }
 
     fn run_lines(input: &[u8]) -> Vec<J> {
