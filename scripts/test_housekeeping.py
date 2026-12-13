@@ -599,6 +599,35 @@ class HousekeepingTests(unittest.TestCase):
                     (self.root / "scratch", self.root / "build"),
                 )
 
+    def test_prune_keeps_nested_install_evidence_and_preserved_files(self) -> None:
+        self._check_retained_outputs(prune=True)
+
+    def test_build_clean_keeps_nested_install_evidence_and_preserved_files(self) -> None:
+        self._check_retained_outputs(prune=False)
+
+    def _check_retained_outputs(self, *, prune: bool) -> None:
+        base = Path("build/debug/build/demo")
+        install = base / "aa/bin"
+        (self.root / "broadsword.toml").write_text(f'install_dir = "{install.as_posix()}"\n')
+        saved = base / "cc/out/retain.txt"
+        protected = [install / "broadsword.exe", base / "bb/out/evidence/run.log", saved]
+        disposable = base / "dd/out/test.rlib"
+        for rel in [*protected, disposable]:
+            file = self.root / rel
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(b"retained")
+            _make_old(file, 24 * 20)
+            _make_old(self.root / base / rel.relative_to(base).parts[0], 24 * 20)
+        report = hk.run_clean(
+            self.root, apply=True, include_reproducible_build=not prune,
+            prune_cargo_age=prune, preserve=[saved.as_posix()],
+        )
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(report["deleted_files"], 1)
+        self.assertFalse((self.root / disposable).exists())
+        for rel in protected:
+            self.assertEqual((self.root / rel).read_bytes(), b"retained")
+
     def test_enforces_20gb_floor_and_protects_custom_install_dir(self) -> None:
         (self.root / "broadsword.toml").write_text(
             'disk_floor_gb = 15\n', encoding="utf-8"

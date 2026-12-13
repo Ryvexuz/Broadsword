@@ -993,6 +993,12 @@ def _is_preserved(rel_from_area: Path, area_name: str, preserve_set: set[str]) -
     return False
 
 
+def _keep_build_entry(rel: Path, cfg: ConfigValues, preserve_set: set[str]) -> bool:
+    return (is_protected_scratch_name(rel.name)
+            or (Path(cfg.build_dir) / rel).is_relative_to(cfg.install_dir)
+            or _is_preserved(rel, cfg.build_dir, preserve_set))
+
+
 def collect_cleanup_candidates(
     root: Path,
     cfg: ConfigValues,
@@ -1097,7 +1103,7 @@ def collect_cleanup_candidates(
                         symlinks_skipped += 1
                         continue
                     rel_sub = sub.relative_to(build_dir)
-                    if _is_preserved(rel_sub, cfg.build_dir, preserve_set):
+                    if _keep_build_entry(rel_sub, cfg, preserve_set):
                         continue
                     kept_dns.append(d)
                 dns[:] = kept_dns
@@ -1112,7 +1118,7 @@ def collect_cleanup_candidates(
                         symlinks_skipped += 1
                         continue
                     rel_file = fp.relative_to(build_dir)
-                    if _is_preserved(rel_file, cfg.build_dir, preserve_set):
+                    if _keep_build_entry(rel_file, cfg, preserve_set):
                         continue
                     if fn in PROTECTED_BUILD_ROOT_FILES:
                         continue
@@ -1282,7 +1288,8 @@ def _prune_units(root: Path, cfg: ConfigValues, build_dir: Path, apply: bool,
                 if is_link_or_reparse(hash_dir) or not hash_dir.is_dir():
                     continue
                 rel_unit = hash_dir.relative_to(build_dir)
-                if _is_preserved(rel_unit, cfg.build_dir, preserve_set):
+                if any(_keep_build_entry(rel, cfg, preserve_set)
+                       for rel in (rel_unit, *rel_unit.parents)):
                     continue
                 try:
                     newest = hash_dir.lstat().st_mtime
@@ -1292,9 +1299,12 @@ def _prune_units(root: Path, cfg: ConfigValues, build_dir: Path, apply: bool,
                 has_unsafe = False
                 for dp, dns, fns in os.walk(hash_dir, followlinks=False):
                     dp_path = Path(dp)
-                    for d in dns:
-                        if is_link_or_reparse(dp_path / d):
-                            has_unsafe = True
+                    # rmtree would also remove an installation or retained file nested in the unit.
+                    if (any(is_link_or_reparse(dp_path / d) for d in dns)
+                            or any(_keep_build_entry(dp_path.relative_to(build_dir) / name, cfg, preserve_set)
+                                   for name in chain(dns, fns))):
+                        has_unsafe = True
+                        break
                     for fn in fns:
                         fp = dp_path / fn
                         try:
