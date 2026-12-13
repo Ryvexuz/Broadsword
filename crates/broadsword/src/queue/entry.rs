@@ -129,6 +129,7 @@ impl<'a> Run<'a> {
             wt: PathBuf::new(),
             secrets: process_secrets(cfg),
             defer_check: false,
+            deferred_shadow: None,
             claims: Vec::new(),
         }
     }

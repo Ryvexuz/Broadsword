@@ -237,6 +237,11 @@ if kind == "pass":
     reply("VERDICT: PASS\nBLOCKING: none\nMINOR: none")
 elif kind == "fail":
     reply("VERDICT: FAIL\nBLOCKING: src/lib.rs:9 - shadow says this is wrong\nMINOR: none")
+elif kind == "hold":
+    deadline = time.monotonic() + 90
+    while not os.path.exists(os.path.join(out, "release")) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    reply("VERDICT: PASS\nBLOCKING: none\nMINOR: none")
 elif kind == "slow":
     time.sleep(60)
 elif kind == "error":
@@ -352,3 +357,183 @@ fn a_shadow_script_outside_scratch_is_refused_not_run() {
     assert!(r.field(&entry, "shadow reason").contains("inside scratch_dir"), "{}", r.field(&entry, "shadow reason"));
 }
 
+/// Hold the real shadow subprocess until the assertions have observed the queue and the trunk.
+fn hold_shadow(root: &Root, args: &[&str]) -> std::process::Child {
+    let env = root.shadow_env("hold");
+    let env: Vec<_> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let mut child = root
+        .command(args, &env)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    while root.shadow_calls() == 0 {
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "queue exited before calling the shadow"
+        );
+        assert!(start.elapsed().as_secs() < 90, "shadow did not start");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    child
+}
+
+#[test]
+fn slow_shadow_starts_after_merge_and_does_not_own_the_lane() {
+    let r = Root::with_shadow("slow-lane", 95);
+    let id = r.started("src");
+    let tip = r.commit(&r.wt(&id), "src/note.txt", "new\n", "reviewed revision");
+    let e = r.add(&id, "low", "sonnet");
+    let mut owner = hold_shadow(&r, &["queue", "run"]);
+    let observed = (r.head(), r.status(&e), r.task_status(&id));
+    let next = r.run(&["queue", "run", "--entry", &e]);
+    let cancel = r.run(&["queue", "cancel", &e]);
+    fs::write(r.fake_out.join("release"), "").unwrap();
+    assert!(owner.wait().unwrap().success());
+    assert_eq!(observed, (tip, "merged".to_string(), "done".to_string()));
+    assert_eq!(next.code, 2, "{}", next.stderr);
+    assert_eq!(cancel.code, 3, "{}", cancel.stderr);
+    assert_eq!(r.field(&e, "shadow verdict"), "PASS");
+    assert_eq!((r.calls(), r.shadow_calls()), (1, 1));
+}
+
+#[test]
+fn slow_shadow_cannot_hide_rejection_or_block_the_rest_of_a_drain() {
+    let r = Root::with_shadow("slow-drain", 95);
+    let bad = r.started("src/a.txt");
+    r.commit(
+        &r.wt(&bad),
+        "src/a.txt",
+        "PLANTED_BUG: fail this entry\n",
+        "bad change",
+    );
+    let rejected = r.add(&bad, "low", "sonnet");
+    let good = r.started("src/b.txt");
+    r.commit(&r.wt(&good), "src/b.txt", "good\n", "good change");
+    let accepted = r.add(&good, "low", "sonnet");
+    let mut owner = hold_shadow(&r, &["queue", "run", "--all"]);
+    let observed = (
+        r.status(&rejected),
+        r.status(&accepted),
+        r.p().join("src/b.txt").is_file(),
+    );
+    fs::write(r.fake_out.join("release"), "").unwrap();
+    assert_eq!(owner.wait().unwrap().code(), Some(5));
+    assert_eq!(
+        observed,
+        ("rejected".to_string(), "merged".to_string(), true)
+    );
+    assert!(!r.p().join("src/a.txt").exists());
+    assert_eq!(r.field(&rejected, "verdict"), "FAIL");
+    assert_eq!(r.field(&rejected, "shadow verdict"), "PASS");
+    assert_eq!(r.field(&accepted, "shadow verdict"), "PASS");
+    assert_eq!((r.calls(), r.shadow_calls()), (2, 2));
+}
+
+#[test]
+fn slow_shadow_interruption_does_not_issue_a_second_verdict() {
+    let r = Root::with_shadow("lost-low", 95);
+    let id = r.started("src");
+    let tip = r.commit(&r.wt(&id), "src/note.txt", "new\n", "reviewed revision");
+    let e = r.add(&id, "low", "sonnet");
+    let mut owner = hold_shadow(&r, &["queue", "run"]);
+    owner.kill().unwrap();
+    owner.wait().unwrap();
+    fs::write(r.fake_out.join("release"), "").unwrap();
+    let retry = r.run_shadow("pass", &["queue", "run", "--all"]);
+    assert_eq!(retry.code, 0, "{}{}", retry.stdout, retry.stderr);
+    assert!(
+        retry.stdout.contains("the queue is empty"),
+        "{}",
+        retry.stdout
+    );
+    assert_eq!(r.head(), tip);
+    assert_eq!(r.status(&e), "merged");
+    assert_eq!(r.field(&e, "verdict"), "PASS");
+    assert_eq!((r.calls(), r.shadow_calls()), (1, 1));
+    assert!(r.field(&e, "shadow reason").contains("interrupted"));
+}
+
+#[test]
+fn slow_shadow_interrupted_high_risk_comparison_cannot_be_bypassed_by_resuming() {
+    let r = Root::with_shadow("lost-high", 95);
+    let before = r.head();
+    let id = r.started("src");
+    r.commit(&r.wt(&id), "src/note.txt", "new\n", "reviewed revision");
+    let dir = r.dir.join("docs/briefs");
+    fs::create_dir_all(&dir).unwrap();
+    let brief = dir.join("high.md");
+    fs::write(
+        &brief,
+        format!("# Brief\n\n**Done check:**\n1. `broadsword build p --task {id}` -> built\n"),
+    )
+    .unwrap();
+    let o = r.run(&[
+        "queue",
+        "add",
+        &id,
+        "--risk",
+        "high",
+        "--coder",
+        "sonnet",
+        "--brief",
+        brief.to_str().unwrap(),
+    ]);
+    assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
+    let e = o.stdout.lines().next().unwrap();
+    let mut owner = hold_shadow(&r, &["queue", "run"]);
+    owner.kill().unwrap();
+    owner.wait().unwrap();
+    fs::write(r.fake_out.join("release"), "").unwrap();
+    let retry = r.run_shadow("pass", &["queue", "run", "--entry", e]);
+    assert_eq!(retry.code, 3, "{}{}", retry.stdout, retry.stderr);
+    assert_eq!(r.status(e), "blocked");
+    assert!(
+        r.field(e, "reason").contains("interrupted"),
+        "{}",
+        r.show(e)
+    );
+    assert_eq!(r.head(), before);
+    assert_eq!((r.calls(), r.shadow_calls()), (1, 1));
+}
+
+#[test]
+fn slow_shadow_cannot_resurrect_an_archived_entry_or_overwrite_another_revision() {
+    for archive in [false, true] {
+        let r = Root::with_shadow("lost-entry", 95);
+        let before = r.head();
+        let id = r.started("src");
+        let tip = r.commit(
+            &r.wt(&id),
+            "src/note.txt",
+            "revision\n",
+            "reviewed revision",
+        );
+        let e = r.add(&id, "low", "sonnet");
+        let mut owner = hold_shadow(&r, &["queue", "run"]);
+        let queue = r.dir.join("state/queue");
+        let path = queue.join(format!("{e}.entry"));
+        let original = fs::read_to_string(&path).unwrap();
+        let replacement = original.replace(
+            &format!("reviewed_tip = {tip}"),
+            &format!("reviewed_tip = {before}"),
+        );
+        assert_ne!(replacement, original);
+        // Fault injection: archive or substitute the record while Python is in flight.
+        fs::rename(&path, queue.join("old.archived")).unwrap();
+        if !archive {
+            fs::write(&path, &replacement).unwrap();
+        }
+        fs::write(r.fake_out.join("release"), "").unwrap();
+        assert!(owner.wait().unwrap().success());
+        if archive {
+            assert!(!path.exists());
+        } else {
+            assert_eq!(fs::read_to_string(&path).unwrap(), replacement);
+        }
+        assert!(!queue.join(format!("{e}.shadow.review")).exists());
+        assert_eq!(r.head(), tip);
+        assert_eq!((r.calls(), r.shadow_calls()), (1, 1));
+    }
+}

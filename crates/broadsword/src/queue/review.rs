@@ -12,7 +12,7 @@ mod shadow;
 use gate::same_model;
 use gate::GateBackend;
 pub(super) use gate::{effort_for, gating_model, routing_tier};
-use shadow::gpt_call_lock;
+pub(super) use shadow::DeferredShadow;
 
 /// What a shadow review records in the entry (cleared on a fresh attempt).
 /// How the GPT client is named in a review file and the entry.
@@ -225,12 +225,23 @@ impl<'a> Run<'a> {
         );
         self.e.set("review_file", file.clone());
         let advisory = self.prepare_advisory(&prompt);
+        // Persist the reservation together with the gate. A crash between these
+        // two reviews must never look like a completed high-risk comparison.
+        let shadow = self.reserve_shadow();
         self.save()?;
         self.log("review", &format!("{} by `{model}` (gate: {}); {} blocking, {} minor; cost {} USD; full output in {file}", self.e.get("verdict"), self.e.get("gate"), verdict.blocking.len(), verdict.minor.len(), review.cost_usd.as_deref().unwrap_or("unknown")))?;
         if let Some(advisory) = advisory {
             advisory.start();
         }
-        self.s_shadow(&prompt)?;
+        if shadow {
+            self.log("shadow", &format!("reserved shadow reviewer `{}` (at most {} s); a live call spends money and uses the network", self.cfg.shadow_reviewer_model, self.cfg.shadow_reviewer_timeout_seconds))?;
+            if self.e.get("risk") == "low" {
+                self.deferred_shadow = Some(DeferredShadow::new(self, prompt));
+            } else {
+                let result = shadow::request(self.cfg, self.e.get("task"), &prompt);
+                self.record_shadow(result)?;
+            }
+        }
         let gate_v = if verdict.pass { "PASS" } else { "FAIL" };
         if let Some(msg) = self.high_risk_disagreement(gate_v) {
             return Err(self.blocked(&msg));
@@ -288,7 +299,7 @@ impl<'a> Run<'a> {
                 .take(300)
                 .collect::<String>()
         };
-        let gpt = gpt_call_lock(); // PARALLEL REVIEW: one GPT call at a time (see `GPT_CALL`)
+        let gpt = shadow::gpt_call_lock(); // PARALLEL REVIEW: one GPT call at a time (see `GPT_CALL`)
         let answer = reviewer::call_gpt(
             self.cfg,
             &python,
@@ -321,6 +332,9 @@ impl<'a> Run<'a> {
         let id = self.e.id().to_string();
         if self.e.get("risk") == "high" && !has_mechanical_donecheck(self.e.get("done_check")) {
             return Err(self.blocked("high-risk entry requires at least one mechanically executed donecheck command (`broadsword build|run ...`); none was run (`NOT RUN (manual)` alone or missing Done check cannot pass `--risk high`)"));
+        }
+        if self.e.get("risk") == "high" && self.e.get("shadow_verdict") == "PENDING" {
+            return Err(self.blocked("high-risk comparison interrupted before recording its result; blocked for human review"));
         }
         let recorded_v = self.e.get("verdict").to_string();
         if let Some(msg) = self.high_risk_disagreement(&recorded_v) {

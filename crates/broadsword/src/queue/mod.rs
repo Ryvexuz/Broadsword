@@ -30,8 +30,9 @@
 //!                        matching prior green-tree evidence [6]
 //!   cancelled            dropped by `queue cancel`
 //!
-//! SHADOW REVIEW. When `shadow_reviewer` is `openai`, a second model reviews the same prompt after the gating verdict is recorded; its
-//! verdict and cost are only recorded in the entry (`shadow_*`) and in `<entry id>.shadow.review`; it never changes the outcome (see `s_shadow`).
+//! SHADOW REVIEW. A high-risk disagreement blocks before merging. For low risk the original redacted prompt stays in
+//! memory until the entire run has settled and released its lane. Only the original finished attempt may receive its
+//! result. The command waits for these calls, but other drivers can proceed. An interrupted call is never replayed.
 //!
 //! Exit codes of `queue run`: 0 merged, 1 internal error (the entry stays `running`, resumable), 2 bad input, 3 blocked /
 //! conflict / stale, 4 queue busy, 5 rejected / check_failed / perf_failed, 6 merged_check_failed.
@@ -280,7 +281,14 @@ pub fn cmd_run(cfg: &Config, entry: Option<&str>, project: Option<&str>) -> Exit
         Err(c) => return c,
     };
     match begin(cfg, e) {
-        Ok(mut run) => run.go(),
+        Ok(mut run) => {
+            let code = run.go();
+            drop(lane);
+            if let Some(shadow) = run.deferred_shadow {
+                shadow.finish(cfg);
+            }
+            code
+        }
         Err((_, code)) => code,
     }
 }
@@ -562,6 +570,7 @@ pub fn cmd_run_all(cfg: &Config, project: Option<&str>) -> ExitCode {
     // `approved` with exit 3 rows): it counts for the drain's exit code (`worst_exit`)
     let mut stop_code = 0u8;
     let mut approved: Vec<(Run, std::time::Instant)> = Vec::new();
+    let mut shadows = Vec::new();
     if train {
         // entries an earlier drain approved and then died before merging them: they join the trains first (they are the oldest)
         let left: Vec<Record> = match claim_approved(cfg, &lane) {
@@ -652,7 +661,10 @@ pub fn cmd_run_all(cfg: &Config, project: Option<&str>) -> ExitCode {
         for slot in slots {
             match slot {
                 Slot::Ended(id, code, t) => rows.push(row_for(cfg, &id, code, t)),
-                Slot::Run(run, t, start, code) => {
+                Slot::Run(mut run, t, start, code) => {
+                    if let Some(shadow) = run.deferred_shadow.take() {
+                        shadows.push(shadow);
+                    }
                     let id = run.e.id().to_string();
                     if run.e.status() == APPROVED {
                         // approved entries keep their Run until their train has finished with them
@@ -785,6 +797,11 @@ pub fn cmd_run_all(cfg: &Config, project: Option<&str>) -> ExitCode {
         }
         println!("worst exit: {worst}");
     }
+    // No advisory call may delay a later gate, train, main check or another lane owner.
+    drop(lane);
+    for shadow in shadows {
+        shadow.finish(cfg);
+    }
     ExitCode::from(worst)
 }
 
@@ -797,7 +814,7 @@ pub fn cmd_run_all(cfg: &Config, project: Option<&str>) -> ExitCode {
 //     ever reads or writes another entry's record, so a verdict can only be written to its own entry;
 //   - the steps before the review (preconditions, rebase, the deferred check, the done check) run one worker at a time, in queue
 //     order (`Turn`): git writes to the shared repository and done-check jobs never overlap, exactly as in the serial drain;
-//   - the reviews (gate call, then shadow call, per entry, with the same rules, models, timeouts and reviewer_max_calls_per_entry)
+//   - the reviews (gate and any high-risk comparison, with the same rules, models, timeouts and reviewer_max_calls_per_entry)
 //     run side by side, except that every call through clients/openai_review.py (GPT gate, GPT shadow) holds `GPT_CALL`, so the GPT
 //     daily cap is checked call by call with every earlier call already in the ledger, as in the serial drain;
 //   - a worker only ever ends its entry `approved` or finished (rejected, blocked, stale, ...): `parallel_ok` admits only entries
@@ -929,6 +946,8 @@ struct Run<'a> {
     secrets: reviewer::Secrets,
     /// Merge train mode: the entry's own check is deferred to its train (`s_defer_check`), and its review PASS ends it `approved`.
     defer_check: bool,
+    /// Original redacted prompt, kept only in memory until the driver releases the lane.
+    deferred_shadow: Option<review::DeferredShadow>,
     /// The claims of the entry's task (what a train compares: entries whose claims overlap never share a train).
     claims: Vec<String>,
 }
