@@ -1,5 +1,6 @@
 """Integration tests: all Git writes are confined to temporary repositories."""
 
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -31,6 +32,14 @@ class ClassifierTests(unittest.TestCase):
             with self.subTest(diff=diff):
                 with self.assertRaises(CHECK["CheckError"]):
                     CHECK["parse_diff"](diff)
+
+    def test_raw_records_must_match_patch_count(self):
+        record = ":100644 100644 123abcd fedcba9 M\0name.rs\0"
+        patch = "diff --git a/name.rs b/name.rs\n--- a/name.rs\n+++ b/name.rs\n@@ -1 +1 @@\n-x\n+y\n"
+        for diff in (record + patch, record + "\0" + patch * 2, record * 2 + "\0" + patch,
+                     record.replace(" M", " R100") + "\0" + patch):
+            with self.subTest(diff=diff), self.assertRaises(CHECK["CheckError"]):
+                CHECK["parse_git_diff"](diff)
 
     def test_large_duplicate_input(self):
         # Multiplicity, not set membership, determines the unmatched count.
@@ -147,6 +156,32 @@ class MoveCheckTests(unittest.TestCase):
         self.assertIn('space \\u00fc.rs', result.stdout)
         self.assertTrue(result.stdout.endswith(
             "move_check: FAILED (moved 2, wiring 1, other 1, limit 0)\n"))
+
+    def test_nul_paths_with_unquoted_utf8_and_control_bytes(self):
+        # Build trees directly so names invalid on Windows never hit the filesystem.
+        def plumbing(*args, data):
+            return subprocess.run(["git", "-C", str(self.repo), *args], input=data,
+                                  check=True, capture_output=True).stdout.strip()
+
+        names = ["café\tline.rs".encode(), "測試\nname.rs".encode(), b'bad\xff\tname.rs']
+        entries = []
+        for i, name in enumerate(names):
+            text = b"fn alpha() {}\nfn beta() {}\n" if not i else b""
+            blob = plumbing("hash-object", "-w", "--stdin", data=text + b"extra\n")
+            entries.append(b"100644 blob " + blob + b"\t" + name + b"\0")
+        tree = plumbing("mktree", "-z", data=b"".join(entries))
+        commit = self.git("commit-tree", tree.decode(), "-p", "trunk", "-m", "mixed paths")
+        self.git("update-ref", "HEAD", commit.strip())
+        expected = {f'+ {json.dumps(name.decode("utf8", "surrogateescape"))}:{3 if not i else 1} "extra"'
+                    for i, name in enumerate(names)}
+        for setting in ("true", "false"):
+            with self.subTest(quotePath=setting):
+                self.git("config", "core.quotePath", setting)
+                result = self.run_check(limit="3")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                lines = result.stdout.splitlines()
+                self.assertCountEqual(lines[:-1], expected)
+                self.assertEqual(lines[-1], "move_check: ok (moved 2, wiring 0, other 3)")
 
 
 if __name__ == "__main__":

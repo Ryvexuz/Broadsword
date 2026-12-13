@@ -105,6 +105,68 @@ def copy_fixture_repo(root):
             h.truncate()
 
 
+class GitPathSafety(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve() / "repo"
+        self.root.mkdir()
+        git(self.root, "init", "-q")
+
+    def test_unicode_worktree_path_is_one_record(self):
+        repo = self.root / "測試\u2028workspace"
+        repo.mkdir()
+        git(repo, "init", "-q")
+        self.assertEqual(cold_move.worktree_records(repo), {repo: False})
+
+    def test_literal_brackets_do_not_match_another_file(self):
+        put(self.root / "file1", "tracked")
+        git(self.root, "add", "file1")
+        literal = self.root / "file[1]"
+        put(literal, "untracked")
+        self.assertFalse(cold_move.tracked_in(self.root, literal))
+        git(self.root, "--literal-pathspecs", "add", "--", literal.name)
+        self.assertTrue(cold_move.tracked_in(self.root, literal))
+
+    def candidate(self):
+        src = self.root / "evidence" / "one"
+        put(src / "row.txt", "original")
+        state = self.root / "state"
+        guard = cold_move.RepoGuard(self.root, state, None, {self.root})
+        item = cold_move.classify(None, self.root, self.root.parent / "target",
+                                  state, "evidence", src, False, guard)
+        self.assertIsNone(item.skip)
+        return item
+
+    def test_index_change_after_planning_prevents_copy(self):
+        item = self.candidate()
+        git(self.root, "add", "evidence/one/row.txt")
+        # A blocked ancestor prevents even the unfixed implementation from moving data.
+        put(self.root.parent / "target", "occupied")
+        with self.assertRaisesRegex(cold_move.MoveFailed, "git-tracked"):
+            cold_move.move_copy(item)
+        self.assertEqual((item.src / "row.txt").read_bytes(), b"original")
+        self.assertFalse(item.dst.exists())
+
+    def test_index_change_after_publish_preserves_both_copies(self):
+        item = self.candidate()
+        rename = os.rename
+
+        def stage_after_publish(src, dst):
+            rename(src, dst)
+            if dst == item.dst:
+                git(self.root, "add", "evidence/one/row.txt")
+                # Backstop for the old implementation's snapshot check.
+                os.utime(item.src / "row.txt", (OLD, OLD))
+
+        with mock.patch.object(cold_move.os, "rename", stage_after_publish):
+            with self.assertRaisesRegex(cold_move.MoveFailed, "git-tracked"):
+                cold_move.move_copy(item)
+        for base in (item.src, item.dst):
+            self.assertEqual((base / "row.txt").read_bytes(), b"original")
+        self.assertTrue(cold_move.tracked_in(self.root, item.src))
+
+
 class Fixture(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

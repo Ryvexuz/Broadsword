@@ -715,10 +715,13 @@ def run_git(root, *args):
     try:
         p = subprocess.run(
             ["git", "-C", str(root), *args],
-            capture_output=True, text=True, timeout=GIT_TIMEOUT,
+            capture_output=True, timeout=GIT_TIMEOUT,
         )
     except (OSError, subprocess.TimeoutExpired) as e:
         raise Refusal(f"git could not run: {e}")
+    # Keep NUL framing and embedded CR/LF intact, independent of the system code page.
+    p.stdout = p.stdout.decode("utf-8", "surrogateescape")
+    p.stderr = p.stderr.decode("utf-8", "replace")
     return p
 
 
@@ -771,10 +774,10 @@ def size_and_newest(path):
 def tracked_in(root, path):
     """True when git tracks any file at or under path. Fails closed: a git error refuses the run."""
     rel = path.relative_to(root).as_posix()
-    p = run_git(root, "ls-files", "--", rel)
+    p = run_git(root, "--literal-pathspecs", "ls-files", "-z", "--", rel)
     if p.returncode != 0:
         raise Refusal(f"git ls-files failed for {rel}: {p.stderr.strip()}")
-    return bool(p.stdout.strip())
+    return bool(p.stdout)
 
 
 # ---------------------------------------------------------------- board
@@ -816,17 +819,18 @@ class Item:
 def worktree_records(root):
     """{resolved path: True when locked} for every worktree `git worktree list --porcelain`
     names. Fails closed (Refusal) when git fails."""
-    p = run_git(root, "worktree", "list", "--porcelain")
+    p = run_git(root, "worktree", "list", "--porcelain", "-z")
     if p.returncode != 0:
         raise Refusal(f"git worktree list failed: {p.stderr.strip()}")
     out = {}
-    cur = None
-    for line in p.stdout.splitlines():
-        if line.startswith("worktree "):
-            cur = Path(line[len("worktree "):]).resolve()
-            out[cur] = False
-        elif cur is not None and (line == "locked" or line.startswith("locked ")):
-            out[cur] = True
+    if not p.stdout.endswith("\0\0"):
+        raise Refusal("git worktree list returned incomplete records")
+    for record in p.stdout[:-2].split("\0\0"):
+        first, *fields = record.split("\0")
+        path = Path(first.removeprefix("worktree "))
+        if not first.startswith("worktree ") or not path.is_absolute():
+            raise Refusal("invalid git worktree path")
+        out[path.resolve()] = any(s == "locked" or s.startswith("locked ") for s in fields)
     return out
 
 
@@ -982,10 +986,10 @@ def worktree_tree_reason(wt):
     why = tree_has_symlink_or_secret(wt)
     if why is not None:
         return why
-    st = run_git(wt, "status", "--porcelain")
+    st = run_git(wt, "status", "--porcelain", "-z")
     if st.returncode != 0:
         return f"git status failed: {st.stderr.strip()}"
-    if st.stdout.strip():
+    if st.stdout:
         return "dirty (uncommitted changes)"
     return None
 
@@ -1106,6 +1110,16 @@ def exists_any(p):
     return p.exists() or p.is_symlink()
 
 
+def recheck_tracked(item, step):
+    if item.guard is None:
+        return
+    try:
+        if tracked_in(item.guard.root, item.src):
+            raise MoveFailed(f"git-tracked before {step}; source kept")
+    except Refusal as e:
+        raise MoveFailed(f"cannot check git tracking before {step}: {e}; source kept")
+
+
 def move_copy(item):
     """Copy to a fresh temp name next to dst, verify, rename to dst, then remove the source.
 
@@ -1126,6 +1140,7 @@ def move_copy(item):
             raise MoveFailed(f"repo guard could not read the source ({e}); nothing copied")
         if why is not None:
             raise MoveFailed(f"{why} (found right before the copy); nothing copied")
+    recheck_tracked(item, "copy")
     try:
         item.dst.parent.mkdir(parents=True, exist_ok=True)
         tmp = new_temp_name(item.dst)
@@ -1144,6 +1159,7 @@ def move_copy(item):
         note = drop_own_copy(tmp)
         raise MoveFailed(f"step {step} failed: {e}; source kept; {note}")
     # Verified and in place. Only now is the source removed.
+    recheck_tracked(item, "removal")
     remove_source(item.src, snap, f"copy verified at {item.dst}")
 
 
