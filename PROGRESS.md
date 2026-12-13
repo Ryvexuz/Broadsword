@@ -2,6 +2,11 @@
 
 Session snapshots, newest first.
 
+## 2026-12-13 — Sim Analysis 3D viewport (Forge `0973cd5` and `6478a09`, local)
+
+- [Node 4.8](docs/nodes/4.8.md) now displays the solved Tet10 surface, a deformation scale, stress legend and support reactions. Studio uses project-authored glyphs for readable labels and units.
+- Three offscreen tests passed. In the side view, reversing the 12 kN load moved the sampled section 81.5 pixels in the opposite direction relative to zero load. The stress colours are interpolated for display. The FEM solver and its convergence limits are unchanged.
+
 ## 2026-12-13 — Studio FEM supports and stress (Forge `c2343d0` and `f99a352`, local)
 
 - [Node 3.19](docs/nodes/3.19.md) remains in progress. Studio now reports pin and roller reactions, peak location and volume RMS stress. Check Mesh compares two resolutions. The original line load remains the default, with a uniform quarter-span strip available separately.
