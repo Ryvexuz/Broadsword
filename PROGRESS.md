@@ -2,6 +2,12 @@
 
 Session snapshots, newest first.
 
+## 2026-12-13 — Third [delivery assignment](docs/DELIVERY_PLAN.md#suggested-parallel-assignments) (local Windows)
+
+- **B02.** Broadsword `269067a` and `3ef9dcd` reject impossible resource readings where admission checks apply and protect active builds and retained files during cleanup. The focused Rust suite grew from 39 to 43 passes and [housekeeping](scripts/test_housekeeping.py) from 12 to 17. Independent checks passed 12 disk, five worktree, seven lock scheduling and two cancellation cases. In a disposable project the old script removed an artifact during a live job. The new script skipped the busy build. A second cleanup after release removed only the stale artifact. A direct Cargo process can still create a new profile lock after discovery.
+- **A02.** Forge `50befed` added [verified asset revisions](projects/forge/core/asset-db/docs/CONTRACT.md). All 42 asset and live-link tests and three independent Studio probes passed. Blocking manifest replacement after the new blob was written preserved the last readable revision. A retry succeeded. The initial baseline had one failure in 38 tests. Rebuilding unchanged library source restored all 38 passes. The shared build cache still needs investigation.
+- **U01.** Forge `d3dc2d0` added a [graph document](projects/forge/platform/nodegraph/src/document.rs) with validated reload and per-document evaluation state. The full suite went from 86 to 92 passes. An edit recomputed exactly 10 of 500 nodes and moving a node recomputed none. Two independent probes checked nested evaluation errors, recovery and changed dependencies. [S02](docs/DELIVERY_PLAN.md#s02) now has its prerequisites. The six Studio failures and visible game material update remain open.
+
 ## 2026-12-13 — Second [delivery assignment](docs/DELIVERY_PLAN.md#suggested-parallel-assignments) (local Windows)
 
 - **T02.** Broadsword `b4317e7` reports interrupted jobs on running tasks even after a recent start. The [session-end suite](scripts/test_session_end_check.py) passed 25 tests before and 28 after. The live interruption probe resumed once, kept the draft and left a completed result alone. Eight archive tests and four targeted queue tests passed. The reporting change does not reclaim a task or restart a worker.
