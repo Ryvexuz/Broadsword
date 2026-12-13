@@ -79,8 +79,35 @@ def check_tests(output):
         raise Refused("expected one nonempty passing smoke suite with no ignored tests")
 
 
+def build_stamp(root, head, state):
+    """Distinguish checkouts and successive dirty builds with the same revision."""
+    root = root.resolve()
+    inputs = ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "broadsword.toml",
+              "native/manifest.toml", "crates/broadsword/Cargo.toml", "crates/broadsword/build.rs"]
+    listed = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+                             "--", "crates/broadsword/src", "crates/broadsword/tests"],
+                            cwd=root, stdout=subprocess.PIPE)
+    if listed.returncode:
+        raise Refused("could not list bootstrap sources")
+    inputs.extend(sorted(os.fsdecode(name) for name in listed.stdout.split(b"\0") if name.endswith(b".rs")))
+    h = hashlib.sha256()
+    for value in (str(root), head, state):
+        h.update(value.encode("utf-8") + b"\0")
+    for name in inputs:
+        path = root / name
+        if path.is_symlink() or not path.resolve().is_relative_to(root):
+            raise Refused(f"build input escapes checkout: {name}")
+        value = digest(path) if path.is_file() else "missing"
+        h.update(name.encode("utf-8") + b"\0" + value.encode("ascii") + b"\0")
+    return h.hexdigest()
+
+
 def check_provenance(output, expected):
-    stamp = re.search(r"started, version [^,]+, build [^ ]+ \(([0-9a-f]{40}), (clean|dirty), built ", output)
+    starts = [line for line in output.splitlines() if "started, version" in line]
+    stamp = re.fullmatch(
+        r"broadsword mcp: started, version [^,]+, build \S+ \(([0-9a-f]{40}), (clean|dirty), built "
+        r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\) bootstrap=([a-f0-9]{64}), protocol versions [\d -]+",
+        starts[0]) if len(starts) == 1 else None
     if not stamp or stamp.groups() != expected:
         raise Refused(f"runner provenance mismatch, expected {expected}. Rebuild from the intended checkout.")
 
@@ -134,7 +161,8 @@ def main():
     snapshots = [checkout(folder, label, env) for folder, label in sources]
     head, state = snapshots[0][:2]
     # build.rs explicitly tracks this input, including between separate clones.
-    env["BROADSWORD_BUILD_STAMP"] = f"{ROOT}:{head}:{state}"
+    stamp = build_stamp(ROOT, head, state)
+    env["BROADSWORD_BUILD_STAMP"] = stamp
     check_native(ROOT, forge, sdk)
     rust = execute(ROOT, ["rustc", "-vV"], env)
     if "host: x86_64-pc-windows-msvc" not in rust:
@@ -160,10 +188,12 @@ def main():
     for (folder, label), snapshot in zip(sources, snapshots):
         if checkout(folder, label, env) != snapshot:
             raise Refused(f"{label} revision, worktree state or lockfile changed during bootstrap")
+    if build_stamp(ROOT, head, state) != stamp:
+        raise Refused("Broadsword inputs changed during bootstrap")
     with tempfile.TemporaryDirectory(dir=scratch) as stage:
         candidate = Path(stage) / runner.name
         shutil.copyfile(target / "bootstrap" / runner.name, candidate)
-        check_provenance(execute(ROOT, [str(candidate), "mcp"], env), (head, state))
+        check_provenance(execute(ROOT, [str(candidate), "mcp"], env), (head, state, stamp))
         tool = execute(ROOT, [str(candidate), "tools", "run", "--json"], env, quiet=True)
         if json.loads(tool).get("name") != "run":
             raise Refused("the new CLI did not report its run tool")

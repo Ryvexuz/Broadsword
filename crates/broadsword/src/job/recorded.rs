@@ -141,6 +141,9 @@ pub(super) fn run_job_recorded(
     rec.set("broadsword_sha", prov.git_sha);
     rec.set("broadsword_dirty", prov.git_dirty);
     rec.set("broadsword_built", prov.built_at_utc);
+    if let Some(stamp) = prov.bootstrap_stamp() {
+        rec.set("broadsword_bootstrap", stamp);
+    }
     rec.set("project", name);
     rec.set("kind", kind);
     rec.set("source", source.as_str());

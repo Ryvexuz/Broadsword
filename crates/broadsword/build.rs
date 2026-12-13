@@ -59,6 +59,24 @@ fn main() {
         .unwrap_or_else(|| PathBuf::from("."));
     let repo_root = resolve_git_root(&manifest_dir);
 
+    // An unstaged edit changes neither HEAD nor the index. Listing build.rs
+    // alone disables Cargo's default package scan and can keep an old clean flag.
+    for input in ["src", "tests", "Cargo.toml"] {
+        println!("cargo:rerun-if-changed={input}");
+    }
+    for input in [
+        "Cargo.toml",
+        "Cargo.lock",
+        ".cargo/config.toml",
+        "broadsword.toml",
+        "native/manifest.toml",
+    ] {
+        let path = repo_root.join(input);
+        if path.is_file() {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
+    }
+
     if let Some(git_dir_raw) = run_git(&repo_root, &["rev-parse", "--git-dir"]) {
         let git_dir = {
             let p = PathBuf::from(&git_dir_raw);
@@ -73,9 +91,22 @@ fn main() {
             println!("cargo:rerun-if-changed={}", head_file.display());
             if let Ok(head_text) = std::fs::read_to_string(&head_file) {
                 if let Some(rel_ref) = head_text.trim().strip_prefix("ref: ") {
-                    let ref_path = git_dir.join(rel_ref.trim());
-                    if ref_path.exists() {
-                        println!("cargo:rerun-if-changed={}", ref_path.display());
+                    // A linked worktree's branch ref lives in the common Git dir.
+                    if let Some(path) = run_git(&repo_root, &["rev-parse", "--git-path", rel_ref]) {
+                        let ref_path = repo_root.join(path);
+                        if ref_path.is_file() {
+                            println!("cargo:rerun-if-changed={}", ref_path.display());
+                        } else if let Some(parent) = ref_path.parent() {
+                            println!("cargo:rerun-if-changed={}", parent.display());
+                        }
+                    }
+                    if let Some(path) =
+                        run_git(&repo_root, &["rev-parse", "--git-path", "packed-refs"])
+                    {
+                        let packed = repo_root.join(path);
+                        if packed.is_file() {
+                            println!("cargo:rerun-if-changed={}", packed.display());
+                        }
                     }
                 }
             }

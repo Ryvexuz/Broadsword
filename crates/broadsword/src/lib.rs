@@ -20,11 +20,22 @@ impl BuildProvenance {
         built_at_utc: env!("BROADSWORD_BUILD_TIMESTAMP"),
     };
 
+    /// Present for bootstrap builds. Never print unchecked environment values.
+    pub fn bootstrap_stamp(&self) -> Option<&'static str> {
+        option_env!("BROADSWORD_BUILD_STAMP")
+            .filter(|id| id.len() == 64 && id.bytes().all(|c| c.is_ascii_hexdigit()))
+    }
+
     pub fn summary(&self) -> String {
-        format!(
+        let mut summary = format!(
             "{} ({}, {}, built {})",
             self.version, self.git_sha, self.git_dirty, self.built_at_utc
-        )
+        );
+        if let Some(stamp) = self.bootstrap_stamp() {
+            summary.push_str(" bootstrap=");
+            summary.push_str(stamp);
+        }
+        summary
     }
 }
 
