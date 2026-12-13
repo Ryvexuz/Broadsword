@@ -7,6 +7,7 @@ import sys
 
 sys.dont_write_bytecode = True
 
+from concurrent.futures import Future
 import importlib.util
 import json
 from pathlib import Path
@@ -263,6 +264,85 @@ class VerifySwarmTests(unittest.TestCase):
         self.assertGreaterEqual(report["idle_s"], 0.0)
         self.assertAlmostEqual(report["peak_rss_mib"], 16.5, places=2)
         self.assertGreater(report["verified_throughput"], 0.0)
+
+    def _bounded_swarm(self, lanes, **options):
+        # A lost worker must fail the test instead of hanging the test process.
+        result = Future()
+
+        def run():
+            try:
+                result.set_result(VS.run_swarm(root=self.root, lanes=lanes, **options))
+            except BaseException as exc:
+                result.set_exception(exc)
+
+        threading.Thread(target=run, daemon=True).start()
+        return result.result(timeout=5)
+
+    def test_missing_binary_releases_worker_and_cargo_slot(self) -> None:
+        ok = VS.CommandSpec((sys.executable, "-I", "-B", "-c", "pass"), expect_tests=False)
+        absent = VS.CommandSpec((str(self.root / "missing-tool.exe"),))
+        lanes = {
+            "a": VS.LaneSpec("a", (), (ok, absent, ok), uses_cargo=True),
+            "b": VS.LaneSpec("b", ("a",), (ok,)),
+            "c": VS.LaneSpec("c", (), (ok,), uses_cargo=True),
+        }
+        report = self._bounded_swarm(lanes, max_workers=1, max_cargo_workers=1)
+        self.assertFalse(report["ok"])
+        failed, blocked, recovered = report["lanes"]
+        self.assertEqual([item["status"] for item in report["lanes"]], ["failed", "blocked", "passed"])
+        self.assertIn("upstream", blocked["error"])
+        self.assertEqual(blocked["commands"], [])
+        self.assertEqual(recovered["commands"][0]["returncode"], 0)
+        first, missing = failed["commands"]
+        self.assertEqual(first["returncode"], 0)
+        self.assertEqual(missing["argv"], list(absent.argv))
+        self.assertIsNone(missing["returncode"])
+        self.assertIn("FileNotFoundError", failed["error"])
+        self.assertIn("missing-tool.exe", failed["error"])
+        self.assertEqual(missing["error"], failed["error"])
+
+    def test_missing_cwd_aborts_ready_lane_but_allows_running_work_to_finish(self) -> None:
+        argv = (sys.executable, "-I", "-B", "-c", "pass")
+        absent = VS.CommandSpec(argv, cwd_rel="missing-dir", expect_tests=False)
+        ok = VS.CommandSpec(argv, expect_tests=False)
+        lanes = {
+            "a": VS.LaneSpec("a", (), (absent,), uses_cargo=True),
+            "b": VS.LaneSpec("b", (), (ok,), uses_cargo=True),
+            "c": VS.LaneSpec("c", (), (ok,)),
+        }
+        report = self._bounded_swarm(lanes, max_workers=2, max_cargo_workers=1, fail_fast=True)
+        failed, queued, running = report["lanes"]
+        self.assertEqual(failed["status"], "failed")
+        self.assertIn("missing-dir", failed["error"])
+        self.assertRegex(failed["error"], "FileNotFoundError|NotADirectoryError")
+        self.assertEqual(Path(failed["commands"][0]["cwd"]), (self.root / "missing-dir").resolve())
+        self.assertIsNone(failed["commands"][0]["returncode"])
+        self.assertEqual(queued["status"], "blocked")
+        self.assertIn("fail-fast", queued["error"])
+        self.assertEqual(queued["commands"], [])
+        self.assertEqual(running["status"], "passed")
+        self.assertEqual(running["commands"][0]["returncode"], 0)
+
+    def test_fail_fast_blocks_ready_and_pending_lanes_after_nonzero_exit(self) -> None:
+        fail = VS.CommandSpec((sys.executable, "-I", "-B", "-c", "raise SystemExit(7)"), expect_tests=False)
+        touch = VS.CommandSpec(
+            (sys.executable, "-I", "-B", "-c", "from pathlib import Path; Path('ran').touch()"),
+            expect_tests=False,
+        )
+        lanes = {
+            "a": VS.LaneSpec("a", (), (fail,)),
+            "b": VS.LaneSpec("b", (), (touch,)),
+            "c": VS.LaneSpec("c", ("b",), (touch,)),
+        }
+        report = self._bounded_swarm(lanes, max_workers=1, fail_fast=True)
+        self.assertFalse((self.root / "ran").exists())
+        self.assertEqual((report["lanes_failed"], report["lanes_blocked"]), (1, 2))
+        failed, ready, pending = report["lanes"]
+        self.assertEqual(failed["commands"][0]["returncode"], 7)
+        self.assertIn("fail-fast", ready["error"])
+        for lane in (ready, pending):
+            self.assertEqual(lane["status"], "blocked")
+            self.assertEqual(lane["commands"], [])
 
     def test_real_subprocess_rss_and_cli_json_out(self) -> None:
         script = self.root / "scripts" / "ok_probe.py"

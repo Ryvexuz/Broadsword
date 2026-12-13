@@ -708,6 +708,11 @@ def run_swarm(
     fail_fast: bool = False,
     executor: Executor | None = None,
 ) -> dict:
+    """Schedule lanes until each has passed, failed, or been blocked.
+
+    Fail-fast stops new dispatch after a failure. Already running lanes finish.
+    A command that could not launch has a null returncode and an error message.
+    """
     if max_workers < 1:
         raise ValueError("max_workers must be >= 1")
     if max_cargo_workers < 1:
@@ -777,197 +782,162 @@ def run_swarm(
         unused_slots = max(0, max_workers - active_workers)
         idle_s += unused_slots * dt
 
-    def _run_one_lane(name: str) -> None:
-        nonlocal active_workers, active_cargo, total_retries, peak_rss_mib, abort_new
+    def _lane_result(name: str, state: str, error: str | None = None) -> dict:
         spec = lane_map[name]
-        lane_start = time.monotonic()
-        lane_retries = 0
-        lane_peak_rss = 0.0
-        lane_tests_passed = 0
-        lane_tests_skipped = 0
-        cmd_records: list[dict] = []
-        lane_error: str | None = None
-        lane_status = "passed"
+        return {
+            "name": name,
+            "status": state,
+            "depends_on": list(spec.depends_on),
+            "uses_cargo": spec.uses_cargo,
+            "duration_s": 0.0,
+            "retries": 0,
+            "peak_rss_mib": 0.0,
+            "tests_passed": 0,
+            "tests_skipped": 0,
+            "error": error,
+            "commands": [],
+        }
 
-        # Filter optional require_path commands
-        cmds_to_run: list[CommandSpec] = []
+    def _execute_lane(name: str, result: dict) -> None:
+        spec = lane_map[name]
+        if not spec.commands:
+            result.update(status="failed", error=f"lane `{name}` has no runnable commands")
+            return
+        if not dry_run:
+            for cmd in spec.commands:
+                if cmd.require_path is not None and not (root_path / cmd.require_path).exists():
+                    result.update(
+                        status="failed",
+                        error=f"missing required path `{cmd.require_path}` for lane `{name}`",
+                    )
+                    return
+
         for cmd in spec.commands:
-            if cmd.require_path is not None and not (root_path / cmd.require_path).exists():
-                if not dry_run:
-                    lane_status = "failed"
-                    lane_error = f"missing required path `{cmd.require_path}` for lane `{name}`"
-                    break
-            cmds_to_run.append(cmd)
-
-        if lane_status == "passed" and not cmds_to_run:
-            lane_status = "failed"
-            lane_error = f"lane `{name}` has no runnable commands"
-
-        if lane_status == "passed" and dry_run:
-            for cmd in cmds_to_run:
-                cmd_records.append(
-                    {
-                        "argv": list(cmd.argv),
-                        "cwd": str((root_path / cmd.cwd_rel).resolve()),
-                        "dry_run": True,
-                        "returncode": 0,
-                        "duration_s": 0.0,
-                        "tests_passed": 0,
-                        "tests_skipped": 0,
-                    }
-                )
-        elif lane_status == "passed":
-            for cmd in cmds_to_run:
-                cwd = (root_path / cmd.cwd_rel).resolve()
-                env = dict(base_env)
-                env.update(cmd.env)
-                attempt = 0
-                while True:
-                    res = exec_fn(cmd.argv, cwd, env)
-                    lane_peak_rss = max(lane_peak_rss, res.peak_rss_mib)
-                    passed, skipped, zerr = check_zero_skip(
-                        res.stdout,
-                        res.stderr,
-                        expect_tests=cmd.expect_tests,
-                        allow_known_ignored=allow_known_ignored,
-                    )
-                    cmd_ok = (res.returncode == 0) and (zerr is None)
-                    if cmd_ok:
-                        lane_tests_passed += passed
-                        lane_tests_skipped += skipped
-                        cmd_records.append(
-                            {
-                                "argv": list(cmd.argv),
-                                "cwd": str(cwd),
-                                "returncode": res.returncode,
-                                "duration_s": round(res.duration_s, 4),
-                                "peak_rss_mib": round(res.peak_rss_mib, 3),
-                                "tests_passed": passed,
-                                "tests_skipped": skipped,
-                                "retries": attempt,
-                            }
-                        )
-                        break
-
-                    should_retry = (
-                        attempt < max_retries
-                        and (
-                            retry_policy == "always"
-                            or (retry_policy == "transient" and _is_transient_failure(res))
-                        )
-                    )
-                    if should_retry:
-                        attempt += 1
-                        lane_retries += 1
-                        with lock:
-                            total_retries += 1
-                        continue
-
-                    lane_status = "failed"
-                    lane_tests_passed += passed
-                    lane_tests_skipped += skipped
-                    if zerr is not None:
-                        lane_error = zerr
-                    else:
-                        tail = (res.stderr or res.stdout).strip().splitlines()
-                        hint = tail[-1] if tail else f"exit code {res.returncode}"
-                        lane_error = f"command `{ ' '.join(cmd.argv) }` failed ({res.returncode}): {hint}"
-                    cmd_records.append(
-                        {
-                            "argv": list(cmd.argv),
-                            "cwd": str(cwd),
-                            "returncode": res.returncode,
-                            "duration_s": round(res.duration_s, 4),
-                            "peak_rss_mib": round(res.peak_rss_mib, 3),
-                            "tests_passed": passed,
-                            "tests_skipped": skipped,
-                            "retries": attempt,
-                            "error": lane_error,
-                        }
-                    )
-                    break
-                if lane_status != "passed":
-                    break
-
-        lane_duration = time.monotonic() - lane_start
-        with cond:
-            _account_interval(time.monotonic())
-            active_workers -= 1
-            if spec.uses_cargo:
-                active_cargo -= 1
-            peak_rss_mib = max(peak_rss_mib, lane_peak_rss)
-            status[name] = lane_status
-            if lane_status != "passed" and fail_fast:
-                abort_new = True
-            lane_results[name] = {
-                "name": name,
-                "status": lane_status,
-                "depends_on": list(spec.depends_on),
-                "uses_cargo": spec.uses_cargo,
-                "duration_s": round(lane_duration, 4),
-                "retries": lane_retries,
-                "peak_rss_mib": round(lane_peak_rss, 3),
-                "tests_passed": lane_tests_passed,
-                "tests_skipped": lane_tests_skipped,
-                "error": lane_error,
-                "commands": cmd_records,
+            cwd = (root_path / cmd.cwd_rel).resolve()
+            record = {
+                "argv": list(cmd.argv),
+                "cwd": str(cwd),
+                "returncode": None,
+                "duration_s": 0.0,
+                "tests_passed": 0,
+                "tests_skipped": 0,
             }
-            cond.notify_all()
+            result["commands"].append(record)
+            if dry_run:
+                record.update(dry_run=True, returncode=0)
+                continue
+
+            env = dict(base_env)
+            env.update(cmd.env)
+            attempt = 0
+            while True:
+                record["retries"] = attempt
+                started = time.monotonic()
+                try:
+                    res = exec_fn(cmd.argv, cwd, env)
+                except BaseException as exc:
+                    # No child exit code exists when the launch itself fails.
+                    record["duration_s"] = round(time.monotonic() - started, 4)
+                    record["error"] = (
+                        f"command `{' '.join(cmd.argv)}` in `{cwd}`: {type(exc).__name__}: {exc}"
+                    )
+                    result.update(status="failed", error=record["error"])
+                    return
+
+                result["peak_rss_mib"] = max(result["peak_rss_mib"], res.peak_rss_mib)
+                passed, skipped, zerr = check_zero_skip(
+                    res.stdout,
+                    res.stderr,
+                    expect_tests=cmd.expect_tests,
+                    allow_known_ignored=allow_known_ignored,
+                )
+                cmd_ok = res.returncode == 0 and zerr is None
+                if not cmd_ok and attempt < max_retries and (
+                    retry_policy == "always"
+                    or (retry_policy == "transient" and _is_transient_failure(res))
+                ):
+                    attempt += 1
+                    result["retries"] += 1
+                    continue
+
+                result["tests_passed"] += passed
+                result["tests_skipped"] += skipped
+                record.update(
+                    returncode=res.returncode,
+                    duration_s=round(res.duration_s, 4),
+                    peak_rss_mib=round(res.peak_rss_mib, 3),
+                    tests_passed=passed,
+                    tests_skipped=skipped,
+                )
+                if cmd_ok:
+                    break
+                if zerr is None:
+                    tail = (res.stderr or res.stdout).strip().splitlines()
+                    hint = tail[-1] if tail else f"exit code {res.returncode}"
+                    zerr = f"command `{' '.join(cmd.argv)}` failed ({res.returncode}): {hint}"
+                record["error"] = zerr
+                result.update(status="failed", error=zerr)
+                return
+        result["status"] = "passed"
+
+    def _finish_lane(name: str, result: dict) -> None:
+        # Caller holds cond. Release both reservations and publish the terminal
+        # state before the scheduler can dispatch another lane.
+        nonlocal active_workers, active_cargo, total_retries, peak_rss_mib, abort_new
+        _account_interval(time.monotonic())
+        active_workers -= 1
+        if lane_map[name].uses_cargo:
+            active_cargo -= 1
+        total_retries += result["retries"]
+        peak_rss_mib = max(peak_rss_mib, result["peak_rss_mib"])
+        result["peak_rss_mib"] = round(result["peak_rss_mib"], 3)
+        status[name] = result["status"]
+        if status[name] == "failed" and fail_fast:
+            abort_new = True
+        lane_results[name] = result
+        cond.notify_all()
+
+    def _run_one_lane(name: str) -> None:
+        start = time.monotonic()
+        result = _lane_result(name, "failed")
+        try:
+            _execute_lane(name, result)
+        except BaseException as exc:
+            # Even a worker exiting during preparation or result parsing must
+            # leave a failure report and wake the scheduler.
+            result.update(status="failed", error=f"{type(exc).__name__}: {exc}")
+        finally:
+            result["duration_s"] = round(time.monotonic() - start, 4)
+            with cond:
+                _finish_lane(name, result)
 
     with cond:
         while True:
             now = time.monotonic()
             _account_interval(now)
 
-            # Transition pending lanes whose dependencies settled.
-            changed = True
-            while changed:
-                changed = False
-                for name in topo_order:
-                    if status[name] != "pending":
-                        continue
-                    deps = lane_map[name].depends_on
-                    if any(status[d] in ("failed", "blocked") for d in deps):
-                        status[name] = "blocked"
-                        lane_results[name] = {
-                            "name": name,
-                            "status": "blocked",
-                            "depends_on": list(deps),
-                            "uses_cargo": lane_map[name].uses_cargo,
-                            "duration_s": 0.0,
-                            "retries": 0,
-                            "peak_rss_mib": 0.0,
-                            "tests_passed": 0,
-                            "tests_skipped": 0,
-                            "error": "upstream dependency failed or was blocked",
-                            "commands": [],
-                        }
-                        changed = True
-                    elif abort_new:
-                        status[name] = "blocked"
-                        lane_results[name] = {
-                            "name": name,
-                            "status": "blocked",
-                            "depends_on": list(deps),
-                            "uses_cargo": lane_map[name].uses_cargo,
-                            "duration_s": 0.0,
-                            "retries": 0,
-                            "peak_rss_mib": 0.0,
-                            "tests_passed": 0,
-                            "tests_skipped": 0,
-                            "error": "aborted due to fail-fast on prior failure",
-                            "commands": [],
-                        }
-                        changed = True
-                    elif all(status[d] == "passed" for d in deps):
+            # Topological order settles blocked dependencies in a single pass.
+            for name in topo_order:
+                if status[name] not in ("pending", "ready"):
+                    continue
+                deps = lane_map[name].depends_on
+                if any(status[d] in ("failed", "blocked") for d in deps):
+                    reason = "upstream dependency failed or was blocked"
+                elif abort_new:
+                    reason = "aborted due to fail-fast on prior failure"
+                else:
+                    if status[name] == "pending" and all(status[d] == "passed" for d in deps):
                         status[name] = "ready"
                         ready_since[name] = now
+                    continue
+                status[name] = "blocked"
+                lane_results[name] = _lane_result(name, "blocked", reason)
 
             # Launch as many ready lanes as bounded concurrency permits (prefer non-cargo if cargo slot is full).
             for name in topo_order:
                 if status[name] != "ready":
                     continue
-                if active_workers >= max_workers:
+                if abort_new or active_workers >= max_workers:
                     break
                 if lane_map[name].uses_cargo and active_cargo >= max_cargo_workers:
                     continue
@@ -975,9 +945,14 @@ def run_swarm(
                 active_workers += 1
                 if lane_map[name].uses_cargo:
                     active_cargo += 1
-                t = threading.Thread(target=_run_one_lane, args=(name,), daemon=True)
-                running_threads.append(t)
-                t.start()
+                try:
+                    t = threading.Thread(target=_run_one_lane, args=(name,), daemon=True)
+                    t.start()
+                except Exception as exc:
+                    error = f"worker start failed: {type(exc).__name__}: {exc}"
+                    _finish_lane(name, _lane_result(name, "failed", error))
+                else:
+                    running_threads.append(t)
 
             if all(status[n] in ("passed", "failed", "blocked") for n in topo_order):
                 break
