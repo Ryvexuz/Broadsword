@@ -1070,3 +1070,169 @@ pathlib.Path(sys.argv[1] + '-survived').write_text('finished')
         );
     }
 }
+
+mod input_parity {
+    use super::*;
+
+    fn pair(cli: &[&str], tool: &str, arguments: &str, field: &str, code: i32) {
+        let root = Root::new("input-parity", 30, 128);
+        root.project("p", PASSING, false);
+        let out = Command::new(bin())
+            .args(cli)
+            .current_dir(&root.dir)
+            .output()
+            .unwrap();
+        let mut s = Server::start(root);
+        s.init("2025-06-18");
+        let reply = s.tool(2, tool, arguments);
+        assert_eq!(s.finish(), 0);
+        assert_eq!(out.status.code(), Some(code));
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        let first = stderr.lines().next().expect("field diagnostic");
+        let msg = text(&reply);
+        assert!(is_error(&reply), "{msg}");
+        assert!(msg.contains(field), "{msg}");
+        assert!(
+            first.contains(field) && !first.starts_with("usage:"),
+            "{first}"
+        );
+        if code == 64 {
+            assert!(out.stdout.is_empty());
+            assert!(stderr.contains("usage: broadsword <command>"));
+            assert!(reply
+                .get("result")
+                .unwrap()
+                .get("structuredContent")
+                .is_none());
+        } else {
+            assert_eq!(exit_code(&reply), code.to_string());
+        }
+        for dir in ["state/tasks", "state/queue", "state/jobs"] {
+            let path = s._root.dir.join(dir);
+            assert!(
+                !path.exists() || fs::read_dir(&path).unwrap().next().is_none(),
+                "{dir}"
+            );
+        }
+    }
+
+    macro_rules! invalid {
+        ($test:ident, $args:expr, $name:literal, $json:literal, $field:literal) => {
+            #[test]
+            fn $test() {
+                pair($args, $name, $json, $field, 64);
+            }
+        };
+    }
+
+    invalid!(
+        k03_title,
+        &["task", "add", "p", "--claim", "x"],
+        "task_add",
+        r#"{"project":"p","claims":["x"]}"#,
+        "title"
+    );
+    invalid!(
+        k03_claims,
+        &["task", "add", "p", "--title", "x"],
+        "task_add",
+        r#"{"project":"p","title":"x"}"#,
+        "claims"
+    );
+    invalid!(
+        k03_project,
+        &["task", "add", "--title", "x", "--claim", "f"],
+        "task_add",
+        r#"{"title":"x","claims":["f"]}"#,
+        "project"
+    );
+    invalid!(
+        k03_check,
+        &["task", "check", "p"],
+        "task_check",
+        r#"{"project":"p"}"#,
+        "claims"
+    );
+    invalid!(
+        k03_owner,
+        &["task", "start", "t"],
+        "task_start",
+        r#"{"id":"t"}"#,
+        "owner"
+    );
+    invalid!(
+        k03_coder,
+        &["queue", "add", "t", "--risk", "low"],
+        "queue_add",
+        r#"{"task":"t","risk":"low"}"#,
+        "coder"
+    );
+    invalid!(
+        k03_risk,
+        &["queue", "add", "t", "--coder", "x"],
+        "queue_add",
+        r#"{"task":"t","coder":"x"}"#,
+        "risk"
+    );
+    invalid!(
+        k03_command,
+        &["run", "p", "--"],
+        "run",
+        r#"{"project":"p","command":[]}"#,
+        "command"
+    );
+    invalid!(k03_build, &["build"], "build", "{}", "project");
+    invalid!(
+        k03_unknown,
+        &["task", "list", "--unknown", "x"],
+        "task_list",
+        r#"{"unknown":"x"}"#,
+        "unknown"
+    );
+    invalid!(
+        k03_worktree,
+        &["worktree", "remove", "--keep-branch"],
+        "worktree_remove",
+        r#"{"keep_branch":true}"#,
+        "id"
+    );
+    invalid!(
+        k03_entry,
+        &["queue", "cancel"],
+        "queue_cancel",
+        "{}",
+        "entry"
+    );
+    invalid!(
+        k03_abandon,
+        &["recover", "--abandon"],
+        "abandon",
+        "{}",
+        "id"
+    );
+    invalid!(
+        k03_missing_value,
+        &["test", "p", "--task"],
+        "test",
+        r#"{"project":"p","task":false}"#,
+        "task"
+    );
+    invalid!(
+        k03_duplicate,
+        &["task", "list", "--status", "open", "--status", "open"],
+        "task_list",
+        r#"{"status":"open","status":"open"}"#,
+        "status"
+    );
+
+    #[test]
+    fn k03_invalid_state_preserves_exit_code() {
+        pair(
+            &["task", "list", "--status", "bad"],
+            "task_list",
+            r#"{"status":"bad"}"#,
+            "status",
+            2,
+        );
+    }
+}

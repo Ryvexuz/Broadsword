@@ -21,6 +21,7 @@
 //! (bad arguments, refusal, non-zero exit, timeout) is a normal result with `isError: true`.
 
 use crate::config::Config;
+use crate::error::InputError;
 use crate::json::{self, J};
 use crate::reviewer::Secrets;
 use crate::scrub;
@@ -295,46 +296,31 @@ fn kind(v: &J) -> &'static str {
 /// Check `arguments` against the tool's inputSchema (the registry's `Param`s: what tools/list publishes) and
 /// convert it to typed inputs. The message says what is wrong and what is accepted.
 pub fn validate_args(tool: &tools::Tool, members: &[(String, J)]) -> Result<Inputs, String> {
-    let accepted = || {
-        if tool.params.is_empty() {
-            "it takes no arguments".to_string()
-        } else {
-            format!(
-                "it accepts: {}",
-                tool.params
-                    .iter()
-                    .map(|p| p.name)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-        }
-    };
+    validate_inputs(tool, members).map_err(|e| e.to_string())
+}
+
+fn validate_inputs(tool: &tools::Tool, members: &[(String, J)]) -> Result<Inputs, InputError> {
     for (i, (k, _)) in members.iter().enumerate() {
         if !tool.params.iter().any(|p| p.name == k) {
-            return Err(format!(
-                "unknown argument `{k}` for tool `{}`; {}",
-                tool.name,
-                accepted()
-            ));
+            return Err(tool.unknown(k));
         }
         if members[..i].iter().any(|(k2, _)| k2 == k) {
-            return Err(format!("argument `{k}` is given more than once"));
+            return Err(InputError::Duplicate(k.clone()));
         }
     }
     let mut inputs = Inputs::default();
     for p in tool.params {
         let Some((_, v)) = members.iter().find(|(k, _)| k == p.name) else {
             if p.required {
-                return Err(format!(
-                    "missing required argument `{}` ({}) for tool `{}`",
-                    p.name,
-                    p.ty.name(),
-                    tool.name
-                ));
+                return Err(tool.missing(p));
             }
             continue;
         };
-        let wrong = |want: &str| format!("argument `{}` must be {want}, got {}", p.name, kind(v));
+        let invalid = |reason: String| InputError::Invalid {
+            field: p.name,
+            reason,
+        };
+        let wrong = |want: &str| invalid(format!("must be {want}, got {}", kind(v)));
         let val = match (p.ty, v) {
             (Ty::String, J::Str(s)) => Val::Str(s.clone()),
             (Ty::String, _) => return Err(wrong("a string")),
@@ -347,9 +333,11 @@ pub fn validate_args(tool: &tools::Tool, members: &[(String, J)]) -> Result<Inpu
             (Ty::StringArray, J::Arr(items)) => {
                 let strings: Option<Vec<String>> =
                     items.iter().map(|x| x.str().map(String::from)).collect();
-                let strings = strings.ok_or_else(|| format!("argument `{}` must be an array of strings; at least one item is not a string", p.name))?;
+                let strings = strings.ok_or_else(|| {
+                    invalid("must be an array of strings; at least one item is not a string".into())
+                })?;
                 if p.required && strings.is_empty() {
-                    return Err(format!("argument `{}` must not be an empty array", p.name));
+                    return Err(invalid("must not be an empty array".into()));
                 }
                 Val::List(strings)
             }
@@ -389,9 +377,11 @@ pub fn prepare_call(params: Option<&J>) -> Result<Prepared, Reject> {
             tool.cli
         )));
     }
-    let inputs = validate_args(tool, members).map_err(Reject::Tool)?;
-    tools::check_string_inputs(tool, &inputs).map_err(Reject::Tool)?;
-    let args = (tool.to_args)(&inputs);
+    let inputs = validate_inputs(tool, members).map_err(|e| Reject::Tool(e.to_string()))?;
+    tools::validate_strings(tool, &inputs).map_err(|e| Reject::Tool(e.to_string()))?;
+    let args = tool
+        .checked_args(&inputs)
+        .map_err(|e| Reject::Tool(e.to_string()))?;
     // Whatever was accepted must come back as this very tool from the command line, or the child would run something else.
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     match tools::resolve(&refs) {

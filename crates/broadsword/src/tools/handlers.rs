@@ -17,10 +17,10 @@ fn flag(ok: bool) -> &'static str {
     }
 }
 
-pub(super) fn cmd_status(cfg: &Config) -> Result<(), String> {
-    let d = sys::disk(&cfg.root)?;
-    let r = sys::ram()?;
-    let cpu = sys::cpu_percent(Duration::from_secs(1))?;
+pub(super) fn cmd_status(cfg: &Config) -> crate::error::Result<()> {
+    let d = sys::disk(&cfg.root).map_err(Error::Sys)?;
+    let r = sys::ram().map_err(Error::Sys)?;
+    let cpu = sys::cpu_percent(Duration::from_secs(1)).map_err(Error::Sys)?;
     println!(
         "disk: {} free of {} (floor {} GB) [{}]",
         pause::gb(d.free),
@@ -57,7 +57,7 @@ pub(super) fn run_cleanup(cfg: &Config) {
     cleanup::print_report(&r);
 }
 
-pub(super) fn cmd_watch(cfg: &Config) -> Result<(), String> {
+pub(super) fn cmd_watch(cfg: &Config) -> crate::error::Result<()> {
     println!(
         "watching: disk every {}s, cleanup every {}h, floor {} GB (Ctrl+C to stop)",
         cfg.disk_check_every_seconds, cfg.cleanup_every_hours, cfg.disk_floor_gb
@@ -84,7 +84,7 @@ pub(super) fn cmd_watch(cfg: &Config) -> Result<(), String> {
     }
 }
 
-pub(super) fn cmd_resume(cfg: &Config, force: bool) -> Result<ExitCode, String> {
+pub(super) fn cmd_resume(cfg: &Config, force: bool) -> crate::error::Result<ExitCode> {
     if !pause::is_paused(&cfg.root) {
         println!("not paused");
         return Ok(ExitCode::SUCCESS);
@@ -92,7 +92,7 @@ pub(super) fn cmd_resume(cfg: &Config, force: bool) -> Result<ExitCode, String> 
     let free = free_now(cfg);
     match pause::resume_decision(free, cfg.floor_bytes(), force) {
         Ok(()) => {
-            std::fs::remove_file(pause::pause_path(&cfg.root)).map_err(|e| e.to_string())?;
+            std::fs::remove_file(pause::pause_path(&cfg.root)).map_err(Error::io_cwd)?;
             println!("resumed (free space {})", pause::gb(free));
             Ok(ExitCode::SUCCESS)
         }
@@ -135,24 +135,11 @@ pub fn guard_refusal(cfg: &Config, project: &str, task: Option<&str>) -> Option<
     None
 }
 
-pub(super) fn job_tool(cfg: &Config, kind: &str, i: &Inputs) -> Result<ExitCode, String> {
-    let project = i.require("project")?;
-    Ok(guarded(cfg, project, i.str("task"), || {
-        job::cmd_job(cfg, kind, project, i.str("task"))
+pub(super) fn job_tool(cfg: &Config, kind: &str, i: &Inputs) -> crate::error::Result<ExitCode> {
+    let project = i.require(Text::Project)?;
+    Ok(guarded(cfg, project, i.text(Text::Task), || {
+        job::cmd_job(cfg, kind, project, i.text(Text::Task))
     }))
-}
-
-/// The command line of a build, test or check call: `<kind> <project> [--task <id>]`.
-pub(super) fn job_args(kind: &str, i: &Inputs) -> Vec<String> {
-    let mut v = vec![
-        kind.to_string(),
-        i.str("project").unwrap_or_default().into(),
-    ];
-    if let Some(t) = i.str("task") {
-        v.push("--task".into());
-        v.push(t.into());
-    }
-    v
 }
 
 pub(super) fn cmd_tools(name: Option<&str>, as_json: bool) -> ExitCode {

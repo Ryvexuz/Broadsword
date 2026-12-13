@@ -5,6 +5,57 @@ use std::path::PathBuf;
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Input failures before dispatch. The CLI and MCP render the same field names.
+#[derive(Debug, PartialEq)]
+pub enum InputError {
+    Missing {
+        tool: &'static str,
+        field: &'static str,
+        kind: &'static str,
+    },
+    Unknown {
+        tool: &'static str,
+        field: String,
+        accepted: Vec<&'static str>,
+    },
+    Duplicate(String),
+    Invalid {
+        field: &'static str,
+        reason: String,
+    },
+    Syntax(&'static str),
+}
+
+impl fmt::Display for InputError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing { tool, field, kind } => {
+                write!(
+                    f,
+                    "missing required argument `{field}` ({kind}) for tool `{tool}`"
+                )
+            }
+            Self::Unknown {
+                tool,
+                field,
+                accepted,
+            } => {
+                write!(f, "unknown argument `{field}` for tool `{tool}`; ")?;
+                if accepted.is_empty() {
+                    write!(f, "it takes no arguments")
+                } else {
+                    write!(f, "it accepts: {}", accepted.join(", "))
+                }
+            }
+            Self::Duplicate(field) => write!(f, "argument `{field}` is given more than once"),
+            Self::Invalid { field, reason } => write!(f, "argument `{field}` {reason}"),
+            Self::Syntax(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for InputError {}
+
 #[derive(Debug)]
 pub enum Error {
     Io {
@@ -27,6 +78,7 @@ pub enum Error {
     Refused(String),
     Sys(String),
     Protocol(String),
+    Input(InputError),
 }
 
 impl Error {
@@ -97,6 +149,7 @@ impl fmt::Display for Error {
                 write!(f, "{lock} busy (waited {waited_s}s)")
             }
             Self::Refused(msg) | Self::Sys(msg) | Self::Protocol(msg) => write!(f, "{msg}"),
+            Self::Input(err) => err.fmt(f),
         }
     }
 }
@@ -105,6 +158,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io { source, .. } => Some(source),
+            Self::Input(err) => Some(err),
             _ => None,
         }
     }

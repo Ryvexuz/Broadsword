@@ -11,6 +11,9 @@
 //! should choose to call, so it lives in `main.rs` as a CLI command outside this table.
 
 use crate::config::Config;
+use crate::error::{Error, InputError};
+mod cli;
+pub use cli::resolve_checked;
 use crate::{cleanup, install, job, json, pause, queue, recover, sys, task, worktree};
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime};
@@ -75,13 +78,13 @@ pub struct Tool {
     pub cli_examples: &'static [&'static str],
     /// Match the full argument list (command word included) and extract typed inputs.
     pub parse: fn(&[&str]) -> Option<Inputs>,
-    /// The inverse of `parse`: command-line arguments (without the program name) that parse back to these inputs.
-    /// The MCP server runs a call as `broadsword <to_args>` in a child process.
+    /// Legacy projection for schema-valid inputs. Invalid shapes give no command.
+    /// Use `checked_args` to retain the reason, as the MCP server does.
     pub to_args: fn(&Inputs) -> Vec<String>,
     /// False for a tool that never ends (`watch`): the MCP server refuses it.
     pub mcp_callable: bool,
     /// Do the work. `Err` is printed as `broadsword: <message>` and exits 1.
-    pub handler: fn(&Config, &Inputs) -> Result<ExitCode, String>,
+    pub handler: fn(&Config, &Inputs) -> crate::error::Result<ExitCode>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -125,9 +128,53 @@ impl Inputs {
             _ => Vec::new(),
         }
     }
-    fn require(&self, name: &str) -> Result<&str, String> {
-        self.str(name)
-            .ok_or_else(|| format!("missing required input `{name}`"))
+    fn require(&self, key: Text) -> crate::error::Result<&str> {
+        self.text(key).ok_or_else(|| {
+            Error::Input(InputError::Invalid {
+                field: key.name(),
+                reason: "is required".into(),
+            })
+        })
+    }
+
+    fn text(&self, key: Text) -> Option<&str> {
+        self.str(key.name())
+    }
+}
+
+/// Handlers take typed keys. String names stay at the registry and wire boundaries.
+#[derive(Clone, Copy)]
+enum Text {
+    Project,
+    Task,
+    Id,
+    Title,
+    Owner,
+    Brief,
+    Note,
+    Status,
+    Entry,
+    Risk,
+    Coder,
+    Name,
+}
+
+impl Text {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Project => "project",
+            Self::Task => "task",
+            Self::Id => "id",
+            Self::Title => "title",
+            Self::Owner => "owner",
+            Self::Brief => "brief",
+            Self::Note => "note",
+            Self::Status => "status",
+            Self::Entry => "entry",
+            Self::Risk => "risk",
+            Self::Coder => "coder",
+            Self::Name => "name",
+        }
     }
 }
 
@@ -150,8 +197,12 @@ const FREE_TEXT: &[(&str, &str, bool)] = &[
 /// table says so, from the line-break rule. NUL is refused everywhere. Array parameters (the `run` command) are meant to be
 /// arguments and may include dashes, line breaks and empty values after the program name. The MCP server calls this before `to_args`. Each parameter's description says which rule applies.
 pub fn check_string_inputs(tool: &Tool, inputs: &Inputs) -> Result<(), String> {
+    validate_strings(tool, inputs).map_err(|e| e.to_string())
+}
+
+pub(crate) fn validate_strings(tool: &Tool, inputs: &Inputs) -> crate::error::Result<()> {
     if tool.name == "run" {
-        job::validate_run(&inputs.list("command"))?;
+        job::validate_run(&inputs.list("command")).map_err(Error::Refused)?;
     }
     for p in tool.params.iter().filter(|p| p.ty == Ty::String) {
         let Some(v) = inputs.str(p.name) else {
@@ -160,17 +211,18 @@ pub fn check_string_inputs(tool: &Tool, inputs: &Inputs) -> Result<(), String> {
         let free = FREE_TEXT
             .iter()
             .find(|(t, n, _)| *t == tool.name && *n == p.name);
+        let invalid = |reason: &str| Error::Input(InputError::Invalid {
+            field: p.name,
+            reason: reason.into(),
+        });
         if v.starts_with('-') && free.is_none() {
-            return Err(format!("argument `{}` must not start with `-`: it would be read as a command-line option, not as a value; got {v:?}", p.name));
+            return Err(invalid("must not start with `-`: it would be read as a command-line option, not as a value"));
         }
         if v.contains('\0') {
-            return Err(format!("argument `{}` must not contain a NUL", p.name));
+            return Err(invalid("must not contain a NUL"));
         }
         if v.contains(['\n', '\r']) && !free.is_some_and(|(_, _, multi)| *multi) {
-            return Err(format!(
-                "argument `{}` must not contain a line break",
-                p.name
-            ));
+            return Err(invalid("must not contain a line break"));
         }
     }
     Ok(())
@@ -226,11 +278,27 @@ const E0: ExitDoc = ExitDoc {
     meaning: "success",
 };
 
+// Keep the original function-pointer API for callers using individual registry
+// entries. The CLI and MCP use the fallible variants to surface diagnostics.
+macro_rules! registered {
+    (name: $name:literal, $($fields:tt)*) => {
+        Tool {
+            name: $name,
+            parse: |args| resolve(args).and_then(|(t, i)| (t.name == $name).then_some(i)),
+            to_args: |i| match find($name).expect("registered tool").checked_args(i) {
+                Ok(args) => args,
+                Err(_) => Vec::new(), // no executable command for a malformed legacy call
+            },
+            $($fields)*
+        }
+    }
+}
+
 mod board_tools;
 mod handlers;
 pub use handlers::guard_refusal;
 use handlers::{
-    cmd_resume, cmd_status, cmd_tools, cmd_watch, guarded, job_args, job_tool, run_cleanup,
+    cmd_resume, cmd_status, cmd_tools, cmd_watch, guarded, job_tool, run_cleanup,
 };
 mod job_tools;
 mod queue_tools;
@@ -271,126 +339,6 @@ pub static TOOLS: &[Tool] = &[
     queue_tools::QUEUE_CANCEL,
 ];
 
-fn finish_args(verb: &str, i: &Inputs) -> Vec<String> {
-    let mut v = vec![
-        "task".to_string(),
-        verb.into(),
-        i.str("id").unwrap_or_default().into(),
-    ];
-    if let Some(n) = i.str("note") {
-        v.push("--note".into());
-        v.push(n.into());
-    }
-    v
-}
-
-/// Parse `task <sub> [<positional>] [--flag value]...` into inputs in the tool's parameter order (`order`).
-/// `flags` are (flag, input name, repeatable); a repeatable flag collects a list. Anything unknown, repeated or
-/// missing (every name in `order` before the first optional one is required) makes it `None`.
-fn parse_task(
-    a: &[&str],
-    sub: &str,
-    positional: Option<&'static str>,
-    flags: &[(&str, &'static str, bool)],
-    order: &[&'static str],
-) -> Option<Inputs> {
-    parse_sub(a, "task", sub, positional, flags, order)
-}
-
-/// `parse_task` for any command word: `<word> <sub> [<positional>] [--flag value]...` (`queue add ...`, `task add ...`).
-fn parse_sub(
-    a: &[&str],
-    word: &str,
-    sub: &str,
-    positional: Option<&'static str>,
-    flags: &[(&str, &'static str, bool)],
-    order: &[&'static str],
-) -> Option<Inputs> {
-    let rest = match a {
-        [w, s, rest @ ..] if *w == word && *s == sub => rest,
-        _ => return None,
-    };
-    let mut pos: Option<&str> = None;
-    let mut singles: Vec<(&'static str, &str)> = Vec::new();
-    let mut lists: Vec<(&'static str, Vec<String>)> = Vec::new();
-    let mut it = rest.iter().copied();
-    while let Some(w) = it.next() {
-        if let Some((_, name, multi)) = flags.iter().find(|(f, _, _)| *f == w) {
-            let v = it.next()?;
-            if *multi {
-                match lists.iter_mut().find(|(n, _)| n == name) {
-                    Some((_, l)) => l.push(v.into()),
-                    None => lists.push((name, vec![v.into()])),
-                }
-            } else if singles.iter().any(|(n, _)| n == name) {
-                return None;
-            } else {
-                singles.push((name, v));
-            }
-        } else if w.starts_with("--") || positional.is_none() || pos.is_some() {
-            return None;
-        } else {
-            pos = Some(w);
-        }
-    }
-    let mut inputs = Inputs::default();
-    for name in order {
-        if Some(*name) == positional {
-            inputs = inputs.with(name, Val::Str(pos?.into()));
-        } else if let Some((_, v)) = singles.iter().find(|(n, _)| n == name) {
-            inputs = inputs.with(name, Val::Str((*v).into()));
-        } else if let Some((_, l)) = lists.iter().find(|(n, _)| n == name) {
-            inputs = inputs.with(name, Val::List(l.clone()));
-        } else if required_by_shape(word, sub, name) {
-            return None;
-        }
-    }
-    Some(inputs)
-}
-
-/// Parse `worktree <sub> [<id>] [flag]`: the id is the one positional (when `positional`), `flag` an optional boolean flag
-/// given as (command-line flag, input name). Anything else makes it `None`.
-fn parse_worktree(
-    a: &[&str],
-    sub: &str,
-    positional: bool,
-    flag: Option<(&str, &'static str)>,
-) -> Option<Inputs> {
-    let rest = match a {
-        ["worktree", s, rest @ ..] if *s == sub => rest,
-        _ => return None,
-    };
-    let (mut id, mut on) = (None, false);
-    for w in rest {
-        if flag.is_some_and(|(f, _)| f == *w) && !on {
-            on = true;
-        } else if w.starts_with("--") || !positional || id.is_some() {
-            return None;
-        } else {
-            id = Some(*w);
-        }
-    }
-    let mut inputs = Inputs::default();
-    if positional {
-        inputs = inputs.with("id", Val::Str(id?.into()));
-    }
-    if on {
-        inputs = inputs.with(flag?.1, Val::Bool(true));
-    }
-    Some(inputs)
-}
-
-/// Which inputs of each `task` subcommand must be present.
-fn required_by_shape(word: &str, sub: &str, name: &str) -> bool {
-    matches!(
-        (word, sub, name),
-        ("task", "add", "title" | "claims")
-            | ("task", "start", "owner")
-            | ("task", "check", "claims")
-            | ("queue", "add", "risk" | "coder")
-    )
-}
-
 /// The exit codes shared by build, test and check.
 const JOB_EXITS: &[ExitDoc] = &[
     ExitDoc { code: "0", meaning: "every step succeeded" },
@@ -400,28 +348,13 @@ const JOB_EXITS: &[ExitDoc] = &[
     ExitDoc { code: "4", meaning: "killed: free disk fell below the floor while the job ran; Broadsword ran one cleanup pass, and is now paused unless that freed enough space" },
 ];
 
-fn parse_tools(a: &[&str]) -> Option<Inputs> {
-    let rest = a.strip_prefix(&["tools"])?;
-    let mut inputs = Inputs::default();
-    for w in rest {
-        if *w == "--json" {
-            inputs = inputs.with("json", Val::Bool(true));
-        } else if w.starts_with("--") || inputs.get("name").is_some() {
-            return None;
-        } else {
-            inputs = inputs.with("name", Val::Str((*w).into()));
-        }
-    }
-    Some(inputs)
-}
-
 pub fn find(name: &str) -> Option<&'static Tool> {
     TOOLS.iter().find(|t| t.name == name)
 }
 
 /// CLI arguments -> registry entry plus typed inputs. `None` = not a tool command line.
 pub fn resolve(args: &[&str]) -> Option<(&'static Tool, Inputs)> {
-    TOOLS.iter().find_map(|t| (t.parse)(args).map(|i| (t, i)))
+    resolve_checked(args).ok()
 }
 
 pub fn usage_text() -> String {

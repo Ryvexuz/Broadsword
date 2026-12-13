@@ -178,8 +178,14 @@ pub fn run_cli() -> ExitCode {
     if args == ["hook", "pre-tool"] {
         return cmd_hook(&cfg);
     }
-    let Some((tool, inputs)) = tools::resolve(&args) else {
-        return usage();
+    let (tool, inputs) = match tools::resolve_checked(&args) {
+        Ok(call) => call,
+        Err(e) => {
+            if !args.is_empty() {
+                eprintln!("broadsword: {e}");
+            }
+            return usage();
+        }
     };
     (tool.handler)(&cfg, &inputs).unwrap_or_else(|e| {
         eprintln!("broadsword: {e}");
