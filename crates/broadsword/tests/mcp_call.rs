@@ -580,6 +580,7 @@ fn argv_probe(mcp: bool) {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     std::fs::write("actual.argv", args.join("\0")).unwrap();
+    std::fs::write("actual.argc", args.len().to_string()).unwrap();
 }
 "#,
     )
@@ -671,6 +672,46 @@ fn main() {
     }
     if let Some(s) = server.as_mut() {
         assert_eq!(s.finish(), 0);
+    } else {
+        let invoke = |args: &[&str]| {
+            let output = Command::new(bin())
+                .args(["run", "p", "--"])
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        };
+        // A single argument remains a trusted shell line. It needs shell
+        // quotes around an executable path with spaces even without args.
+        invoke(&[&format!(
+            r#"".{}argument recorder{suffix}""#,
+            std::path::MAIN_SEPARATOR
+        )]);
+        assert_eq!(
+            fs::read_to_string(project.join("actual.argc")).unwrap(),
+            "0"
+        );
+        assert_eq!(fs::read(project.join("actual.argv")).unwrap().len(), 0);
+        // Cargo owns the manifest flag. Its child receives the literal tail.
+        invoke(&[
+            "cargo",
+            "run",
+            "--offline",
+            "--manifest-path",
+            "Cargo.toml",
+            "--",
+            "",
+            "a\"b",
+        ]);
+        assert_eq!(
+            fs::read_to_string(project.join("actual.argc")).unwrap(),
+            "2"
+        );
+        assert_eq!(
+            fs::read_to_string(project.join("actual.argv")).unwrap(),
+            "\0a\"b"
+        );
     }
 }
 

@@ -27,7 +27,13 @@ fn prepare_run(
     let projected;
     let input = match argv {
         Some(args) if args.iter().any(|arg| arg.contains("--manifest-path")) => {
-            if args.iter().any(|arg| arg.is_empty() || arg.contains('"')) {
+            // Cargo forwards the tail after -- verbatim. Keep that data out
+            // of the scanner, but never hide another manifest flag from it.
+            let end = args.iter().position(|arg| *arg == "--").unwrap_or(args.len());
+            let (args, tail) = args.split_at(end);
+            if tail.iter().any(|arg| arg.contains("--manifest-path"))
+                || args.iter().any(|arg| arg.is_empty() || arg.contains('"'))
+            {
                 return Err("refusing run: ambiguous --manifest-path arguments".into());
             }
             projected = format!("\"{}\"", args.join("\" \""));
