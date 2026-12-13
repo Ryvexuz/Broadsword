@@ -2,6 +2,13 @@
 
 Session snapshots, newest first.
 
+## 2026-12-13 — Sixth [delivery assignment](docs/DELIVERY_PLAN.md#suggested-parallel-assignments) (local Windows)
+
+- **K01.** Broadsword `4716cda` and `bb21c72` pass native argument vectors through [CLI and MCP](crates/broadsword/tests/mcp_call.rs). Both originally delivered 13 child arguments for a 12-item list. Independent replay matched all 12 and the serialized records. Seven invalid requests started zero jobs, down from two. All 64 interface tests passed. Single shell lines and documented Windows shell exceptions keep their previous behavior. The installed runner was unchanged.
+- **S03.** Forge `d920e61` updates the [DCC preview](projects/forge/host/desktop-studio/tests/dcc_preview.rs) and identifies the source on PNG and GLB exports. Stale pixels fell from 52 to zero. All six original cases, six material tests, 21 Studio shell tests, two framebuffer and binding tests and two independent document and export probes passed. S04 covers live game integration with both views.
+- **U02.** Forge `09663de` adds transactional [graph editing](projects/forge/platform/nodegraph/src/document.rs), grouping, named assets, undo and redo. The nodegraph suite went from 92 to 97 passes. Three independent probes checked rejection without changing history, reuse of grouped image nodes after reopening, and 10,007 changes in one undo step. This covers the shared editing API. Desktop controls are separate.
+- Nineteen of 109 local packages have passed their checks. The 12 external items remain pending. The 63-crate dependency check and 71-node status check passed. No roadmap node changed status. Local records are under `review/dispatch-06/`.
+
 ## 2026-12-13 — Fifth [delivery assignment](docs/DELIVERY_PLAN.md#suggested-parallel-assignments) (local Windows)
 
 - **Q02.** Broadsword `aa97435` releases the queue lane before running low-risk comparisons. Interrupted required comparisons now block automatic resume. The original driver still waits for advisory work, and an interrupted advisory can remain deferred. Independent replay passed [10 shadow](crates/broadsword/tests/queue_shadow.rs), five agreement and serialization, and four advisory tests using local processes.
