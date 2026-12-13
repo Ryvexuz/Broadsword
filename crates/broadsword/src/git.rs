@@ -10,8 +10,8 @@
 //!   writes these raw blobs back, never the filtered ones (a clean filter is not always undone by its smudge: CRLF and LF
 //!   mixed in one file come back all CRLF).
 //!
-//! Ignored files (minus build, scratch, state and `target` folders, and subject to a size cap) are one more, parentless,
-//! raw commit (`git add` never stores them). The working tree, HEAD, the branch and the real index are never changed by
+//! Only opted-in, allowlisted ignored files within the cap and outside excluded folders get a separate parentless
+//! raw commit. The working tree, HEAD, the branch and the real index are never changed by
 //! taking a snapshot.
 //!
 //! Refs (a ref cannot be both a file and a folder, so the ignored and raw snapshots live in sibling folders):
@@ -1003,6 +1003,15 @@ pub fn capture(dir: &Path, state: &Path, tag: &str, opts: &Opts) -> Result<Captu
     })
 }
 
+/// Describe the original checkpoint, even if the allowlist changed before recovery.
+pub(crate) fn ignored_coverage(ignored_ref: &str) -> String {
+    if ignored_ref.is_empty() {
+        "ignored files: none saved in this checkpoint. Rollback cannot restore their previous contents.".into()
+    } else {
+        format!("ignored files: only paths in {ignored_ref} were saved for rollback.")
+    }
+}
+
 pub struct Checkpoint {
     pub ref_name: String,
     pub commit: String,
@@ -1349,7 +1358,7 @@ impl Guard<'_> {
 }
 
 /// Roll a project's working tree back to its checkpoint.
-/// 1. Snapshot the CURRENT state (ignored files too) into brand-new refs `interrupted/<id>/<attempt>` (what `git add`
+/// 1. Snapshot the CURRENT state (including eligible opted-in ignored files) into brand-new refs `interrupted/<id>/<attempt>` (what `git add`
 ///    would store) and `interrupted-raw/<id>/<attempt>` (the exact bytes); every attempt gets new refs, created only if
 ///    absent and read back before any file is touched. Every comparison and restore below uses the exact bytes: this
 ///    attempt's raw tree and the checkpoint's (`raw_tree_of`). What to delete and restore is computed from this attempt's snapshot,
@@ -1357,7 +1366,7 @@ impl Guard<'_> {
 /// 2. Files that exist now but not in the checkpoint (new non-ignored files) are deleted; they are
 ///    saved. Files that differ from, or are missing since, the checkpoint are restored byte for byte.
 /// 3. Ignored files in the checkpoint that changed or were deleted are restored; ignored files the job
-///    created are left in place (and are in the snapshot).
+///    created are left in place. Only eligible files make it into the interrupted ignored snapshot.
 /// 4. The real index goes back to what it was at the checkpoint (or to HEAD if none was recorded), except that the
 ///    entries of secret paths stay as they are now (see `is_secret_path`).
 ///

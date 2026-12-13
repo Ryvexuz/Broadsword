@@ -54,7 +54,7 @@ Managed folder separation rule: `scratch_dir`, `build_dir`, `state_dir`, `instal
 | `alert_command` | Optional shell command invoked with alert text (empty disables alerts). |
 | `job_disk_reserve_gb` | Headroom above `disk_floor_gb` required before starting a job. |
 | `job_disk_poll_seconds` | Free-space polling cadence inside active `run`/`build`/`test`/`check` jobs. |
-| `checkpoint_ignored_max_mb` | Max total git-ignored bytes saved by `run` checkpoints; `build`, `scratch`, `state`, and `target` are always excluded. Projects only capture git-ignored files when opted in via `state/checkpoint-ignored/<project>.allow`. Secret files (`.env`, `.envrc`, `.env.*`, `.env-*`, `.env_*` in any case or NTFS short-name/stream) are **never** saved or touched. |
+| `checkpoint_ignored_max_mb` | Total MiB limit for [opted-in ignored files](#ignored-files-and-run-recovery). Setting the limit alone does not enable capture. |
 | `checkpoint_keep_last` *(optional)* | Number of newest completed `refs/broadsword/*` checkpoint families kept per repo during cleanup (defaults to `20`). |
 | `recover_lock_wait_seconds` | Wait timeout on `state/recover.lock`. |
 | `max_resumes` | Maximum consecutive automatic resumes of an interrupted job before marking failed. |
@@ -62,6 +62,23 @@ Managed folder separation rule: `scratch_dir`, `build_dir`, `state_dir`, `instal
 | `mcp_output_max_kb` | Max retained stdout/stderr tail KB per MCP tool response. |
 | `task_lock_wait_seconds` / `task_archive_days` | Task board lock timeout (`state/tasks/board.lock`) and archival age in days. |
 | `build_lock_wait_seconds` | Wait timeout for `state/build.lock`. Held across compilation (`test` releases once binaries are copied to scratch; `run` holds to completion). Sized to outlast a full `check`. |
+
+### Ignored files and run recovery
+
+**Back up important ignored files before running a command.** A `run` checkpoint normally covers tracked and non-ignored untracked regular files. It excludes secret files and leaves Git-ignored files out by default. A successful rollback can leave an ignored asset changed or missing.
+
+To opt in for a source folder named `p`, put one relative path or pattern per line in `state/checkpoint-ignored/p.allow` **before** starting the job. For example, to save one ignored asset and ignored files under one directory, use
+
+```text
+assets/local.png
+fixtures/inputs/
+```
+
+- Use the configured `state_dir` and the source folder's final name. For a task worktree, use its own folder name. For the Broadsword root, `broadsword.allow` takes precedence over the folder name.
+- Blank lines and lines starting with `#` are ignored. Without a readable list containing at least one rule, capture stays off. Matching ignores ASCII case and accepts exact paths, directory prefixes ending in `/`, suffixes like `*.png`, prefixes like `cache-*`, or `*` for every eligible file. Prefer narrow rules. Matching is by name, so keep sensitive data out of the list.
+- Only matching regular files within the total size limit are saved. The ignored-file snapshot excludes `target` directories, the configured build, scratch and state directories, and recognized secret names such as `.env`, `*.key` and `credentials.json`. The job warns when a file exceeds the remaining limit.
+
+`run` prints the ignored-file ref or says none were saved. Plain `broadsword recover` lists interrupted runs and their original coverage. From the source folder, inspect the saved paths with `git ls-tree -r --name-only refs/broadsword/checkpoints-ignored/<job-id>` if that ref was recorded. Only those ignored paths are candidates for restoration with `broadsword recover <job-id>`. Changing the list after the job starts cannot add earlier bytes. Keep the rules in place through recovery so it can save the current copies before overwriting them. A partial rollback lists files it cannot safely replace. New ignored files stay in place.
 
 ---
 

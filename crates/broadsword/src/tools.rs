@@ -186,7 +186,14 @@ macro_rules! NO_DASH {
 /// Lazlo's secret-file set as `git::is_secret_in` decides it, in one text so every description says the same.
 macro_rules! SECRET_FILES {
     () => {
-        "a secret file is one named `.env`, `.envrc` or `.env.<name>`, or whose name starts with `.env-` or `.env_`, at any folder depth, in any letter case, trailing dots and spaces ignored; an NTFS short name or stream of such a file counts too. `.envoy.yaml`, `.environment` and files inside a folder named `.env` are ordinary files"
+        concat!(
+            "secret names include `.env`, `.envrc`, `.env.<name>`, names beginning with `.env-` or `.env_`, ",
+            "`id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `*.pem`, `*.key`, `*.pfx`, `*.p12`, `*.kdbx`, `*.jks`, ",
+            "`credentials.json`, `*service-account*.json`, `*service_account*.json`, `.npmrc`, `.pypirc`, ",
+            "`.git-credentials`, `.netrc`, `secrets.toml` and `secrets.json` at any depth and in any letter case. ",
+            "Trailing dots and spaces are ignored. NTFS short names and streams count too. ",
+            "`.envoy.yaml`, `.environment` and a folder named `.env` do not by themselves match"
+        )
     };
 }
 

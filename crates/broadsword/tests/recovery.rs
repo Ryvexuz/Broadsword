@@ -549,7 +549,100 @@ fn dead_pid() -> u32 {
     pid
 }
 
-/// Blocker 3, secrets rule: a killed job that deleted a git-ignored file gets it back, but a secret file (`.env`) is never
+#[test]
+fn ignored_checkpoint_help_describes_the_opt_in() {
+    let r = Root::new("ignored-help");
+    for tool in ["run", "recover"] {
+        for args in [vec!["tools", tool], vec!["tools", tool, "--json"]] {
+            let out = r.run(&args);
+            assert!(out.status.success(), "{}", text(&out.stderr));
+            let help = text(&out.stdout);
+            for phrase in [
+                "Git-ignored files are excluded by default",
+                "checkpoint-ignored/",
+                "checkpoint_ignored_max_mb",
+                "checkpoints-ignored/",
+                "Back up",
+            ] {
+                assert!(help.contains(phrase), "{args:?} missing {phrase}");
+            }
+            assert!(!help.contains("Other git-ignored files are saved"));
+            assert!(!help.contains("nothing is lost"));
+        }
+    }
+}
+
+#[test]
+fn ignored_checkpoint_messages_match_saved_and_recovered_files() {
+    for (name, allow) in [("default", false), ("opt-in", true)] {
+        let mut r = Root::new(name);
+        r.project("", true);
+        let p = r.project_dir();
+        let rules = r.dir.join("state/checkpoint-ignored/p.allow");
+        fs::create_dir_all(rules.parent().unwrap()).unwrap();
+        if allow {
+            fs::write(&rules, "keep.log\n").unwrap();
+        }
+        fs::write(p.join("keep.log"), "before\n").unwrap();
+        fs::write(p.join("other.log"), "before\n").unwrap();
+        let line = if cfg!(windows) {
+            "echo changed> keep.log & echo changed> other.log & ping -n 30 127.0.0.1 >nul"
+        } else {
+            "echo changed > keep.log; echo changed > other.log; sleep 30"
+        };
+        let log = r.dir.join("scratch/run.txt");
+        let child = r
+            .cmd(&["run", "p", "--", line])
+            .stdout(fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        r.children.push(child);
+        wait_until("both ignored files changed", 60, || {
+            ["keep.log", "other.log"].iter().all(|file| {
+                fs::read_to_string(p.join(file)).is_ok_and(|s| s.trim() == "changed")
+            })
+        });
+        kill_hard(pid);
+        let rec = r.only_record();
+        let id = Root::field(&rec, "id");
+        let saved = Root::field(&rec, "checkpoint_ignored");
+        let coverage = if allow {
+            assert_eq!(saved, format!("refs/broadsword/checkpoints-ignored/{id}"));
+            assert_eq!(git(&p, &["ls-tree", "-r", "--name-only", &saved]), "keep.log");
+            format!("ignored files: only paths in {saved}")
+        } else {
+            assert!(saved.is_empty());
+            // Enabling capture after the crash cannot retroactively protect an ignored file.
+            fs::write(&rules, "*.log\n").unwrap();
+            "ignored files: none saved in this checkpoint".to_string()
+        };
+        let listed = r.run(&["recover"]);
+        assert_eq!(listed.status.code(), Some(1));
+        let restored = r.run(&["recover", &id]);
+        assert!(restored.status.success(), "{}", text(&restored.stderr));
+        assert_eq!(
+            fs::read_to_string(p.join("keep.log")).unwrap().trim(),
+            if allow { "before" } else { "changed" }
+        );
+        assert_eq!(
+            fs::read_to_string(p.join("other.log")).unwrap().trim(),
+            "changed"
+        );
+        for output in [
+            fs::read_to_string(log).unwrap(),
+            text(&listed.stdout),
+            text(&restored.stdout),
+        ] {
+            assert!(
+                output.contains(&coverage),
+                "{name}: missing {coverage} in {output}"
+            );
+        }
+    }
+}
+
+/// A killed job that deleted an allowlisted ignored file gets it back, but a secret file (`.env`) is never
 /// captured, restored or deleted: it keeps the bytes the job left in it.
 #[test]
 fn kill_mid_run_restores_ignored_files_but_never_touches_secret_files() {

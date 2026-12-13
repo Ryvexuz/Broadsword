@@ -6,11 +6,9 @@
 //! - `build` / `test` / `check` only read and rebuild, so they are resumed (they take no checkpoint): re-run from the step they
 //!   were on, as a new job linked to the old one (old record -> `resumed`), at most `max_resumes` times
 //!   in a row, then the record is marked `failed`;
-//! - `run` may have changed files, so it is rolled back to its checkpoint (the only kind that has one; secret files are
-//!   never part of a checkpoint or of the rollback, and each one it leaves alone is named in the output: `.env`, `.envrc`,
-//!   `.env.<name>` and names starting with `.env-` or `.env_`, any case, plus an NTFS short name or stream of one, as
-//!   `git::is_secret_in` decides; `.envoy.yaml` and `.environment` are ordinary files), after saving the partial work
-//!   under `refs/broadsword/interrupted/<id>/<attempt>` (old record -> `rolled_back`). Nothing is deleted.
+//! - `run` may have changed files. On request, rollback snapshots eligible partial work under `refs/broadsword/`
+//!   before restoring the checkpoint. Secret files are excluded. Ignored files require opt-in and only those in
+//!   the original ignored checkpoint can be restored. New non-ignored files may be removed after capture.
 //!
 //! A record whose Broadsword is still alive is another job genuinely running and is left alone.
 //! A rollback reverts files, and an agent may still be working in that folder, so it only ever happens on request, for the
@@ -385,6 +383,7 @@ pub fn recover(cfg: &Config, mode: Mode) -> ExitCode {
                         .unwrap_or_else(|| "unknown".into());
                     println!("  source folder: {}", shown_source(&r));
                     println!("  started: {started}");
+                    println!("  {}", git::ignored_coverage(r.get("checkpoint_ignored")));
                     listed.push(id.clone());
                 }
                 println!("  this run job may have changed files, so nothing was changed: roll it back with `broadsword recover {id}`, or give up on it with `broadsword recover --abandon {id}` (new jobs in the same folder of `{project}` are refused until then)");
@@ -575,6 +574,7 @@ fn rollback_run(cfg: &Config, r: &mut Record, project: &str) -> Result<(), Strin
         .filter(|(p, _)| !p.is_empty())
         .filter_map(|(p, n)| n.parse().ok().map(|n| (p, n)))
         .collect();
+    println!("  {}", git::ignored_coverage(r.get("checkpoint_ignored")));
     let rb = git::rollback(
         &dir,
         &cfg.state_dir,
@@ -623,7 +623,7 @@ fn rollback_run(cfg: &Config, r: &mut Record, project: &str) -> Result<(), Strin
         rb.interrupted_ref
     );
     if let Some(i) = &rb.interrupted_ignored_ref {
-        println!("  interrupted ignored files, kept:    {i}");
+        println!("  ignored files saved at recovery time: {i}");
     }
     if let Some(i) = &rb.interrupted_index_ref {
         println!("  index before rollback, kept:        {i}");

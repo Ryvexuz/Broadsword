@@ -250,6 +250,10 @@ pub(super) fn run_job_recorded(
                             rec.set("checkpoint", c.ref_name);
                             rec.set("checkpoint_commit", c.commit);
                             rec.set("checkpoint_ignored", c.ignored_ref.unwrap_or_default());
+                            println!(
+                                "checkpoint: {}",
+                                git::ignored_coverage(rec.get("checkpoint_ignored"))
+                            );
                             rec.set("index_tree", c.index_tree.unwrap_or_default());
                             // Names are shown with control characters escaped (a name can hold a line break); the record keeps
                             // them whole through `record::encode_list`, which `recover` reads back with `decode_list`.
