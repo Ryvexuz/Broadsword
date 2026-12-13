@@ -2,6 +2,13 @@
 
 Session snapshots, newest first.
 
+## 2026-12-13 — Twelfth [delivery assignment](docs/DELIVERY_PLAN.md#suggested-parallel-assignments) (local Windows)
+
+- **J01.** Broadsword `5ea40e8` preserves later edits during interrupted rollback and names unresolved paths on restart. Independent Windows replay passed 132 checks across six scenarios. The combined run passed 79 and failed one process audit. Broadsword `9075e33` fixed the three constructor findings. All 12 audit and secrets tests then passed together. J03 remains open. Concurrent index writers and other operating systems remain unqualified. The installed runner is unchanged.
+- **DVE01.** Forge `e3310db` passed 29 editor checks. Four independent 100 MB cases opened in 148–571 ms. Measured edit p99 was 3–104 microseconds. One earlier warmup exceeded 100 ms. The headless Rust service tracked a shifted definition and both completions using the matching stable toolchain. The default profile lacks rust-analyzer.
+- **F03.** Forge `0f95c25` passed 16 release tests. The independent [cavity](projects/forge/domains/sim/cfd/docs/CONTRACT.md) replay went from one pass and five failures to six passes. At Re=100 the 32, 40 and 48 square grids met the 0.03 RMS and 1e-5 divergence limits. Vertical RMS rose from 0.003367 to 0.003690 on the final refinement. The wrong lid failed. The 23 local samples remain unverified against the original publication.
+- Thirty-nine of 109 local packages verified. Twelve external items remain pending. Both validators accepted the 18 records under `review/dispatch-12/`. Dependency checks covered 63 crates, status covered 71 nodes and seven board checks passed. No roadmap milestone changed.
+
 ## 2026-12-13 — Eleventh [delivery assignment](docs/DELIVERY_PLAN.md#suggested-parallel-assignments) (local Windows)
 
 - **K03.** Broadsword `c9461e0` identifies the offending field in CLI and MCP input errors. The independent check went from 3 passes and 10 failures to 13 passes. Rust callers of `Tool.handler` now receive `crate::error::Error` in place of a string. The installed runner is unchanged.
