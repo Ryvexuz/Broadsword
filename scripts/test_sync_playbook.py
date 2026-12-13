@@ -35,6 +35,15 @@ class SyncPlaybookTests(unittest.TestCase):
             self.assertIn("nothing to sync", res.stdout)
         self.assertFalse((self.home / ".claude").exists())
 
+    def test_help_and_invalid_arguments_never_write(self):
+        (self.repo / "RETRO.md").write_text(RETRO, encoding="utf-8")
+        for flag, code in (("--help", 0), ("--che", 2), ("--checkk", 2)):
+            with self.subTest(flag=flag):
+                result = self.run_sync(flag)
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                self.assertIn("usage:", result.stdout + result.stderr)
+                self.assertFalse((self.home / ".claude").exists())
+
     def test_archived_retro_is_the_source(self):
         arch = self.repo / "archive" / "process-2026-11"
         arch.mkdir(parents=True)

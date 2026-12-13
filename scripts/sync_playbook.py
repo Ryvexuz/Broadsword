@@ -6,6 +6,7 @@ imports, so Claude Code sessions in any project on this machine see the lessons.
   python -I scripts/sync_playbook.py           write the copy (only if it changed)
   python -I scripts/sync_playbook.py --check   exit 1 if the copy is missing or out of date, change nothing
 """
+import argparse
 import pathlib
 import sys
 
@@ -45,6 +46,10 @@ def section(retro: str) -> str:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
+    parser.add_argument("--check", action="store_true",
+                        help="check the copy without writing it")
+    args = parser.parse_args()
     repo = pathlib.Path(__file__).resolve().parent.parent
     path = find_retro(repo)
     if path is None:
@@ -54,7 +59,7 @@ def main() -> int:
     want = HEADER + section(retro)
     target = pathlib.Path.home() / ".claude" / "AI_DEV_PLAYBOOK.md"
     have = target.read_text(encoding="utf-8") if target.is_file() else None
-    if "--check" in sys.argv[1:]:
+    if args.check:
         if have == want:
             print(f"playbook up to date: {target}")
             return 0
