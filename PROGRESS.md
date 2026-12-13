@@ -2,6 +2,14 @@
 
 Session snapshots, newest first.
 
+## 2026-12-13 — Ninth [delivery assignment](docs/DELIVERY_PLAN.md#suggested-parallel-assignments) (local Windows)
+
+- **I01.** Broadsword `3162aaa` refuses incomplete client turns and invalid tool batches. All 78 [client checks](clients/test_client_contract.py) passed. The same 38 independent offline cases went from 25 failures to zero. No live provider jobs ran.
+- **P01.** Forge `dde2f4c` routes contact coordinates, cancellation and individual dab timing through Studio. Seven Studio pen tests, ten window-input tests and four selected legacy tests passed with 28 filtered. Both independent regressions and two synthetic replay checks passed. Tilt is recorded. Hardware latency and tablet calibration remain X02.
+- **M01.** Forge `120421f`, `2528a09` and `e75e08a` passed all 173 geometry, scene and sculpt tests. The [editable scene](projects/forge/domains/model/sculpting/src/model_scene.rs) preserves generator edits, subdivision, local dabs and pending redo up to 131,072 triangles. Two watertight unions each used a pair of 100,000-triangle boxes. A separate 5,005,448-triangle, 120-frame offscreen Vulkan stroke measured 11.110 and 6.850 ms p95 on an RTX 4050. Undo and redo restored coordinates and pixels exactly.
+- **H03.** Forge `d847b64` exposes [five image node kinds](projects/forge/host/desktop-studio/src/material_graph.rs) through Studio scripts. An independently authored seven-node graph survived rewiring, 49 paint overrides and a fresh-session reopen. Editing a source changed 453 Game View pixels and 23,442 DCC pixels. Undo restored both views and all seven GLB textures matched the live source. Missing assets and a blocked save failed without losing the last good state. This covers 64×64 scripted editing. Large-canvas and visual graph workflows remain open.
+- Thirty of 109 local packages verified through assignment 9. Twelve external items remain pending. Both validators accepted 22 independent records under `review/dispatch-09/`. The dependency, roadmap status and seven board checks passed. No roadmap milestone changed.
+
 ## 2026-12-13 — Eighth [delivery assignment](docs/DELIVERY_PLAN.md#suggested-parallel-assignments) (local Windows)
 
 - **V02.** Broadsword `c0c5822` and `b0ca2ea` require evidence for explicit comparator and headroom checks and [validate proposed Forge dependencies](scripts/forge_merge.py) before merging. The original rejected an upward dependency after advancing the branch. Replay preserved the original commit, tree and working status and still accepted a valid two-branch batch. All seven evidence controls passed. Claims prevent concurrent starts, but an unclaimed file can still land. A later Git failure can leave a partial batch.
