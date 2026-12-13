@@ -2,6 +2,11 @@
 
 Session snapshots, newest first.
 
+## 2026-12-13 — Swarm launch failures and fail-fast (Broadsword `5a49d3d`, local)
+
+- [The scheduler](scripts/verify_swarm.py) now releases worker and Cargo slots after launch errors. The report keeps earlier commands and records the failed command, directory and exception with a null return code when no process started. Fail-fast blocks queued lanes and lets running lanes finish.
+- Three new [regression tests](scripts/test_verify_swarm.py) failed on the previous code. All 19 scheduler and evidence tests and all three review probes for finding 9 passed after the fix. Injecting a worker startup failure and an executor exit also produced terminal reports. Independent reproduction remains pending.
+
 ## 2026-12-13 — Studio MP4 export (Forge `a59159f`, local)
 
 - [Node 4.6](docs/nodes/4.6.md) now verifies the reel before publication and preserves live playback during export. At 60, 120 and 240 BPM all three exports delivered 30 frames at 15 fps. The original code delivered 30, 29 and 14.
