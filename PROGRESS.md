@@ -2,6 +2,13 @@
 
 Session snapshots, newest first.
 
+## 2026-12-13 — Fifth [delivery assignment](docs/DELIVERY_PLAN.md#suggested-parallel-assignments) (local Windows)
+
+- **Q02.** Broadsword `aa97435` releases the queue lane before running low-risk comparisons. Interrupted required comparisons now block automatic resume. The original driver still waits for advisory work, and an interrupted advisory can remain deferred. Independent replay passed [10 shadow](crates/broadsword/tests/queue_shadow.rs), five agreement and serialization, and four advisory tests using local processes.
+- **S02.** Forge `c31a5a3` and `a15b1c0` preserve the four-node graph, hero base color and composite paint in a verified [Studio session](projects/forge/host/desktop-studio/src/session.rs). Legacy files import settings only. The asset and live-link suites passed 51 tests. Five material tests, five Studio integrations and two independent portable-session probes passed. The [six original cases](projects/forge/host/desktop-studio/examples/material_continuity.rs) rose from zero to five passes. S03 still needs to refresh 52 stale DCC preview pixels.
+- **G02.** Forge `7d0e744` adds a [game rendering adapter](projects/forge/domains/game/game-runtime/src/play/material.rs) for the active document. All 20 runtime tests and two independent Studio probes passed. A full repaint changed 1,744 player pixels at 1280×720, up from zero. A centered dab changed 10. No pixels outside the player crop changed. Undo, redo and reload reproduced exact frames. S04 still needs to connect both views in Studio. The standalone package launch tested file integrity and three frames only.
+- Sixteen of 109 local packages have met their checks. The 12 external packages remain separate. No roadmap node changed status. Local records are under `review/dispatch-05/`.
+
 ## 2026-12-13 — Fourth [delivery assignment](docs/DELIVERY_PLAN.md#suggested-parallel-assignments) (local Windows)
 
 - **Q01.** Broadsword `7b5581c` keeps one queue owner during a change between global and per-project drains. Both directions previously let a competing driver merge during a live review. Both [regressions](crates/broadsword/tests/queue/locks.rs) now require the competing run and cancel to return busy and the original driver to finish once. The independent replay passed 10 queue, seven lock, three attribute and two train tests. Older project-only drivers must finish before switching modes across versions. The installed CLI was unchanged.
