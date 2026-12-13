@@ -2,6 +2,11 @@
 
 Session snapshots, newest first.
 
+## 2026-12-13 — Studio FEM supports and stress (Forge `c2343d0` and `f99a352`, local)
+
+- [Node 3.19](docs/nodes/3.19.md) remains in progress. Studio now reports pin and roller reactions, peak location and volume RMS stress. Check Mesh compares two resolutions. The original line load remains the default, with a uniform quarter-span strip available separately.
+- All 14 FEM and 13 publication tests passed. Across four meshes the line-load peak rose 14.60% and the strip peak fell 0.13%. Peak stress and safety factors remain preview results. Independent reproduction is pending.
+
 ## 2026-12-13 — Studio FEM bending accuracy (Forge `7c874ba`, local)
 
 - [Node 3.19](docs/nodes/3.19.md) remains in progress. The default cantilever solid now uses ten-node tetrahedra. Its peak displacement was 6.948827 mm versus 6.997085 mm analytically, a 0.69% difference. The previous result differed by 83.37%.
