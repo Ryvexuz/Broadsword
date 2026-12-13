@@ -2,6 +2,14 @@
 
 Session snapshots, newest first.
 
+## 2026-12-13 — Eighteenth [delivery assignment](docs/DELIVERY_PLAN.md#suggested-parallel-assignments) and texture replay (local Windows)
+
+- **J03.** Root `511e4e3` bounds child output, preserves failing exits and reports incomplete diagnostics. Job and scrub checks passed 24/24 and 16/16. The jobs, parallel, flake and done-check suites passed 34/34, 10/10, 13/13 and 9/9. Four Windows rebuild attempts were blocked by an in-use executable before the serialized runs. Independent probes improved from 4/10 to 10/10 including the build. The read-only log case retained exit 37. The [process-tree proposal](review/dispatch-j03/README.md) leaves native Unix work to X08.
+- **API02.** Forge `54ce95a` and root `cbf413a` expose seven local Model actions with scoped grants, history, revision checks and cancellation. Eighteen host integration tests, one focused cancellation check and 11 matrix tests passed. Independent replay passed 3/3 plus 33/33 artifact checks, including exact panel and command parity. Save and reopen use the host. The generic wire interface is unchanged.
+- **Y01 remains open.** Forge `d017a7d` passed 17 importer tests and nine focused cases. The independent synthetic replay improved from 3/7 to 7/7. A 96.97 km WGS84 route agreed within 4.66 × 10⁻⁸ m. All 1,722 plane samples agreed within 2.85 × 10⁻¹⁴ m. Native PROJ/GDAL qualification, licensed real OSM and elevation data, datum and surveyed controls remain outstanding.
+- **P03.** Forge `968a6c6` preserved edge area for odd-sized mips. The independent oracle found 775 failing levels before and zero after across 1,215 levels. All 440 base or exclusively even levels stayed byte-identical. The original Studio replay now passes 4/4 with 0.33333334 red at the last mip. This covers tagged opaque materials on the CPU renderer.
+- The [local board](review/dispatch-18/index.html) records 54 of 109 verified, with N01, R02, R04 and Y01 blocked. All 12 external items remain pending. Both evidence validators, 12 board checks, 63-crate dependency and 71-node status checks passed. H05 continues. Model has the local command adapter. Paint and Engine need interactive material handoff. CAD, Sim, Audio, Media, Developer, EDA and Geo have no new interactive binding at this checkpoint.
+
 ## 2026-12-13 — Seventeenth [delivery assignment](docs/DELIVERY_PLAN.md#suggested-parallel-assignments) (local Windows)
 
 - **I02.** Root `172974e` reconciles persisted attempt receipts, checks retry identity and reports unpriced and failed reviews. The review, MCP and cost suites passed 76/76, 56/56 and 4/4. Independent checks found a stale budget cap and an accepted change of usage provenance, then passed 12/12 after correction. An interruption before a response is durably recorded can still leave an unknown charge. No live requests ran.
