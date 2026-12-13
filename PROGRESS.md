@@ -2,6 +2,13 @@
 
 Session snapshots, newest first.
 
+## 2026-12-13 — Fourteenth [delivery assignment](docs/DELIVERY_PLAN.md#suggested-parallel-assignments) and early J02 (local Windows)
+
+- **C02.** Forge `715142a` adds [persistent feature suppression](projects/forge/domains/cad/parametric-cad/src/transaction.rs). All 24 release tests passed. The independent replay improved from one pass and one failed persistence check to four passes. Across 28 geometry checks, volume error stayed below 2.19 × 10⁻¹¹ mm³. Older PCAD_V1 documents still load. Earlier readers cannot open the new suppression records. Rust callers constructing PartDocument literals or matching Command exhaustively need updates.
+- **G03.** Forge `ccbed76` and `7f9b117` bound script execution and add [Habit project authoring](projects/forge/domains/game/game-editor/src/habit.rs). All 36 editor and runtime tests passed. At each of two viewport sizes, seven independent API tests, an artifact check and 24 rejection controls passed. A two-pickup level finished at tick 87. After reload and editing, a third pickup extended it to tick 144. The HUD overlaps at 640×360 and is legible at 1280×720. The headless editor API uses a separately supplied texture. Desktop authoring and portable packaging remain open.
+- **J02.** Broadsword `d7e746e` corrects the [checkpoint backlog](DEVELOPMENT_PLAN.md). Existing code passed seven focused unit tests, ten integrations and three synthetic checks covering 113 protected names, 64 harmless names and 4,096 distinct lists. Independent checks passed 5/5 and detected all three faults. Pipe and newline coverage includes a Windows Git index. Native Unix file handling remains untested.
+- The [local board](review/dispatch-14/index.html) records 45 of 109 local packages verified. N01 remains blocked, N02 waits and all 12 external items remain open. Eight board checks and the dependency and status checks passed. Both validators accepted the six records in `review/dispatch-14/` and the separate C02, G03 and J02 evidence packets.
+
 ## 2026-12-13 — Thirteenth [delivery assignment](docs/DELIVERY_PLAN.md#suggested-parallel-assignments) and early D01 (local Windows)
 
 - **W01.** Forge `f6e0ea3` uses exact [viewport export timing](projects/forge/host/desktop-studio/src/media_export.rs) and restores live state. The old 15 fps export showed 14 wrong source frames per tempo. Two alternate-rate H.264 labels still lost detail after the clock fix. Forge `fef034c` sets 4 Mbps. Eight independent API tests and five decodes passed across 150 frames, 270 driver positions and 20 negative probes. The 30-frame reels presented 44,100, 27,563 and 22,072 stereo sample frames at 15, 24 and 30,000/1,001 fps. This covers viewport export with a fresh pattern. Live device sync remains open.
