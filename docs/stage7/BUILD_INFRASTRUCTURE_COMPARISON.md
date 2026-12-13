@@ -8,7 +8,7 @@ Measured on the local Windows workstation (AMD Ryzen 7 7445HS 6C/12T, 15.27 GiB 
 - **LLD linker (`rust-lld.exe`):** **Present** at `$(rustc --print sysroot)\lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe` (not on default `PATH`; passed explicitly via `RUSTFLAGS="-C linker=..."`).
 - **MSVC linker (`link.exe`):** Present (default Windows target linker).
 - **`sccache`:** **Absent** on host `PATH` — reported honestly; no `sccache` timings fabricated.
-- **`cargo-nextest`:** **Absent** on host `PATH` — reported honestly; test scheduling evaluated via Tier-0 `--lib` isolation and `verify_swarm.py` lanes.
+- **`cargo-nextest`:** **Absent** on host `PATH` — reported honestly; test scheduling evaluated via `--lib` isolation and `verify_swarm.py` lanes.
 - **WSL `Ubuntu`:** `/usr/bin/python3` present (`unittest` cross-platform verification executed); `cargo` / `rustc` / `zstd` absent in WSL (honestly skipped/reported per R4).
 
 ## 2. Shared `build/` + `buildsrc/` vs Isolated Per-Worktree `target/`
@@ -41,8 +41,8 @@ Measured on the local Windows workstation (AMD Ryzen 7 7445HS 6C/12T, 15.27 GiB 
 **Tradeoff:** Thin-LTO + `codegen-units = 1` shrinks the release binary by `2.02%` (`80,384` bytes) at a `3.11x` (`+53.48s`) clean release compile-time cost — worthwhile for release/shipping builds (`[profile.release]` in `M6c`), never for `dev`/CI iteration.
 
 ## 5. `crates/broadsword/src/queue/` (~8.1k LOC) Split & Runtime-vs-Build Integrity
-1. **Queue Architecture (`src/queue/`):** The `docs/queue-split.md` modularization is already complete inside `crates/broadsword/src/queue/` (15 cohesive submodules under `src/queue/`, guarded by `queue/mod.rs::SOURCE`), and integration tests are split across `tests/queue*.rs`. Keeping `queue/` inside `crates/broadsword` avoids creating cyclic `broadsword-core` crates while `Tier 0` (`--lib`) already executes all unit tests in `38.90s`.
-2. **Integration Binary Count (`30` `tests/*.rs` binaries):** Compiling 30 separate `tests/*.rs` crates compiles `tests/support/mod.rs` 30 times (`25.886s`, `687.70 MiB` clean `--no-run`). Consolidating smaller single-purpose integration files into a unified `tests/it/main.rs` harness reduces per-binary link overhead without altering Tier-0 `--lib` (`38.90s`) isolation.
+1. **Queue Architecture (`src/queue/`):** The `docs/queue-split.md` modularization is already complete inside `crates/broadsword/src/queue/` (15 cohesive submodules under `src/queue/`, guarded by `queue/mod.rs::SOURCE`), and integration tests are split across `tests/queue*.rs`. Keeping `queue/` inside `crates/broadsword` avoids creating cyclic `broadsword-core` crates. M6a recorded 38.90 s for 419 warm library tests and 68.46 s for the [Tier 0 preset](DEVELOPMENT_EFFICIENCY_REPORT.md).
+2. **Integration Binary Count (`30` `tests/*.rs` binaries):** Compiling 30 separate `tests/*.rs` crates compiles `tests/support/mod.rs` 30 times (`25.886s`, `687.70 MiB` clean `--no-run`). Consolidating smaller single-purpose integration files into a unified `tests/it/main.rs` harness could reduce link overhead without changing the isolated `--lib` command.
 3. **`buildsrc/` + `build.rs` Provenance vs `cargo --message-format=json`:** `cargo --message-format=json` accurately identifies Cargo-emitted `compiler-artifact` executables during `broadsword build`/`test`, but cannot detect an opaque `broadsword run` invoking `cargo build` inside a stray copy. Combining `build.rs` (`BROADSWORD_GIT_SHA`, `BROADSWORD_GIT_DIRTY`, `BROADSWORD_BUILD_TIMESTAMP`) with `buildsrc/` main-root mtime/note guards covers both paths with zero external dependencies.
 
 ## 6. Raw Evidence (`broadsword-evidence-v1`)

@@ -9,7 +9,9 @@
 
 ## 1. Executive Summary & Commit Progression
 
-Stage 7 (**Reforging**) transformed Broadsword and Forge under strict `R1` feature/acquisition freeze without sacrificing capability or test integrity: hardening harness & native-SDK security boundaries (`M1a`–`M1c`), unifying the 455k-LOC Forge workspace onto a standalone 4-layer ADR 0005 DAG (`M4a`–`M6c`), eliminating `nedo_soft_body.rs` teardown crashes & Linux lockstep ULP drift (`M5b-1`–`M5c`), cutting harness Tier-0 test feedback latency by `80x–121x` (`M2a`, `M6a`), establishing permanent 4-part verification + selective mutation qualification (`M2b`–`M2c`, `M7`), and scientifically requalifying NeDO and historical Stage 1–6 claims against strong classical comparators (`M3`).
+Stage 7 (**Reforging**) consolidated Forge into a four-layer workspace, changed the Broadsword test harness and reviewed NeDO against classical solvers. These scorecards summarize historical runs at the revisions above. They do not certify the current checkout.
+
+**Harness correction.** The warm library subset took 38.90 s for 419 tests. The Tier 0 preset including `dag-license` took 68.46 s. The baseline ran the full package. The [test inventory audit](DEVELOPMENT_EFFICIENCY_REPORT.md#registration-audit) reconciles the different full-run counts, but the records establish neither an equivalent-work speedup nor unchanged coverage.
 
 | Wave | Milestone(s) | Root Commit(s) | Forge Commit(s) | Core Deliverable |
 |---|---|---|---|---|
@@ -19,12 +21,12 @@ Stage 7 (**Reforging**) transformed Broadsword and Forge under strict `R1` featu
 | Wave 7C | `M3` | `d3363d0` | `91cfa23` | `numerics` `nedo` feature gate (`default = []`), `minimize_energy_verified` fallback, Greg E0/E1 strong-comparator benchmarks, `SCIENTIFIC_CLAIM_REGISTRY.json` (`18` claims), `NEDO_CORRECTED_ASSESSMENT.md`, `HISTORICAL_CLAIM_REQUALIFICATION.md`. |
 | Wave 7D–7E | `M4a`, `M4b` | `b505ff1`, `03b3c09` | `c58d398`, `c369782` | `core/foundation` pure-`std` primitives (`-2,648` net LOC), L0->L1 PNG/WAV fix, `DesktopWindow`, `forge_merge.py` dup lint; `forge.toml` / `FORGE_NATIVE_ROOT`, `cfg(windows)` Win32 gating, `QpcClock` fix, `651/651` standalone tests. |
 | Wave 7F–7H | `M5a`, `M5b-1`, `M5b-2`, `M5c` | `d06a957`, `6054050`, `d6c0391`, `1fbac28` | `d82aff9`, `854b301`, `7ee414b`, `39a53fc` | `CapabilityProvider` registry (`3,577 -> 756` LOC), `libm` cross-OS lockstep fix, `NaN`/failure audit, `crash-sim` ADR 0005 split (`truck`/`ezpz` dropped), parallel/`faer` benchmarks, single `GpuContext`, `jobs.rs` `catch_unwind`, `nedo_soft_body.rs` crash fix. |
-| Wave 7I–7J | `M6a`, `M6b`, `M6c` | `8d7d198`, `a5d9e3c`, `c9c2f1e`, `2e3be5b` | `7c79cb6`, `9dbfbd5` | Tier-0 `--lib` (`38.90s`), concurrent MCP, `sys::commit()`, `build.rs` SHA, `20 GB` floor, `BUILD_INFRASTRUCTURE_COMPARISON.md`; `projects/timeline` & `studio-shell` merged (`63` crates), single `ROADMAP.md`/`DEVELOPMENT_PLAN.md`/generated `STATUS.md`; `THIRD_PARTY_NOTICES.md`, `check_licenses.py`, edition `2024`, `[workspace.lints]` + thin-LTO. |
+| Wave 7I–7J | `M6a`, `M6b`, `M6c` | `8d7d198`, `a5d9e3c`, `c9c2f1e`, `2e3be5b` | `7c79cb6`, `9dbfbd5` | Warm library subset (`38.90s`), concurrent MCP, `sys::commit()`, `build.rs` SHA, `20 GB` floor, `BUILD_INFRASTRUCTURE_COMPARISON.md`; `projects/timeline` & `studio-shell` merged (`63` crates), single `ROADMAP.md`/`DEVELOPMENT_PLAN.md`/generated `STATUS.md`; `THIRD_PARTY_NOTICES.md`, `check_licenses.py`, edition `2024`, `[workspace.lints]` + thin-LTO. |
 | M7 & Repair R1/R2 | `M7`, `R1`, `R2` | `95e46cd`, `a0c7b1a`, `6c6dab6` (+ M7 closeout) | `e52cd28`, `601705d`, `ab17c48` | `12/12` mutants killed, `RollingRedactor` live + URL creds, `prev_blocking` loop breaker, `export_media_mp4` LGPL `libopenh264`, evidence/license gate bypass closures, `STAGE7_BENCHMARK_RESULTS.json` unified, `cpu.rs:729` Clippy `?` fix (`ab17c48`). |
 
 ---
 
-## 2. Before / After Scorecards (Measured Baseline vs Verified Final State)
+## 2. Historical Scorecards
 
 ### 2.1 Architectural Scorecard
 
@@ -34,14 +36,15 @@ Stage 7 (**Reforging**) transformed Broadsword and Forge under strict `R1` featu
 | **`broadsword.toml` & Standalone Coupling** | `30` Forge `src/` files coupled back to root `broadsword.toml`; `31` standalone test failures | **`forge.toml` + `FORGE_NATIVE_ROOT`** (`broadsword.toml` fallback off unless `FORGE_ALLOW_HARNESS_CONFIG=1`); **`651/651`** standalone clean-checkout tests pass; all `35` `#[link(` Win32-gated |
 | **Duplication & Primitive Ownership** | `6+` SHA-256, `4` CRC32/Adler32, `3` `f16`, `7+` JSON parsers, L0->L1 PNG/WAV inversion (`live-link`), `6` Win32 loops, `12` `request_device` sites | Unified in `core/foundation`, `platform/mediaio`, `platform/window-input::DesktopWindow`, and single `platform/gpu::GpuContext` (**`1` `request_device`** at `platform/gpu/src/lib.rs:839`; `-2,648` net LOC in M4a) |
 | **Capability Dispatcher & `crash-sim` God Crate** | `3,577`-line monolithic `match` in `capability_pipeline.rs`; `91,923`-LOC `crash-sim` pulling `truck-*`, `ezpz`, `ruststep`, `serde_json`, `sha2` | **`756`-line** `CapabilityPipeline` + `20` `CapabilityProvider`s (`15` capabilities); `crash-sim` split into `crash-sim-core`/`crash-sim-io`/`crash-sim`/`crash-race`/`agent-api`/`desktop-studio`, **`0` `syn 1.0`** normal deps |
-| **Harness Structure & Root Docs** | Binary-only `main.rs` (`#[path]` test includes, dead `affected.rs`/`deprule.rs`, duplicate `GitCmd`, 151 overlapping docs) | `lib.rs` extracted, unified `GitCmd`, `affected`/`deprule` wired, `Config::default_test_toml()`, single `ROADMAP.md` (`71` nodes), `DEVELOPMENT_PLAN.md`, generated `STATUS.md` (`34 done, 37 in progress, 0 not started`) |
+| **Harness Structure & Root Docs** | Binary-only `main.rs` (`#[path]` test includes, dead `affected.rs`/`deprule.rs`, duplicate `GitCmd`, 151 overlapping docs) | `lib.rs` extracted, unified `GitCmd`, `affected`/`deprule` wired, `Config::default_test_toml()`, single `ROADMAP.md` (`71` nodes), `DEVELOPMENT_PLAN.md`, generated `STATUS.md` (34 marked done, 37 in progress, 0 not started). These counts reflect milestone references. See [Numerics 2.8](../nodes/2.8.md) for a subsequent dependency change. |
 
 ### 2.2 Development Efficiency Scorecard
 
 | Metric | Stage 6 Baseline (`BASELINE_REPORT.md`) | Stage 7 Measured (`DEVELOPMENT_EFFICIENCY_REPORT.md`, `GATE_RESULT.md`) |
 |---|---|---|
-| **Full Harness Suite (`broadsword test broadsword`)** | `4737.79s` (~78m 58s; `queue.rs` alone `1482.56s`) | **`3218.47s`** (`1.47x` faster in M6a; `queue.rs` `663.43s` = `2.23x` faster); **`3625.81s`** in full Gate 1 with `46` Python scripts (`941/941` Rust, `0` fails) |
-| **Fast Unit Loop (`Tier 0 --lib`)** | No `--lib` isolation (forced monolithic suite) | **`58.82s` cold / `38.90s` warm** (`419/419`, `121.8x` faster than baseline); `verify_swarm.py --tier tier-0` **`68.46s`** |
+| **Full package** | `broadsword test broadsword` recorded 4,737.79 s and 1,031 passes. `queue.rs` took 1,482.56 s. | M6a `cargo test --offline --locked -p broadsword` recorded 3,218.47 s and 938 passes. `queue.rs` took 663.43 s with a changed test list. |
+| **Feedback latency** | No isolated library target | M6a `--lib` recorded 58.82 s cold and 38.90 s warm (419 passes). `verify_swarm.py --tier tier-0` recorded 68.46 s including `dag-license`. |
+| **Gate 1** | Separate verification scope | 3,625.81 s reported with 941 Rust passes and 46 Python scripts. |
 | **Warm Workspace Check & Disk Guard** | No shared/isolated comparison; `broadsword` `install_dir` inside `build/` unisolated | Shared `build/` warm check **`0.925s`** (avoiding `~47 GiB x N` worktree bloat under `20 GB` floor; `50.218 GiB` free, `0` stray `target/` dirs) |
 | **Observability, Concurrency & Memory Guard** | `broadsword.exe` had no Git SHA stamp; `mcp.rs` blocked read-only queries; `slot_gate.rs` ignored OS commit charge; blind test sleeps | `build.rs` embeds SHA/dirty/UTC into binary & `.rec`; `mcp.rs` runs read-only worker concurrently; `sys::commit()` + `slot_gate.rs` enforce commit charge; marker sync + LARE schema (`broadsword-lare-experiment-v1`) |
 
@@ -54,7 +57,7 @@ Stage 7 (**Reforging**) transformed Broadsword and Forge under strict `R1` featu
 | **Clippy Hygiene (`broadsword` & `forge`)** | Root un-gated in CI; Forge had **`127` unique (`232` total)** warnings across `19` crates | Root `cargo clippy -- -D warnings` **`0` warnings**; Forge **`127 -> 84` (`-33.9%`)** verified passing CI ratchet on `ab17c48` (**`numerics 20 <= 20`, total `84 <= 84`**, `45/63` zero-warning crates; `[workspace.lints]` `undocumented_unsafe_blocks = "deny"`) |
 | **Selective Mutation Testing** | `0` probes | **`12 / 12` killed (`100%`)** (`M-FORGE-WASM-01` caught and closed missing `NaN`/`±Inf` WASM test) |
 | **Cross-OS WSL Python Suites & Honest Linux Gap** | Unverified on Linux | WSL `clients/`: **`198/198` (`19` skips)**; WSL `scripts/`: **`817/817` (`39` skips)**; `roadmap_status` & `check_ci_workflow` pass; Linux `rustc`/`cargo` explicitly **`BLOCKED / NOT EXECUTED`** (no WSL Rust installed) |
-| **Adversarial Evidence & License Gates** | `0` raw-evidence / license bypass tests | `brief_lint.py` (`116/116`), `verify_swarm.py` (`16/16`), `check_licenses.py` (`7/7`), `forge_merge.py` (`20/20`), `20/20` disk SHA-256 hashes matched |
+| **Adversarial Evidence & License Gates** | `0` raw-evidence / license bypass tests | `brief_lint.py` (`116/116`), `verify_swarm.py` (`16/16`), `check_licenses.py` (`7/7`), `forge_merge.py` (`20/20`), `20/20` top-level hashes matched historical sources, manifests and weights. They do not cover raw timing logs. |
 
 ### 2.4 Runtime Performance Scorecard (`docs/stage7/STAGE7_BENCHMARK_RESULTS.json`)
 
@@ -96,7 +99,7 @@ Per `R1` / `SPEC.md` §6, the following **5 checkpoints** remain **strictly defe
 
 ## 4. Honest Remaining Known Backlog
 
-Stage 7 leaves the repository cleanly verified and ships zero fabricated completeness claims; the following known engineering residuals remain explicitly tracked:
+The closeout recorded the following open issues. For subsequent work and revision-specific checks, see [Progress](../../PROGRESS.md).
 
 1. **`REV-HAR-07` (`crates/broadsword/src/` typed errors & global statics — `in_progress`):** `src/error.rs`, `RunOpts`, and `rustfmt` landed, but `~220` `Result<_, String>` sites, `Inputs::str(...)` in `tools.rs`, and statics `PENDING` (`postcheck.rs:284`) / `GPT_CALL` (`shadow.rs:8`) remain.
 2. **`REV-PY-02` (`scripts/` packaging & helper tests — `in_progress`):** Root Python CI, `skipUnless` guards, `test_roadmap_status.py`, `test_shadow_canary.py`, and `test_housekeeping.py` all pass, while `pyproject.toml`, `scripts/test_review_costs.py`, and `move_check.py` `git -z` remain open.

@@ -1138,13 +1138,13 @@
         "M2a",
         "M2b"
       ],
-      "benefit": "Cuts merge-queue verification latency >2x and unlocks faster agent turnaround.",
+      "benefit": "Target a greater than twofold reduction in merge-queue verification latency. The recorded runs do not establish this benefit.",
       "cost": "M (1-2 days)",
       "verification_requirements": "Before/After suite timing measured with >=3 repetitions in STAGE7_BENCHMARK_RESULTS.json; Tiers 0-4 documented and enforced.",
       "owner": "M6a",
       "independent_reviewer": "M7 / teamwork_reviewer",
       "disposition": "accepted",
-      "verification_evidence_ref": "Broadsword@a5d9e3c (M6a); Tier 0 --lib 38.90s warm (<90s), full suite 3218.47s vs 4737.79s, marker readiness sync in docs/stage7/DEVELOPMENT_EFFICIENCY_REPORT.md & STAGE7_BENCHMARK_RESULTS.json"
+      "verification_evidence_ref": "Broadsword@a5d9e3c (M6a implementation). Reported warm library subset 38.90s and Tier 0 preset 68.46s. Different full-run inventories and conflicting repetition counts leave the comparison unqualified. See docs/stage7/DEVELOPMENT_EFFICIENCY_REPORT.md and STAGE7_BENCHMARK_RESULTS.json."
     },
     {
       "id": "REV-HAR-11",
@@ -1287,7 +1287,7 @@
       "owner": "M6a",
       "independent_reviewer": "M7 / teamwork_reviewer",
       "disposition": "adapted",
-      "verification_evidence_ref": "Broadsword@a5d9e3c (M6a); 15 cohesive submodules in src/queue/ + Tier 0 --lib isolation evaluated in BUILD_INFRASTRUCTURE_COMPARISON.md \u00a75.1"
+      "verification_evidence_ref": "Broadsword@a5d9e3c (M6a); 15 cohesive submodules in src/queue/ + library subset isolation evaluated in BUILD_INFRASTRUCTURE_COMPARISON.md \u00a75.1"
     },
     {
       "id": "REV-HAR-16",

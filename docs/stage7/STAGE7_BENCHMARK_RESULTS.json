@@ -80,8 +80,8 @@
         "desktop_studio": "171 passed, 0 failed, 2 pre-existing ignored (derby::a_stopped_car_is_out_and_the_round_finishes, pre_follow_capture::capture_pre_follow_fixtures)"
       },
       "m6a_broadsword_harness": {
-        "broadsword_lib_tier0": "419 passed, 0 failed, 0 ignored (38.90s warm / 58.82s cold)",
-        "broadsword_full_32_targets": "938 passed, 0 failed, 0 ignored (3218.47s vs 4737.79s baseline)",
+        "broadsword_lib_subset": "419 passed, 0 failed, 0 ignored (38.90s warm / 58.82s cold)",
+        "broadsword_full_32_targets": "938 passed, 0 failed, 0 ignored (3218.47s, includes library subset)",
         "housekeeping_and_infra_checks": "10 passed, 0 failed, 0 ignored"
       },
       "m6c_forge_thin_lto": {
@@ -91,7 +91,6 @@
   },
   "metrics": {
     "wall_s": 3959.493,
-    "min_repetitions": 3,
     "m3_nedo_fairing_wall_s": 288.7,
     "m3_nedo_fairing_64x64_100to1_ms": 6733.254,
     "m3_pr_ncg_fairing_64x64_100to1_ms": 35.943,
@@ -103,9 +102,7 @@
     "m5b2_i3_stiff_4500dof_faer_speedup": 2.432,
     "m5b2_dag_crates": 63,
     "m6a_wall_s": 3218.47,
-    "m6a_tier0_warm_s": 38.9,
-    "m6a_tier0_speedup": 121.7941,
-    "m6a_full_suite_speedup": 1.4721,
+    "m6a_lib_warm_s": 38.9,
     "m6a_shared_warm_check_s": 0.925,
     "m6a_tests_norun_msvc_s": 25.886,
     "m6a_tests_norun_lld_s": 29.754,
@@ -432,9 +429,8 @@
       "verdict": "MIXED_STIFF_CROSSOVER_WIN"
     },
     {
-      "comparator": "M6a Harness Suite vs Stage 7 Baseline Monolithic Run (cargo test -p broadsword)",
-      "matched_work": "Full broadsword crate unit + integration test suite on identical 6C/12T host + Tier-0 --lib fast loop",
-      "matched_precision": "Exact process exit 0 and zero failed/ignored tests",
+      "comparator": "M6a harness vs Stage 7 baseline (broadsword test broadsword)",
+      "equivalence_basis": "Unmatched workloads. Full runs reported 1031 and 938 passes. The isolated library subset reported 419.",
       "baseline_metrics": {
         "wall_s": 4737.79,
         "queue_rs_s": 1482.56,
@@ -443,13 +439,14 @@
       "candidate_metrics": {
         "wall_s": 3218.47,
         "queue_rs_s": 663.43,
-        "tier0_warm_s": 38.9,
+        "lib_warm_s": 38.9,
         "passed": 938
       },
-      "verdict": "PASS_WITH_CAVEATS",
+      "verdict": "FAIL_UNMATCHED_WORK",
       "losing_cases": [
         "tests/jobs.rs sideflood peaked at 212 MB working set when pre-truncation sleep was cut to 2s instead of 4s; 4s pre-truncation delay retained for correctness while marker polling eliminated blind waits",
-        "At 1fbac28 baseline, non-M6a test_roadmap_status & test_shadow_canary had pre-existing drift (later fixed in M6b c9c2f1e and Repair R1 a0c7b1a)"
+        "At 1fbac28 baseline, non-M6a test_roadmap_status & test_shadow_canary had pre-existing drift (later fixed in M6b c9c2f1e and Repair R1 a0c7b1a)",
+        "Queue registrations changed from 82 to 77. No matched timing comparison or hashed raw timing logs are available in these records."
       ]
     },
     {
@@ -1031,20 +1028,17 @@
         "ignored": 0,
         "skipped": 0,
         "suite_breakdown": {
-          "broadsword_lib_tier0": "419 passed, 0 failed, 0 ignored (38.90s warm / 58.82s cold)",
-          "broadsword_full_32_targets": "938 passed, 0 failed, 0 ignored (3218.47s vs 4737.79s baseline)",
+          "broadsword_lib_subset": "419 passed, 0 failed, 0 ignored (38.90s warm / 58.82s cold)",
+          "broadsword_full_32_targets": "938 passed, 0 failed, 0 ignored (3218.47s, includes library subset)",
           "housekeeping_and_infra_checks": "10 passed, 0 failed, 0 ignored"
         }
       },
       "metrics": {
         "wall_s": 3218.47,
-        "min_repetitions": 3,
-        "tier0_cold_s": 58.82,
-        "tier0_warm_s": 38.9,
+        "lib_cold_s": 58.82,
+        "lib_warm_s": 38.9,
         "tier0_swarm_s": 68.4559,
-        "tier0_speedup": 121.7941,
         "full_suite_baseline_s": 4737.79,
-        "full_suite_speedup": 1.4721,
         "queue_rs_baseline_s": 1482.56,
         "queue_rs_s": 663.43,
         "shared_warm_check_s": 0.925,
@@ -1067,9 +1061,8 @@
       },
       "comparator_results": [
         {
-          "comparator": "M6a Harness Suite vs Stage 7 Baseline Monolithic Run (cargo test -p broadsword)",
-          "matched_work": "Full broadsword crate unit + integration test suite on identical 6C/12T host + Tier-0 --lib fast loop",
-          "matched_precision": "Exact process exit 0 and zero failed/ignored tests",
+          "comparator": "M6a harness vs Stage 7 baseline (broadsword test broadsword)",
+          "equivalence_basis": "Unmatched workloads. Full runs reported 1031 and 938 passes. The isolated library subset reported 419.",
           "baseline_metrics": {
             "wall_s": 4737.79,
             "queue_rs_s": 1482.56,
@@ -1078,13 +1071,14 @@
           "candidate_metrics": {
             "wall_s": 3218.47,
             "queue_rs_s": 663.43,
-            "tier0_warm_s": 38.9,
+            "lib_warm_s": 38.9,
             "passed": 938
           },
-          "verdict": "PASS_WITH_CAVEATS",
+          "verdict": "FAIL_UNMATCHED_WORK",
           "losing_cases": [
             "tests/jobs.rs sideflood peaked at 212 MB working set when pre-truncation sleep was cut to 2s instead of 4s; 4s pre-truncation delay retained for correctness while marker polling eliminated blind waits",
-            "At 1fbac28 baseline, non-M6a test_roadmap_status & test_shadow_canary had pre-existing drift (later fixed in M6b c9c2f1e and Repair R1 a0c7b1a)"
+            "At 1fbac28 baseline, non-M6a test_roadmap_status & test_shadow_canary had pre-existing drift (later fixed in M6b c9c2f1e and Repair R1 a0c7b1a)",
+            "Queue registrations changed from 82 to 77. No matched timing comparison or hashed raw timing logs are available in these records."
           ]
         },
         {
@@ -1127,7 +1121,15 @@
           ]
         }
       ],
-      "notes": "Consolidated M6a dev-efficiency and build-infrastructure measurements; sccache and cargo-nextest absent on host PATH and reported honestly without fabrication."
+      "notes": "Historical M6a timings only. The registration audit and conflicting run metadata are documented in DEVELOPMENT_EFFICIENCY_REPORT.md. The host lacked sccache and cargo-nextest.",
+      "harness_qualification": {
+        "matched_work": false,
+        "raw_timing_logs_hashed": false,
+        "current_coverage_verified": false,
+        "verified_repetitions": null,
+        "provenance": "The M6a summary reports a dirty dev run with one repetition. The unified M6a record reports clean release with three. Clean 1fbac28 lists 930 cases. The 938 cases at a5d9e3c do not identify the timed checkout.",
+        "details": "DEVELOPMENT_EFFICIENCY_REPORT.md"
+      }
     },
     {
       "schema_version": "broadsword-evidence-v1",
@@ -1239,5 +1241,28 @@
       "notes": "M6c Forge [profile.release] thin-LTO + codegen-units=1 empirical measurement from BUILD_INFRASTRUCTURE_COMPARISON.md section 7."
     }
   ],
-  "notes": "Unified Stage 7 benchmark results aggregating all 4 SPEC.md \u00a73.1.4 empirical families: (1) M3 NeDO vs L-BFGS / PR-NCG / CG / Jacobi-PCG / IC(0)-PCG / Chebyshev-GS / faer LLT / FEM / Soft-Body, (2) M5b-2 Crash-Sim serial AoS vs SoA / RcmSoA / ParallelColored and Jacobi-PCG vs faer Sparse Cholesky (63 crates post-M6b), (3) M6a Broadsword Tier-0 / full-suite speedups, shared build/ vs isolated target/, and MSVC link.exe vs rust-lld.exe, and (4) M6c Forge [profile.release] thin-LTO + codegen-units=1 compile-time vs binary-size/runtime tradeoff. Every sub-record in `records` is also individually schema-valid `broadsword-evidence-v1`."
+  "notes": "Unified Stage 7 benchmark results aggregating all 4 SPEC.md \u00a73.1.4 empirical families: (1) M3 NeDO vs L-BFGS / PR-NCG / CG / Jacobi-PCG / IC(0)-PCG / Chebyshev-GS / faer LLT / FEM / Soft-Body, (2) M5b-2 Crash-Sim serial AoS vs SoA / RcmSoA / ParallelColored and Jacobi-PCG vs faer Sparse Cholesky (63 crates post-M6b), (3) M6a Broadsword historical feedback and full-suite timings on unmatched workloads, shared build/ vs isolated target/, and MSVC link.exe vs rust-lld.exe, and (4) M6c Forge [profile.release] thin-LTO + codegen-units=1 compile-time vs binary-size/runtime tradeoff. Every sub-record in `records` is also individually schema-valid `broadsword-evidence-v1`.",
+  "harness_qualification": {
+    "matched_work": false,
+    "raw_timing_logs_hashed": false,
+    "current_coverage_verified": false,
+    "verified_repetitions": null,
+    "provenance": "The M6a summary reports a dirty dev run with one repetition. The unified M6a record reports clean release with three. Clean 1fbac28 lists 930 cases. The 938 cases at a5d9e3c do not identify the timed checkout.",
+    "details": "DEVELOPMENT_EFFICIENCY_REPORT.md",
+    "registration_audit": {
+      "method": "Windows test executable listings from committed sources. Counts are registrations, not test results.",
+      "baseline": "8371ca17641423426995de13634d47653d0f58f2",
+      "baseline_count": 1031,
+      "clean_parent": "1fbac288fc18a1f748329972c64dbc4753079d70",
+      "clean_parent_count": 930,
+      "m6a_commit": "a5d9e3c6a6cfd4bb2cc32caed08c736ff702b556",
+      "m6a_commit_count": 938,
+      "repeated_registrations_removed": 127,
+      "unit_names_moved": 393,
+      "unit_policy_changed": 1,
+      "integration_names_retained": 510,
+      "unit_names_added": 25,
+      "integration_names_added": 9
+    }
+  }
 }

@@ -1,17 +1,39 @@
 # Stage 7 Development Efficiency Report (Wave 7I — Milestone M6a)
 
-**Status:** Complete & Empirically Verified (Phase 1 implementation + Phase 2 uncontended timed measurements at `broadsword_root = 1fbac288fc18a1f748329972c64dbc4753079d70`, `forge = 7ee414ba8634e26373b74546e8c84ba86889b7dc`).
+**Historical measurements.** M6a introduced a shorter feedback loop. The records do not establish a speedup for equivalent work or unchanged coverage.
 
-## 1. Executive Summary & Measured Results
-At Stage 7 baseline (`ARCHITECTURAL_BASELINE.md`), `broadsword test broadsword` took `4737.79s` (`1031` passed; `queue.rs` alone `1482.56s`), `broadsword mcp` serialized read-only queries behind long mutating calls, `slot_gate.rs` ignored OS commit charge, binaries lacked compile-time git provenance, `clients/openai_review.py` checked the daily spend cap without an atomic reservation lock, and Python discovery on Linux failed on Windows-only assumptions.
+## 1. Feedback latency and test scope
 
-**Measured Phase 2 Outcomes:**
-- **Tier 0 (`cargo test --offline --locked -p broadsword --lib`):**
-  - Cold-compile + run: **`58.82s`** (`17.71s` compile + `40.21s` run), **`419 passed; 0 failed; 0 ignored`** (`0` skips).
-  - Warm re-run: **`38.90s`** (`38.78s` test execution), **`419 passed; 0 failed; 0 ignored`** (`0` skips) — well under the `< 90s` Tier-0 target (**`121.8x` faster** warm / **`80.5x` faster** first-run than `4737.79s` monolithic baseline).
-- **Tier 0 via Swarm (`python -I -B scripts/verify_swarm.py --tier tier-0`):** **`68.46s`** (`dag-license` `29.16s` across 64 Forge crates + `unit` `--lib` `39.30s`), `419 passed; 0 skipped`, `peak_rss_mib = 223.961`.
-- **Full Broadsword Test Suite (`cargo test --offline --locked -p broadsword`):** **`3218.47s`** (`53m38s`) vs baseline `4737.79s` (**`-1519.32s` / `-32.1%`**, `1.47x` speedup), **`938 passed; 0 failed; 0 ignored`** across all 32 targets (`src/lib.rs`: `419` in `38.52s`; `tests/queue.rs`: **`663.43s`** vs `1482.56s` baseline, `2.23x` faster). Note: `tests/jobs.rs` `sideflood` was observed failing at `<150 MB` working set when pre-truncation delay was shrunk to `2000ms` (peaked `212 MB`); restoring the `4s` pre-truncation delay while keeping marker-based exit sync restored pass (`22.80s`).
-- **Clippy Gate (`cargo clippy --offline --locked -p broadsword --all-targets -- -D warnings`):** `1.07s`, exit `0`, zero crate warnings.
+| Recorded run | Wall time | Scope |
+|---|---:|---|
+| Baseline `broadsword test broadsword` | 4,737.79 s | 1,031 passes including repeated registrations. `queue.rs` took 1,482.56 s. |
+| M6a `cargo test --offline --locked -p broadsword --lib` | 58.82 s cold, 38.90 s warm | 419 library passes per run. Test execution took 40.21 s cold and 38.78 s warm. Integration targets were excluded. |
+| M6a `python -I -B scripts/verify_swarm.py --tier tier-0` | 68.46 s | `dag-license` (29.16 s) and `unit` (39.30 s, 419 passes). This preset met the 90 s target in the reported run. |
+| M6a `cargo test --offline --locked -p broadsword` | 3,218.47 s | 938 passes across 32 targets including the 419 library cases (38.52 s). `queue.rs` took 663.43 s. |
+
+The full runs differ by 93 reported passes. The library run omits integration work, and the queue target itself changed. None of these pairs isolates the effect of optimization. The M6a summary reports zero failures, ignored tests or skips. An earlier `tests/jobs.rs` trial with a 2 s pre-truncation delay failed the 150 MB working-set limit at 212 MB. Restoring the 4 s delay with marker-based exit synchronization passed in 22.80 s. Clippy (`cargo clippy --offline --locked -p broadsword --all-targets -- -D warnings`) recorded 1.07 s and exit 0.
+
+### Registration audit
+
+The following Windows inventories come from committed sources. To reproduce, build each revision with `cargo test --offline --locked -p broadsword --no-run --message-format=json` in a separate test-profile build namespace. For every emitted test executable, run `--list --format terse`. Compare names within targets. Listing cases does not execute them.
+
+| Broadsword revision | Test targets | Main | Library | Integration | Registrations |
+|---|---:|---:|---:|---:|---:|
+| `8371ca17641423426995de13634d47653d0f58f2` (baseline) | 31 | 394 | — | 637 | 1,031 |
+| `1fbac288fc18a1f748329972c64dbc4753079d70` (clean M6a parent) | 32 | 0 | 413 | 517 | 930 |
+| `a5d9e3c6a6cfd4bb2cc32caed08c736ff702b556` (M6a commit) | 32 | 0 | 419 | 519 | 938 |
+
+- **Main to library.** 393 names moved unchanged. The config test `native_keys_are_required_and_relative` became `native_keys_default_from_manifest_and_validate_relative` as manifest defaults changed the requirement. The library added 25 other names.
+- **Repeated registrations.** Baseline integration targets included source modules by path. Resolve `j` to `json` and `priority_lock` to `lock`. Seven targets (`affected`, `deprule`, `mcp`, `mcp_call`, `queue`, `tasks`, `worktrees`) each lost nine JSON registrations. `wtgit` lost 32 config, 11 scrub and two wtgit registrations. `buildsrc` lost seven lock registrations. `buildsrc`, `recovery` and `secrets` each lost four sys registrations. All 127 also appeared in the baseline main binary.
+- **Integration cases.** All remaining 510 names stayed in their targets. Nine appeared for the first time, four in `queue` and one each in `checkpoint_secret`, `install`, `mcp_call`, `scrub` and `tasks`. Queue went from 82 to 77 registrations.
+
+This reconciles `1,031 − 127 + 25 + 9 = 938`. Matching names cannot establish identical assertions, execution contexts or coverage.
+
+### Limits of the timing evidence
+
+The summary below describes a dirty checkout based on `1fbac28`, dev profile and one repetition. The [unified M6a record](STAGE7_BENCHMARK_RESULTS.json) lists the same base with no dirty files, release profile and three repetitions. Its Cargo command omits `--release`. Only the later committed inventory matches the reported 938 passes. That count cannot identify the exact timed source tree.
+
+The six hashes below match files from `a5d9e3c`. The unified record’s 20 top-level hashes cover source, manifests and model weights at the later Stage 7 snapshot (`6c6dab6` and Forge `ab17c48`). Three of the six shared paths differ between snapshots (`build.rs`, `verify_swarm.py` and `housekeeping.py`). Neither record binds raw timing logs. A speedup claim would require pinned builds, matched cases and assertions, identical profiles and cache conditions, and repeated runs with hashed logs.
 
 ## 2. Harness Runtime & Operability (`crates/broadsword`)
 
@@ -56,17 +78,17 @@ At Stage 7 baseline (`ARCHITECTURAL_BASELINE.md`), `broadsword test broadsword` 
 
 ## 4. Verification Tiers 0–4 & LARE-Compatible Experiment Ledger
 
-| Tier | Scope | `verify_swarm.py` Preset | Target | Measured Wall-Clock |
+| Tier | Scope | `verify_swarm.py` Preset | Target | Historical preset timing |
 |---|---|---|---|---|
-| **Tier 0** | `dag-license` + Broadsword Rust `--lib` (`cargo test --offline --locked -p broadsword --lib`) | `--tier tier-0` | `< 90s` | **`38.90s`** warm `--lib` (`58.82s` cold+run); **`68.46s`** w/ `dag-license` (`419 passed; 0 skipped`) |
-| **Tier 1** | `dag-license`, `native-zero-skip`, `unit`, `security-clients` | `--tier tier-1` | `< 180s` | `verify_swarm.py` preset wired (individual lanes verified) |
-| **Tier 2** | Tier 1 + Broadsword harness integration (`jobs`, `cli`, `install`, `tools`, `mcp`, `housekeeping`) | `--tier tier-2` | `< 600s` | Harness full integration + unit suite: **`3218.47s`** (`938 passed; 0 skipped`) |
-| **Tier 3** | Full 8-lane verification swarm (`physics`, `render-warp`, `regression`, etc.) | `--tier tier-3` | `< 1200s` | Full 8-lane orchestration preset (`verify_swarm.py`) |
-| **Tier 4** | Full qualification + mutation/fault-injection + Forge workspace | `--tier tier-4` | Release | Reserved for M7 full qualification |
+| **Tier 0** | `dag-license` + library tests | `--tier tier-0` | `< 90s` | 68.46 s including both lanes |
+| **Tier 1** | `dag-license`, `native-zero-skip`, `unit`, `security-clients` | `--tier tier-1` | `< 180s` | No combined timing recorded here |
+| **Tier 2** | Tier 1 + harness integration | `--tier tier-2` | `< 600s` | No preset timing recorded here. The package run above used a different command. |
+| **Tier 3** | Full verification swarm | `--tier tier-3` | `< 1200s` | No preset timing recorded here |
+| **Tier 4** | Release qualification target | `--tier tier-4` | Release | No preset timing recorded here |
 
 - **LARE-Compatible Experiment Ledger (`broadsword-lare-experiment-v1`):** Added `verify_swarm.evidence_to_lare_record`, `dev_metrics.build_lare_experiment_record` (`--lare-json`), and `baseline.comparison_to_lare_record`, strictly scoped inside Broadsword (`quarantine_scope = "broadsword-only"`, `C:\Users\setup\Desktop\LL` @ `93aa30c` untouched).
 
-## 5. Raw Evidence (`broadsword-evidence-v1`)
+## 5. Historical summary (`broadsword-evidence-v1`)
 
 ```json
 {
@@ -118,13 +140,11 @@ At Stage 7 baseline (`ARCHITECTURAL_BASELINE.md`), `broadsword test broadsword` 
   },
   "metrics": {
     "wall_s": 3218.47,
-    "tier0_cold_s": 58.82,
-    "tier0_warm_s": 38.9,
     "tier0_swarm_s": 68.4559,
     "queue_rs_s": 663.43,
     "clippy_s": 1.07,
-    "speedup": 1.4721,
-    "tier0_speedup": 121.7941
+    "lib_warm_s": 38.9,
+    "lib_cold_s": 58.82
   },
   "artifact_hashes_sha256": {
     "crates/broadsword/build.rs": "9136dc111fe99671d726a39e7061d7135b09822f473fa4162d910f0eebb63836",
@@ -136,14 +156,11 @@ At Stage 7 baseline (`ARCHITECTURAL_BASELINE.md`), `broadsword test broadsword` 
   },
   "comparator_results": [
     {
-      "comparator": "Stage 7 baseline monolithic cargo test -p broadsword",
-      "matched_work": "Full broadsword crate unit + integration test suite on same 6C/12T host",
-      "matched_precision": "Exact process exit 0 and 0 failed/ignored tests",
-      "verdict": "PASS",
+      "comparator": "M6a harness vs Stage 7 baseline (broadsword test broadsword)",
+      "verdict": "FAIL_UNMATCHED_WORK",
       "metrics": {
         "wall_s": 3218.47,
-        "speedup": 1.4721,
-        "tier0_warm_s": 38.9
+        "lib_warm_s": 38.9
       },
       "baseline_metrics": {
         "wall_s": 4737.79,
@@ -153,15 +170,25 @@ At Stage 7 baseline (`ARCHITECTURAL_BASELINE.md`), `broadsword test broadsword` 
       "candidate_metrics": {
         "wall_s": 3218.47,
         "queue_rs_s": 663.43,
-        "tier0_warm_s": 38.9,
-        "passed": 938
+        "passed": 938,
+        "lib_warm_s": 38.9
       },
       "losing_cases": [
         "Tests/jobs.rs sideflood peaked at 212 MB working set when pre-truncation sleep was cut to 2s instead of 4s; 4s pre-truncation delay retained for correctness while marker polling eliminated the 14s blind wait on test b",
-        "At 1fbac28 snapshot, non-M6a checks in scripts/test_roadmap_status.py (M5b-2 solver.rs split) and scripts/test_shadow_canary.py failed until M6b (c9c2f1e) and Repair R1 (a0c7b1a), after which test_roadmap_status.py, test_shadow_canary.py, and test_housekeeping.py all pass cleanly"
-      ]
+        "At 1fbac28 snapshot, non-M6a checks in scripts/test_roadmap_status.py (M5b-2 solver.rs split) and scripts/test_shadow_canary.py failed until M6b (c9c2f1e) and Repair R1 (a0c7b1a), after which test_roadmap_status.py, test_shadow_canary.py, and test_housekeeping.py all pass cleanly",
+        "Queue registrations changed from 82 to 77. No matched timing comparison or hashed raw timing logs are available in these records."
+      ],
+      "equivalence_basis": "Unmatched workloads. Full runs reported 1031 and 938 passes. The isolated library subset reported 419."
     }
   ],
-  "verdict": "PASS"
+  "verdict": "PASS_WITH_CAVEATS",
+  "harness_qualification": {
+    "matched_work": false,
+    "raw_timing_logs_hashed": false,
+    "current_coverage_verified": false,
+    "verified_repetitions": null,
+    "provenance": "The M6a summary reports a dirty dev run with one repetition. The unified M6a record reports clean release with three. Clean 1fbac28 lists 930 cases. The 938 cases at a5d9e3c do not identify the timed checkout.",
+    "details": "DEVELOPMENT_EFFICIENCY_REPORT.md"
+  }
 }
 ```
