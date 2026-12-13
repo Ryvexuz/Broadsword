@@ -696,6 +696,128 @@ class EvidenceAndHeadroomGateTests(unittest.TestCase):
         errs_disk = VS.validate_headroom_gate(spec, good_samples, peak_rss_mib=700.0, disk_free_gb=18.5)
         self.assertTrue(any("disk floor" in e for e in errs_disk), errs_disk)
 
+    def test_historical_sha_does_not_bypass_artifact_integrity(self) -> None:
+        record = self._sample_record()
+        path = self.root / "evidence.json"
+        path.write_text(json.dumps(record), encoding="utf-8")
+        archive = self.root / "archive"
+        (archive / "artifacts").mkdir(parents=True)
+        (archive / "artifacts/raw.json").write_bytes(self.artifact.read_bytes())
+        self.artifact.write_bytes(b"changed")
+        for cmd in ([str(SCRIPT), "--verify-evidence"], [str(HERE / "forge_merge.py"), "verify-evidence"]):
+            argv = [sys.executable, "-I", "-B", *cmd, str(path), "--root", str(self.root), "--allow-historical-sha"]
+            bad = subprocess.run(argv, capture_output=True, text=True)
+            self.assertEqual(bad.returncode, 1, bad.stdout)
+            self.assertIn("SHA-256 mismatch", bad.stderr)
+            archived = subprocess.run([*argv, "--artifact-root", str(archive)], capture_output=True, text=True)
+            self.assertEqual(archived.returncode, 0, archived.stderr)
+        self.artifact.unlink()
+        verify = [sys.executable, "-I", str(SCRIPT), "--verify-evidence", str(path), "--root", str(self.root)]
+        missing = subprocess.run([*verify, "--allow-historical-sha"], capture_output=True, text=True)
+        self.assertEqual(missing.returncode, 1)
+        self.assertIn("artifact missing", missing.stderr)
+        schema = subprocess.run([*verify, "--schema-only"], capture_output=True, text=True)
+        self.assertEqual(schema.returncode, 0, schema.stderr)
+        self.assertIn("not verified", schema.stdout)
+        self.assertNotIn("evidence OK", schema.stdout)
+
+    def test_real_unittest_outcomes_are_not_lane_counts(self) -> None:
+        program = """import unittest
+class Cases(unittest.TestCase):
+    def test_math(self): self.assertEqual(sum(range(4)), 6)
+    def test_skip(self): self.skipTest('control')
+    def test_failure(self): self.fail('expected control failure')
+    def test_error(self): raise RuntimeError('control error')
+    def test_another_failure(self): self.fail('second control failure')
+unittest.main()
+"""
+        cmd = VS.CommandSpec((sys.executable, "-I", "-B", "-c", program))
+        lanes = {"a": VS.LaneSpec("a", (), (cmd,)), "b": VS.LaneSpec("b", ("a",), (cmd,))}
+        report = VS.run_swarm(root=self.root, lanes=lanes, max_retries=0)
+        self.assertEqual((report["lanes_failed"], report["lanes_blocked"]), (1, 1))
+        self.assertEqual(report["tests_passed"], 1)
+        fixture = self._sample_record()
+        record = VS.swarm_report_to_evidence(
+            report, root=self.root, revisions=fixture["revisions"], environment=fixture["environment"],
+            artifact_paths=["artifacts/raw.json"], command=["python", "scripts/verify_swarm.py"],
+        )
+        self.assertEqual(record["counts"], dict(passed=1, failed=3, skipped=1, ignored=0))
+        self.assertEqual(record["verdict"], "FAIL")
+        self.assertEqual(report["lanes"][0]["commands"][0]["tests_failed"], 3)
+
+    def test_rust_ignores_stay_separate_across_multiple_summaries(self) -> None:
+        text = _rust_ok(3, ignored=1, failed=2) + _rust_ok(4, ignored=2)
+        counts, err = VS.parse_test_counts(text, "")
+        self.assertEqual(counts, dict(passed=7, failed=2, ignored=3, skipped=0))
+        self.assertIsNotNone(err)
+
+    def test_attempt_outputs_and_exit_codes_survive_retry(self) -> None:
+        code = """from pathlib import Path
+import sys
+marker = Path('retry')
+if not marker.exists():
+    marker.write_text('recovered')
+    print('busy', file=sys.stderr)
+    sys.exit(3)
+print(marker.read_text())
+"""
+        cmd = VS.CommandSpec((sys.executable, "-I", "-B", "-c", code), expect_tests=False)
+        report = VS.run_swarm(
+            root=self.root, lanes={"retry": VS.LaneSpec("retry", (), (cmd,))}, retain_output=True,
+        )
+        self.assertTrue(report["ok"], report)
+        first, second = report["lanes"][0]["commands"][0]["attempts"]
+        self.assertEqual((first["returncode"], second["returncode"]), (3, 0))
+        self.assertEqual(first["stderr"].strip(), "busy")
+        self.assertEqual(second["stdout"].strip(), "recovered")
+        self.assertEqual(report["tests_failed"], 0)
+
+    def test_requested_adapter_without_observation_is_unknown(self) -> None:
+        cmd = VS.CommandSpec(
+            (sys.executable, "-I", "-B", "-c", "print(sum(range(4)))"),
+            env={"FORGE_REPORT_ADAPTER": "1", "WGPU_ADAPTER_NAME": "Microsoft Basic Render Driver"},
+            expect_tests=False,
+        )
+        report = VS.run_swarm(root=self.root, lanes={"cpu": VS.LaneSpec("cpu", (), (cmd,))})
+        result = report["lanes"][0]["commands"][0]
+        self.assertEqual(result["returncode"], 0)
+        self.assertEqual(result["requested_adapter"], "Microsoft Basic Render Driver")
+        self.assertEqual(result["observed_adapters"], [])
+        with self.assertRaisesRegex(ValueError, "artifact_hashes_sha256 must not be empty"):
+            sample = self._sample_record()
+            VS.swarm_report_to_evidence(
+                report, revisions=sample["revisions"], environment=sample["environment"],
+            )
+
+    def test_evidence_cli_retains_invocation_and_hashes_default_report(self) -> None:
+        evidence = self.root / "evidence.json"
+        # Match the real two-repository layout, but isolate the missing prerequisites.
+        for repo in (self.root, self.root / "projects/forge"):
+            repo.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["git", "-C", str(repo), "init", "-b", "main"], check=True, capture_output=True)
+            subprocess.run(
+                ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@e.invalid",
+                 "commit", "--allow-empty", "-m", "fixture"], check=True, capture_output=True,
+            )
+        argv = [sys.executable, "-I", str(SCRIPT), "--root", str(self.root), "--tier", "tier-0",
+                "--exclude", "unit", "--fail-fast", "--evidence-out", str(evidence)]
+        run = subprocess.run(argv, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 1, run.stderr)
+        record = json.loads(evidence.read_text())
+        self.assertEqual(record["command"], argv)
+        self.assertEqual(record["verdict"], "FAIL")
+        self.assertEqual(record["counts"]["failed"], 0)
+        self.assertEqual(record["exit_code"], 1)
+        self.assertEqual(VS.validate_evidence_record(record, root=self.root), [])
+        (rel,) = record["artifact_hashes_sha256"]
+        raw = self.root / rel
+        self.assertEqual(json.loads(raw.read_text())["lanes_failed"], 1)
+        for edit in ({"command": argv[:-1]}, {"counts": dict(record["counts"], failed=2)}, {"exit_code": 0}):
+            errors = VS.validate_evidence_record({**record, **edit}, root=self.root)
+            self.assertTrue(any("swarm_report" in error and "mismatch" in error for error in errors), errors)
+        raw.write_bytes(b"tampered")
+        self.assertTrue(any("mismatch" in e for e in VS.validate_evidence_record(record, root=self.root)))
+
     def test_cli_verify_evidence_and_forge_merge_gate(self) -> None:
         rec = self._sample_record(with_comparator=True)
         ev_file = self.root / "evidence.json"

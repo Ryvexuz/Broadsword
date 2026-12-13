@@ -71,8 +71,11 @@ _RUST_SUMMARY_RE = re.compile(
     r"(?P<measured>\d+)\s+measured;\s+"
     r"(?P<filtered>\d+)\s+filtered out"
 )
-_PY_RAN_RE = re.compile(r"\bRan\s+(?P<count>\d+)\s+tests?\s+in\b")
-_PY_SKIPPED_RE = re.compile(r"\bskipped=(?P<skipped>\d+)\b")
+_PY_SUMMARY_RE = re.compile(
+    r"^Ran (?P<count>\d+) tests? in [^\r\n]*\r?\n(?:[ \t]*\r?\n)*"
+    r"(?P<status>OK|FAILED)(?: \((?P<details>[^)\r\n]*)\))?[ \t]*\r?$",
+    re.MULTILINE,
+)
 _TRANSIENT_MARKERS: tuple[str, ...] = (
     "build folder busy",
     "blocking waiting for file lock",
@@ -230,12 +233,9 @@ def _native_targets(root: Path) -> list[CommandSpec]:
 def default_lanes(root: Path, *, include_native: bool = True) -> dict[str, LaneSpec]:
     py = _norm_python()
     forge_manifest = "projects/forge/Cargo.toml"
-    warp_env: dict[str, str] = {}
+    warp_env = {"FORGE_REPORT_ADAPTER": "1"}
     if os.name == "nt":
-        warp_env = {
-            "WGPU_BACKEND": "dx12",
-            "WGPU_ADAPTER_NAME": "Microsoft Basic Render Driver",
-        }
+        warp_env.update(WGPU_BACKEND="dx12", WGPU_ADAPTER_NAME="Microsoft Basic Render Driver")
 
     dag_cmds: list[CommandSpec] = [
         CommandSpec(
@@ -431,6 +431,8 @@ def default_lanes(root: Path, *, include_native: bool = True) -> dict[str, LaneS
                         "gpu",
                         "--test",
                         "compute_rt",
+                        "--",
+                        "--show-output",
                     ),
                     env=warp_env,
                     require_path=forge_manifest,
@@ -447,6 +449,8 @@ def default_lanes(root: Path, *, include_native: bool = True) -> dict[str, LaneS
                         "path-tracer",
                         "--test",
                         "dcc_integration",
+                        "--",
+                        "--show-output",
                     ),
                     env=warp_env,
                     require_path=forge_manifest,
@@ -461,6 +465,8 @@ def default_lanes(root: Path, *, include_native: bool = True) -> dict[str, LaneS
                         forge_manifest,
                         "-p",
                         "studio-render",
+                        "--",
+                        "--show-output",
                     ),
                     env=warp_env,
                     require_path=forge_manifest,
@@ -471,63 +477,85 @@ def default_lanes(root: Path, *, include_native: bool = True) -> dict[str, LaneS
     }
 
 
-def check_zero_skip(
+_OUTCOMES = ("passed", "failed", "ignored", "skipped")
+
+
+def parse_test_counts(
     stdout: str,
     stderr: str,
     *,
     expect_tests: bool = True,
     allow_known_ignored: bool = False,
     native_min_passed: int | None = None,
-) -> tuple[int, int, str | None]:
-    """Parse Rust libtest / Python unittest output and enforce zero-skip policy."""
+) -> tuple[dict[str, int], str | None]:
+    """Count final test outcomes, independent of the process exit and lane status."""
+    counts = dict.fromkeys(_OUTCOMES, 0)
     combined = f"{stdout}\n{stderr}"
+    rust = [m for line in combined.splitlines() if (m := _RUST_SUMMARY_RE.match(line))]
     if native_min_passed is not None:
-        # Each invocation selects exactly one Rust test binary. A Python summary
-        # or an aggregate across other binaries cannot satisfy its minimum.
-        summaries = [m for line in stdout.splitlines() if (m := _RUST_SUMMARY_RE.match(line))]
-        if len(summaries) != 1:
-            return 0, 0, f"zero-skip violation: expected one native test summary, got {len(summaries)}"
-        summary = summaries[0]
-        passed, ignored = int(summary["passed"]), int(summary["ignored"])
+        # Native invocations must produce a single stdout summary for their target.
+        if len(rust) != 1 or not any(_RUST_SUMMARY_RE.match(line) for line in stdout.splitlines()):
+            return counts, f"zero-skip violation: expected one native test summary, got {len(rust)}"
+        summary = rust[0]
+        for key in ("passed", "failed", "ignored"):
+            counts[key] = int(summary[key])
         if (
-            summary["status"] != "ok" or passed < native_min_passed or ignored
-            or any(int(summary[key]) for key in ("failed", "measured", "filtered"))
+            summary["status"] != "ok" or counts["passed"] < native_min_passed
+            or any(int(summary[key]) for key in ("failed", "ignored", "measured", "filtered"))
         ):
-            return passed, ignored, f"zero-skip violation: native minimum {native_min_passed}, {summary[0]}"
-        return passed, ignored, None
+            return counts, f"zero-skip violation: native minimum {native_min_passed}, {summary[0]}"
+        return counts, None
 
-    passed = 0
-    skipped = 0
-    saw_summary = False
+    for summary in rust:
+        for key in ("passed", "failed", "ignored"):
+            counts[key] += int(summary[key])
 
-    for m in _RUST_SUMMARY_RE.finditer(combined):
-        saw_summary = True
-        p = int(m.group("passed"))
-        f = int(m.group("failed"))
-        ig = int(m.group("ignored"))
-        passed += p
-        skipped += ig
-        if f > 0:
-            return passed, skipped, f"rust test summary reported {f} failed test(s)"
-        if ig > 0 and not allow_known_ignored:
-            return passed, skipped, f"zero-skip violation: rust test summary reported {ig} ignored test(s)"
+    python = list(_PY_SUMMARY_RE.finditer(combined))
+    for summary in python:
+        outcomes = {key.strip(): int(n) for key, n in re.findall(r"([\w ]+)=(\d+)", summary["details"] or "")}
+        failed = sum(outcomes.get(k, 0) for k in ("failures", "errors", "unexpected successes"))
+        skipped = outcomes.get("skipped", 0)
+        ignored = outcomes.get("expected failures", 0)
+        # More than one failing subtest can be reported for one test method.
+        counts["passed"] += max(0, int(summary["count"]) - failed - skipped - ignored)
+        counts["failed"] += failed
+        counts["skipped"] += skipped
+        counts["ignored"] += ignored
 
-    for m in _PY_RAN_RE.finditer(combined):
-        saw_summary = True
-        passed += int(m.group("count"))
+    if counts["failed"] or any(s["status"] == "FAILED" for s in rust + python):
+        return counts, f"test summary reported failure ({counts['failed']} failed)"
+    if not allow_known_ignored and (counts["ignored"] or counts["skipped"]):
+        return counts, f"zero-skip violation: {counts['ignored']} ignored, {counts['skipped']} skipped"
+    if expect_tests and not rust and not python:
+        return counts, "zero-skip violation: expected test summary output, got none"
+    if expect_tests and not counts["passed"]:
+        return counts, "zero-skip violation: 0 tests executed"
+    return counts, None
 
-    for m in _PY_SKIPPED_RE.finditer(combined):
-        s = int(m.group("skipped"))
-        skipped += s
-        if s > 0 and not allow_known_ignored:
-            return passed, skipped, f"zero-skip violation: python unittest reported {s} skipped test(s)"
 
-    if expect_tests and not saw_summary:
-        return passed, skipped, "zero-skip violation: expected test summary output, got none"
-    if expect_tests and passed == 0:
-        return passed, skipped, "zero-skip violation: 0 tests executed"
+def check_zero_skip(
+    stdout: str,
+    stderr: str,
+    **options,
+) -> tuple[int, int, str | None]:
+    """Compatibility view for callers that only need the zero-skip gate."""
+    counts, error = parse_test_counts(stdout, stderr, **options)
+    return counts["passed"], counts["skipped"] + counts["ignored"], error
 
-    return passed, skipped, None
+
+def _observed_adapters(output: str) -> list[dict]:
+    adapters = []
+    for line in output.splitlines():
+        if not line.startswith("FORGE_ADAPTER\t"):
+            continue
+        fields = line.split("\t")
+        if len(fields) != 4 or fields[2] not in ("true", "false") or not fields[3].strip():
+            continue
+        _, backend, software, name = fields
+        item = {"backend": backend, "name": name, "is_software_fallback": software == "true"}
+        if item not in adapters:
+            adapters.append(item)
+    return adapters
 
 
 def _sample_process_tree_rss_bytes(root_pid: int) -> int:
@@ -762,6 +790,7 @@ def run_swarm(
     dry_run: bool = False,
     fail_fast: bool = False,
     executor: Executor | None = None,
+    retain_output: bool = False,
 ) -> dict:
     """Schedule lanes until each has passed, failed, or been blocked.
 
@@ -846,8 +875,7 @@ def run_swarm(
             "duration_s": 0.0,
             "retries": 0,
             "peak_rss_mib": 0.0,
-            "tests_passed": 0,
-            "tests_skipped": 0,
+            **{f"tests_{key}": 0 for key in _OUTCOMES},
             "error": error,
             "commands": [],
         }
@@ -873,8 +901,7 @@ def run_swarm(
                 "cwd": str(cwd),
                 "returncode": None,
                 "duration_s": 0.0,
-                "tests_passed": 0,
-                "tests_skipped": 0,
+                **{f"tests_{key}": 0 for key in _OUTCOMES},
             }
             if cmd.native_min_passed is not None:
                 record["native_min_passed"] = cmd.native_min_passed
@@ -885,6 +912,10 @@ def run_swarm(
 
             env = dict(base_env)
             env.update(cmd.env)
+            if env.get("FORGE_REPORT_ADAPTER"):
+                record["requested_adapter"] = env.get("WGPU_ADAPTER_NAME")
+                record["requested_backend"] = env.get("WGPU_BACKEND")
+                record["observed_adapters"] = []
             attempt = 0
             while True:
                 record["retries"] = attempt
@@ -901,7 +932,7 @@ def run_swarm(
                     return
 
                 result["peak_rss_mib"] = max(result["peak_rss_mib"], res.peak_rss_mib)
-                passed, skipped, zerr = check_zero_skip(
+                counts, zerr = parse_test_counts(
                     res.stdout,
                     res.stderr,
                     expect_tests=cmd.expect_tests,
@@ -911,6 +942,14 @@ def run_swarm(
                 if zerr and cmd.native_min_passed is not None:
                     detail = next((line for line in res.stderr.splitlines() if line.startswith("error:")), "")
                     zerr = f"{' '.join(cmd.argv)}: {zerr} {detail}".rstrip()
+                if "observed_adapters" in record:
+                    record["observed_adapters"] = _observed_adapters(f"{res.stdout}\n{res.stderr}")
+                if retain_output:
+                    record.setdefault("attempts", []).append({
+                        "returncode": res.returncode, "counts": counts, "duration_s": res.duration_s,
+                        "stdout": res.stdout, "stderr": res.stderr,
+                        "observed_adapters": record.get("observed_adapters", []),
+                    })
                 cmd_ok = res.returncode == 0 and zerr is None
                 if not cmd_ok and attempt < max_retries and (
                     retry_policy == "always"
@@ -920,14 +959,13 @@ def run_swarm(
                     result["retries"] += 1
                     continue
 
-                result["tests_passed"] += passed
-                result["tests_skipped"] += skipped
+                for key, count in counts.items():
+                    record[f"tests_{key}"] = count
+                    result[f"tests_{key}"] += count
                 record.update(
                     returncode=res.returncode,
                     duration_s=round(res.duration_s, 4),
                     peak_rss_mib=round(res.peak_rss_mib, 3),
-                    tests_passed=passed,
-                    tests_skipped=skipped,
                 )
                 if cmd_ok:
                     break
@@ -1025,8 +1063,9 @@ def run_swarm(
     lanes_passed = sum(1 for r in lane_results.values() if r["status"] == "passed")
     lanes_failed = sum(1 for r in lane_results.values() if r["status"] == "failed")
     lanes_blocked = sum(1 for r in lane_results.values() if r["status"] == "blocked")
-    tests_passed = sum(r["tests_passed"] for r in lane_results.values())
-    tests_skipped = sum(r["tests_skipped"] for r in lane_results.values())
+    totals = {
+        f"tests_{key}": sum(r[f"tests_{key}"] for r in lane_results.values()) for key in _OUTCOMES
+    }
     zero_skip_violations = sum(
         1
         for r in lane_results.values()
@@ -1050,13 +1089,12 @@ def run_swarm(
         "peak_rss_mib": round(peak_rss_mib, 3),
         "verified_throughput": verified_throughput,
         "verified_lanes_per_s": round(lanes_passed / wall_s, 4),
-        "verified_tests_per_s": round(tests_passed / wall_s, 4),
+        "verified_tests_per_s": round(totals["tests_passed"] / wall_s, 4),
         "lanes_total": len(topo_order),
         "lanes_passed": lanes_passed,
         "lanes_failed": lanes_failed,
         "lanes_blocked": lanes_blocked,
-        "tests_passed": tests_passed,
-        "tests_skipped": tests_skipped,
+        **totals,
         "zero_skip_violations": zero_skip_violations,
         "sanitized_foreign_artifacts": sanitized_artifacts,
         "order": topo_order,
@@ -1265,11 +1303,10 @@ def collect_environment(*, cargo_profile: str = "dev") -> dict:
     ram_gb = _detect_ram_gb()
     if ram_gb <= 0.0:
         raise ValueError("unable to detect positive host RAM size")
-    gpu = os.environ.get("WGPU_ADAPTER_NAME") or None
     return {
         "os": f"{platform.system()} {platform.release()} ({platform.machine()})".strip(),
         "cpu": (platform.processor() or platform.machine() or "unknown").strip(),
-        "gpu": gpu,
+        "gpu": None,  # An environment override is a request, not an observation.
         "ram_gb": ram_gb,
         "rustc_version": _detect_rustc_version(),
         "python_version": platform.python_version(),
@@ -1356,23 +1393,36 @@ def swarm_report_to_evidence(
     claim_or_gate_id: str = "verify_swarm",
     root: Path | None = None,
     forge_dir: Path | None = None,
-    command: Sequence[str] = ("python", "-I", "-B", "scripts/verify_swarm.py"),
+    command: Sequence[str] | None = None,
     artifact_paths: Iterable[str] = (),
     artifact_hashes_sha256: Mapping[str, str] | None = None,
     comparator_results: Iterable[Mapping] = (),
     revisions: Mapping | None = None,
     environment: Mapping | None = None,
 ) -> dict:
-    passed = int(report.get("tests_passed", 0))
-    skipped = int(report.get("tests_skipped", 0))
-    failed = int(report.get("lanes_failed", 0)) + int(report.get("lanes_blocked", 0))
-    ok = bool(report.get("ok", False))
-    verdict = "PASS" if (ok and failed == 0 and skipped == 0) else "FAIL"
-    return build_evidence_record(
+    counts = {key: int(report.get(f"tests_{key}", 0)) for key in _OUTCOMES}
+    ok = bool(report.get("ok")) and not report.get("lanes_failed") and not report.get("lanes_blocked")
+    passed = ok and counts["passed"] > 0 and not any(counts[k] for k in ("failed", "ignored", "skipped"))
+    env = dict(environment) if environment is not None else collect_environment()
+    adapters = []
+    for lane in report.get("lanes", []):
+        for cmd in lane["commands"]:
+            for attempt in cmd.get("attempts") or [cmd]:
+                for adapter in attempt.get("observed_adapters", []):
+                    if adapter not in adapters:
+                        adapters.append(adapter)
+    if adapters:
+        env["observed_adapters"] = adapters
+        env["gpu"] = ", ".join(dict.fromkeys(a["name"] for a in adapters))
+        env["is_software_fallback"] = any(a["is_software_fallback"] for a in adapters)
+
+    evidence = build_evidence_record(
         claim_or_gate_id=claim_or_gate_id,
-        command=list(command),
-        counts={"passed": passed, "failed": failed, "ignored": 0, "skipped": skipped},
+        command=list(command if command is not None else sys.orig_argv),
+        counts=counts,
         metrics={
+            "lanes_failed": int(report.get("lanes_failed", 0)),
+            "lanes_blocked": int(report.get("lanes_blocked", 0)),
             "wall_s": float(report.get("wall_s", 0.0)),
             "productive_s": float(report.get("productive_s", 0.0)),
             "blocked_s": float(report.get("blocked_s", 0.0)),
@@ -1380,17 +1430,18 @@ def swarm_report_to_evidence(
             "peak_rss_mib": float(report.get("peak_rss_mib", 0.0)),
             "verified_throughput": float(report.get("verified_throughput", 0.0)),
         },
-        verdict=verdict,
+        verdict="PASS" if passed else "FAIL",
         root=root,
         forge_dir=forge_dir,
         revisions=revisions,
-        environment=environment,
+        environment=env,
         repetitions=1,
         artifact_paths=artifact_paths,
         artifact_hashes_sha256=artifact_hashes_sha256,
         comparator_results=comparator_results,
-        require_nonempty_hashes=bool(artifact_paths or artifact_hashes_sha256),
     )
+    evidence["exit_code"] = 0 if ok else 1
+    return evidence
 
 
 def evidence_to_lare_record(
@@ -1560,6 +1611,11 @@ def validate_evidence_record(
             if not _is_nonneg_int(counts.get(ck)):
                 errors.append(f"counts.{ck} must be a non-negative integer")
 
+    if "exit_code" in record:
+        code = record["exit_code"]
+        if type(code) is not int or (code != 0 and record.get("verdict") == "PASS"):
+            errors.append("exit_code must be an integer and zero for a PASS verdict")
+
     metrics = record.get("metrics")
     metrics_ok: Mapping = {}
     if not isinstance(metrics, Mapping) or not metrics:
@@ -1590,6 +1646,11 @@ def validate_evidence_record(
             )
 
     hashes = record.get("artifact_hashes_sha256")
+    report_rel = record.get("swarm_report")
+    if report_rel is not None and (
+        not _is_safe_rel_path(report_rel) or not isinstance(hashes, Mapping) or report_rel not in hashes
+    ):
+        errors.append("swarm_report must reference a hashed artifact")
     if not isinstance(hashes, Mapping):
         errors.append("artifact_hashes_sha256 must be an object")
     else:
@@ -1603,13 +1664,26 @@ def validate_evidence_record(
                 errors.append(f"artifact_hashes_sha256[{rel!r}] must be 64-hex lowercase SHA-256")
                 continue
             if root is not None:
-                fpath = _resolve_under_root(root, rel)
-                if fpath is None or not fpath.is_file():
-                    errors.append(f"artifact missing on disk: {rel}")
-                else:
+                try:
+                    fpath = _resolve_under_root(root, rel)
+                    if fpath is None or not fpath.is_file():
+                        errors.append(f"artifact missing on disk: {rel}")
+                        continue
                     actual = _sha256_file(fpath)
                     if actual != digest:
                         errors.append(f"artifact SHA-256 mismatch for {rel}: recorded {digest}, actual {actual}")
+                    elif rel == report_rel:
+                        report = json.loads(fpath.read_text(encoding="utf-8"))
+                        if not isinstance(report, dict):
+                            errors.append("swarm_report must contain an object")
+                            continue
+                        for field in ("command", "exit_code"):
+                            if report.get(field) != record.get(field):
+                                errors.append(f"swarm_report {field} mismatch")
+                        if counts != {k: report.get(f"tests_{k}") for k in _OUTCOMES}:
+                            errors.append("swarm_report counts mismatch")
+                except (OSError, ValueError, RuntimeError) as exc:
+                    errors.append(f"cannot verify artifact {rel}: {exc}")
 
     comps = record.get("comparator_results")
     is_perf_claim = (
@@ -1938,8 +2012,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--allow-historical-sha",
         action="store_true",
-        help="Allow historical commit SHAs / artifact hashes when validating archival Stage 7 reports",
+        help="Allow older revisions, still verify every artifact byte",
     )
+    p.add_argument("--artifact-root", type=Path, help="Archived artifact tree for --allow-historical-sha")
+    p.add_argument("--schema-only", action="store_true", help="Check record structure without verifying revisions or artifacts")
     p.add_argument("--headroom-spec", type=Path, default=None, help="Optional headroom gate spec JSON to enforce")
     p.add_argument("--require-comparators", action="store_true", help="Require non-empty comparator_results during evidence validation")
     p.add_argument("files", nargs="*", type=Path, help="Evidence JSON or Markdown file(s) for --verify-evidence")
@@ -1950,6 +2026,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
+    if args.schema_only and (not args.verify_evidence or args.allow_historical_sha or args.artifact_root):
+        parser.error("--schema-only requires --verify-evidence and cannot verify an archive")
+    if args.artifact_root and not (args.verify_evidence and args.allow_historical_sha):
+        parser.error("--artifact-root requires --verify-evidence --allow-historical-sha")
     if args.verify_evidence:
         if not args.files:
             print("verify_swarm: --verify-evidence requires at least one evidence file path", file=sys.stderr)
@@ -1957,7 +2037,7 @@ def main(argv: list[str] | None = None) -> int:
         root_path = (args.root or repo_root()).resolve()
         exp_bs = None
         exp_fg = None
-        if not args.allow_historical_sha:
+        if not args.allow_historical_sha and not args.schema_only:
             try:
                 revs = collect_revisions(root_path)
                 exp_bs = revs["broadsword_root"]
@@ -1977,7 +2057,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
             errs = validate_evidence_bundle(
                 payload,
-                root=None if args.allow_historical_sha else root_path,
+                root=None if args.schema_only else (args.artifact_root or root_path),
                 expected_broadsword_sha=exp_bs,
                 expected_forge_sha=exp_fg,
                 allow_known_ignored=args.allow_known_ignored,
@@ -1997,12 +2077,26 @@ def main(argv: list[str] | None = None) -> int:
             for e in all_errs:
                 print(f"EVIDENCE GATE FAILED: {e}", file=sys.stderr)
             return 1
-        print("verify_swarm: evidence OK")
+        if args.schema_only:
+            print("verify_swarm: schema OK (revisions and artifact bytes not verified)")
+        else:
+            print("verify_swarm: evidence OK")
         return 0
     if args.files:
         print(f"verify_swarm: unexpected positional file arguments without --verify-evidence: {args.files}", file=sys.stderr)
         return 2
 
+    root_path = (args.root or repo_root()).resolve()
+    invocation = list(sys.orig_argv) if argv is None else [sys.executable, __file__, *argv]
+    report_path = args.json_out
+    if args.evidence_out is not None:
+        report_path = report_path or args.evidence_out.with_suffix(".report.json")
+        if report_path.resolve() == args.evidence_out.resolve():
+            parser.error("the evidence and command report require separate files")
+        try:
+            report_rel = report_path.resolve().relative_to(root_path).as_posix()
+        except ValueError:
+            parser.error("the hashed report must be under --root (set --json-out to choose its location)")
     try:
         selected_lanes = args.lanes if args.lanes is not None else (list(lanes_for_tier(args.tier)) if args.tier else None)
         report = run_swarm(
@@ -2018,36 +2112,33 @@ def main(argv: list[str] | None = None) -> int:
             allow_known_ignored=args.allow_known_ignored,
             dry_run=args.dry_run,
             fail_fast=args.fail_fast,
+            retain_output=args.evidence_out is not None,
         )
     except ValueError as exc:
         print(f"verify_swarm: {exc}", file=sys.stderr)
         return 2
 
-    payload = json.dumps(report, indent=2)
-    if args.json_out is not None:
-        args.json_out.parent.mkdir(parents=True, exist_ok=True)
-        args.json_out.write_text(payload + "\n", encoding="utf-8")
-    if args.evidence_out is not None:
-        root_path = (args.root or repo_root()).resolve()
-        artifact_rels: list[str] = []
-        if args.json_out is not None:
-            try:
-                artifact_rels.append(args.json_out.resolve().relative_to(root_path).as_posix())
-            except ValueError:
-                pass
-        try:
+    try:
+        if args.evidence_out is not None:
+            report.update(command=invocation, exit_code=0 if report["ok"] else 1)
+        if report_path is not None:
+            report_path.parent.mkdir(parents=True, exist_ok=True)
+            report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        if args.evidence_out is not None:
             ev = swarm_report_to_evidence(
-                report,
-                root=root_path,
-                command=["python", "-I", "-B", "scripts/verify_swarm.py", *(argv or [])],
-                artifact_paths=artifact_rels,
+                report, root=root_path, command=invocation, artifact_paths=[report_rel],
             )
-        except ValueError as exc:
-            print(f"verify_swarm: failed generating evidence: {exc}", file=sys.stderr)
-            return 2
-        args.evidence_out.parent.mkdir(parents=True, exist_ok=True)
-        args.evidence_out.write_text(json.dumps(ev, indent=2) + "\n", encoding="utf-8")
-    print(payload)
+            ev["swarm_report"] = report_rel
+            args.evidence_out.parent.mkdir(parents=True, exist_ok=True)
+            args.evidence_out.write_text(json.dumps(ev, indent=2) + "\n", encoding="utf-8")
+            # Keep full command output in the hashed file, not the console.
+            for lane in report["lanes"]:
+                for cmd in lane["commands"]:
+                    cmd.pop("attempts", None)
+    except (ValueError, OSError) as exc:
+        print(f"verify_swarm: failed writing report or evidence: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(report, indent=2))
     return 0 if report["ok"] else 1
 
 
