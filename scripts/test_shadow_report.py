@@ -88,6 +88,8 @@ class OpenTests(Base):
         self.fixture()
         code, out, _ = self.report("--open")
         self.assertEqual(code, 3)
+        self.assertIn("broadsword-shadow-adjudicate", out)
+        self.assertIn("scripts/shadow_adjudicate.py", out)
         for key in ("src/a.rs:1", "src/a.rs:2", "src/a.rs:3", "src/b.rs:6"):
             self.assertIn(key, out)
         self.assertIn("q-A\tabc123\tmerged", out)  # entry id, commit, finding

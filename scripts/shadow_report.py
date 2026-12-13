@@ -255,7 +255,9 @@ def main(argv=None) -> int:
         for it, note in open_items:
             status = "merged" if it["merged"] else "not merged"
             print(f"{it['entry']}\t{it['commit']}\t{status}\t{it['key']}\t{it['line']}" + (f"\t[{note}]" if note else ""))
-        print(f"\n{len(open_items)} open shadow-only finding(s); record verdicts with scripts/shadow_adjudicate.py add")
+        print(f"\n{len(open_items)} open shadow-only finding(s). "
+              "Record verdicts with broadsword-shadow-adjudicate add "
+              "or python -I -B scripts/shadow_adjudicate.py add from the checkout.")
         return 3
     if not entries:
         print("no queue entry has a shadow review yet")
