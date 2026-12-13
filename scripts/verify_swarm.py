@@ -246,13 +246,29 @@ def _norm_python() -> str:
     return sys.executable or "python"
 
 
+# Keep the local gate independent of the selected checkout's inventory.
+_NATIVE_FLOORS = {
+    ("mediaio", "ffmpeg_native"): 5,
+    ("audio-dsp", "plugin"): 8,
+    ("debugger-profiler", "lldb_dap_e2e"): 6,
+    ("debugger-profiler", "rust_debug"): 6,
+    ("desktop-studio", "debug_panel"): 3,
+    ("color", "ocio_native"): 6,
+    ("brep-kernel", "occt_native"): 4,
+    ("gis-core", "proj_gdal_native"): 5,
+    ("scene", "openusd_bridge"): 4,
+    ("mediaio", "denoise"): 4,
+    ("path-tracer", "embree_adversarial"): 3,
+}
+
+
 def _native_targets(root: Path) -> list[CommandSpec]:
     inventory = root / "projects/forge/native/integration_suites.json"
     try:
         suites = json.loads(inventory.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise ValueError(f"cannot read native suite inventory {inventory}: {exc}") from exc
-    if not isinstance(suites, list) or len(suites) < 9:
+    if not isinstance(suites, list):
         raise ValueError("missing required native suites in inventory")
 
     targets: list[CommandSpec] = []
@@ -263,9 +279,10 @@ def _native_targets(root: Path) -> list[CommandSpec]:
         package, test, minimum = row
         if not all(isinstance(s, str) and re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_-]*", s) for s in (package, test)):
             raise ValueError(f"invalid native suite name: {row!r}")
-        if type(minimum) is not int or minimum < 1 or (package, test) in seen:
+        key = package, test
+        if type(minimum) is not int or minimum < _NATIVE_FLOORS.get(key, 1) or key in seen:
             raise ValueError(f"duplicate native suite or invalid minimum: {row!r}")
-        seen.add((package, test))
+        seen.add(key)
         targets.append(
             CommandSpec(
                 argv=(
@@ -276,6 +293,8 @@ def _native_targets(root: Path) -> list[CommandSpec]:
                 native_min_passed=minimum,
             )
         )
+    if missing := _NATIVE_FLOORS.keys() - seen:
+        raise ValueError(f"missing required native suites in inventory: {sorted(missing)}")
     return targets
 
 

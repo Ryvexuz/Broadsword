@@ -89,14 +89,29 @@ class VerifySwarmTests(unittest.TestCase):
         self.assertTrue(native.uses_cargo)
         self.assertEqual(native.commands[0].argv[-3:], ("scripts/native_deps.py", "status", "--strict"))
         targets = [cmd for cmd in native.commands if "--test" in cmd.argv]
-        self.assertEqual(len(targets), 9)
-        self.assertEqual(sum(cmd.native_min_passed for cmd in targets), 42)
+        self.assertEqual(len(targets), 11)
+        self.assertEqual(sum(cmd.native_min_passed for cmd in targets), 54)
         for cmd in targets:
             self.assertTrue(cmd.expect_tests)
             self.assertIn("--offline", cmd.argv)
             self.assertIn("--locked", cmd.argv)
-        pairs = {(c.argv[c.argv.index("-p") + 1], c.argv[c.argv.index("--test") + 1]) for c in targets}
-        self.assertEqual(len(pairs), 9)
+        minima = {
+            (c.argv[c.argv.index("-p") + 1], c.argv[c.argv.index("--test") + 1]): c.native_min_passed
+            for c in targets
+        }
+        self.assertEqual(minima, {
+            ("mediaio", "ffmpeg_native"): 5,
+            ("audio-dsp", "plugin"): 8,
+            ("debugger-profiler", "lldb_dap_e2e"): 6,
+            ("debugger-profiler", "rust_debug"): 6,
+            ("desktop-studio", "debug_panel"): 3,
+            ("color", "ocio_native"): 6,
+            ("brep-kernel", "occt_native"): 4,
+            ("gis-core", "proj_gdal_native"): 5,
+            ("scene", "openusd_bridge"): 4,
+            ("mediaio", "denoise"): 4,
+            ("path-tracer", "embree_adversarial"): 3,
+        })
 
     def test_license_violation_blocks_native_execution(self) -> None:
         # Two empty workspaces have no notices or native manifests. Exercise the
@@ -129,9 +144,12 @@ class VerifySwarmTests(unittest.TestCase):
         VS.run_swarm(root=self.root, selected_lanes=["dag-license"], dry_run=True)
         with self.assertRaisesRegex(ValueError, "inventory"):
             VS.default_lanes(self.root)
-        for invalid in (contents[:-1], contents + contents[:1], contents + [["mediaio", "extra", 0]]):
+        without_plugin = [row for row in contents if row[:2] != ["audio-dsp", "plugin"]]
+        for invalid in (contents[:-1], contents + contents[:1], contents + [["mediaio", "extra", 0]],
+                        without_plugin + [["audio-dsp", "automation", 8]],
+                        without_plugin + [["audio-dsp", "plugin", 5], ["audio-dsp", "automation", 3]]):
             inventory.write_text(json.dumps(invalid), encoding="utf-8")
-            with self.assertRaises(ValueError):
+            with self.subTest(last=invalid[-1]), self.assertRaises(ValueError):
                 VS.default_lanes(self.root)
 
     def test_missing_native_target_fails_the_lane(self) -> None:
