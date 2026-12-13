@@ -15,8 +15,70 @@ pub struct StepRun {
 
 pub(super) type Log = Arc<Mutex<std::fs::File>>;
 
-/// Stream `src` through `RollingRedactor` so every secret (including secrets split across chunk or line boundaries)
-/// becomes `[REDACTED]` before it reaches the terminal, the job log, or the kept output.
+const CUT: &str = "\nbroadsword: TRUNCATED: child output exceeded the capture limit\n";
+
+pub(super) fn capture_limit(cfg: &Config) -> usize {
+    usize::try_from(cfg.log_max_mb.saturating_mul(1024 * 1024)).unwrap_or(usize::MAX)
+}
+
+/// Read complete lines so a pipe split cannot expose a partial credential pattern.
+/// Limit both input and redacted output. On overflow, withhold the redactor's
+/// unfinished suffix and drain the pipe so the child can exit with its real status.
+pub(super) fn stream(
+    src: impl Read,
+    secrets: &Secrets,
+    remaining: &Mutex<usize>,
+    mut emit: impl FnMut(&str),
+) -> Result<(), &'static str> {
+    let mut reader = std::io::BufReader::new(src);
+    let mut redactor = secrets.rolling_redactor();
+    let mut raw_left = *remaining.lock().expect("capture budget");
+    let pending_limit = secrets
+        .max_secret_len()
+        .saturating_mul(3)
+        .saturating_add(16384);
+    let mut line = Vec::new();
+    let mut send = |text: &str| {
+        let n = {
+            let mut left = remaining.lock().expect("capture budget");
+            let mut n = text.len().min(*left);
+            while !text.is_char_boundary(n) {
+                n -= 1;
+            }
+            *left -= n;
+            n
+        };
+        if n > 0 {
+            emit(&text[..n]);
+        }
+        n == text.len()
+    };
+    loop {
+        line.clear();
+        // One lookahead byte distinguishes a stream exactly at the limit from a cut.
+        let n = reader
+            .by_ref()
+            .take((raw_left as u64).saturating_add(1))
+            .read_until(b'\n', &mut line)
+            .map_err(|_| "child pipe read failed")?;
+        if n == 0 {
+            if send(&redactor.finish()) {
+                return Ok(());
+            }
+            break;
+        }
+        line.truncate(raw_left);
+        let text = redactor.push(&String::from_utf8_lossy(&line));
+        if !send(&text) || n > raw_left || redactor.pending_bytes() > pending_limit {
+            break;
+        }
+        raw_left -= n;
+    }
+    emit(CUT);
+    std::io::copy(&mut reader, &mut std::io::sink()).map_err(|_| "child pipe drain failed")?;
+    Err("TRUNCATED: child output exceeded the capture limit")
+}
+
 fn tee(
     src: impl Read,
     to_stderr: bool,
@@ -24,45 +86,32 @@ fn tee(
     log: Log,
     keep: Option<Arc<Mutex<Vec<u8>>>>,
     secrets: Arc<Secrets>,
-) {
-    let mut r = std::io::BufReader::new(src);
-    let mut buf = Vec::new();
-    let mut redactor = secrets.rolling_redactor();
-    let emit_bytes = |bytes: &[u8]| {
-        if bytes.is_empty() {
-            return;
-        }
-        if !echo {
-            // machine output (cargo's JSON): kept for the caller only, never echoed or logged
-        } else if to_stderr {
-            let _ = std::io::stderr().write_all(bytes);
-        } else {
-            let _ = std::io::stdout().write_all(bytes);
-            let _ = std::io::stdout().flush();
-        }
+    budget: Arc<Mutex<usize>>,
+) -> Result<(), &'static str> {
+    let mut write_failed = false;
+    let result = stream(src, &secrets, &budget, |text| {
+        let bytes = text.as_bytes();
         if echo {
-            if let Ok(mut f) = log.lock() {
-                let _ = f.write_all(bytes);
+            if to_stderr {
+                let _ = std::io::stderr().write_all(bytes);
+            } else {
+                let _ = std::io::stdout().write_all(bytes);
+                let _ = std::io::stdout().flush();
+            }
+            if !write_failed {
+                write_failed = !log.lock().is_ok_and(|mut f| f.write_all(bytes).is_ok());
             }
         }
         if let Some(k) = &keep {
-            if let Ok(mut k) = k.lock() {
-                k.extend_from_slice(bytes);
-            }
+            k.lock()
+                .expect("child output lock")
+                .extend_from_slice(bytes);
         }
-    };
-    loop {
-        buf.clear();
-        match r.read_until(b'\n', &mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {}
-        }
-        let text = String::from_utf8_lossy(&buf);
-        let out = redactor.push(&text);
-        emit_bytes(out.as_bytes());
+    });
+    if write_failed {
+        return Err("log write failed");
     }
-    let tail = redactor.finish();
-    emit_bytes(tail.as_bytes());
+    result
 }
 
 pub(super) fn kill_tree(child: &mut std::process::Child) {
@@ -124,13 +173,21 @@ pub(super) fn run_child_opts(
     on_spawn(child.id());
     let kept = Arc::new(Mutex::new(Vec::new()));
     let (out, err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    let limit = capture_limit(cfg);
+    let budget = Arc::new(Mutex::new(limit));
     let t_out = {
+        let budget = Arc::clone(&budget);
         let (l, k, sc) = (Arc::clone(log), Arc::clone(&kept), Arc::clone(secrets));
-        std::thread::spawn(move || tee(out, false, echo_stdout, l, Some(k), sc))
+        std::thread::spawn(move || tee(out, false, echo_stdout, l, Some(k), sc, budget))
     };
     let t_err = {
+        let budget = if echo_stdout {
+            budget
+        } else {
+            Arc::new(Mutex::new(limit))
+        };
         let (l, sc) = (Arc::clone(log), Arc::clone(secrets));
-        std::thread::spawn(move || tee(err, true, true, l, None, sc))
+        std::thread::spawn(move || tee(err, true, true, l, None, sc, budget))
     };
     let mut next_poll = Instant::now() + poll;
     let outcome = loop {
@@ -162,14 +219,18 @@ pub(super) fn run_child_opts(
         }
         std::thread::sleep(Duration::from_millis(50));
     };
+    let mut issues = Vec::new();
     if matches!(outcome, Outcome::Exited(_)) {
         let start_drain = Instant::now();
         let wait = Duration::from_secs(cfg.test_output_wait_seconds);
         let poll = Duration::from_millis(50);
         loop {
             if t_out.is_finished() && t_err.is_finished() {
-                let _ = t_out.join();
-                let _ = t_err.join();
+                for reader in [t_out, t_err] {
+                    if let Err(issue) = reader.join().unwrap_or(Err("child pipe reader panicked")) {
+                        issues.push(issue);
+                    }
+                }
                 break;
             }
             let remaining = wait.saturating_sub(start_drain.elapsed());
@@ -194,8 +255,18 @@ pub(super) fn run_child_opts(
         }
     }
     drop(group);
-    let stdout =
-        String::from_utf8_lossy(&kept.lock().map(|k| k.clone()).unwrap_or_default()).into_owned();
+    let bytes = std::mem::take(&mut *kept.lock().map_err(|_| "child output lock failed")?);
+    let mut stdout = String::from_utf8(bytes).map_err(|_| "invalid redacted child output")?;
+    if !issues.is_empty() {
+        let note = format!("broadsword: {}", issues.join(", "));
+        eprintln!("{note}");
+        if matches!(outcome, Outcome::Exited(Some(0))) {
+            return Err(format!("{note} (child exit 0)"));
+        }
+        if !stdout.contains(&note) {
+            stdout.push_str(&format!("\n{note}\n"));
+        }
+    }
     Ok(StepRun {
         outcome,
         stdout,
@@ -342,12 +413,164 @@ mod tests {
             Arc::clone(&log),
             Some(Arc::clone(&keep)),
             secrets,
-        );
+            Arc::new(Mutex::new(1024)),
+        )
+        .unwrap();
         drop(log);
         let kept = String::from_utf8(keep.lock().unwrap().clone()).unwrap();
         let logged = std::fs::read_to_string(&log_path).unwrap();
         let _ = std::fs::remove_dir_all(&root);
-        assert!(!kept.contains("ABCDEFG") && kept.contains("leak=[REDACTED]"), "{kept:?}");
-        assert!(!logged.contains("ABCDEFG") && logged.contains("leak=[REDACTED]"), "{logged:?}");
+        assert!(
+            !kept.contains("ABCDEFG") && kept.contains("leak=[REDACTED]"),
+            "{kept:?}"
+        );
+        assert!(
+            !logged.contains("ABCDEFG") && logged.contains("leak=[REDACTED]"),
+            "{logged:?}"
+        );
+    }
+
+    #[test]
+    fn stream_masks_a_recognized_pattern_across_every_pipe_split() {
+        let secrets = Secrets::collect(Path::new("no-such-root"), &[], 6);
+        let fixture = format!("before Bearer {} after\n", "q".repeat(32));
+        for i in 1..fixture.len() {
+            let mut output = String::new();
+            let (a, b) = fixture.as_bytes().split_at(i);
+            stream(a.chain(b), &secrets, &Mutex::new(4096), |text| {
+                output.push_str(text)
+            })
+            .unwrap();
+            assert!(
+                output == "before Bearer [REDACTED] after\n",
+                "unmasked or lost text at split {i}"
+            );
+        }
+    }
+
+    #[test]
+    fn both_pipes_share_a_budget_and_discard_a_partial_literal_at_the_cut() {
+        let secrets = Secrets::collect(
+            Path::new("no-such-root"),
+            &[("TEE_SPLIT_TOKEN".to_string(), "ABCDEFGH".to_string())],
+            6,
+        );
+        let remaining = Mutex::new(8200);
+        let mut result = String::new();
+        stream(&b"prefix: "[..], &secrets, &remaining, |v| {
+            result.push_str(v)
+        })
+        .unwrap();
+        let mut input = vec![b'x'; 8185];
+        input.extend_from_slice(b"ABCDEFGH tail");
+        let mut reader = std::io::Cursor::new(input);
+        let issue = stream(&mut reader, &secrets, &remaining, |v| result.push_str(v)).unwrap_err();
+        assert!(issue.contains("TRUNCATED"));
+        assert_eq!(reader.position(), reader.get_ref().len() as u64);
+        assert_eq!(result, format!("prefix: {}{CUT}", "x".repeat(8185)));
+    }
+
+    #[test]
+    fn interrupted_pipe_retries_and_other_read_errors_are_reported() {
+        struct Events(u8);
+        impl Read for Events {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.0 += 1;
+                match self.0 {
+                    1 => Err(std::io::ErrorKind::Interrupted.into()),
+                    2 => (&b"ready\n"[..]).read(buf),
+                    _ => Err(std::io::ErrorKind::BrokenPipe.into()),
+                }
+            }
+        }
+        let secrets = Secrets::collect(Path::new("no-such-root"), &[], 6);
+        let mut output = String::new();
+        let issue = stream(Events(0), &secrets, &Mutex::new(4096), |v| {
+            output.push_str(v)
+        })
+        .unwrap_err();
+        assert_eq!(output, "ready\n");
+        assert_eq!(issue, "child pipe read failed");
+    }
+
+    #[test]
+    fn rolling_unicode_before_the_pattern_window_preserves_the_full_text() {
+        let secrets = Secrets::collect(Path::new("no-such-root"), &[], 6);
+        let text = format!("é{}", "z".repeat(255));
+        let mut redactor = secrets.rolling_redactor();
+        let mut output = redactor.push(&text);
+        output.push_str(&redactor.finish());
+        assert_eq!(output, text);
+    }
+
+    fn diagnostic_child(tag: &str, code: &str, writable: bool) -> Result<StepRun, String> {
+        let root = crate::scrub::planted::config_root(tag);
+        let mut cfg =
+            Config::from_text(include_str!("../../../../broadsword.toml"), &root).unwrap();
+        cfg.log_max_mb = 1;
+        let path = root.join("diagnostic.log");
+        let mut file = std::fs::File::create(&path).unwrap();
+        if !writable {
+            file = std::fs::File::open(&path).unwrap();
+        }
+        let mut cmd = scrub::command(&cfg, "python");
+        cmd.args(["-I", "-B", "-c", code]).current_dir(&root);
+        let run = run_child_opts(
+            &cfg,
+            cmd,
+            &Arc::new(Mutex::new(file)),
+            &mut || u64::MAX,
+            Duration::from_secs(1),
+            &mut |_| {},
+            &Arc::new(Secrets::collect(
+                &root,
+                &[("TEE_SPLIT_TOKEN".to_string(), "ABCDEFGH".to_string())],
+                6,
+            )),
+            false,
+            None,
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+        run
+    }
+
+    #[test]
+    fn bounded_capture_preserves_exit_and_redacts_before_truncating() {
+        let run = diagnostic_child("long-pipe", "import sys; sys.stdout.buffer.write(b'a'*8191 + 'é'.encode() + b'ABCDEFG\\r\\nH ' + b'z'*3000000);sys.exit(37)", true).unwrap();
+        assert!(matches!(run.outcome, Outcome::Exited(Some(37))));
+        assert!(run
+            .stdout
+            .starts_with(&format!("{}é[REDACTED]\n z", "a".repeat(8191))));
+        assert!(!run.stdout.contains("ABCDEFG"));
+        assert!(
+            run.stdout.len() <= 1024 * 1024 + 256,
+            "{}",
+            run.stdout.len()
+        );
+        assert!(run.stdout.contains("broadsword: TRUNCATED:"));
+    }
+
+    #[test]
+    fn partial_machine_output_is_never_accepted_as_a_successful_build() {
+        let run = diagnostic_child("machine-overflow", "print('a'*2000000)", true);
+        assert!(matches!(run, Err(reason) if reason.contains("TRUNCATED")));
+    }
+
+    #[test]
+    fn log_failure_is_visible_and_does_not_replace_a_child_exit() {
+        let run = diagnostic_child(
+            "failed-log",
+            "import sys;print('detail',file=sys.stderr);sys.exit(37)",
+            false,
+        )
+        .unwrap();
+        assert!(matches!(run.outcome, Outcome::Exited(Some(37))));
+        assert!(run.stdout.contains("log write failed"), "{}", run.stdout);
+        let run = diagnostic_child(
+            "failed-log-success",
+            "import sys;print('detail',file=sys.stderr)",
+            false,
+        );
+        assert!(matches!(run, Err(reason) if reason.contains("log write failed")));
     }
 }

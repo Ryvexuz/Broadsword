@@ -986,7 +986,10 @@ fn rolling_cut_index(buf: &str, tail_non_nl: usize) -> usize {
         }
     };
     // Also protect any incomplete URL credential or token pattern at the trailing boundary (bounded <= 256 bytes).
-    let scan_from = bytes.len().saturating_sub(256);
+    let mut scan_from = bytes.len().saturating_sub(256);
+    while !buf.is_char_boundary(scan_from) {
+        scan_from += 1;
+    }
     let mut token_start = bytes.len();
     for (i, &b) in bytes[scan_from..].iter().enumerate().rev() {
         if b.is_ascii_whitespace() || matches!(b, b'"' | b'\'' | b'<' | b'>' | b'=') {
@@ -1021,6 +1024,11 @@ fn rolling_cut_index(buf: &str, tail_non_nl: usize) -> usize {
 }
 
 impl<'a> RollingRedactor<'a> {
+    /// A long run of line breaks can keep the cross-line matching window open.
+    pub(crate) fn pending_bytes(&self) -> usize {
+        self.buf.len()
+    }
+
     pub fn push(&mut self, chunk: &str) -> String {
         self.buf.push_str(chunk);
         self.buf = self.secrets.redact(&self.buf);

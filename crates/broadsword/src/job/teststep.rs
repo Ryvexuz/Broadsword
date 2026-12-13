@@ -386,6 +386,15 @@ fn manifest_to_pkg_map(envs: &PackageEnvs) -> Vec<(PathBuf, String)> {
 }
 
 impl TestStep<'_> {
+    /// Keep complete test reports only. A partial report must not supply a passing count.
+    fn retain_report(&self, kept: &mut String, text: &str) -> Result<(), &'static str> {
+        if kept.len().saturating_add(text.len()) > super::child::capture_limit(self.cfg) {
+            return Err("TRUNCATED: combined test output exceeds capture limit");
+        }
+        kept.push_str(text);
+        Ok(())
+    }
+
     pub(super) fn note(&self, line: &str) {
         eprintln!("{line}");
         if let Ok(mut f) = self.log.lock() {
@@ -588,7 +597,12 @@ impl TestStep<'_> {
             let r = self.child(doc);
             drop(lock);
             let r = r?;
-            kept.push_str(&r.stdout);
+            if let Err(issue) = self.retain_report(&mut kept, &r.stdout) {
+                self.note(issue);
+                if matches!(r.outcome, Outcome::Exited(Some(0))) {
+                    return Err(issue.to_owned());
+                }
+            }
             if !matches!(r.outcome, Outcome::Exited(Some(0))) {
                 return Ok((done(r.outcome, kept), None));
             }
@@ -742,7 +756,12 @@ impl TestStep<'_> {
                 Ok(r) => r,
                 Err(e) => return self.flaky_child_error(e),
             };
-            kept.push_str(&r.stdout);
+            if let Err(issue) = self.retain_report(kept, &r.stdout) {
+                self.note(issue);
+                if matches!(r.outcome, Outcome::Exited(Some(0))) {
+                    return Err(issue.to_owned());
+                }
+            }
             match r.outcome {
                 Outcome::Exited(Some(0)) => {}
                 Outcome::DiskDropped(f) => return Ok(self.flaky_disk_drop(f)),
@@ -877,11 +896,11 @@ impl TestStep<'_> {
     ) -> Result<PoolEnd, String> {
         /// A child's collected stdout or stderr. `None` once closed (its output was taken at a cut, or the pool gave up on it):
         /// the reader thread then reads and DISCARDS until EOF, so a process that keeps writing never grows memory.
-        type Buf = Arc<Mutex<Option<Vec<u8>>>>;
-        /// Close `b` and return what it held.
-        fn close(b: &Buf) -> Vec<u8> {
+        type Buf = Arc<Mutex<Option<String>>>;
+        fn close(b: &Buf) -> String {
             b.lock()
-                .map(|mut v| v.take().unwrap_or_default())
+                .expect("test output lock")
+                .take()
                 .unwrap_or_default()
         }
         struct Live {
@@ -890,7 +909,7 @@ impl TestStep<'_> {
             group: Option<Arc<sys::group::Group>>,
             out: Buf,
             err: Buf,
-            readers: Vec<std::thread::JoinHandle<()>>,
+            readers: Vec<std::thread::JoinHandle<Result<(), &'static str>>>,
             from: f64,
         }
         /// An exited child whose output may still be arriving.
@@ -899,22 +918,21 @@ impl TestStep<'_> {
             group: Option<Arc<sys::group::Group>>,
             out: Buf,
             err: Buf,
-            readers: Vec<std::thread::JoinHandle<()>>,
+            readers: Vec<std::thread::JoinHandle<Result<(), &'static str>>>,
             exited: Instant,
         }
-        fn reader(mut src: impl Read + Send + 'static, into: Buf) -> std::thread::JoinHandle<()> {
+        fn reader(
+            src: impl Read + Send + 'static,
+            into: Buf,
+            secrets: Arc<Secrets>,
+            budget: Arc<Mutex<usize>>,
+        ) -> std::thread::JoinHandle<Result<(), &'static str>> {
             std::thread::spawn(move || {
-                let mut chunk = [0u8; 8192];
-                while let Ok(k) = src.read(&mut chunk) {
-                    if k == 0 {
-                        break;
+                super::child::stream(src, &secrets, &budget, |chunk| {
+                    if let Some(output) = into.lock().expect("test output lock").as_mut() {
+                        output.push_str(chunk);
                     }
-                    if let Ok(mut b) = into.lock() {
-                        if let Some(b) = b.as_mut() {
-                            b.extend_from_slice(&chunk[..k]);
-                        } // closed: discarded
-                    }
-                }
+                })
             })
         }
         /// Kill every running child and close every buffer (running and draining), so readers left to end on their own (never
@@ -957,13 +975,20 @@ impl TestStep<'_> {
         let mut draining: Vec<Draining> = Vec::new();
         let wait = Duration::from_secs(self.cfg.test_output_wait_seconds);
         let mut finished: Vec<Option<Finished>> = (0..n).map(|_| None).collect();
+        let limit = super::child::capture_limit(self.cfg);
+        let mut capture_error = None;
         let mut outputs: Vec<Option<(String, String)>> = (0..n).map(|_| None).collect();
         let (mut next, mut printed, mut failed) = (0usize, 0usize, false);
         let mut next_poll = Instant::now() + self.poll;
         loop {
             // start what the width allows; after a failure nothing new starts
             let mut changed = false;
-            while !failed && next < n && live.len() < width {
+            // Bound the reorder queue as well as running children when an early child stalls.
+            while !failed
+                && next < n
+                && live.len() < width
+                && next - printed < width.saturating_mul(2)
+            {
                 let PoolItem {
                     title,
                     mut cmd,
@@ -992,12 +1017,23 @@ impl TestStep<'_> {
                     }
                 }
                 let (out, err): (Buf, Buf) = (
-                    Arc::new(Mutex::new(Some(Vec::new()))),
-                    Arc::new(Mutex::new(Some(Vec::new()))),
+                    Arc::new(Mutex::new(Some(String::new()))),
+                    Arc::new(Mutex::new(Some(String::new()))),
                 );
+                let budget = Arc::new(Mutex::new(limit));
                 let readers = vec![
-                    reader(child.stdout.take().expect("piped"), Arc::clone(&out)),
-                    reader(child.stderr.take().expect("piped"), Arc::clone(&err)),
+                    reader(
+                        child.stdout.take().expect("piped"),
+                        Arc::clone(&out),
+                        Arc::clone(self.secrets),
+                        Arc::clone(&budget),
+                    ),
+                    reader(
+                        child.stderr.take().expect("piped"),
+                        Arc::clone(&err),
+                        Arc::clone(self.secrets),
+                        budget,
+                    ),
                 ];
                 live.push(Live {
                     idx: next,
@@ -1056,7 +1092,9 @@ impl TestStep<'_> {
                 let d = draining.swap_remove(i);
                 if done {
                     for r in d.readers {
-                        let _ = r.join(); // already finished: returns at once
+                        if let Err(issue) = r.join().unwrap_or(Err("test pipe reader panicked")) {
+                            capture_error = Some(issue);
+                        }
                     }
                 }
                 if let Some(g) = &d.group {
@@ -1066,8 +1104,7 @@ impl TestStep<'_> {
                 }
                 drop(d.group);
                 // closing takes the bytes so far; after a cut the readers keep reading but discard (memory stays bounded)
-                let text = |b: &Buf| self.secrets.redact(&String::from_utf8_lossy(&close(b)));
-                let (out, mut err) = (text(&d.out), text(&d.err));
+                let (out, mut err) = (close(&d.out), close(&d.err));
                 if !done {
                     if !err.is_empty() && !err.ends_with('\n') {
                         err.push('\n');
@@ -1088,13 +1125,15 @@ impl TestStep<'_> {
                 let Some((out, err)) = outputs[printed].take() else {
                     break;
                 };
-                self.print_one(
+                if let Err(issue) = self.print_one(
                     &lines[printed],
                     finished[printed].as_ref(),
                     &out,
                     &err,
                     kept,
-                );
+                ) {
+                    capture_error = Some(issue);
+                }
                 printed += 1;
             }
             if live.is_empty() && draining.is_empty() && (failed || next >= n) {
@@ -1114,7 +1153,11 @@ impl TestStep<'_> {
         // after a failure: what finished behind a child that never started is printed now, in order
         for idx in printed..n {
             if let Some((out, err)) = outputs[idx].take() {
-                self.print_one(&lines[idx], finished[idx].as_ref(), &out, &err, kept);
+                if let Err(issue) =
+                    self.print_one(&lines[idx], finished[idx].as_ref(), &out, &err, kept)
+                {
+                    capture_error = Some(issue);
+                }
             }
         }
         if next < n {
@@ -1122,6 +1165,12 @@ impl TestStep<'_> {
                 "broadsword: {} test child(ren) not started after a failure",
                 n - next
             ));
+        }
+        if let Some(issue) = capture_error {
+            self.note(&format!("broadsword: {issue}"));
+            if !failed {
+                return Err(issue.to_owned());
+            }
         }
         Ok(PoolEnd::Ran(finished))
     }
@@ -1134,22 +1183,27 @@ impl TestStep<'_> {
         out: &str,
         err: &str,
         kept: &mut String,
-    ) {
+    ) -> Result<(), &'static str> {
         let (title, fail_line, counts) = line;
         let secs = f.map(|f| f.to - f.from).unwrap_or(0.0);
         self.note(&format!("{title} [{secs:.1} s]"));
         print!("{out}");
         let _ = std::io::stdout().flush();
         eprint!("{err}");
-        if let Ok(mut l) = self.log.lock() {
-            let _ = l.write_all(out.as_bytes());
-            let _ = l.write_all(err.as_bytes());
-        }
-        if *counts {
-            kept.push_str(out);
-        }
+        let logged = self.log.lock().is_ok_and(|mut l| {
+            l.write_all(out.as_bytes())
+                .and_then(|_| l.write_all(err.as_bytes()))
+                .is_ok()
+        });
         if let Some(code) = f.map(|f| f.code).filter(|c| *c != Some(0)) {
             self.note(&fail_line(&exit_text(code)));
         }
+        if !logged {
+            return Err("log write failed");
+        }
+        if *counts {
+            self.retain_report(kept, out)?;
+        }
+        Ok(())
     }
 }
