@@ -2,6 +2,13 @@
 
 Session snapshots, newest first.
 
+## 2026-12-13 — Seventh [delivery assignment](docs/DELIVERY_PLAN.md#suggested-parallel-assignments) (local Windows)
+
+- **B01.** Broadsword `102cb48` documents [offline setup](scripts/bootstrap.py). First install and repeat each passed 11 smoke tests with 420 filtered in a disposable two-repository checkout with spaces and Japanese characters in its path. Missing Forge or a missing SDK directory stopped installation. The live executable was unchanged. Only FFmpeg received a runtime SDK check.
+- **S04.** Forge `cd22a36` and `46fd8d6` connect [Game View](projects/forge/host/desktop-studio/src/game_preview.rs) to Image Studio. Reload initially changed 23,476 DCC pixels because of lighting. Morning and noon reload controls now pass. In eight states driven by Studio controls, the displayed game matched the direct CPU render and the GLB texture matched the committed source. A pointer dab changed four player pixels and 1,698 DCC pixels. The unrelated crystal stayed fixed. The separate authored level playtest remains available.
+- **U03.** Forge `5979c32`, `eec48bd`, `69f57a3` and `e7243ed` correct the panel mix, scrolling, saved state and submitted work. The early run drew just 250 edges per viewport. With all 1,000 edges and 200 rows per inspector, the [20-panel shell](projects/forge/platform/editor-shell/tests/saved_workspace.rs) presented 600 Win32 frames in ten seconds. Independent p99 was 4.767 ms, maximum 7.244 ms. Million-line scrolling with 60 complete rows at 1280×1200 had p99 7.55 ms and zero mismatches. The original 720-pixel surface fits 36 rows. All 153 crate tests passed. CPU and Vulkan each passed 40 SVG cases. The demo inspector exposes only basic properties.
+- Twenty-two of 109 local packages have met their checks. Twelve external items remain pending. No roadmap milestone changed. The independent runs, preliminary results and failures are recorded under `review/dispatch-07/`.
+
 ## 2026-12-13 — Sixth [delivery assignment](docs/DELIVERY_PLAN.md#suggested-parallel-assignments) (local Windows)
 
 - **K01.** Broadsword `4716cda` and `bb21c72` pass native argument vectors through [CLI and MCP](crates/broadsword/tests/mcp_call.rs). Both originally delivered 13 child arguments for a 12-item list. Independent replay matched all 12 and the serialized records. Seven invalid requests started zero jobs, down from two. All 64 interface tests passed. Single shell lines and documented Windows shell exceptions keep their previous behavior. The installed runner was unchanged.
