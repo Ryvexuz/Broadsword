@@ -193,7 +193,7 @@ class EndToEnd(RootCase):
         self.assertEqual([m["role"] for m in fake.requests[0]["json"]["messages"]], ["system", "user"])
         self.assertTrue(self.mcp_log().rstrip().endswith("stopped"), "the server must have been closed and have said so")
 
-    def test_truncated_or_filtered_answer_is_an_error_but_stop_and_missing_are_fine(self):
+    def test_truncated_filtered_or_missing_finish_is_an_error_but_stop_is_fine(self):
         for reason in ("length", "content_filter"):
             partial = final("half an ans")
             partial["body"]["choices"][0]["finish_reason"] = reason
@@ -206,7 +206,8 @@ class EndToEnd(RootCase):
         del missing["body"]["choices"][0]["finish_reason"]
         with FakeOpenAI([missing]) as fake:
             r = self.cli(fake.url)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("finish_reason", r.stderr)
         with FakeOpenAI([final("fine")]) as fake:
             r = self.cli(fake.url)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -227,24 +228,27 @@ class EndToEnd(RootCase):
         script = [tool_calls(("run", {"project": "tiny", "command": ["cargo", "--version"]}), ("watch", {}), ("install", {})), final("done")]
         with FakeOpenAI(script) as fake:
             r = self.cli(fake.url)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertEqual(self.calls_in_log(before), [], "no tools/call may have reached the server")
-        msgs = fake.tool_messages(1)
-        self.assertEqual(len(msgs), 3)
-        for m in msgs:
-            self.assertIn("not allowed", m["content"])
+        self.assertEqual(len(fake.requests), 1, "a refusal must not prompt another API call")
+        self.assertIn("not allowed", r.stderr)
+        for name in ("run", "watch", "install"):
+            self.assertIn(name, r.stderr)
         self.assertIn("(refused 3)", r.stdout)
 
     def test_allow_list_can_widen_but_watch_stays_out(self):
+        before = len(self.mcp_log().splitlines())
         script = [tool_calls(("watch", {}), ("status", {})), final("ok")]
         with FakeOpenAI(script) as fake:
             r = self.cli(fake.url, "--allow", "status, run, watch")
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(self.calls_in_log(before), [])
+        self.assertEqual(len(fake.requests), 1)
         names = sorted(t["function"]["name"] for t in fake.requests[0]["json"]["tools"])
         self.assertEqual(names, ["run", "status"])
         self.assertIn("watch", r.stderr)
         self.assertIn("mcp_callable", r.stderr)
-        self.assertIn("not allowed", fake.tool_messages(1)[0]["content"])
+        self.assertIn("not allowed", r.stderr)
 
     def test_unknown_name_in_allow_exits_2_before_any_api_call(self):
         with FakeOpenAI([final("x")]) as fake:

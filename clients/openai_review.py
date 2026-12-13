@@ -78,6 +78,10 @@ class _PreCallFail(oc.Fail):
     """Error raised before contacting a model endpoint (no tokens/credits spent)."""
 
 
+class _Cancelled(oc.Fail):
+    """A started turn was cancelled. Record the attempt without retrying on another backend."""
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Shadow reviewer: same flags as the Claude CLI, answered by an OpenAI model.")
     p.add_argument("-p", "--print", dest="print_mode", action="store_true")
@@ -310,6 +314,25 @@ def codex_item_types(stdout: str) -> list:
     return sorted(seen)
 
 
+def codex_usage(stdout: str) -> dict:
+    """A single exec must end with a completed turn after a nonempty agent message."""
+    events = codex_events(stdout)
+    if any(ev.get("type") == "turn.failed" for ev in events):
+        raise oc.Fail("codex reported turn.failed")
+    if (not events or events[-1].get("type") != "turn.completed"
+            or sum(ev.get("type") == "turn.completed" for ev in events) != 1):
+        raise oc.Fail("codex output must end in one turn.completed event with usage")
+    usage = events[-1].get("usage")
+    if not isinstance(usage, dict) or any(type(usage.get(k)) is not int or usage[k] < 0
+                                          for k in ("input_tokens", "output_tokens")):
+        raise oc.Fail("codex turn.completed has missing or invalid usage")
+    if not any(ev.get("type") == "item.completed" and isinstance(item := ev.get("item"), dict)
+               and item.get("type") == "agent_message" and isinstance(item.get("text"), str)
+               and item["text"].strip() for ev in events):
+        raise oc.Fail("codex output has no completed agent message")
+    return usage
+
+
 # Events that may carry the answering model as a top-level string "model". Checked on codex-cli 0.170.0 (a real codex run against a
 # local fake Responses server whose response.created and response.completed both named a model): thread.started holds only
 # thread_id, turn.started nothing, item.completed the item, turn.completed only usage. NO event names the model, so today
@@ -352,6 +375,9 @@ def run_with_deadline(cmd, text_in: str, work: str, environ, budget: float):
         raise oc.Fail(f"codex could not start: {type(e).__name__}")
     try:
         out, err = p.communicate(input=text_in, timeout=max(budget, 0.1))
+    except KeyboardInterrupt:
+        kill_tree(p)
+        raise
     except subprocess.TimeoutExpired:
         kill_tree(p)
         try:
@@ -382,6 +408,8 @@ def review_codex(args, prompt: str, environ, deadline: float, timeout: float, sh
         cmd = codex_command(exe, args.model, Path(work), answer)
         code, stdout, stderr = run_with_deadline(cmd, text_in, work, child, budget)
         items = codex_item_types(stdout)
+        if any(t in ("event:turn.cancelled", "event:turn.canceled", "event:turn.aborted") for t in items):
+            raise _Cancelled("codex turn cancelled")
         tools = [t for t in items if t not in TOOL_FREE_ITEMS]
         if tools:
             raise oc.Fail(f"codex used a tool or printed an unexpected event ({', '.join(tools)}); its answer is discarded")
@@ -389,15 +417,10 @@ def review_codex(args, prompt: str, environ, deadline: float, timeout: float, sh
             if not (stderr or "").strip() and not (stdout or "").strip():
                 raise oc.Fail(f"codex exited {code} with no output (model may be unavailable: {args.model})")
             raise oc.Fail(f"codex exited with code {code}: {(stderr or '').strip()[-200:]}")
-        text = answer.read_text(encoding="utf-8", errors="replace") if answer.is_file() else ""
+        text = answer.read_text(encoding="utf-8") if answer.is_file() else ""
     if not text.strip():
         raise oc.Fail("codex answer is empty")
-    usage = None
-    for ev in codex_events(stdout):
-        if ev.get("type") == "turn.completed" and isinstance(ev.get("usage"), dict):
-            usage = ev["usage"]
-    if not usage:  # never report zero usage as real data
-        raise oc.Fail("codex output has no parseable turn.completed event with usage")
+    usage = codex_usage(stdout)
     tin, tout = int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0)
     used = codex_model_used(stdout)
     keyed = used[0] if len(used) == 1 else args.model  # several different names: keep the requested key, model_used lists them all
@@ -855,6 +878,10 @@ def canary_gate(root: Path, exe: str, child: dict, deadline: float) -> None:
 
 
 def review(args, prompt: str, environ) -> dict:
+    if not prompt.strip():
+        raise oc.Fail("the review prompt is empty")
+    if getattr(args, "tools", ""):
+        raise oc.Fail("the reviewer does not support tools")
     timeout, share, notes = settings_of(environ)
     deadline = time.monotonic() + timeout
     root = oc.find_main_root(HERE)
@@ -879,6 +906,8 @@ def answer_call(args, prompt: str, environ, timeout: float, share: float, notes:
         return result
     except Refused:
         raise
+    except _Cancelled as e:
+        return {**error_result(str(e)), "backend": "codex", "codex_error": str(e)}
     except Exception as e:  # any codex failure falls back, and is recorded
         codex_error = oc.redact(f"{type(e).__name__}: {e}" if not isinstance(e, oc.Fail) else str(e))[:400]
     try:
@@ -934,7 +963,11 @@ def review_api(args, prompt: str, environ, remaining: float, timeout_total: floa
         "usage": {"input_tokens": tin, "output_tokens": tout},
         "modelUsage": {model: {"inputTokens": tin, "outputTokens": tout}},
     }
-    if reason != "stop":
+    problem = oc.message_problem(choice["message"])
+    if problem or choice["message"].get("tool_calls"):
+        result["is_error"] = True
+        result["result"] = problem or "the tool-free reviewer received a tool call"
+    elif reason != "stop":
         result["is_error"] = True
         result["result"] = oc.redact(f"the model did not finish cleanly: finish_reason = {reason!r}" + (f"; partial answer: {text[:300]}" if text.strip() else ""))
     elif not text.strip():

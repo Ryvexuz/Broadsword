@@ -797,6 +797,10 @@ CODER_ITEMS = frozenset({"agent_message", "reasoning", "error", "command_executi
 
 
 def build_prompt(template: str, task_id: str, project: str, claims: list, brief: str) -> str:
+    if any(marker not in template for marker in ("<TASK>", "<PROJECT>", "<CLAIMS>")):
+        raise Refused("the coder prompt template must include <TASK>, <PROJECT> and <CLAIMS>")
+    if not brief.strip():
+        raise Refused("the coder brief is empty")
     text = (template.replace("<TASK>", task_id).replace("<PROJECT>", project)
             .replace("<CLAIMS>", "\n".join(f"- `{c}`" for c in claims)))
     return f"{text.rstrip()}\n\n=== BRIEF ===\n{brief.rstrip()}\n=== END BRIEF ===\n"
@@ -852,10 +856,14 @@ def codex_call(args, prompt: str, environ, cmd: list, cwd: str, child: dict, tim
         code, stdout, stderr = rv.run_with_deadline(cmd, prompt, cwd, child, timeout)
     except oc.Fail as e:
         error = str(e)
+    except KeyboardInterrupt:
+        error = "codex interrupted"
     usage = None
-    for ev in rv.codex_events(stdout):
-        if ev.get("type") == "turn.completed" and isinstance(ev.get("usage"), dict):
-            usage = ev["usage"]
+    try:
+        usage = rv.codex_usage(stdout)
+    except oc.Fail as e:
+        if code == 0:
+            error = str(e)
     mu = {}
     if usage:
         mu = {args.model: {"inputTokens": int(usage.get("input_tokens") or 0), "outputTokens": int(usage.get("output_tokens") or 0)}}
@@ -901,12 +909,12 @@ def run_coder(args, environ) -> tuple:
     brief = read_brief(args.brief, settings["reviewer_brief_max_kb"])
     try:
         template = TEMPLATE.read_text(encoding="utf-8")
-    except OSError as e:
+    except (OSError, UnicodeError) as e:
         raise Refused(f"cannot read the prompt template {TEMPLATE}: {type(e).__name__}")
+    prompt = build_prompt(template, args.task, rec.get("project", ""), claims, brief)
     exe = rv.find_codex(environ)
     if exe is None:
         raise Refused("codex executable not found on PATH")
-    prompt = build_prompt(template, args.task, rec.get("project", ""), claims, brief)
     child = rv.codex_env(environ, root)
     timeout = settings["codex_coder_timeout_seconds"]
     tier = getattr(args, "service_tier", None)
@@ -935,7 +943,7 @@ def run_coder(args, environ) -> tuple:
             code, stdout, stderr, error, usage = call["code"], call["stdout"], call["stderr"], call["error"], call["usage"]
             for note in call.get("notes") or []:  # a ledger row that could not be written
                 error = f"{error}; {note}" if error else note
-            text = answer.read_text(encoding="utf-8", errors="replace") if answer.is_file() else ""
+            text = answer.read_text(encoding="utf-8") if answer.is_file() else ""
     except Refused:
         raise
     except rv.Refused as e:

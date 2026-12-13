@@ -12,7 +12,7 @@ everything that leaves this program goes through `redact()`.
 Run from anywhere inside the project:
     python -I -B clients/openai_mcp.py --prompt "Run check on crash-sim and report the result."
 
-Exit codes: 0 final answer reached; 1 error (key, network, API, server); 2 bad command line;
+Exit codes: 0 nonempty final answer with finish_reason=stop; 1 error (including unsupported tools); 2 bad command line;
 3 stopped at --max-turns without a final answer; 130 interrupted.
 """
 
@@ -261,10 +261,11 @@ def convert_schema(schema: object) -> object:
 
 
 def to_openai_tool(tool: dict) -> dict:
-    params = convert_schema(tool.get("inputSchema") or {"type": "object", "properties": {}})
-    if not isinstance(params, dict):
-        params = {"type": "object", "properties": {}}
-    params.setdefault("type", "object")
+    schema = tool.get("inputSchema")
+    if (not isinstance(schema, dict) or schema.get("type") != "object"
+            or not isinstance(schema.get("properties", {}), dict)):
+        raise Fail(f"invalid MCP inputSchema for {tool.get('name')}: expected an object schema")
+    params = convert_schema(schema)
     params.setdefault("properties", {})
     return {"type": "function", "function": {"name": tool["name"], "description": tool.get("description", ""), "parameters": params}}
 
@@ -551,7 +552,7 @@ def chat_completion(base_url: str, key: str, payload: dict, timeout: float, back
         except OSError as e:
             raise Fail(f"network error talking to the API: {redact(e)}")
         try:
-            result = json.loads(raw.decode("utf-8", errors="replace"))
+            result = json.loads(raw.decode("utf-8"))
         except ValueError:
             raise Fail("the API returned something that is not valid JSON")
         if not isinstance(result, dict) or not isinstance(result.get("choices"), list) or not result["choices"]:
@@ -564,6 +565,39 @@ def chat_completion(base_url: str, key: str, payload: dict, timeout: float, back
 
 
 # ---- the agent loop ---------------------------------------------------------------------------
+
+
+def message_problem(message: dict) -> str | None:
+    if message.get("role") != "assistant":
+        return "the answer is not an assistant message"
+    if message.get("refusal") is not None:
+        return "the model refused the request"
+    if message.get("function_call") is not None:
+        return "unsupported legacy function call"
+    if message.get("content") is not None and not isinstance(message["content"], str):
+        return "invalid assistant content"
+    if message.get("tool_calls") is not None and not isinstance(message["tool_calls"], list):
+        return "invalid tool_calls list"
+    return None
+
+
+def validate_calls(calls: list, allowed: set[str], run: "Run") -> None:
+    """Validate the whole batch before dispatch. Never execute a prefix of an unsupported batch."""
+    ids = set()
+    denied = []
+    for call in calls:
+        if (not isinstance(call, dict) or call.get("type") != "function"
+                or not isinstance(call.get("id"), str) or not call["id"].strip() or call["id"] in ids
+                or not isinstance(call.get("function"), dict) or not isinstance(call["function"].get("name"), str)):
+            raise Fail("invalid or unsupported tool call")
+        ids.add(call["id"])
+        name = call["function"]["name"]
+        if name not in allowed:
+            denied.append(name)
+    if denied:
+        run.refused += len(denied)
+        run.tool_calls += len(calls)
+        raise Fail(f"tools not allowed in this session: {', '.join(denied)}. No calls in the batch were run.")
 
 
 def clean_assistant(message: dict) -> dict:
@@ -710,14 +744,23 @@ def run_agent(args, key: str, server: McpServer, offered: list[dict], run: Run, 
         if note:
             rv.release_reservation(spend_root, res_token)
             err(f"warning: {note}")
-        messages.append(clean_assistant(message))
         run.events.append({"type": "response", "turn": run.turns, "usage": used, "model": response.get("model"), "finish_reason": choice.get("finish_reason")})
+        problem = message_problem(message)
+        if problem:
+            raise Fail(problem)
         calls = message.get("tool_calls") or []
+        reason = choice.get("finish_reason")
+        if calls:
+            if reason != "tool_calls":
+                raise Fail(f"incomplete tool batch: finish_reason is {reason!r}")
+            validate_calls(calls, allowed, run)
+        messages.append(clean_assistant(message))
         if not calls:
             run.final = message.get("content") or ""
-            reason = response["choices"][0].get("finish_reason")
-            if reason is not None and reason != "stop":
+            if reason != "stop":
                 raise Fail(f"the model's answer is incomplete: finish_reason is `{reason}`, not `stop` (the partial text is kept in the final answer and the log)")
+            if not run.final.strip():
+                raise Fail("the model's answer is empty")
             return
         if message.get("content"):
             out(f"[model] {message['content']}")
@@ -732,8 +775,6 @@ def run_tool_call(args, server: McpServer, allowed: set[str], run: Run, messages
     fn = fn if isinstance(fn, dict) else {}
     name = fn.get("name") if isinstance(fn.get("name"), str) else ""
     raw_args = fn.get("arguments")
-    if raw_args is not None and not isinstance(raw_args, str):
-        raw_args = json.dumps(raw_args)
     call_id = call.get("id") if isinstance(call, dict) else None
     event: dict = {"type": "tool_call", "turn": run.turns, "id": call_id, "name": name, "arguments": raw_args}
     out(f"[tool call] {name} {raw_args if raw_args else '{}'}")
@@ -746,7 +787,9 @@ def run_tool_call(args, server: McpServer, allowed: set[str], run: Run, messages
         event["refused"] = True
     else:
         try:
-            arguments = json.loads(raw_args) if raw_args else {}
+            if not isinstance(raw_args, str):
+                raise ValueError("expected JSON text")
+            arguments = json.loads(raw_args)
             if not isinstance(arguments, dict):
                 raise ValueError("not an object")
         except (ValueError, TypeError):
@@ -761,7 +804,14 @@ def run_tool_call(args, server: McpServer, allowed: set[str], run: Run, messages
             result = server.call_tool(name, arguments)
         except McpError as e:  # a protocol error for this call: tell the model, keep going
             result = {"content": [{"type": "text", "text": f"tool error: {e}"}], "isError": True}
+        if (not isinstance(result, dict) or not isinstance(result.get("isError", False), bool)
+                or not isinstance(result.get("content", []), list)
+                or any(not isinstance(part, dict) or part.get("type") != "text"
+                       or not isinstance(part.get("text"), str) for part in result.get("content", []))):
+            raise Fail(f"invalid MCP result for {name}")
         text, code, is_error = result_text(result), exit_code_of(result), bool(result.get("isError"))
+        if not text.strip():
+            raise Fail(f"empty MCP result for {name}")
         out(f"[tool result] exit code: {code if code is not None else 'n/a'}{' (error)' if is_error else ''}")
         shown = preview(text)
         if shown:
@@ -826,6 +876,8 @@ def main(argv: list[str] | None = None) -> int:
     server: McpServer | None = None
     code = 0
     try:
+        if not args.prompt.strip():
+            raise Fail("--prompt cannot be empty", 2)
         if args.max_turns < 1 or args.max_tool_chars < 1:
             raise Fail("--max-turns and --max-tool-chars must be at least 1", 2)
         root = find_main_root(Path(args.root) if args.root else Path.cwd())
