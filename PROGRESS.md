@@ -2,6 +2,12 @@
 
 Session snapshots, newest first.
 
+## 2026-12-13 — Fifteenth [delivery assignment](docs/DELIVERY_PLAN.md#suggested-parallel-assignments) (local Windows)
+
+- **L02.** Forge `2ff78f4` and `903c1c8` add offline capture, timing and allocation checks and bound the [local CLAP host](projects/forge/domains/audio/audio-dsp/src/plugin.rs). Release tests advanced from 20/20 to 23/23. Three 60-second renders of 64 tracks and 192 effects had zero deadline misses or graph allocations, with worst block time 1.173 ms against 10.667 ms available. Two captures matched byte for byte. The independent spectral check found maximum absolute error below 4.06 × 10⁻⁷ across 5,760,000 values. The separate CLAP path made 2,048 Rust allocation requests in 1,024 blocks. The host limits do not isolate plugins. Live playback and outside plugins remain X03 work.
+- **R02 remains open.** Forge `a091174` aligns the Studio LUT, physics PNG, PPM handling and video metadata. All 19 targeted tests passed. The independent Studio run passed 11 tests and all five W01 reels still decoded correctly. Its hardware path logged three Vulkan synchronization errors. The original chart exceeded two codes on 13 of 2,028 video interior samples. A reordered two-frame chart failed 6 of 32 centers and 1,932 of 8,192 interior pixels, peaking at eight codes. Lit DCC and compositor coverage remain incomplete. No full 1.11 credit.
+- J02 was checked in the prior assignment. The [local board](review/dispatch-15/index.html) records 46 of 109 verified. N01 and R02 remain blocked. All 12 external items remain pending. Nine board checks, the 63-crate dependency check and the 71-node status check passed. Both validators accepted all ten records in `review/dispatch-15/` and the separate L02 and R02 packets.
+
 ## 2026-12-13 — Fourteenth [delivery assignment](docs/DELIVERY_PLAN.md#suggested-parallel-assignments) and early J02 (local Windows)
 
 - **C02.** Forge `715142a` adds [persistent feature suppression](projects/forge/domains/cad/parametric-cad/src/transaction.rs). All 24 release tests passed. The independent replay improved from one pass and one failed persistence check to four passes. Across 28 geometry checks, volume error stayed below 2.19 × 10⁻¹¹ mm³. Older PCAD_V1 documents still load. Earlier readers cannot open the new suppression records. Rust callers constructing PartDocument literals or matching Command exhaustively need updates.
