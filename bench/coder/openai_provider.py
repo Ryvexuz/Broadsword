@@ -151,31 +151,10 @@ def call(system, prompt, model, effort):
         error = str(e)
     except Exception as e:
         error = f"unexpected {type(e).__name__}: {oc.redact(e)}"[:500]
-    usage = ro.normalize_usage((raw or {}).get("usage"))
+    usage = ro.normalize_usage(raw.get("usage")) if isinstance(raw, dict) else None
     text = ""
-    if raw is not None and api == "responses":
-        text, error = ro.parse_responses(raw)
-    elif raw is not None:
-        try:
-            choice = raw["choices"][0]
-            msg = choice["message"]
-            text = msg.get("content") or ""
-            finish = choice.get("finish_reason")
-            refusal = msg.get("refusal")
-        except (KeyError, IndexError, TypeError, AttributeError) as e:
-            text = ""
-            error = f"malformed response, no choices[0].message ({type(e).__name__})"
-        else:
-            if not isinstance(text, str):
-                text = ""
-                error = "malformed response: message content is not text"
-            elif not text.strip() and refusal:
-                text = ""
-                error = f"the model refused: {refusal}"
-            elif finish != "stop" or not text.strip():
-                why = "empty answer" if not text.strip() else "incomplete answer"
-                error = (f"{why}: finish_reason={finish!r}, usage={json.dumps((raw.get('usage') or {}), sort_keys=True)}"
-                         + (" (the reasoning probably used up max_completion_tokens; raise --max-tokens)" if finish == "length" else ""))
+    if raw is not None:
+        text, error = (ro.parse_responses if api == "responses" else ro.parse_chat)(raw)
     failed = bool(error) or raw is None
     if failed:
         text = ""  # an incomplete answer is an error, never graded; the raw file keeps whatever came back
@@ -184,8 +163,8 @@ def call(system, prompt, model, effort):
     cached = details.get("cached_tokens") if isinstance(details, dict) else None
     tokens = {"input": u.get("input_tokens"), "output": u.get("output_tokens"), "cache_read": cached, "cache_write": None}
     body = raw if raw is not None else {"error": oc.redact(error)}
-    model_used = [raw["model"]] if raw and isinstance(raw.get("model"), str) else []
-    return {"answer": text, "raw": oc.redact(json.dumps(body, indent=1)).encode("utf-8"), "tokens": tokens,
+    model_used = [raw["model"]] if isinstance(raw, dict) and isinstance(raw.get("model"), str) else []
+    return {"answer": text, "raw": json.dumps(oc.redact_obj(body), indent=1).encode("utf-8"), "tokens": tokens,
             "cost_usd": ro.cost_usd(usage, args.price_in, args.price_out), "exit": 1 if failed else 0,
             "is_error": failed, "error": oc.redact(error) if error else None,
             "model_used": model_used, "model_reported": bool(model_used), "backend": "openai-" + api}
@@ -218,6 +197,10 @@ def call_codex(system, prompt, model, effort):
         error = str(e)
     except Exception as e:
         error = f"unexpected {type(e).__name__}: {oc.redact(e)}"[:500]
+    if not isinstance(raw, dict):
+        raw = None
+    elif raw.get("is_error") or raw.get("error"):
+        error = "failed Codex result"
     text = (raw or {}).get("result") or ""
     if not isinstance(text, str) or not text.strip():
         text = ""
@@ -236,6 +219,6 @@ def call_codex(system, prompt, model, effort):
     used = (raw or {}).get("model_used")
     used = [m for m in used if isinstance(m, str) and m] if isinstance(used, list) else []
     reported = bool(used) and bool((raw or {}).get("model_reported")) and not failed
-    return {"answer": text, "raw": oc.redact(json.dumps(body, indent=1)).encode("utf-8"), "tokens": tokens,
+    return {"answer": text, "raw": json.dumps(oc.redact_obj(body), indent=1).encode("utf-8"), "tokens": tokens,
             "cost_usd": None, "exit": 1 if failed else 0, "is_error": failed,
             "error": oc.redact(error) if error else None, "model_used": used if reported else [], "model_reported": reported, "backend": "codex"}

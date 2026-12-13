@@ -14,13 +14,17 @@ Arms:
 The call is the queue's ClaudeCli call: `<cli> -p --system-prompt <arm> --model haiku --tools "" --strict-mcp-config
 --max-turns 1 --output-format json`, prompt on stdin, cwd BENCH_CWD (outside the project, so no CLAUDE.md loads), and an
 environment without any variable whose name looks like a secret. Every reply's modelUsage must name a haiku model or the
-run stops. Raw replies go to <out-dir>/<entry>.<arm>.r<run>.json; an existing reply file is reused, never re-bought.
+run stops. Receipts go to <out-dir>/<entry>.<arm>.r<run>.json. New receipts bind the model and both prompts.
+Stale, unreadable and failed receipts stop replay without a retry. Legacy receipts lack input proof and are labeled.
 Every prompt file (<prompt-dir>/<entry>.prompt.txt) is checked to exist and be non-empty before the first paid call.
 """
-import hashlib, json, os, pathlib, re, subprocess, sys, time
+import hashlib, importlib.util, json, os, pathlib, re, sys, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
+_spec = importlib.util.spec_from_file_location("bench_cli_result", HERE.parent / "cli_result.py")
+cli_result = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(cli_result)
 REVIEWER_RS = ROOT / "crates" / "broadsword" / "src" / "reviewer.rs"
 RULES = HERE / "replay-rules-2026-11-20.txt"
 MODEL = "haiku"
@@ -83,18 +87,37 @@ def main() -> int:
     total = 0.0
     for i in ids:
         f = odir / f"{i}.{arm}.r{run}.json"
+        identity = json.dumps([MODEL, system, hashlib.sha256(prompts[i]).hexdigest()], separators=(",", ":"))
+        digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
         fresh = not f.exists()
         if fresh:
             t0 = time.time()
-            p = subprocess.run([cli, "-p", "--system-prompt", system, "--model", MODEL, "--tools", "", "--strict-mcp-config",
-                                "--max-turns", "1", "--output-format", "json"],
-                               input=prompts[i], capture_output=True, cwd=wd, env=scrubbed_env(), timeout=900)
-            f.write_bytes(p.stdout)
-            print(f"{i}: exit {p.returncode}, {time.time() - t0:.0f} s", flush=True)
-        j = json.loads(f.read_text(encoding="utf-8"))
+            # Reserve this run before launching. An interrupted receipt must never cause an automatic repeat.
+            with f.open("x", encoding="utf-8") as fp:
+                j, code = cli_result.call([cli, "-p", "--system-prompt", system, "--model", MODEL, "--tools", "", "--strict-mcp-config",
+                                           "--max-turns", "1", "--output-format", "json"],
+                                          input=prompts[i], cwd=wd, env=scrubbed_env(), timeout=900)
+                j["input_sha256"] = digest
+                j["exit"] = code
+                json.dump(j, fp)
+            print(f"{i}: exit {code}, {time.time() - t0:.0f} s", flush=True)
+        else:
+            try:
+                j = json.loads(f.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                sys.exit(f"{f}: unreadable cached response")
+            if isinstance(j, dict) and "input_sha256" in j:
+                if j["input_sha256"] != digest:
+                    sys.exit(f"{f}: cached response belongs to different inputs")
+            else:
+                print(f"{f}: legacy receipt, original inputs unverified", file=sys.stderr)
+            code = j.get("exit", 0) if isinstance(j, dict) else None
+        problem = cli_result.failure(j, code)
+        if problem is not None:
+            sys.exit(f"{f}: {problem}")
         used = list((j.get("modelUsage") or {}).keys())
-        if not used or any("haiku" not in m for m in used):
-            sys.exit(f"{f}: answered by {used}, not a {MODEL} model (lesson 32); stopping")
+        if not used or any(not re.fullmatch(r"(?:claude-(?:\d+-)*)?haiku(?:-\d+)*(?:-latest)?", m) for m in used):
+            sys.exit(f"{f}: missing or unexpected {MODEL} model identity, stopping")
         c = float(j.get("total_cost_usd") or 0.0)
         total += c if fresh else 0.0
         print(f"{i} arm {arm} run {run}: {used} ${c:.4f}{'' if fresh else ' (reused, not re-bought)'}", flush=True)

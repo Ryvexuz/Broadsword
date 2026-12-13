@@ -133,19 +133,55 @@ def responses_call(base_url, key, payload, timeout, backoff, retries):
     raise oc.Fail("unreachable")
 
 
+def parse_chat(raw):
+    """Reject failed, refused or incomplete chat responses even when they include text."""
+    if not isinstance(raw, dict) or raw.get("error"):
+        return "", "invalid chat response or provider error"
+    error = None
+    try:
+        choice = raw["choices"][0]
+        msg = choice["message"]
+        text = msg.get("content") or ""
+        finish = choice.get("finish_reason")
+        refusal = msg.get("refusal")
+    except (KeyError, IndexError, TypeError, AttributeError) as e:
+        text = ""
+        error = f"malformed response, no choices[0].message ({type(e).__name__})"
+    else:
+        if not isinstance(text, str):
+            text = ""
+            error = "malformed response: message content is not text"
+        elif refusal:
+            text = ""
+            error = f"the model refused: {refusal}"
+        elif finish != "stop" or not text.strip():
+            why = "empty answer" if not text.strip() else "incomplete answer"
+            error = (f"{why}: finish_reason={finish!r}, usage={json.dumps((raw.get('usage') or {}), sort_keys=True)}"
+                     + (" (the reasoning probably used up max_completion_tokens; raise --max-tokens)" if finish == "length" else ""))
+    return ("" if error else text), error
+
+
 def parse_responses(raw):
     """(text, error) from a Responses API body: the output_text parts of every message item, joined."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("output"), list) or raw.get("error"):
+        return "", "invalid response output or provider error"
     status = raw.get("status")
     usage = json.dumps(raw.get("usage") or {}, sort_keys=True)
     parts, refusal = [], None
     for item in raw["output"]:
-        if not isinstance(item, dict) or item.get("type") != "message":
+        if not isinstance(item, dict) or not isinstance(item.get("type"), str):
+            return "", "malformed response output item"
+        if item["type"] != "message":
             continue
-        for c in item.get("content") or []:
+        if item.get("status", "completed") != "completed" or not isinstance(item.get("content"), list):
+            return "", "incomplete or malformed response message"
+        for c in item["content"]:
             if isinstance(c, dict) and c.get("type") == "output_text" and isinstance(c.get("text"), str):
                 parts.append(c["text"])
             elif isinstance(c, dict) and c.get("type") == "refusal":
                 refusal = c.get("refusal") or "(no reason given)"
+            else:
+                return "", "malformed response message content"
     text = "".join(parts)
     if status != "completed":
         det = raw.get("incomplete_details")
@@ -164,6 +200,9 @@ def parse_responses(raw):
 def normalize_usage(u):
     """Keep the API's fields and add the input_tokens/output_tokens names score.py reads."""
     if not isinstance(u, dict):
+        return None
+    if any(v is not None and (type(v) is not int or not 0 <= v <= sys.maxsize)
+           for k, v in u.items() if k.endswith("_tokens")):
         return None
     u = dict(u)
     u["input_tokens"] = u.get("input_tokens") or u.get("prompt_tokens") or 0
@@ -278,41 +317,20 @@ def main(argv=None):
         except Exception as e:
             error = f"unexpected {type(e).__name__}: {oc.redact(e)}"[:500]
         dt = time.time() - t0
-        usage = normalize_usage((raw or {}).get("usage"))
+        usage = normalize_usage(raw.get("usage")) if isinstance(raw, dict) else None
         text = ""
-        if raw is not None and spec["api"] == "responses":
-            text, error = parse_responses(raw)
-        elif raw is not None:
-            try:
-                choice = raw["choices"][0]
-                msg = choice["message"]
-                text = msg.get("content") or ""
-                finish = choice.get("finish_reason")
-                refusal = msg.get("refusal")
-            except (KeyError, IndexError, TypeError, AttributeError) as e:
-                text = ""
-                error = f"malformed response, no choices[0].message ({type(e).__name__})"
-            else:
-                if not isinstance(text, str):
-                    text = ""
-                    error = "malformed response: message content is not text"
-                elif not text.strip() and refusal:
-                    text = ""
-                    error = f"the model refused: {refusal}"
-                elif finish != "stop" or not text.strip():
-                    why = "empty answer" if not text.strip() else "incomplete answer"
-                    error = (f"{why}: finish_reason={finish!r}, usage={json.dumps((raw.get('usage') or {}), sort_keys=True)}"
-                             + (" (the reasoning probably used up max_completion_tokens; raise --max-tokens)" if finish == "length" else ""))
+        if raw is not None:
+            text, error = (parse_responses if spec["api"] == "responses" else parse_chat)(raw)
         rec_error = bool(error) or raw is None
         rec = {"case": c["id"], "model": args.model, "effort": args.effort, "wall_s": round(dt, 1),
                "exit": 1 if rec_error else 0, "cost_usd": cost_usd(usage, args.price_in, args.price_out),
                "usage": usage, "result": text, "is_error": rec_error,
                "backend": "openai-" + spec["api"], "max_tokens_sent": max_tokens,
-               "model_used": [raw["model"]] if raw and isinstance(raw.get("model"), str) else []}
+               "model_used": [raw["model"]] if isinstance(raw, dict) and isinstance(raw.get("model"), str) else []}
         if error:
             rec["error"] = oc.redact(error)
-        (out / f"{tag}.raw.json").write_text(oc.redact(json.dumps(raw if raw is not None else {"error": rec.get("error")}, indent=1)), encoding="utf-8")
-        (out / f"{tag}.json").write_text(oc.redact(json.dumps(rec, indent=1)), encoding="utf-8")
+        (out / f"{tag}.raw.json").write_text(json.dumps(oc.redact_obj(raw if raw is not None else {"error": rec.get("error")}), indent=1), encoding="utf-8")
+        (out / f"{tag}.json").write_text(json.dumps(oc.redact_obj(rec), indent=1), encoding="utf-8")
         print(f"{tag}: exit={rec['exit']} {dt:.0f}s cost={rec['cost_usd']}" + (f" ERROR: {rec['error']}" if error else ""), flush=True)
         failures += rec_error
     return 1 if failures else 0

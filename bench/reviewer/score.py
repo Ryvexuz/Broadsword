@@ -19,7 +19,11 @@ for f in sorted(out.glob("*.json")):
         continue
     r = json.loads(f.read_text(encoding="utf-8"))
     c = cases[r["case"]]
-    text = r.get("result") or ""
+    text = r.get("result")
+    invalid = not isinstance(text, str) or not text.strip()
+    err = bool(r.get("is_error") or r.get("error") or r.get("exit") != 0 or invalid)
+    if err:
+        text = ""
     lines = [l.strip() for l in text.splitlines()]
     blocking = [l for l in lines if l.upper().startswith("BLOCKING:") and "none" not in l.lower()[:16]]
     minor = [l for l in lines if l.upper().startswith("MINOR:") and "none" not in l.lower()[:13]]
@@ -35,8 +39,8 @@ for f in sorted(out.glob("*.json")):
     rows.append(dict(case=r["case"], model=r["model"], effort=r["effort"], verdict=verdict, caught=bool(caught),
                      minor_only=bool(minor_hit) and not caught, known_fp=len(known_fp), other=len(other),
                      n_block=len(blocking), cost=r.get("cost_usd") or 0, wall=r["wall_s"], tin=tok_in,
-                     tout=u.get("output_tokens") or 0, err=r.get("is_error") or r.get("exit") != 0,
-                     error_text=str(r.get("error") or "(no error text)")))
+                     tout=u.get("output_tokens") or 0, err=err,
+                     error_text=str(r.get("error") or ("missing review text" if invalid else "(no error text)"))))
 
 print(f"{'case':<9} {'model':<7} {'effort':<8} {'verdict':<8} {'caught':<7} {'minor':<6} {'kFP':<4} {'other':<6} {'cost$':<7} {'secs':<6} {'in_tok':<7} {'out_tok'}")
 for x in sorted(rows, key=lambda x: (x["case"], x["model"], x["effort"])):

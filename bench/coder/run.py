@@ -41,9 +41,12 @@ pass_at (number of the first attempt that fully passed, null = no pass), cost_us
 costs, null if none known), cost_unknown_attempts, wall_s_total, and attempts (one object per attempt with the same
 fields plus failed_tests). Attempt files: <tag>.* holds the latest, <tag>__aK.* the K-th (K >= 1).
 """
-import importlib.util, json, os, pathlib, re, subprocess, sys, time, tomllib, types
+import importlib.util, json, os, pathlib, re, sys, time, tomllib, types
 
 HERE = pathlib.Path(__file__).resolve().parent
+_spec = importlib.util.spec_from_file_location("bench_cli_result", HERE.parent / "cli_result.py")
+cli_result = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(cli_result)
 CFG = tomllib.loads((HERE / "config.toml").read_text(encoding="utf-8"))
 _spec = importlib.util.spec_from_file_location("coder_harness", HERE / "harness.py")
 H = importlib.util.module_from_spec(_spec)
@@ -67,24 +70,12 @@ def provider_claude(prompt, model, effort):
                    "--strict-mcp-config", "--max-turns", "1", "--output-format", "json"]
     if effort != "default":
         args += ["--effort", effort]
-    try:
-        p = subprocess.run(args, cwd=WORKDIR, input=prompt.encode("utf-8"), capture_output=True,
-                           timeout=CFG["model_timeout_seconds"])
-    except subprocess.TimeoutExpired:
-        # a call past model_timeout_seconds is a failed call for this task; the run goes on with the next one
-        err = f"model call timed out after {CFG['model_timeout_seconds']}s"
-        return {"answer": "", "raw": json.dumps({"is_error": True, "error": err}).encode("utf-8"),
-                "tokens": {"input": None, "output": None, "cache_read": None, "cache_write": None},
-                "cost_usd": None, "exit": None, "is_error": True, "error": err, "model_used": []}
-    try:
-        r = json.loads(p.stdout)
-    except Exception:
-        r = {"result": "", "is_error": True, "error": p.stderr.decode(errors="replace")[-500:]}
+    r, code = cli_result.call(args, cwd=WORKDIR, input=prompt.encode("utf-8"), timeout=CFG["model_timeout_seconds"])
     u = r.get("usage") or {}
     tokens = {"input": u.get("input_tokens"), "output": u.get("output_tokens"),
               "cache_read": u.get("cache_read_input_tokens"), "cache_write": u.get("cache_creation_input_tokens")}
-    return {"answer": r.get("result") or "", "raw": p.stdout, "tokens": tokens, "cost_usd": r.get("total_cost_usd"),
-            "exit": p.returncode, "is_error": r.get("is_error"), "error": r.get("error"),
+    return {"answer": r.get("result") or "", "raw": json.dumps(r).encode("utf-8"), "tokens": tokens, "cost_usd": r.get("total_cost_usd"),
+            "exit": code, "is_error": r.get("is_error"), "error": r.get("error"),
             "model_used": list((r.get("modelUsage") or {}).keys())}
 
 
@@ -113,10 +104,12 @@ def provider_error(res):
     """The error text of a provider call, or None when the call gave a usable reply. A provider error is an HTTP error
     (for example 429, no credits), a CLI error (is_error, or a non-zero exit) or a timeout. The headless CLI reports an
     API error as is_error=true with the error text IN the answer, so an error with an answer is still an error."""
-    if res.get("is_error"):
+    if res.get("is_error") or res.get("error"):
         return str(res.get("error") or res.get("answer") or "").strip()[:500] or "(no error text)"
     if res.get("exit") not in (0, None):
         return f"CLI exit code {res['exit']}"
+    if not isinstance(res.get("answer"), str) or not res["answer"].strip():
+        return "missing or empty answer"
     return None
 
 
@@ -140,11 +133,15 @@ def regrade(out):
             continue
         rec = json.loads(f.read_text(encoding="utf-8"))
         rs = f.with_suffix(".rs")
+        if rec.get("is_error") or rec.get("call_failed") or rec.get("format_failure") or rec.get("error"):
+            continue  # A leftover source file is not a submission for a failed call.
         if rs.is_file():
             items.append((f, rec, rs, H.resolve_task(rec["task"])))
     if not items:
         sys.exit(f"no result with a saved .rs file in {out}")
     results = H.grade_batch([(rs, t) for _, _, rs, t in items])
+    if not isinstance(results, list) or len(results) != len(items):
+        sys.exit("incomplete regrade batch, preserving the original records")
     for (f, rec, _, _), h in zip(items, results):
         rec.update(compiles=h["compiles"], passed=h["passed"], total=h["total"], harness_wall_s=h["wall_s"],
                    first_error=h["first_error"], graded=True)
@@ -186,8 +183,10 @@ def take_attempts(argv):
 
 
 def fully_passed(rec):
-    return bool(rec["graded"] and rec["compiles"] and rec["total"] and rec["passed"] == rec["total"]
-                and not rec["call_failed"] and not rec["format_failure"])
+    return (rec.get("graded") is True and rec.get("compiles") is True
+            and type(rec.get("total")) is int and type(rec.get("passed")) is int
+            and rec["total"] > 0 and rec["passed"] == rec["total"]
+            and not any(rec.get(k) for k in ("call_failed", "is_error", "error", "format_failure")))
 
 
 def retry_prompt(base, rec):
@@ -370,11 +369,12 @@ def main():
             t0 = time.time()
             res = PROVIDERS[provider](sent, model, effort)
             dt = time.time() - t0
-            code, problem = extract_code(res["answer"])
             error = provider_error(res)
             call_failed = error is not None  # a provider error is never graded and never a format failure
             if call_failed:
                 code, problem = None, f"model call failed: {error}"
+            else:
+                code, problem = extract_code(res["answer"])
             rec = {"provider": provider, "model": model, "effort": effort, "task": t.name, "tokens": res["tokens"],
                    "cost_usd": res["cost_usd"], "wall_s": round(dt, 1), "exit": res["exit"], "harness_wall_s": None,
                    "compiles": False, "passed": 0, "total": st["total"], "graded": True, "call_failed": call_failed, "is_error": call_failed, "error": error, "format_failure": problem is not None and not call_failed,
@@ -383,7 +383,7 @@ def main():
             # attempt 1 keeps the file names of a one-shot run; later attempts add __aN, and <tag>.* always holds the latest
             for name in {atag, tag}:
                 (out / f"{name}.raw.json").write_bytes(res["raw"])
-                (out / f"{name}.answer.txt").write_text(res["answer"], encoding="utf-8")
+                (out / f"{name}.answer.txt").write_text("" if call_failed else res["answer"], encoding="utf-8")
             stale = out / f"{tag}.rs"
             if code is not None:
                 for name in {atag, tag}:
@@ -398,6 +398,8 @@ def main():
         if to_grade:
             try:
                 results = H.grade_batch([(rs, t) for _, rs, t in to_grade])
+                if not isinstance(results, list) or len(results) != len(to_grade):
+                    sys.exit("incomplete grading batch")
             except SystemExit as e:
                 # busy lock, refused job, no result file: the paid model calls already happened, so keep their data.
                 # Each task still gets a result JSON (graded=false + the error); `run.py regrade <out-dir>` grades later.

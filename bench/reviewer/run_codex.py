@@ -98,15 +98,20 @@ def main(argv=None, environ=None):
         except Exception as e:
             error = f"unexpected {type(e).__name__}: {oc.redact(e)}"[:500]
         dt = time.time() - t0
+        if not isinstance(raw, dict):
+            raw = None
+            error = error or "no Codex response object"
+        elif raw.get("is_error") or raw.get("error") or not isinstance(raw.get("result"), str) or not raw["result"].strip():
+            error = error or "missing or failed Codex result"
         usage = ro.normalize_usage((raw or {}).get("usage"))
         rec = {"case": c["id"], "model": args.model, "effort": "default", "wall_s": round(dt, 1),
                "exit": 1 if error else 0, "cost_usd": None, "usage": usage,
-               "result": (raw or {}).get("result") or "", "is_error": bool(error), "model_used": (raw or {}).get("model_used", []),
+               "result": "" if error else raw["result"], "is_error": bool(error), "model_used": (raw or {}).get("model_used", []),
                "model_reported": bool((raw or {}).get("model_reported", False)), "backend": "codex", "codex_items": (raw or {}).get("codex_items", [])}
         if error:
             rec["error"] = oc.redact(error)
-        (out / f"{tag}.raw.json").write_text(oc.redact(json.dumps(raw if raw is not None else {"error": rec.get("error")}, indent=1)), encoding="utf-8")
-        (out / f"{tag}.json").write_text(oc.redact(json.dumps(rec, indent=1)), encoding="utf-8")
+        (out / f"{tag}.raw.json").write_text(json.dumps(oc.redact_obj(raw if raw is not None else {"error": rec.get("error")}), indent=1), encoding="utf-8")
+        (out / f"{tag}.json").write_text(json.dumps(oc.redact_obj(rec), indent=1), encoding="utf-8")
         print(f"{tag}: exit={rec['exit']} {dt:.0f}s cost=None" + (f" ERROR: {rec['error']}" if error else ""), flush=True)
         failures += bool(error)
     return 1 if failures else 0

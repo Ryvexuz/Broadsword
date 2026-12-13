@@ -7,9 +7,12 @@ Usage (from bench/reviewer/, after ./make_cases.sh has regenerated the diffs):
 BENCH_CWD must be OUTSIDE the project, so no CLAUDE.md, AGENTS.md or project memory loads. No tools and no MCP.
 The prompt goes on stdin, because large diffs exceed Windows' 32k-character command-line limit.
 """
-import json, os, pathlib, secrets, subprocess, sys, time
+import importlib.util, json, os, pathlib, secrets, subprocess, sys, time
 
 HERE = pathlib.Path(__file__).resolve().parent
+_spec = importlib.util.spec_from_file_location("bench_cli_result", HERE.parent / "cli_result.py")
+cli_result = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(cli_result)
 CLAUDE = os.environ.get("BENCH_CLAUDE", "claude")
 WORKDIR = os.environ.get("BENCH_CWD")
 
@@ -59,19 +62,16 @@ def main():
         if effort != "default":
             args += ["--effort", effort]
         t0 = time.time()
-        p = subprocess.run(args, cwd=WORKDIR, input=prompt.encode("utf-8"), capture_output=True, timeout=900)
+        r, code = cli_result.call(args, cwd=WORKDIR, input=prompt.encode("utf-8"), timeout=900)
         dt = time.time() - t0
         tag = f"{c['id']}__{model}__{effort}"
-        (out / f"{tag}.raw.json").write_bytes(p.stdout)
-        try:
-            r = json.loads(p.stdout)
-        except Exception:
-            r = {"result": "", "error": p.stderr.decode(errors="replace")[-500:]}
-        rec = {"case": c["id"], "model": model, "effort": effort, "wall_s": round(dt, 1), "exit": p.returncode,
+        (out / f"{tag}.raw.json").write_text(json.dumps(r), encoding="utf-8")
+        rec = {"case": c["id"], "model": model, "effort": effort, "wall_s": round(dt, 1), "exit": code,
                "cost_usd": r.get("total_cost_usd"), "usage": r.get("usage"), "result": r.get("result", ""),
-               "is_error": r.get("is_error"), "model_used": list((r.get("modelUsage") or {}).keys())}
+               "is_error": bool(r.get("is_error")), "error": r.get("error"),
+               "model_used": list((r.get("modelUsage") or {}).keys())}
         (out / f"{tag}.json").write_text(json.dumps(rec, indent=1), encoding="utf-8")
-        print(f"{tag}: exit={p.returncode} {dt:.0f}s cost={rec['cost_usd']}", flush=True)
+        print(f"{tag}: exit={code} {dt:.0f}s cost={rec['cost_usd']}", flush=True)
 
 
 if __name__ == "__main__":

@@ -109,9 +109,12 @@ def score_dir(out):
         r = json.loads(f.read_text(encoding="utf-8"))
         if r.get("case") != CASE_ID:
             continue
-        s = score_text(r.get("result") or "", case)
+        text = r.get("result")
+        err = bool(r.get("is_error") or r.get("error") or r.get("exit") not in (0, None)
+                   or not isinstance(text, str) or not text.strip())
+        s = score_text("" if err else text, case)
         s.update(model=r.get("model", "?"), effort=r.get("effort", "?"), cost=r.get("cost_usd") or 0,
-                 wall=r.get("wall_s") or 0, err=bool(r.get("is_error")) or r.get("exit") not in (0, None), file=f.name)
+                 wall=r.get("wall_s") or 0, err=err, file=f.name)
         rows.append(s)
     return case, rows
 

@@ -53,7 +53,7 @@ def classify(r, raw_path):
     """Marks one record: r["_err"] is the error text of an errored run (else None), r["_relabelled"] is True when an old
     format_failure row was re-labelled as a provider error. An old record has no is_error key."""
     r["_relabelled"] = False
-    if r.get("is_error") is True or r.get("call_failed") is True:
+    if r.get("is_error") or r.get("call_failed") or r.get("error"):
         r["_err"] = str(r.get("error") or r.get("first_error") or "(no error text)")
     elif "is_error" not in r and r.get("format_failure"):
         fe = r.get("first_error") or ""
@@ -74,11 +74,13 @@ def task_cost(r):
 
 def pass_at(r):
     """The attempt that first fully passed, or None. A one-shot record (no pass_at field) that fully passed is a pass at 1."""
-    if "pass_at" in r:
-        return r["pass_at"]
-    ok = (r.get("graded") is not False and r.get("compiles") and r.get("total") and r.get("passed") == r.get("total")
-          and not r.get("call_failed") and not r.get("format_failure"))
-    return 1 if ok else None
+    if (r.get("graded", True) is not True or r.get("compiles") is not True
+            or type(r.get("total")) is not int or type(r.get("passed")) is not int
+            or r["total"] <= 0 or r["passed"] != r["total"]
+            or any(r.get(k) for k in ("call_failed", "is_error", "error", "format_failure", "_err"))):
+        return None
+    at = r.get("pass_at", 1)
+    return at if type(at) is int and 1 <= at <= r.get("attempts_made", r.get("max_attempts", 1)) else None
 
 
 def usd(known, unknown, plan=False):
@@ -192,7 +194,16 @@ def main():
     tasks = sorted({r["task"] for r in recs})
     groups = {}
     for r in recs:
-        groups.setdefault((r["provider"], r["model"], r["effort"]), {})[r["task"]] = r
+        group = groups.setdefault((r["provider"], r["model"], r["effort"]), {})
+        if r["task"] in group:
+            sys.exit(f"duplicate benchmark result for {r['task']}")
+        if r["_err"] is None and r.get("graded", True) is not False:
+            if (r.get("graded", True) is not True or type(r.get("compiles")) is not bool
+                    or type(r.get("total")) is not int or type(r.get("passed")) is not int
+                    or r["total"] <= 0 or not 0 <= r["passed"] <= r["total"]
+                    or (r["passed"] and (not r["compiles"] or r.get("format_failure")))):
+                sys.exit(f"invalid benchmark grade for {r['task']}")
+        group[r["task"]] = r
     head = ["model", "effort"] + [t.split("-")[0] + "-" + t.split("-", 1)[1][:8] for t in tasks] + \
            ["score", "compile", "call", "format", "cost", "time"]
     rows = []
