@@ -2,6 +2,12 @@
 
 Session snapshots, newest first.
 
+## 2026-12-13 — Swarm evidence integrity (Broadsword `e4773f6`, Forge `546922f`, local)
+
+- [Swarm and Forge](docs/stage7/VERIFICATION_METHODOLOGY.md) verify artifact bytes even when older revisions are allowed. The live checkout differed on two Stage 7 paths. All 20 recorded hashes matched the reconstructed archive, including four files with Windows line endings.
+- Swarm retains the actual invocation, command attempts, outputs, exit codes, separate test outcomes and observed adapters. The three selected lanes passed 130 tests. The render commands opened both the Microsoft software adapter and an NVIDIA GPU across the run. No hardware speed claim was made.
+- All 30 Swarm tests, 20 merge tests and both original review probes passed. Injecting the historical bypass and inflated counts into a scratch copy triggered both expected failures. Independent reproduction remains pending.
+
 ## 2026-12-13 — Swarm native and license coverage (Broadsword `89de12a`, Forge `89e7b65`, local)
 
 - [Swarm](scripts/verify_swarm.py) and Forge CI use [one inventory](projects/forge/native/integration_suites.json). The DAG lane runs the repository license checker. After the staging check and Python tests, the native lane runs each Rust target separately and enforces its minimum with no ignored or filtered tests.
