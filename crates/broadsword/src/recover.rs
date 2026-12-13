@@ -384,6 +384,16 @@ pub fn recover(cfg: &Config, mode: Mode) -> ExitCode {
                     println!("  source folder: {}", shown_source(&r));
                     println!("  started: {started}");
                     println!("  {}", git::ignored_coverage(r.get("checkpoint_ignored")));
+                    if !r.get("not_restored").is_empty() {
+                        println!(
+                            "  previous rollback was PARTIAL. Interrupted work is at {}",
+                            r.get("interrupted")
+                        );
+                        for path in record::decode_list(r.get("not_restored")) {
+                            println!("  left untouched on that attempt: {path}");
+                        }
+                        println!("  Save those edits separately before retrying. To keep current files, use `broadsword recover --abandon {id}`.");
+                    }
                     listed.push(id.clone());
                 }
                 println!("  this run job may have changed files, so nothing was changed: roll it back with `broadsword recover {id}`, or give up on it with `broadsword recover --abandon {id}` (new jobs in the same folder of `{project}` are refused until then)");
@@ -655,7 +665,7 @@ fn rollback_run(cfg: &Config, r: &mut Record, project: &str) -> Result<(), Strin
     );
     if partial {
         return Err(format!(
-            "rollback of {id} is PARTIAL: {} file(s) were left untouched because their current bytes are in no snapshot (listed above); the record stays `running`. Save or move those files, then run `broadsword recover` again, or run `broadsword recover --abandon {id}` to give up on this rollback",
+            "rollback of {id} is PARTIAL: {} path(s) could not be restored safely (listed above). The record stays `running`. Save or move those files, then run `broadsword recover {id}` again, or run `broadsword recover --abandon {id}` to keep current files",
             rb.not_restored.len()
         ));
     }

@@ -1188,6 +1188,54 @@ fn resume_is_capped_by_max_resumes() {
     );
 }
 
+#[test]
+fn restart_reports_partial_rollback_and_preserves_an_excluded_edit() {
+    let mut r = Root::new("partial-restart");
+    r.project("", true);
+    let p = r.project_dir();
+    let rules = r.dir.join("state/checkpoint-ignored/p.allow");
+    fs::create_dir_all(rules.parent().unwrap()).unwrap();
+    fs::write(&rules, "keep.log\n").unwrap();
+    fs::write(p.join("keep.log"), "original").unwrap();
+    let pid = r.spawn(&["run", "p", "--", sleepy_change()]);
+    wait_until("run changed project", 60, || p.join("new.txt").exists());
+    kill_hard(pid);
+    let rec = r.only_record();
+    let id = Root::field(&rec, "id");
+    let original = format!("refs/broadsword/checkpoints-ignored/{id}");
+    assert_eq!(Root::field(&rec, "checkpoint_ignored"), original);
+    fs::write(&rules, "").unwrap();
+    fs::write(p.join("keep.log"), "later edit").unwrap();
+    let partial = r.run(&["recover", &id]);
+    assert_eq!(partial.status.code(), Some(1));
+    assert!(text(&partial.stdout).contains("PARTIAL rollback"));
+    assert!(!p.join("new.txt").exists());
+    let interrupted = Root::field(&r.only_record(), "interrupted");
+    assert!(interrupted.starts_with("refs/broadsword/interrupted/"));
+    let listed = r.run(&["recover"]);
+    assert_eq!(listed.status.code(), Some(1));
+    let msg = text(&listed.stdout);
+    for expected in [
+        "previous rollback was PARTIAL",
+        "keep.log",
+        &interrupted,
+        &original,
+    ] {
+        assert!(msg.contains(expected), "missing {expected} in {msg}");
+    }
+    assert!(r.run(&["recover", "--abandon", &id]).status.success());
+    assert!(r.run(&["recover"]).status.success());
+    assert_eq!(fs::read(p.join("keep.log")).unwrap(), b"later edit");
+    assert_eq!(
+        git(&p, &["show", &format!("{original}:keep.log")]),
+        "original"
+    );
+    assert_eq!(
+        git(&p, &["show", &format!("{interrupted}:new.txt")]),
+        "partial"
+    );
+}
+
 /// Way out: `recover --abandon <exact id>` keeps record and refs, touches no file, and lifts the refusal.
 #[test]
 fn abandon_lifts_the_refusal_without_touching_files() {

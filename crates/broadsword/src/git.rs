@@ -1197,13 +1197,12 @@ fn tree_blobs(dir: &Path, tree: &str) -> Result<HashMap<String, String>> {
 /// The ONE place where rollback changes the working tree. Every file write, file delete and folder
 /// delete goes through it. Before acting on a path it checks this attempt's snapshots (tracked,
 /// untracked and ignored together): the action is allowed only if the path does not exist on disk, or
-/// the file's bytes right now (hashed raw) equal the snapshot's blob for that path, so nothing whose
+/// the file's bytes right now (compared raw) equal the snapshot's blob for that path, so nothing whose
 /// bytes are in no ref is ever overwritten or deleted. Folders are only removed when empty.
 /// Anything else is skipped and listed in `skipped`.
 struct Guard<'a> {
     dir: &'a Path,
     snapshot: HashMap<String, String>,
-    disk_hashes: HashMap<String, String>,
     prefetched_blobs: HashMap<String, Vec<u8>>,
     skipped: Vec<String>,
     /// Paths left alone because they are (or now name) a secret file.
@@ -1212,49 +1211,28 @@ struct Guard<'a> {
 
 impl Guard<'_> {
     fn prefetch(&mut self, paths: &[&str], blob_shas: &[&str]) -> Result<()> {
-        let mut to_hash: Vec<&str> = Vec::new();
-        for &rel in paths {
-            if rel.contains(['\n', '\r']) || self.disk_hashes.contains_key(rel) {
-                continue;
-            }
-            if let Ok(rel_p) = safe_rel(rel) {
-                if std::fs::symlink_metadata(self.dir.join(rel_p)).is_ok_and(|m| m.is_file()) {
-                    to_hash.push(rel);
-                }
-            }
-        }
-        to_hash.sort_unstable();
-        to_hash.dedup();
-        if !to_hash.is_empty() {
-            let stdin = to_hash.join("\n");
-            let out = git(
-                self.dir,
-                &["hash-object", "--no-filters", "--stdin-paths"],
-                None,
-                Some(stdin.as_bytes()),
-            )?;
-            let shas: Vec<&str> = std::str::from_utf8(&out)
-                .map_err(|_| Error::Protocol("non-utf8 hash-object output".into()))?
-                .lines()
-                .collect();
-            if shas.len() != to_hash.len() {
-                return Err(Error::Protocol(format!(
-                    "hash-object returned {} hashes for {} files",
-                    shas.len(),
-                    to_hash.len()
-                )));
-            }
-            for (rel, sha) in to_hash.into_iter().zip(shas) {
-                self.disk_hashes
-                    .insert(rel.to_string(), sha.trim().to_string());
-            }
-        }
-
+        // Cache only immutable Git blobs. A hash of a working file at this
+        // point says nothing about its contents when its turn comes.
         let mut unique_shas: Vec<&str> = blob_shas
             .iter()
             .copied()
             .filter(|s| !s.is_empty() && !self.prefetched_blobs.contains_key(*s))
             .collect();
+        // Bound the additional cache for the interrupted side of the diff.
+        // Larger blobs are fetched individually when checking the open file.
+        let mut current: Vec<_> = paths
+            .iter()
+            .filter_map(|path| self.snapshot.get(*path).map(String::as_str))
+            .collect();
+        current.sort_unstable();
+        current.dedup();
+        let mut remaining = 16 * MB;
+        for (&sha, size) in current.iter().zip(cat_file_sizes(self.dir, &current)?) {
+            if let Some(size) = size.filter(|&size| size <= remaining) {
+                remaining -= size;
+                unique_shas.push(sha);
+            }
+        }
         unique_shas.sort_unstable();
         unique_shas.dedup();
         if !unique_shas.is_empty() {
@@ -1266,21 +1244,76 @@ impl Guard<'_> {
         Ok(())
     }
 
-    /// May the path be changed? Err = could not tell (never treated as "yes").
-    fn may_change(&self, rel: &str) -> Result<bool> {
-        let full = self.dir.join(safe_rel(rel)?);
-        match std::fs::symlink_metadata(&full) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
-            Err(e) => Err(Error::io(full, e)),
-            Ok(m) if m.is_file() => {
-                let now = match self.disk_hashes.get(rel) {
-                    Some(h) => h.clone(),
-                    None => git_text(self.dir, &["hash-object", "--no-filters", "--", rel], None)?,
-                };
-                Ok(self.snapshot.get(rel) == Some(&now))
-            }
-            Ok(_) => Ok(false), // a folder or something else we never captured
+    fn blob(&self, sha: &str) -> Result<std::borrow::Cow<'_, [u8]>> {
+        match self.prefetched_blobs.get(sha) {
+            Some(bytes) => Ok(std::borrow::Cow::Borrowed(bytes)),
+            None => Ok(std::borrow::Cow::Owned(git(
+                self.dir,
+                &["cat-file", "blob", sha],
+                None,
+                None,
+            )?)),
         }
+    }
+
+    /// Compare on the handle we will modify. On Windows, exclude competing
+    /// writes and renames until that handle closes. Never truncate on open.
+    fn checked_file(&self, rel: &str, remove: bool) -> Result<Option<std::fs::File>> {
+        use std::io::{ErrorKind, Read, Seek};
+        let full = self.dir.join(safe_rel(rel)?);
+        let io = |e| Error::io(full.clone(), e);
+        match full.symlink_metadata() {
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                if remove || self.snapshot.contains_key(rel) {
+                    return Ok(None);
+                }
+                if let Some(parent) = full.parent() {
+                    std::fs::create_dir_all(parent).map_err(io)?;
+                }
+                let mut create = std::fs::OpenOptions::new();
+                create.write(true).create_new(true);
+                #[cfg(windows)]
+                std::os::windows::fs::OpenOptionsExt::share_mode(&mut create, 1);
+                return match create.open(&full) {
+                    Ok(file) => Ok(Some(file)),
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(None),
+                    Err(e) => Err(io(e)),
+                };
+            }
+            Err(e) => return Err(io(e)),
+            Ok(m) if !m.is_file() => return Ok(None),
+            Ok(_) => {}
+        }
+        let Some(sha) = self.snapshot.get(rel) else {
+            return Ok(None);
+        };
+        let original = self.blob(sha)?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true).write(!remove);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_SHARE_READ, FILE_FLAG_OPEN_REPARSE_POINT
+            opts.share_mode(1).custom_flags(0x0020_0000);
+            if remove {
+                opts.access_mode(0x8000_0000 | 0x0001_0000); // GENERIC_READ | DELETE
+            }
+        }
+        let mut file = opts.open(&full).map_err(io)?;
+        let meta = file.metadata().map_err(io)?;
+        if !meta.is_file() || meta.len() != original.len() as u64 {
+            return Ok(None);
+        }
+        let mut buffer = [0u8; 8192];
+        for chunk in original.chunks(buffer.len()) {
+            let buf = &mut buffer[..chunk.len()];
+            file.read_exact(buf).map_err(io)?;
+            if buf != chunk {
+                return Ok(None);
+            }
+        }
+        file.rewind().map_err(io)?;
+        Ok(Some(file))
     }
 
     fn secret_skip(&mut self, rel: &str) {
@@ -1301,24 +1334,20 @@ impl Guard<'_> {
             self.secret_skip(&c.path); // never written
             return Ok(false);
         }
-        if !self.may_change(&c.path)? {
+        let full = self.dir.join(safe_rel(&c.path)?);
+        let bytes = self.blob(&c.sha)?;
+        let Some(mut file) = self.checked_file(&c.path, false)? else {
             self.skip(&c.path);
             return Ok(false);
-        }
-        let full = self.dir.join(safe_rel(&c.path)?);
-        let bytes = match self.prefetched_blobs.get(&c.sha) {
-            Some(b) => b.clone(),
-            None => git(self.dir, &["cat-file", "blob", &c.sha], None, None)?,
         };
-        if let Some(parent) = full.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| Error::io(parent.to_path_buf(), e))?;
-        }
-        std::fs::write(&full, bytes).map_err(|e| Error::io(full.clone(), e))?;
+        file.write_all(&bytes)
+            .and_then(|()| file.set_len(bytes.len() as u64))
+            .map_err(|e| Error::io(full.clone(), e))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = if c.mode == "100755" { 0o755 } else { 0o644 };
-            let _ = std::fs::set_permissions(&full, std::fs::Permissions::from_mode(mode));
+            let _ = file.set_permissions(std::fs::Permissions::from_mode(mode));
         }
         Ok(true)
     }
@@ -1330,14 +1359,37 @@ impl Guard<'_> {
             return Ok(false);
         }
         let full = self.dir.join(safe_rel(rel)?);
-        if full.symlink_metadata().is_err() {
-            return Ok(false); // already gone
-        }
-        if !self.may_change(rel)? {
-            self.skip(rel);
+        let Some(file) = self.checked_file(rel, true)? else {
+            // A dangling link is still a replacement at this path.
+            match full.symlink_metadata() {
+                Ok(_) => self.skip(rel),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(Error::io(full, e)),
+            }
             return Ok(false);
+        };
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn SetFileInformationByHandle(
+                    file: std::os::windows::io::RawHandle,
+                    class: i32,
+                    info: *mut u8,
+                    len: u32,
+                ) -> i32;
+            }
+            // SAFETY: a live DELETE handle and a one-byte FILE_DISPOSITION_INFO
+            // for FileDispositionInfo (4). Delete on close, without reopening the path.
+            let mut delete = 1u8;
+            if unsafe { SetFileInformationByHandle(file.as_raw_handle(), 4, &mut delete, 1) } == 0 {
+                return Err(Error::io(full, std::io::Error::last_os_error()));
+            }
         }
+        #[cfg(not(windows))]
         std::fs::remove_file(&full).map_err(|e| Error::io(full.clone(), e))?;
+        drop(file);
         let mut parent = full.parent();
         while let Some(d) = parent {
             if d == self.dir || !self.remove_empty_dir(d) {
@@ -1433,7 +1485,7 @@ pub fn rollback(
         // Every secret file in the folder right now (this attempt's capture lists them by name only, before any blob is made:
         // tracked, untracked or ignored, the job's new ones included) is left exactly as it is, and named.
         let mut secret_skipped = cap.secret_skipped.clone();
-        let main = changes(dir, &cap.raw_tree, &ckpt_tree, &mut secret_skipped)?;
+        let mut main = changes(dir, &cap.raw_tree, &ckpt_tree, &mut secret_skipped)?;
         let ignored = match (checkpoint_ignored_ref, &cap.ignored_tree) {
             (Some(r), now) => {
                 let ckpt_ign = git_text(
@@ -1449,6 +1501,14 @@ pub fn rollback(
             }
             (None, _) => Vec::new(),
         };
+        // A job can unignore a checkpointed file. Its move across trees
+        // is a single guarded replacement, never a delete followed by a create.
+        let restoring_ignored: HashSet<_> = ignored
+            .iter()
+            .filter(|c| c.status != 'D')
+            .map(|c| c.path.as_str())
+            .collect();
+        main.retain(|c| c.status != 'D' || !restoring_ignored.contains(c.path.as_str()));
         for c in main.iter().chain(&ignored) {
             safe_rel(&c.path)?; // validate everything before touching a single file
         }
@@ -1461,7 +1521,6 @@ pub fn rollback(
         let mut guard = Guard {
             dir,
             snapshot,
-            disk_hashes: HashMap::new(),
             prefetched_blobs: HashMap::new(),
             skipped: Vec::new(),
             secret_skipped,
@@ -1848,6 +1907,42 @@ mod tests {
         let c = checkpoint(&d, &state, "j", &opts()).unwrap();
         assert_eq!(show(&d, &c.ref_name, "tracked.txt"), "one");
         let _ = fs::remove_dir_all(&state);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn rollback_restores_a_file_that_changed_ignore_status_once() {
+        let d = temp_repo("ignore-change");
+        let state = state_for("ignore-change");
+        let mut options = opts();
+        options.ignored_allowlist = vec!["keep.log".into()];
+        fs::write(d.join("keep.log"), "checkpoint").unwrap();
+        fs::write(d.join("excluded.log"), "other").unwrap();
+        let c = checkpoint(&d, &state, "j", &options).unwrap();
+        let saved = c.ignored_ref.as_deref().unwrap();
+        assert_eq!(show(&d, saved, "keep.log"), "checkpoint");
+        fs::write(d.join(".gitignore"), "excluded.log\n").unwrap();
+        fs::write(d.join("keep.log"), "during job").unwrap();
+        fs::write(d.join("excluded.log"), "leave alone").unwrap();
+        let result = rollback(
+            &d,
+            &state,
+            "j",
+            &c.ref_name,
+            Some(saved),
+            &c.skipped,
+            c.index_tree.as_deref(),
+            &options,
+        )
+        .unwrap();
+        assert!(result.not_restored.is_empty(), "{:?}", result.not_restored);
+        assert_eq!(result.removed, 0);
+        assert_eq!(result.ignored_restored, 1);
+        assert_eq!(show(&d, &result.interrupted_ref, "keep.log"), "during job");
+        assert_eq!(fs::read(d.join("keep.log")).unwrap(), b"checkpoint");
+        assert_eq!(fs::read(d.join("excluded.log")).unwrap(), b"leave alone");
+        assert!(status(&d).is_empty());
+        fs::remove_dir_all(&state).unwrap();
         fs::remove_dir_all(&d).unwrap();
     }
 
@@ -2435,7 +2530,6 @@ mod tests {
         let mut g = Guard {
             dir: &d,
             snapshot,
-            disk_hashes: HashMap::new(),
             prefetched_blobs: HashMap::new(),
             skipped: Vec::new(),
             secret_skipped: Vec::new(),
@@ -2472,6 +2566,28 @@ mod tests {
         fs::remove_file(d.join("dir").join("f.txt")).unwrap();
         assert!(g.remove_empty_dir(&d.join("dir")));
         assert_eq!(g.skipped, ["uncaptured.txt", "changed.txt", "dir"]);
+
+        // Rollback prefetches the entire diff before touching the first path.
+        // A later editor save may have the same length and a different body.
+        let paths = ["tracked.txt", "new.txt", "keep.log"];
+        for path in paths {
+            fs::write(d.join(path), "job data").unwrap();
+            g.snapshot.insert(path.to_string(), blob(b"job data"));
+        }
+        g.prefetch(&paths, &[&target]).unwrap();
+        for path in paths {
+            fs::write(d.join(path), "new data").unwrap();
+        }
+        let writes = [
+            g.write(&change("tracked.txt", &target)).unwrap(),
+            g.remove("new.txt").unwrap(),
+            g.write(&change("keep.log", &target)).unwrap(),
+        ];
+        assert_eq!(writes, [false; 3]);
+        assert_eq!(g.skipped[3..], paths);
+        for path in paths {
+            assert_eq!(fs::read(d.join(path)).unwrap(), b"new data");
+        }
         fs::remove_dir_all(&d).unwrap();
     }
 
