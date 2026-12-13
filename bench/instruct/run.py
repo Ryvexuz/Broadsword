@@ -35,22 +35,26 @@ def call_failed(res):
     Returns the reason (a non-empty string) or None. Failed: is_error true (a timeout has it), a non-zero exit code, a CLI
     result whose subtype starts with 'error', raw output that is not readable JSON, a refusal field in an OpenAI reply, or an
     empty / whitespace-only answer from a call that otherwise succeeded (a refusal that came back as a normal reply)."""
-    if res.get("is_error"):
+    if res.get("is_error") or res.get("error"):
         return str(res.get("error") or "call failed (is_error)")
-    if res.get("exit") not in (0, None):
+    if res.get("exit") is not None and (type(res["exit"]) is not int or res["exit"] != 0):
         return str(res.get("error") or f"non-zero exit {res['exit']}")
     try:
         raw = json.loads(res["raw"])
     except Exception:
         return "unreadable raw output (not JSON)"
-    if isinstance(raw, dict) and str(raw.get("subtype", "")).startswith("error"):
+    if not isinstance(raw, dict):
+        return "expected a JSON object"
+    if raw.get("is_error") or raw.get("error"):
+        return "provider reported an error"
+    if str(raw.get("subtype", "")).startswith("error"):
         return f"CLI error subtype {raw['subtype']}"
     try:
         if raw["choices"][0]["message"].get("refusal"):
             return "refusal"
     except (KeyError, IndexError, TypeError, AttributeError):
         pass
-    if not (res.get("answer") or "").strip():
+    if not isinstance(res.get("answer"), str) or not res["answer"].strip():
         return "empty answer"
     return None
 
@@ -68,8 +72,11 @@ def main(argv=None):
     CR.check_workdir()
     if provider == "openai":
         CR.OP.prepare(model, effort, openai_opts, CFG["model_timeout_seconds"])
+    _run_cases(out, provider, model, effort, argv[4:])
+
+
+def _run_cases(out, provider, model, effort, want):
     cases = json.loads((HERE / "cases.json").read_text(encoding="utf-8"))
-    want = argv[4:]
     unknown = set(want) - {c["id"] for c in cases}
     if unknown:
         sys.exit(f"unknown cases: {sorted(unknown)}")
@@ -82,12 +89,14 @@ def main(argv=None):
         res = CR.PROVIDERS[provider](c["prompt"], model, effort)
         dt = time.time() - t0
         (out / f"{tag}.raw.json").write_bytes(res["raw"])
-        (out / f"{tag}.answer.txt").write_text(res["answer"], encoding="utf-8")
         reason = call_failed(res)
+        answer = res["answer"] if isinstance(res.get("answer"), str) else ""
+        (out / f"{tag}.answer.txt").write_text(answer, encoding="utf-8")
         failed = reason is not None
-        rec = {"provider": provider, "model": model, "effort": effort, "case": c["id"], "answer": res["answer"],
+        rec = {"provider": provider, "model": model, "effort": effort, "case": c["id"], "answer": answer,
                "tokens": res["tokens"], "cost_usd": res["cost_usd"], "wall_s": round(dt, 1), "exit": res["exit"],
-               "is_error": res.get("is_error"), "call_failed": failed, "error": (res.get("error") or reason) if failed else None,
+               "is_error": res.get("is_error"), "call_failed": failed,
+               "error": CR.cli_result.diagnostic(res.get("error") or reason) if failed else None,
                "model_used": res.get("model_used", [])}
         (out / f"{tag}.json").write_text(json.dumps(rec, indent=1), encoding="utf-8")
         print(f"{tag}: {rec['wall_s']}s cost={rec['cost_usd']} call_failed={failed}", flush=True)

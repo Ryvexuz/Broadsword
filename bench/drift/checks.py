@@ -127,25 +127,56 @@ def windows(checkpoints, step_count):
     return out
 
 
+def validate_hidden(hidden, step):
+    """A grade covers all tests through this step, even when the set did not compile."""
+    if not isinstance(hidden, dict) or hidden.get("error"):
+        raise ScoreError(f"step {step} has no usable grade")
+    passed, total = hidden.get("passed"), hidden.get("total")
+    if type(total) is not int or total != step or type(passed) is not int or not 0 <= passed <= total:
+        raise ScoreError(f"step {step} has invalid hidden counts")
+    if "failed" in hidden:  # older saved grades can have counts only
+        failed = hidden["failed"]
+        if failed == ["(build failed)"] and passed == 0:
+            return
+        # TextGrader uses step_NN and CargoGrader uses hidden_step_NN.
+        if not isinstance(failed, list) or any(not isinstance(x, str) for x in failed):
+            raise ScoreError(f"step {step} has an invalid failure list")
+        names = {x.removeprefix("hidden_") for x in failed}
+        expected = {f"step_{k:02d}" for k in range(1, step + 1)}
+        if len(names) != len(failed) or len(names) != total - passed or not names <= expected:
+            raise ScoreError(f"step {step} has inconsistent hidden failures")
+
+
 def summarize(records, checkpoints, step_count, context_window):
     """Per-run summary from the step records (as written by run.py), in step order 1, 2, 3 ... with no gaps.
     An error record (the model call failed) ends the run: steps after it were never run, so they count as not reached."""
     validate_checkpoints(checkpoints, step_count)
     if not isinstance(context_window, int) or isinstance(context_window, bool) or context_window < 1:
         raise ScoreError(f"context_window must be an integer >= 1, got {context_window!r}")
+    if not isinstance(records, list) or len(records) > step_count:
+        raise ScoreError(f"expected at most {step_count} step records")
     scored = []
     error = None
     for i, r in enumerate(records):
-        if r.get("step") != i + 1:
-            raise ScoreError(f"record {i} is step {r.get('step')!r}, expected {i + 1}")
+        if not isinstance(r, dict) or type(r.get("step")) is not int or r["step"] != i + 1:
+            raise ScoreError(f"record {i} must be step {i + 1}")
         if r.get("error"):
+            if i != len(records) - 1:
+                raise ScoreError(f"unexpected records after error at step {i + 1}")
             error = {"step": r["step"], "error": r["error"]}
             break
-        if set(r.get("rules", {})) != set(RULES):
-            raise ScoreError(f"step {r['step']} does not judge every rule: {sorted(r.get('rules', {}))}")
+        rules = r.get("rules")
+        if not isinstance(rules, dict) or set(rules) != set(RULES):
+            raise ScoreError(f"step {r['step']} does not judge every rule")
+        for key, result in rules.items():
+            if (not isinstance(result, dict) or type(result.get("holds")) is not bool
+                    or not isinstance(result.get("detail"), str)):
+                raise ScoreError(f"step {r['step']} has invalid judgment for {key}")
+        tokens = r.get("context_tokens")
+        if tokens is not None and (type(tokens) is not int or tokens < 0):
+            raise ScoreError(f"step {r['step']} has invalid context_tokens")
+        validate_hidden(r.get("hidden"), r["step"])
         scored.append(r)
-    if len(scored) > step_count:
-        raise ScoreError(f"{len(scored)} scored steps, but the task has {step_count}")
     last = scored[-1]["step"] if scored else 0
 
     def share(tokens):

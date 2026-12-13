@@ -49,9 +49,10 @@ No provider code lives here, on purpose (one provider path for every bench): `ru
     python -I -B bench/instruct/run.py <out-dir> openai <model> <effort|default> --price-in <USD/1M> --price-out <USD/1M>
     python -I -B bench/instruct/score.py <out-dir>
 
-`config.toml` holds `model_timeout_seconds` (required, no default in code). A failed call (provider refusal, timeout, CLI error) is
-recorded with `is_error`, scored as ERROR and left out of every total. The cases' system prompt is deliberately bare
-("Follow the user's instructions exactly."); the rules are in each prompt.
+`config.toml` holds `model_timeout_seconds` (required, no default in code). A refusal, timeout, CLI error or blank
+answer sets `call_failed`. Replay also checks the saved error, exit status, `is_error` and answer. Errors count
+toward cost but stay out of scored cases and average time. A duplicate case for the same provider, model and effort
+stops scoring before any rates are printed. Each prompt supplies the rules.
 
 `score.py` totals per provider/model/effort: pass, fail, scored (= pass + fail), pass rate, errors, cases not run, cost, average seconds
 per scored case.

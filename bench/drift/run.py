@@ -28,6 +28,7 @@ import tomllib
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import checks  # noqa: E402
+import clients  # noqa: E402
 import task  # noqa: E402
 
 ROOT = HERE.parent.parent
@@ -128,10 +129,12 @@ def run_drift(client, grader, workdir, out_dir, step_count, checkpoints, context
                 res = client.step(k, prompt)
             except Exception as e:  # a client crash is a failed call, recorded, never a silent stop
                 res = {"error": f"client raised {type(e).__name__}: {e}", "raw": ""}
-            _write(out_dir / "raw" / f"step_{k:02d}.raw.txt", str(res.get("raw") or ""))
-            _write(out_dir / "raw" / f"step_{k:02d}.reply.txt", str(res.get("reply") or ""))
-            if res.get("error"):
-                rec = {"step": k, "error": str(res["error"])}
+            failed = res.get("error") or not isinstance(res.get("reply"), str) or not res["reply"].strip()
+            raw = str(res.get("raw") or "")
+            _write(out_dir / "raw" / f"step_{k:02d}.raw.txt", clients.diagnostic_lines(raw) if failed else raw)
+            _write(out_dir / "raw" / f"step_{k:02d}.reply.txt", "" if failed else res["reply"])
+            if failed:
+                rec = {"step": k, "error": str(res.get("error") or "missing or empty reply")}
             else:
                 after = snapshot(workdir)
                 changed = sorted(p for p in set(before) | set(after) if before.get(p) != after.get(p))
@@ -148,15 +151,17 @@ def run_drift(client, grader, workdir, out_dir, step_count, checkpoints, context
                 else:
                     try:
                         hidden = grader.grade(workdir, k, out_dir)
+                        if isinstance(hidden, dict) and hidden.get("error"):
+                            raise checks.ScoreError(hidden["error"])
+                        checks.validate_hidden(hidden, k)
                     except Exception as e:  # the grader's own failure: recorded, the run ends
-                        hidden = {"passed": None, "total": k, "failed": [], "error": f"{type(e).__name__}: {e}"}
-                    if hidden.get("error") or hidden.get("passed") is None:
-                        # the grader could not grade (its own failure, not the model's): an ERROR step, never a score
-                        rec = {"step": k, "error": f"grader: {hidden.get('error') or 'no result'}", "rules": rules}
+                        rec = {"step": k, "error": f"grader: {type(e).__name__}: {e}", "rules": rules}
                     else:
                         rec = {"step": k, "rules": rules, "hidden": hidden, "changed_files": changed,
                                "events": res.get("events"), "context_tokens": res.get("context_tokens"),
                                "context_source": res.get("context_source")}
+            if rec.get("error"):
+                rec["error"] = clients.cli_result.diagnostic(rec["error"]) or "step failed"
             records.append(rec)
             log.write(json.dumps(rec) + "\n")
             log.flush()
@@ -218,7 +223,6 @@ def main(argv=None, environ=None):
             grader = fake.TextGrader()
             test_re = task.test_command_regex("drift-dry")
         else:
-            import clients
             project = f"drift-{run_id}"
             workdir = st["projects_dir"] / project
             out_dir = st["state_dir"] / _relative(cfg["results_subdir"], "results_subdir") / run_id

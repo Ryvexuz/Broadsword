@@ -188,6 +188,40 @@ def write_result(d, case, model, answer, **kw):
 
 
 class ScoreScript(unittest.TestCase):
+    def test_replay_rechecks_failed_calls_even_with_correct_text(self):
+        score = load("t_score", HERE / "score.py")
+        case = CASES["10-exact-answer"]
+        ok = dict(call_failed=False, answer="391")
+        self.assertEqual(score.classify(ok, case)[0], "PASS")  # legacy, no other call metadata
+        self.assertEqual(score.classify(dict(ok, answer="392"), case)[0], "FAIL")
+        for change in ({"call_failed": True}, {"exit": 1}, {"exit": False}, {"is_error": True},
+                       {"error": "timeout"}, {"answer": None}, {"answer": 391}, {"answer": "\n\t "}):
+            with self.subTest(change=change):
+                status, broken, reason = score.classify({**ok, **change}, case)
+                self.assertEqual((status, broken), ("ERROR", []))
+                self.assertTrue(reason)
+
+    def test_duplicate_case_rejected_before_printing_rates(self):
+        with scratch_dir() as tmp:
+            d = pathlib.Path(tmp)
+            write_result(d, "10-exact-answer", "m", "391")
+            shutil.copyfile(d / "10-exact-answer__claude__m__default.json", d / "duplicate.json")
+            p = subprocess.run([sys.executable, "-I", "-B", str(HERE / "score.py"), str(d)],
+                               capture_output=True, text=True)
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn("duplicate", p.stderr)
+            self.assertEqual(p.stdout, "")
+
+    def test_replay_redacts_saved_errors_before_printing(self):
+        with scratch_dir() as tmp:
+            d = pathlib.Path(tmp)
+            write_result(d, "10-exact-answer", "m", "391", error="timeout, token=synthetic-instruct-value")
+            p = subprocess.run([sys.executable, "-I", "-B", str(HERE / "score.py"), str(d)],
+                               capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertRegex(p.stdout, r"ERROR\s+timeout, \[redacted\]")
+            self.assertNotIn("synthetic-instruct-value", p.stdout + p.stderr)
+
     def test_totals_exclude_errors(self):
         with scratch_dir() as tmp:
             d = pathlib.Path(tmp)
@@ -237,8 +271,9 @@ FAKE_OK = ("import json, sys\n"
 
 
 def _fake_err(result, is_error, subtype, exit_code):
-    return ("import json, sys\nsys.stdin.buffer.read()\n"
-            f"print(json.dumps({{'result': {result!r}, 'is_error': {is_error!r}, 'subtype': {subtype!r}, 'total_cost_usd': 0.001}}))\n"
+    return ("import json, sys, pathlib\nsys.stdin.buffer.read()\n"
+            f"body = json.dumps({{'result': {result!r}, 'is_error': {is_error!r}, 'subtype': {subtype!r}, 'total_cost_usd': 0.001}})\n"
+            "pathlib.Path('emitted.json').write_text(body, encoding='utf-8')\nprint(body)\n"
             f"sys.exit({exit_code})\n")
 
 
@@ -249,19 +284,31 @@ FAKE_SLOW = "import time\ntime.sleep(60)\n"
 
 
 class RunScript(unittest.TestCase):
-    def run_main(self, cli_text, timeout, cases):
-        with scratch_dir() as tmp, tempfile.TemporaryDirectory() as work:
+    def test_main_rejects_project_cwd_before_creating_output(self):
+        with scratch_dir() as tmp, unittest.mock.patch.dict(os.environ, {"BENCH_CWD": tmp}):
+            run = load("t_run", HERE / "run.py")
+            out = pathlib.Path(tmp) / "out"
+            with self.assertRaisesRegex(SystemExit, "inside a project"):
+                run.main([str(out), "claude", "fake", "default", "10-exact-answer"])
+            self.assertFalse(out.exists())
+
+    def run_main(self, cli_text, timeout, cases, expected_text=None):
+        with scratch_dir() as tmp, scratch_dir() as work:
             tmp = pathlib.Path(tmp)
             cli = tmp / "fake_cli.py"
             cli.write_text(cli_text, encoding="utf-8")
             # patch.dict restores both variables (set or unset) when the block ends; run.py reads them at import
-            with unittest.mock.patch.dict(os.environ, {"BENCH_CLAUDE": str(cli), "BENCH_CWD": work}):  # work: system temp, outside the project
+            with unittest.mock.patch.dict(os.environ, {"BENCH_CLAUDE": str(cli), "BENCH_CWD": work}):
                 run = load("t_run", HERE / "run.py")
             run.CR.CFG["model_timeout_seconds"] = timeout
             out = tmp / "out"
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                run.main([str(out), "claude", "fake", "default", *cases])
+                # Only our local Python emitter runs in scratch. Test the production guard separately.
+                run._run_cases(out, "claude", "fake", "default", cases)
+            if expected_text is not None:
+                payload = json.loads((pathlib.Path(work) / "emitted.json").read_text(encoding="utf-8"))
+                self.assertEqual(payload["result"], expected_text)
             res = {f.name: json.loads(f.read_text(encoding="utf-8")) for f in sorted(out.glob("*.json")) if not f.name.endswith(".raw.json")}
             sc = subprocess.run([sys.executable, "-I", "-B", str(HERE / "score.py"), str(out)], capture_output=True, text=True, encoding="utf-8")
             return res, sc.stdout
@@ -280,6 +327,11 @@ class RunScript(unittest.TestCase):
         ok = {"answer": "391", "raw": json.dumps({"result": "391"}), "exit": 0, "is_error": False}
         run = load("t_run2", HERE / "run.py")
         self.assertIsNone(run.call_failed(ok))
+        self.assertEqual(run.call_failed({**ok, "error": "timeout"}), "timeout")
+        self.assertTrue(run.call_failed({**ok, "exit": False}))
+        self.assertEqual(run.call_failed({**ok, "answer": 391}), "empty answer")
+        self.assertTrue(run.call_failed({**ok, "raw": '{"is_error":true,"result":"391"}'}))
+        self.assertTrue(run.call_failed({**ok, "raw": "[]"}))
         self.assertEqual(run.call_failed({**ok, "answer": ""}), "empty answer")
         self.assertEqual(run.call_failed({**ok, "answer": " \n\t"}), "empty answer")
         self.assertEqual(run.call_failed({**ok, "raw": "not json {"}), "unreadable raw output (not JSON)")
@@ -294,15 +346,18 @@ class RunScript(unittest.TestCase):
         res, score = self.run_main(_fake_err("", False, "success", 0), 30, ["10-exact-answer"])
         r = res["10-exact-answer__claude__fake__default.json"]
         self.assertTrue(r["call_failed"])
-        self.assertEqual(r["error"], "empty answer")
-        self.assertRegex(score, r"10-exact-answer\s+claude/fake/default\s+ERROR\s+empty answer")
+        self.assertEqual(r["error"], "missing or empty text result")
+        self.assertRegex(score, r"10-exact-answer\s+claude/fake/default\s+ERROR\s+missing or empty text result")
 
     def test_a_failed_call_with_text_is_an_error_not_a_fail(self):
         for name, cli in (("is_error with text", FAKE_ERR_TEXT), ("non-zero exit", FAKE_ERR_EXIT), ("error subtype", FAKE_ERR_SUBTYPE)):
-            res, score = self.run_main(cli, 30, ["10-exact-answer"])
+            expected = "API Error: overloaded" if cli == FAKE_ERR_TEXT else "391"
+            res, score = self.run_main(cli, 30, ["10-exact-answer"], expected)
             r = res["10-exact-answer__claude__fake__default.json"]
             self.assertTrue(r["call_failed"], name)
-            self.assertTrue(r["answer"], f"{name}: the fake CLI does carry text, which is the point")
+            self.assertEqual(r["answer"], "", f"{name}: the shared CLI must discard partial answers")
+            self.assertTrue(r["error"], name)
+            self.assertEqual(r["cost_usd"], 0.001, name)
             self.assertRegex(score, r"10-exact-answer\s+claude/fake/default\s+ERROR", name)
             self.assertRegex(score, r"claude/fake/default\s+0\s+0\s+0\s+n/a\s+1\s+19\s", name)
 

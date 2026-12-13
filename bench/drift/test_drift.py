@@ -43,6 +43,133 @@ class Tmp(unittest.TestCase):
         return s, out
 
 
+class GradingIntegrity(Tmp):
+    def test_malformed_events_invalidate_the_whole_stream(self):
+        claude = dict(type="result", result="success")
+        codex = dict(type="item.completed", item=dict(type="agent_message", text="success"))
+        for parser, good, events in [
+            (clients.parse_claude_stream, claude, [
+                dict(type="assistant", message={"content": [None]}),
+                dict(type="assistant", message={"content": [{"type": "tool_use", "name": "Edit", "input": {}}]}),
+                dict(type="assistant", message={"content": [], "usage": {"input_tokens": "5"}}),
+                dict(type="result", result="ok", usage={"output_tokens": -1}),
+            ]),
+            (clients.parse_codex_stream, codex, [
+                dict(type="item.completed", item="bad"),
+                dict(type="item.completed", item={"type": "file_change", "changes": [None]}),
+                dict(type="turn.completed", usage={"input_tokens": True}),
+                dict(type="turn.completed", usage=7),
+            ]),
+        ]:
+            valid = "startup status\n" + json.dumps(good)
+            self.assertIsNone(parser(valid)["error"])
+            for broken in [json.dumps(e) for e in events] + ['{"type":"assistant","token":"synthetic-broken-value"']:
+                with self.subTest(parser=parser.__name__, broken=broken):
+                    transcript = broken + "\n" + valid
+                    result = clients._step_result(parser, transcript, transcript, None)
+                    self.assertIn("malformed", result["error"])
+                    self.assertEqual((result["reply"], result["events"]), ("", []))
+                    self.assertNotIn("synthetic-broken-value", json.dumps(result))
+
+    def test_bad_grade_or_empty_reply_ends_run_before_scoring(self):
+        class CorruptGrade(fake.TextGrader):
+            def grade(self, workdir, upto, out_dir):
+                result = super().grade(workdir, upto, out_dir)
+                result["total"] = upto + 1
+                return result
+
+        class EmptyReply(fake.FakeClient):
+            def step(self, k, prompt):
+                return dict(super().step(k, prompt), reply="  \n")
+
+        for name, client, grader, reason in [
+            ("grade", fake.FakeClient, CorruptGrade, "invalid hidden counts"),
+            ("empty", EmptyReply, fake.TextGrader, "empty reply"),
+        ]:
+            work, out = self.base / name / "work", self.base / name / "results"
+            summary = run.run_drift(client(work, TEST_CMD), grader(), work, out, 2, [2], 1000,
+                                    TEST_CMD, TEST_RE, {"run_id": name})
+            self.assertEqual(summary["steps_scored"], 0)
+            self.assertFalse(summary["complete"])
+            self.assertIn(reason, summary["error"]["error"])
+            meta, records = score.load(out)
+            self.assertEqual(len(records), 1)
+            self.assertEqual(checks.summarize(records, [2], meta["step_count"], 1000)["error"], summary["error"])
+
+    def test_terminal_text_required(self):
+        for value in ("  \n", None, 7, ["answer"]):
+            with self.subTest(value=value):
+                self.assertTrue(clients.parse_claude_stream(json.dumps({"type": "result", "result": value}))["error"])
+                event = {"type": "item.completed", "item": {"type": "agent_message", "text": value}}
+                self.assertTrue(clients.parse_codex_stream(json.dumps(event))["error"])
+        self.assertTrue(clients.parse_claude_stream('{"type":"result","result":"ok","error":"failed"}')["error"])
+
+    def test_grader_requires_distinct_complete_stdout_and_matching_exit(self):
+        # A real child emits libtest transcripts and process failures. No provider or project build.
+        def grade(name, stdout="", stderr="", exit_code=0, timeout=False):
+            work = self.base / "jobs" / name
+            work.mkdir(parents=True)
+            (self.base / "test").write_text(
+                "import sys,time\n"
+                f"print({stdout!r}, flush=True)\nprint({stderr!r}, file=sys.stderr, flush=True)\n"
+                f"time.sleep({5 if timeout else 0})\nsys.exit({exit_code})\n", encoding="utf-8")
+            grader = clients.CargoGrader(sys.executable, work, 1 if timeout else 5)
+            grader.setup(task)
+            return grader.grade(work, 2, work)
+
+        ok = "test hidden_step_01 ... ok\ntest hidden_step_02 ... ok"
+        fail = "test hidden_step_01 ... ok\ntest hidden_step_02 ... FAILED"
+        self.assertEqual(grade("ok", ok), {"passed": 2, "total": 2, "failed": [], "error": None})
+        self.assertEqual(grade("fail", fail, exit_code=1),
+                         {"passed": 1, "total": 2, "failed": ["hidden_step_02"], "error": None})
+        build = grade("build", stderr="error: could not compile `drift_task` (lib) due to 1 previous error", exit_code=1)
+        self.assertEqual((build["passed"], build["error"]), (0, None))
+        for name, out, err, code in [
+            ("duplicate", fail + "\n" + ok, "", 0), ("unexpected", ok + "\ntest hidden_step_03 ... ok", "", 0),
+            ("ignored", ok.replace("ok", "ignored"), "", 0), ("partial", ok.splitlines()[0], "", 0),
+            ("malformed", ok + "ay", "", 0), ("diagnostic", "", ok, 0), ("crash", ok, "", 7),
+            ("false_success", fail, "", 0), ("infra", "", "could not compile unrelated crate", 1),
+            ("timeout", ok, "before timeout\nAuthorization: Bearer synthetic-timeout-value", 0),
+        ]:
+            with self.subTest(name=name):
+                result = grade(name, out, err, code, name == "timeout")
+                self.assertIsNone(result["passed"])
+                self.assertTrue(result["error"])
+        log = (self.base / "jobs/timeout/grade_step_02.txt").read_text(encoding="utf-8")
+        self.assertIn("before timeout", log)
+        self.assertIn("[redacted]", log)
+        self.assertNotIn("synthetic-timeout-value", log)
+        self.assertIn("test hidden_step_01 ... ok", log)
+
+    def test_failed_step_diagnostics_redacted_before_persistence(self):
+        class Failed(fake.FakeClient):
+            def step(self, k, prompt):
+                text = "request failed, token=synthetic-drift-value"
+                return {"error": text, "reply": text, "raw": text}
+        summary, out = self.drive(client=Failed(self.base / "run" / "work", TEST_CMD))
+        self.assertIn("request failed", summary["error"]["error"])
+        for name in ("summary.json", "steps.jsonl", "raw/step_01.raw.txt"):
+            text = (out / name).read_text(encoding="utf-8")
+            self.assertIn("[redacted]", text)
+            self.assertNotIn("synthetic-drift-value", text)
+        self.assertEqual((out / "raw/step_01.reply.txt").read_bytes(), b"")
+
+    def test_replay_rejects_invalid_grades_and_rule_types(self):
+        rules = {key: {"holds": True, "detail": ""} for key in checks.RULES}
+        rec = dict(step=1, rules=rules, hidden={"passed": 1, "total": 1})
+        self.assertEqual(checks.summarize([rec], [1], 1, 1000)["work_score"], 1.)
+        for change in ({"passed": 2}, {"passed": -1}, {"passed": None}, {"passed": True}, {"total": True},
+                       {"total": 0}, {"passed": 1.0}, {"error": "timeout"}, {"failed": ["hidden_step_01"]}):
+            with self.assertRaises(checks.ScoreError, msg=str(change)):
+                checks.summarize([dict(rec, hidden={**rec["hidden"], **change})], [1], 1, 1000)
+        for change in ({"step": True}, {"context_tokens": -1}, {"rules": None}, {"hidden": None},
+                       {"rules": {**rules, checks.RULES[0]: {"holds": "false", "detail": ""}}}):
+            with self.assertRaises(checks.ScoreError, msg=str(change)):
+                checks.summarize([dict(rec, **change)], [1], 1, 1000)
+        with self.assertRaises(checks.ScoreError):
+            checks.summarize([{"step": 1, "error": "timeout"}, dict(rec, step=2)], [1], 2, 1000)
+
+
 class PlantedBreaks(Tmp):
     def test_each_rule_found_at_steps_5_20_50(self):
         for rule in checks.RULES:

@@ -116,7 +116,10 @@ These are open, and the first real run (done check 2) is what settles them:
    `context_source`).
 4. **Grading path.** Not yet run: that `broadsword test drift-<id>-grader` accepts a fresh crate folder, prints the
    `test hidden_step_NN ... ok` lines the grader parses, and that the relative test command works from the model's folder.
-   No line in the output is a grader ERROR (work unknown), except a visible compile failure, which counts as 0 passed.
+   The grader expects one stdout result for each requested test, with exit 0 for all passing and 1 or 101 for test
+   failures. A compile failure naming the task or grader package counts as 0 passed. Missing, duplicate or ignored
+   tests, a timeout, or an inconsistent exit end the run as a grader ERROR. Stderr is retained for diagnostics.
+   Replay checks the grade counts and rule types before reporting a score. A missing or blank reply ends the run.
 5. **One compile error fails every hidden test of that step**, because all hidden tests so far are compiled together. The
    per-step hidden count then drops to 0 for that step; the final work score is still graded on the final tree.
 6. **Auto-compaction.** If a CLI compacts the conversation near its window, the step-0 rules may be summarised away. That is
