@@ -359,6 +359,130 @@ class NativeDepsTests(unittest.TestCase):
         self.assertEqual(rows[0]["state"], "staged")
         self.assertGreaterEqual(rows[0]["size_mb"], 0.0)
 
+    def _stage_local_clap(self):
+        archive = self.root / "scratch" / "clap.zip"
+        archive.write_bytes(_make_zip_bytes({
+            "clap-1.2.11/LICENSE": b"MIT\n",
+            "clap-1.2.11/include/clap/clap.h": b"version 1.2.11",
+            "clap-1.2.11/include/clap/extra.h": b"extra",
+        }))
+        self._write_manifest(self._valid_pkg_toml(
+            url=archive.as_uri(), sha256=_sha256_bytes(archive.read_bytes())
+        ))
+        manifest = MOD.verify_manifest(root=self.root, allow_local_urls=True)
+        pkg = manifest.packages[0]
+        MOD.fetch_package(manifest, pkg)
+        self.assertEqual(MOD.package_status(manifest)[0]["state"], "staged")
+        return manifest, pkg, self.root / pkg.rel_dir
+
+    def test_same_length_license_header_and_extra_changes_require_verified_restage(self):
+        manifest, pkg, target = self._stage_local_clap()
+        for name, altered in [
+            ("LICENSE", b"GPL\n"),
+            ("include/clap/clap.h", b"version 1.2.10"),
+            ("include/clap/extra.h", b"other"),
+        ]:
+            with self.subTest(name=name):
+                original = (target / name).read_bytes()
+                self.assertEqual(len(original), len(altered))
+                (target / name).write_bytes(altered)
+                self.assertNotEqual(MOD.package_status(manifest)[0]["state"], "staged")
+                self.assertFalse(MOD._receipt_matches(target, pkg))
+                self.assertIn("staged", MOD.fetch_package(manifest, pkg))
+                self.assertEqual((target / name).read_bytes(), original)
+
+    def test_added_and_missing_files_fail_even_outside_required_paths(self):
+        manifest, pkg, target = self._stage_local_clap()
+        extra = target / "include/clap/extra.h"
+        extra.unlink()
+        self.assertFalse(MOD._receipt_matches(target, pkg))
+        extra.write_bytes(b"extra")
+        self.assertTrue(MOD._receipt_matches(target, pkg))
+        extra.with_suffix(".bak").write_bytes(b"extra")
+        self.assertNotEqual(MOD.package_status(manifest)[0]["state"], "staged")
+
+    def test_health_check_changing_verified_bytes_cannot_publish_new_receipt(self):
+        manifest, pkg, target = self._stage_local_clap()
+        receipt = (target / MOD.RECEIPT_NAME).read_bytes()
+
+        def modify(staging: Path):
+            (staging / "LICENSE").write_bytes(b"GPL\n")
+
+        with self.assertRaisesRegex(MOD.NativeDepsError, "SHA-256 mismatch"):
+            MOD.fetch_package(manifest, pkg, force=True, health_check=modify)
+        self.assertEqual((target / "LICENSE").read_bytes(), b"MIT\n")
+        self.assertEqual((target / MOD.RECEIPT_NAME).read_bytes(), receipt)
+
+    def test_unreadable_or_malformed_receipts_fail_closed(self):
+        manifest, pkg, target = self._stage_local_clap()
+        path = target / MOD.RECEIPT_NAME
+        original = path.read_bytes()
+        path.unlink()
+        self.assertFalse(MOD._receipt_matches(target, pkg))
+        for bad in (b"[]", b"null", b"\xff", b"{", b'{"version":"bad",' + original[1:]):
+            with self.subTest(receipt=bad[:15]):
+                path.write_bytes(bad)
+                self.assertFalse(MOD._receipt_matches(target, pkg))
+                self.assertNotEqual(MOD.package_status(manifest)[0]["state"], "staged")
+
+    def test_receipt_must_match_version_path_origin_and_archive_pin(self):
+        manifest, pkg, target = self._stage_local_clap()
+        path = target / MOD.RECEIPT_NAME
+        original = json.loads(path.read_bytes())
+        for key, value in (("version", "1.2.10"), ("rel_dir", "shared/native/other"),
+                           ("url", "https://example.invalid/other.zip"), ("sha256", "0" * 64),
+                           ("exclude_paths", 1), ("files_sha256", [])):
+            with self.subTest(key=key):
+                path.write_text(json.dumps({**original, key: value}), encoding="utf-8")
+                self.assertFalse(MOD._receipt_matches(target, pkg))
+                self.assertNotEqual(MOD.package_status(manifest)[0]["state"], "staged")
+
+    def test_legacy_receipt_is_unverified_and_cannot_be_upgraded_by_sanitize(self):
+        manifest, pkg, target = self._stage_local_clap()
+        path = target / MOD.RECEIPT_NAME
+        legacy = json.dumps({
+            "id": "clap", "version": "1.2.11", "license": "MIT", "linkage": "header-only",
+            "rel_dir": "shared/native/clap-1.2.11", "url": pkg.url, "sha256": pkg.sha256,
+        }).encode()
+        path.write_bytes(legacy)
+        self.assertIn("unverified", MOD.package_status(manifest)[0]["state"])
+        with self.assertRaises(MOD.NativeDepsError):
+            MOD.sanitize_staged_package(manifest, pkg)
+        self.assertEqual(path.read_bytes(), legacy)
+
+    def test_empty_config_path_cannot_report_an_existing_package_staged(self):
+        self._stage_local_clap()
+        self._write_broadsword_toml({"native_clap_dir": ""})
+        changed = MOD.verify_manifest(root=self.root, allow_local_urls=True)
+        self.assertIn("unstaged", MOD.package_status(changed)[0]["state"])
+
+    def test_changed_extraction_recipe_invalidates_unchanged_archive(self):
+        manifest, pkg, target = self._stage_local_clap()
+        for field in ('strip_prefix = "other"', 'include_paths = ["LICENSE"]',
+                      'info_paths = ["info/licenses/other"]'):
+            with self.subTest(field=field):
+                original = self._valid_pkg_toml(url=pkg.url, sha256=pkg.sha256)
+                if field.startswith("strip_prefix"):
+                    original = original.replace('strip_prefix = "clap-1.2.11"', field)
+                else:
+                    original += field + "\n"
+                self._write_manifest(original)
+                changed = MOD.verify_manifest(root=self.root, allow_local_urls=True)
+                self.assertEqual(MOD.package_status(changed)[0]["state"], "stale")
+                self.assertFalse(MOD._receipt_matches(target, changed.packages[0]))
+        self.assertEqual(MOD.package_status(manifest)[0]["state"], "staged")
+
+    def test_sanitize_cannot_reseal_changed_bytes_or_run_health_checks_on_them(self):
+        manifest, pkg, target = self._stage_local_clap()
+        receipt = (target / MOD.RECEIPT_NAME).read_bytes()
+        (target / "LICENSE").write_bytes(b"GPL\n")
+        (target / "bin").mkdir()
+        (target / "bin/gendef.exe").write_bytes(b"forbidden")
+        with self.assertRaises(MOD.NativeDepsError):
+            MOD.sanitize_staged_package(manifest, pkg, health_check=lambda _: self.fail("unsafe check"))
+        self.assertEqual((target / MOD.RECEIPT_NAME).read_bytes(), receipt)
+        self.assertEqual((target / "bin/gendef.exe").read_bytes(), b"forbidden")
+
     def test_missing_required_path_or_zip_slip_fails_closed(self):
         # Missing required header after extraction fails staging
         incomplete = _make_zip_bytes({"clap-1.2.11/LICENSE": b"MIT\n"})
@@ -525,6 +649,14 @@ class NativeDepsTests(unittest.TestCase):
         self.assertIn("cached", MOD.fetch_package(mf, mf.packages[0]))
         self.assertEqual(MOD.package_status(mf)[0]["state"], "staged")
 
+        # The aggregate archive pin alone does not describe the extracted bundle.
+        self._write_manifest(bundle_toml(sha1, sha2).replace(
+            'id = "geos",', 'id = "geos", exclude_paths = ["Library/bin/*"],'
+        ))
+        changed = MOD.verify_manifest(root=self.root, allow_local_urls=True)
+        self.assertEqual(changed.packages[0].sha256, mf.packages[0].sha256)
+        self.assertEqual(MOD.package_status(changed)[0]["state"], "stale")
+
         # Updating a component SHA-256 marks bundle stale and triggers re-fetch
         c2_new = _make_conda_bytes(
             {"Library/bin/geos_c.dll": b"MZ-geos-v2"},
@@ -609,6 +741,9 @@ class NativeDepsTests(unittest.TestCase):
 
             # Corrupt/partial optional directory MUST fail `status --strict` loudly
             opt_dir = self.root / "shared" / "native" / "openusd-26.08"
+            opt_dir.write_bytes(b"not a directory")
+            self.assertEqual(MOD.main(["--root", str(self.root), "status", "--strict"]), 1)
+            opt_dir.unlink()
             opt_dir.mkdir(parents=True)
             (opt_dir / "LICENSE").write_text("partial\n", encoding="utf-8")
             self.assertEqual(MOD.main(["--root", str(self.root), "status", "--strict"]), 1)
@@ -616,6 +751,11 @@ class NativeDepsTests(unittest.TestCase):
             # Explicitly fetching optional package stages it cleanly and passes `status --strict`
             self.assertEqual(MOD.main(["--root", str(self.root), "fetch", "openusd-native"]), 0)
             self.assertTrue((opt_dir / "bin" / "usd.dll").is_file())
+            self.assertEqual(MOD.main(["--root", str(self.root), "status", "--strict"]), 0)
+
+            (opt_dir / "bin/usd.dll").write_bytes(b"MZ-bad\n")
+            self.assertEqual(MOD.main(["--root", str(self.root), "status", "--strict"]), 1)
+            (opt_dir / "bin/usd.dll").write_bytes(b"MZ-usd\n")
             self.assertEqual(MOD.main(["--root", str(self.root), "status", "--strict"]), 0)
 
             # Stale receipt on staged optional package also fails `status --strict`
@@ -679,6 +819,14 @@ class NativeDepsTests(unittest.TestCase):
         pkg = manifest.packages[0]
 
         target_dir = self.root / pkg.rel_dir
+        # Changing the origin now invalidates the local file:// fixture receipt.
+        self.assertEqual(MOD.main(["--root", str(self.root), "status", "--strict"]), 1)
+        receipt_path = target_dir / MOD.RECEIPT_NAME
+        receipt = json.loads(receipt_path.read_bytes())
+        self.assertEqual(receipt["url"], archive_path.as_uri())
+        receipt["url"] = pkg.url
+        receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+        self.assertEqual(MOD.main(["--root", str(self.root), "status", "--strict"]), 0)
         self.assertTrue((target_dir / "bin" / "lldb-dap.exe").is_file())
         self.assertFalse((target_dir / "busybox").exists())
         self.assertFalse((target_dir / "bin" / "mingw32-make.exe").exists())
