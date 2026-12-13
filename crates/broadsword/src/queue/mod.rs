@@ -104,11 +104,11 @@
 //! the entry" and around choosing the next entry. Order is always queue.lock then entries.lock. The TASK BOARD lock is never held
 //! during the rebase, check, review or merge: it is taken only by `task done` (inside `task::cmd_finish`), which is short.
 //! PER-PROJECT RUN LOCK (setting `queue_per_project`, SCALING F2, shipped "off"). Everything above that says queue.lock means THE RUN
-//! LOCK, taken in one place (`run_lock`). "off": it is the one global queue.lock. "on": it is `<state_dir>/queue/<project>.queue.lock`,
+//! LOCK, taken in one place (`run_lock`). "off": take queue.lock exclusively. "on": take queue.lock shared to exclude global drivers
+//! across a live config change, then take `<state_dir>/queue/<project>.queue.lock` exclusively,
 //! one per project (the same OS lock), and a run only ever takes entries of its own project (`Lane::holds`), so "running while nobody
 //! holds the lock" stays exact per project and drivers of different projects run at once; `queue run` then needs `--project` or
-//! `--entry` (exit 2 otherwise). entries.lock stays global, merge trains stay per project. LIMIT: a run started under one value does
-//! not see the lock of a run started under the other, so the setting must not be switched while a `queue run` is going.
+//! `--entry` (exit 2 otherwise). entries.lock stays global, merge trains stay per project.
 //!
 //! ONE COMMIT. The check records `checked_tip`, the commit it ran on. The review diff is `<base>...<checked_tip>`, the reviewer is
 //! called only while the branch tip still equals it, and `merge --ff-only` merges exactly that commit. A tip that moved at any
@@ -539,7 +539,7 @@ struct Row {
 /// end of the drain for whatever is left.
 ///
 /// `project` (`--project <p>`): only that project's entries are drained (with queue_per_project on it is required, and the run holds
-/// only that project's lock: see `run_lock`).
+/// a shared global lock and that project's exclusive lock: see `run_lock`).
 pub fn cmd_run_all(cfg: &Config, project: Option<&str>) -> ExitCode {
     let lane = match lane_for(cfg, None, project).and_then(|k| run_lock(cfg, k)) {
         Ok(l) => l,

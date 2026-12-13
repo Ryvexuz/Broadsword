@@ -3,32 +3,41 @@ use super::entry::{load_entry, queue_dir};
 use super::{EXIT_BAD_INPUT, EXIT_BUSY, EXIT_ERROR, EXIT_RETRY};
 use crate::config::Config;
 use crate::job;
-use crate::lock::{self, Lock};
+use crate::lock::{self, Lock, Mode};
 use crate::pause;
 use crate::record::{self, Record};
 use crate::task::fail;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 mod bash_gate;
 
-/// One of the queue's two lock files, waiting at most `queue_lock_wait_seconds`; `Err` is the exit code, message printed.
-fn take(cfg: &Config, file: &str, what: &str) -> Result<Lock, ExitCode> {
+/// A queue operation spends one wait budget, including both locks for a project run.
+fn take(
+    cfg: &Config,
+    file: &str,
+    what: &str,
+    mode: Mode,
+    start: Instant,
+) -> Result<Lock, ExitCode> {
     let wait = cfg.queue_lock_wait_seconds;
-    let what = what.to_string();
-    lock::acquire(&queue_dir(cfg).join(file), Duration::from_secs(wait), &move |owner| {
-        let who = owner.map(|p| format!(" (pid {p})")).unwrap_or_default();
-        format!("queue busy: {what}{who} held the lock for the whole {wait} s wait; nothing was changed, try again later (the lock frees itself when its holder ends)")
+    let remaining = Duration::from_secs(wait).saturating_sub(start.elapsed());
+    lock::acquire_mode(&queue_dir(cfg).join(file), remaining, mode, &|owner| {
+        // A shared holder leaves the last exclusive owner's diagnostic PID untouched.
+        let who = owner.filter(|_| file != "queue.lock").map(|p| format!(" (pid {p})")).unwrap_or_default();
+        format!("queue busy: {what}{who} still held the lock after the {wait} s wait; nothing was changed, try again later (the lock frees itself when its holder ends)")
     })
     .map_err(|e| fail(if e.starts_with("queue busy") { EXIT_BUSY } else { EXIT_ERROR }, e))
 }
 
-fn queue_lock(cfg: &Config) -> Result<Lock, ExitCode> {
+fn queue_lock(cfg: &Config, mode: Mode, start: Instant) -> Result<Lock, ExitCode> {
     take(
         cfg,
         "queue.lock",
         "another `queue run` (or a cancel of a running entry)",
+        mode,
+        start,
     )
 }
 
@@ -36,6 +45,7 @@ fn queue_lock(cfg: &Config) -> Result<Lock, ExitCode> {
 /// what makes a `running` entry of the lane an interrupted one. `key` is a lowercase project name (`lane_key`), or None for every
 /// project. The lock is held as long as the Lane lives.
 pub(super) struct Lane {
+    _project_lock: Option<Lock>,
     _lock: Lock,
     pub(super) key: Option<String>,
 }
@@ -194,29 +204,36 @@ fn lane_lock_file(key: &str) -> String {
 
 /// THE ONE PLACE a run lock is taken: every `queue run` (one entry or `--all`) and the cancel of a running entry come through here,
 /// before the entries lock (order: run lock, then entries lock). `queue_per_project = "off"`: the one global queue.lock, exactly as
-/// before (a `key` then only narrows which entries the run takes). `"on"`: the lane's own `<project>.queue.lock` (same OS lock, same
+/// before (a `key` then only narrows which entries the run takes). `"on"`: share queue.lock to exclude global runs even across a
+/// live config change, then take the lane's own `<project>.queue.lock` exclusively (same OS lock, same
 /// `queue_lock_wait_seconds`, exit 4 naming the project), so runs of different projects go at once; without a key it is refused (exit
 /// 2), because a run of no named project cannot tell another project's live `running` entries from interrupted ones. A lock that
 /// cannot be taken for any other reason fails closed (exit 1).
 pub(super) fn run_lock(cfg: &Config, key: Option<String>) -> Result<Lane, ExitCode> {
+    let start = Instant::now();
     if !cfg.queue_per_project {
         return Ok(Lane {
-            _lock: queue_lock(cfg)?,
+            _project_lock: None,
+            _lock: queue_lock(cfg, Mode::Exclusive, start)?,
             key,
         });
     }
     let Some(k) = key else {
         return Err(fail(EXIT_BAD_INPUT, "queue_per_project is on: every project has its own run lock, so name the project with `--project <p>` (or one entry with `--entry <id>`); nothing was run"));
     };
+    let global = queue_lock(cfg, Mode::Shared, start)?;
     let lock = take(
         cfg,
         &lane_lock_file(&k),
         &format!(
             "another `queue run` of project `{k}` (or a cancel of one of its running entries)"
         ),
+        Mode::Exclusive,
+        start,
     )?;
     Ok(Lane {
-        _lock: lock,
+        _project_lock: Some(lock),
+        _lock: global,
         key: Some(k),
     })
 }
@@ -257,5 +274,11 @@ pub(super) fn lane_for(
 }
 
 pub(super) fn entries_lock(cfg: &Config) -> Result<Lock, ExitCode> {
-    take(cfg, "entries.lock", "another queue command")
+    take(
+        cfg,
+        "entries.lock",
+        "another queue command",
+        Mode::Exclusive,
+        Instant::now(),
+    )
 }

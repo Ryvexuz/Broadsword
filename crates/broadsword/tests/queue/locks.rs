@@ -2,6 +2,51 @@ use super::*;
 
 // ---- concurrency --------------------------------------------------------------------------
 
+fn switch_live_lock_mode(name: &str, initial: &str, next: &str) {
+    let r = Root::new(name, FAKE_HANG_CAP_SECONDS);
+    train_set(&r, "queue_per_project", initial);
+    let task = r.started("src/new.txt");
+    let before = r.head();
+    let tip = r.commit(&r.wt(&task), "src/new.txt", "x\n", "task: one change");
+    let entry = r.add(&task, "low", "sonnet");
+    let hang = r.dir.join("hang.flag");
+    fs::write(&hang, "1").unwrap();
+    let args = ["queue", "run", "--all", "--project", "p"];
+    let mut first = r.spawn(&args, &[("FAKE_CLAUDE_HANG_FILE", hang.to_str().unwrap())]);
+    wait_for("the first drain to reach the reviewer", 120, || r.calls() == 1);
+
+    // A new caller sees the edited config while the original drain still owns its entry.
+    train_set(&r, "queue_per_project", next);
+    let second = r.run(&args);
+    let cancel = r.run(&["queue", "cancel", &entry]);
+    let during = (r.calls(), r.head(), r.status(&entry));
+    fs::remove_file(&hang).unwrap();
+    let status = first.wait().unwrap();
+    for o in [second, cancel] {
+        assert_eq!(o.code, 4, "{}{}", o.stdout, o.stderr);
+        assert!(o.stderr.contains("queue busy"), "{}", o.stderr);
+    }
+    assert_eq!(during, (1, before, "running".into()));
+    assert!(status.success(), "first drain: {}", r.field(&entry, "reason"));
+    assert_eq!(r.status(&entry), "merged");
+    assert_eq!(r.head(), tip);
+    let retry = r.run(&args);
+    assert_eq!(retry.code, 0, "{}{}", retry.stdout, retry.stderr);
+    assert!(retry.stdout.contains("the queue is empty"), "{}", retry.stdout);
+    assert_eq!(r.calls(), 1);
+    assert_eq!(r.head(), tip);
+}
+
+#[test]
+fn live_lock_mode_global_to_project_keeps_the_original_owner() {
+    switch_live_lock_mode("global-to-project", "\"off\"", "\"on\"");
+}
+
+#[test]
+fn live_lock_mode_project_to_global_keeps_the_original_owner() {
+    switch_live_lock_mode("project-to-global", "\"on\"", "\"off\"");
+}
+
 #[test]
 fn a_second_queue_run_gets_busy_while_one_is_running() {
     let r = Root::new("busy", 120);

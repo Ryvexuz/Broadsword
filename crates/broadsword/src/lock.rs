@@ -1,9 +1,9 @@
 //! A cross-process lock, shared by `recover` (`state/recover.lock`) and the task board (`state/tasks/board.lock`).
 //!
-//! It is an OS file lock (`File::try_lock`, exclusive) held on an open handle. The operating system releases it the
+//! It is an OS file lock (exclusive by default) held on an open handle. The operating system releases it the
 //! moment the holder's process ends, however it ends, so there is no stale-lock detection, no takeover and no timeout
 //! after a crash. The lock FILE is never deleted and its content is never used for any decision: it only holds the
-//! holder's pid, written for diagnostics. A waiter polls `try_lock` with short sleeps up to the wait limit, then the
+//! last exclusive holder's pid, written for diagnostics. A waiter polls with short sleeps up to the wait limit, then the
 //! caller's message is the error. The lock is released when the `Lock` is dropped. Build locks additionally use
 //! `acquire_priority`: OS-locked waiter markers and a short-lived arbitration lock provide class priority and FIFO.
 
@@ -19,6 +19,12 @@ pub struct Lock {
     file: File,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Mode {
+    Exclusive,
+    Shared,
+}
+
 impl Drop for Lock {
     fn drop(&mut self) {
         let _ = self.file.unlock(); // closing the handle (or the process ending) would release it anyway
@@ -32,10 +38,19 @@ pub fn acquire(
     wait: Duration,
     busy: &dyn Fn(Option<u32>) -> String,
 ) -> Result<Lock, String> {
+    acquire_mode(path, wait, Mode::Exclusive, busy)
+}
+
+pub(crate) fn acquire_mode(
+    path: &Path,
+    wait: Duration,
+    mode: Mode,
+    busy: &dyn Fn(Option<u32>) -> String,
+) -> Result<Lock, String> {
     let mut file = open(path)?;
     let started = Instant::now();
     loop {
-        if try_take(&mut file, path)? {
+        if try_take(&mut file, path, mode)? {
             return Ok(Lock { file });
         }
         if started.elapsed() >= wait {
@@ -59,8 +74,13 @@ fn open(path: &Path) -> Result<File, String> {
         .map_err(|e| format!("cannot open {}: {e}", path.display()))
 }
 
-fn try_take(file: &mut File, path: &Path) -> Result<bool, String> {
-    match file.try_lock() {
+fn try_take(file: &mut File, path: &Path, mode: Mode) -> Result<bool, String> {
+    let result = match mode {
+        Mode::Shared => file.try_lock_shared(),
+        Mode::Exclusive => file.try_lock(),
+    };
+    match result {
+        Ok(()) if matches!(mode, Mode::Shared) => Ok(true),
         Ok(()) => {
             // Diagnostics only: a failure to write is harmless.
             let _ = file
@@ -214,7 +234,8 @@ pub fn acquire_priority(
                     live.push((priority, n));
                 }
                 let own = lease.as_ref().map(|(_, _, n)| (priority, *n));
-                if live.iter().min().copied() == own && try_take(&mut file, path)? {
+                if live.iter().min().copied() == own && try_take(&mut file, path, Mode::Exclusive)?
+                {
                     return Ok(Lock { file });
                 }
             }
