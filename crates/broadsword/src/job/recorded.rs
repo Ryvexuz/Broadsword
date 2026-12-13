@@ -511,7 +511,7 @@ pub(super) fn run_job_recorded(
                 .is_some()
                 .then(|| buildsrc::snapshot_main_bins(cfg, &project_dir, &source));
             let mut cmd = match (argv, &spec.command, *step) {
-                (Some(args), _, "run") => native_command(&project_dir, args),
+                (Some(args), _, "run") => native_command(cfg, &project_dir, args),
                 (None, Some(line), "run") => shell_command(&project_dir, line),
                 _ => cargo_command(cfg, &project_dir, step),
             };

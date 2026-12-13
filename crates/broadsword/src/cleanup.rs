@@ -645,8 +645,8 @@ mod tests {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            let result = std::process::Command::new("cmd")
-                .arg("/c")
+            let result = crate::scrub::command(&c, "cmd")
+                .args(["/d", "/c"])
                 .raw_arg(format!(
                     "mklink /J \"{}\" \"{}\"",
                     link.display(),

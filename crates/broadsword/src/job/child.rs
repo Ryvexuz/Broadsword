@@ -212,12 +212,12 @@ pub(super) fn cargo_command(cfg: &Config, project_dir: &Path, sub: &str) -> Comm
 
 /// Bind relative executable paths to the same project directory as the child.
 /// Bare program names use normal executable lookup. No quoting or shell here.
-pub(super) fn native_command(project_dir: &Path, argv: &[&str]) -> Command {
+pub(super) fn native_command(cfg: &Config, project_dir: &Path, argv: &[&str]) -> Command {
     let program = Path::new(argv[0]);
     let mut c = if program.is_relative() && program.components().count() > 1 {
-        Command::new(project_dir.join(program))
+        scrub::command(cfg, project_dir.join(program))
     } else {
-        Command::new(program)
+        scrub::command(cfg, program)
     };
     c.args(&argv[1..]).current_dir(project_dir);
     c
@@ -245,6 +245,26 @@ pub(super) fn shell_command(project_dir: &Path, line: &str) -> Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_command_starts_with_the_filtered_environment_on_both_paths() {
+        let root = crate::scrub::planted::root("native-command");
+        let cfg = Config::load_from(&root).unwrap();
+        for name in ["tool", "tools/runner"] {
+            let cmd = native_command(&cfg, &root, &[name, "two words", ""]);
+            let keys: Vec<_> = cmd
+                .get_envs()
+                .filter_map(|(k, v)| v.map(|_| k.to_string_lossy()))
+                .collect();
+            assert!(keys.iter().any(|k| k.eq_ignore_ascii_case("PATH")));
+            for denied in [scrub::planted::API_NAME, scrub::planted::COPY_NAME] {
+                assert!(!keys.iter().any(|k| k.eq_ignore_ascii_case(denied)));
+            }
+            assert!(cmd
+                .get_args()
+                .eq(["two words", ""].map(std::ffi::OsStr::new)));
+        }
+    }
 
     fn run_shell(tag: &str, line: &str, wait_s: u64) -> (StepRun, String) {
         let root = crate::scrub::planted::config_root(tag);
