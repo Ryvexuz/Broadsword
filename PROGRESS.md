@@ -2,6 +2,13 @@
 
 Session snapshots, newest first.
 
+## 2026-12-13 — First [delivery assignment](docs/DELIVERY_PLAN.md#first-dispatch) (local)
+
+- **T01.** Broadsword `810d7bb` added a task and worktree ownership regression. The suites passed 91 tests before and 92 after. A separate rerun passed the new case. Disabling the overlap check in a disposable build let the colliding task start and failed the regression.
+- **A01.** Forge `f23b8f9` makes default asset stores allocate from 1. The asset and live-link suites went from 35 passing to 35 passing and three failing with the new tests, then 38 passing after the fix and on independent replay. Corrupt zero IDs remain rejected. No existing store was migrated.
+- **V01.** The local replay mapped findings 1–14 to their fixes and historical artifacts. The 41 Forge cases for 1–8 passed. Swarm, recovery, roadmap and registration controls passed. Two historical comparisons failed against changed working files and passed using the pinned bytes. Native scheduling and license controls were checked without re-running all native suites. The old Stage 7 speedup remains unverified.
+- **H01.** The [material contract](docs/architecture/material-continuity.md) assigns the producer and both consumers. The same 13-case Studio audit moved from 3 passing and 10 failing to 7 passing and 6 failing. Four database cases recovered. Reopen and automatic preview refresh still fail. Explicit game synchronization updated metadata only. Roadmap 5.1 remains in progress.
+
 ## 2026-12-13 — Stage 7 timing and milestone scope (review finding 14, local)
 
 - The [registration audit](docs/stage7/DEVELOPMENT_EFFICIENCY_REPORT.md#registration-audit) reconciled 1,031 baseline and 938 M6a registrations. Removing 127 repeated registrations and adding 34 cases explains the gap. The reported 38.90 s warm library subset and 68.46 s Tier 0 preset measure feedback latency. Equivalent-work speedup remains unverified. The historical records disagree on the timed checkout, profile and repetitions.
