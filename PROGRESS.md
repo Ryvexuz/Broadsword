@@ -2,6 +2,11 @@
 
 Session snapshots, newest first.
 
+## 2026-12-13 — Nested job deadlock (Forge `d0caf0a`, local)
+
+- [Node 0.4](docs/nodes/0.4.md) now runs same-pool nested work on the calling worker. The one-worker review case returned 9, matching the non-nested calculation.
+- All 58 Foundation tests passed. All nine job tests passed in both debug and release. In an isolated copy, disabling inline dispatch for multi-worker loops and nested graphs and reporting the last panic index caused three expected failures. Independent reproduction remains pending.
+
 ## 2026-12-13 — Nodegraph reliability (Forge `b6052f8`, local)
 
 - [Node 1.7](docs/nodes/1.7.md) now rejects duplicate subgraph instance keys before serialization. Cutoff and private subgraph inputs preserve signed zero. Connected outputs retain the full port index. Repeated inputs share one evaluation per demand.

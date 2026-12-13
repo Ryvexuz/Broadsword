@@ -31,7 +31,7 @@ Generated deterministically by `python -I scripts/roadmap_status.py --write-stat
 | 0.1 | Build and repo discipline | 1 | done | 8 | `docs/nodes/0.1.md` |
 | 0.2 | Math library | 1 | done | 13 | `docs/nodes/0.2.md` |
 | 0.3 | Data structures and memory | 1 | done | 9 | `docs/nodes/0.3.md` |
-| 0.4 | Job system | 1 | done | 5 | `docs/nodes/0.4.md` |
+| 0.4 | Job system | 1 | done | 7 | `docs/nodes/0.4.md` |
 | 0.5 | Serialization and asset format | 1 | done | 4 | `docs/nodes/0.5.md` |
 | 0.6 | Command and undo system | 1 | done | 4 | `docs/nodes/0.6.md` |
 | 0.7 | Plugin/module system | 1 | done | 4 | `docs/nodes/0.7.md` |
