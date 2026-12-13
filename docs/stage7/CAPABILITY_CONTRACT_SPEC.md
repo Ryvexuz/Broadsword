@@ -131,7 +131,8 @@ All errors serialize deterministically to `AgentErrorPayload { code, message, re
 
 ### 5.1 Layer-3 `ProviderRegistry` Capabilities (`InvokeBackend`)
 
-1. **`asset_db.query`** (`domain: asset_db_queries`, `scope: read_only`, `max_memory_mb: 128`, `max_timeout_ms: 5000`)
+1. **`asset_db.query`** (`domain: asset_db_queries`, aggregate `scope: scene_mutate`, `max_memory_mb: 128`, `max_timeout_ms: 5000`)
+   - Typed `query_asset_db` and `bsdb_v1.count_assets` are read-only. The aggregate includes `rkyv_lz4.snapshot_roundtrip`, which builds a sample dependency graph and writes the snapshot to the session asset database unless `dry_run` is true.
    - `bsdb_v1` (`Integrated`): no parameters (`[]`); outputs `asset_count` (`f64`), `store` (`string`).
    - `rkyv_lz4` (`Integrated`): `nodes` (`integer`, default `16`, clamp `3..=1024`), `output_uri` (`string`, default `"assetdb://snapshots/graph.bsdc"`); outputs `node_count`, `edge_count`, `archived_nodes`, `compressed_bytes`, `uncompressed_bytes`, `snapshot_node_match`, `sha256`, `codec`, `output_uri`.
 2. **`code_intel.analyze`** (`domain: code_intelligence`, `scope: read_only`, `max_memory_mb: 256`, `max_timeout_ms: 10000`)
@@ -153,6 +154,7 @@ All errors serialize deterministically to `AgentErrorPayload { code, message, re
    - `pure_xpbd` (`Integrated`): `[]`; outputs `default_steps`, `default_substeps`, `pure_xpbd_ablation_disabled`, `profile`.
    - `nedo_soft_body` (`Evaluated`): `nx` (`integer`, default `6`, clamp `2..=24`), `ny` (`integer`, default `6`, clamp `2..=24`); outputs `substeps_run`, `initial_energy`, `final_energy`, `initial_grad_rms`, `final_grad_rms`, `tier_label`.
 8. **`rendering.invoke_headless`** (`domain: rendering`, `scope: compute`, `max_resolution: [8192, 8192]`, `max_samples_per_pixel: 4096`, `max_memory_mb: 2048`, `max_timeout_ms: 120000`)
+   - Typed `invoke_render` accepts distinct AOV names `albedo`, `normal`, `beauty` and `radiance`. The last two select the same radiance plane. Unsupported or duplicate names fail before publication.
    - `bvh_reference` (`Integrated`), `embree4` (`Integrated`), `studio_bvh` (`Integrated`): `width` (`integer`, default `24`, clamp `4..=512`), `height` (`integer`, default `24`, clamp `4..=512`), `samples_per_pixel` (`integer`, default `2`, clamp `1..=64`), `seed` (`integer`, strict `0..=4294967295`, default `42`), `output_uri` (`string`, default `"renders/stage6_cpu_rt.hdr"`); outputs `width`, `height`, (`total_rays`, `build_ms`, `wall_ms`, `triangle_count` for `embree4`/`studio_bvh`), `active_backend`, `sha256`, `output_uri`.
 9. **`simulation.fem`** (`domain: simulation`, `scope: compute`, `max_memory_mb: 1024`, `max_timeout_ms: 60000`)
    - `fem_direct_factor` (`Integrated`): `[]`; outputs `dof_count`, `tet_max_disp_m`, `multi_loadcase_ratio`, `factorizer`.
@@ -163,6 +165,25 @@ All errors serialize deterministically to `AgentErrorPayload { code, message, re
 10. **`scenes.configure`** (`domain: scenes`, `scope: scene_mutate`) — `live_document` (`Integrated`); dispatched via `AgentOperation::ConfigureScene`.
 11. **`materials.configure`** (`domain: materials`, `scope: scene_mutate`) — `live_document_pbr` (`Integrated`); dispatched via `AgentOperation::ConfigureMaterial`.
 12. **`lighting.configure`** (`domain: lighting`, `scope: scene_mutate`) — `live_document_lighting` (`Integrated`); dispatched via `AgentOperation::ConfigureLighting`.
-13. **`denoising.denoise_aovs`** (`domain: denoising`, `scope: compute`) — `joint_atrous` (`Integrated`), `oidn_dynlib` (`Evaluated`); invoked via `AgentOperation::InvokeEnhancement { denoise: true }` or `ScenePhysicsRenderSpec { denoise: true }`.
-14. **`enhancement.upscale_or_enhance`** (`domain: upscaling_enhancement`, `scope: compute`, `requires_explicit_approval: true`, `allow_generative_hallucination: false`) — `edge_directed` (`Integrated`), `lanczos3` (`Integrated`), `mitchell_netravali` (`Integrated`), `neural_gated` (`Evaluated`); dispatched via `AgentOperation::InvokeEnhancement`.
+13. **`denoising.denoise_aovs`** (`domain: denoising`, `scope: compute`) — `AgentOperation::InvokeEnhancement { denoise: true }` and `ScenePhysicsRenderSpec { denoise: true }` use `joint_atrous`. The evaluated `oidn_dynlib` descriptor has no registered generic provider.
+14. **`enhancement.upscale_or_enhance`** (`domain: upscaling_enhancement`, `scope: compute`, `requires_explicit_approval: true`, `allow_generative_hallucination: false`) — Typed `invoke_enhancement` accepts `edge_directed`, `lanczos3` and `mitchell_netravali` case-insensitively, including aliases `edge` and `mitchell`. The evaluated `neural_gated` algorithm remains unavailable even with a permissive session policy.
 15. **`visual_eval.compare`** (`domain: visual_evaluation`, `scope: read_only`) — `mediaio_visual_eval` (`Integrated`); dispatched via `AgentOperation::RunControlledComparison`.
+
+## Studio command inventory
+
+[STUDIO_COMMAND_MATRIX.json](STUDIO_COMMAND_MATRIX.json) records the Studio host, its script interpreters and local `AgentSession`. Broadsword's runner MCP has a separate tool surface. The matrix compares exact field names, including differences between a typed operation and an aggregate descriptor. A missing direct binding is recorded as `null`. Related commands may use different documents, arguments and history.
+
+* `HostEvent` and `ModeUiAction` enumerate input and mode dispatch variants. `StudioAction` lists Rust helpers. Eight model controls send literal commands to the same model editor as the host script. Source enumeration does not prove that every gesture is reachable or that a script reproduces the same edit.
+* `DesktopStudioApp::run_script_text` extends `studio_shell::exec_script` with graph, model, session and game commands. Scripts execute sequentially and can retain earlier changes on failure. `attach_fem` stores caller-supplied values. The simulation preset produces a beam preview. `build_level` publishes a summary. None of these demonstrates an editable level or full simulation through the wire API.
+* `AgentRequest` rejects blank IDs, duplicate JSON keys and undeclared request or operation fields. `invoke_backend` requires an action in the selected provider's contract. Only the direct Rust helper accepts `default_dispatch` with no specified backend and one unambiguous action. Descriptor scope describes potential access. Check the specific operation, provider and session policy before assuming authorization.
+* The matrix keeps registered providers separate from descriptor-only backends. Each observed action used its own fresh session with default inputs. Output URI, metric keys, detail keys, backend labels and fallback flags describe this local run. A missing Embree runtime is recorded as unavailable and causes drift from a capture with Embree installed.
+
+From the Broadsword root with the shared Cargo target and native SDKs configured, capture a single complete test binary. Use a raw UTF-8 or BOM-marked UTF-16 transcript.
+
+```text
+cargo test --offline --locked -j1 --manifest-path projects/forge/Cargo.toml -p desktop-studio --test command_matrix -- --nocapture --test-threads=1 > scratch/command_matrix.log
+python -I -B scripts/generate_studio_command_matrix.py --runtime scratch/command_matrix.log
+python -I -B scripts/test_generate_studio_command_matrix.py -v
+```
+
+The default check leaves files unchanged. Inspect differences before repeating with `--write`. The generator requires the live export to match the companion contract and checks command names against current Forge sources. It reads Rust declarations by their current layout, so review the extractor when those declarations change. The transcript itself carries no source attestation. Preserve its revisions and raw output separately for verification.

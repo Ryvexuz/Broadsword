@@ -74,13 +74,14 @@
         "permission": {
           "allow_generative_hallucination": false,
           "allowed_modes": [
-            "read_only"
+            "read_only",
+            "snapshot_publish"
           ],
           "denied_operations": [
             "raw_blob_delete"
           ],
           "requires_explicit_approval": false,
-          "scope": "read_only"
+          "scope": "scene_mutate"
         },
         "resource_budget": {
           "max_batch_items": 1024,
@@ -92,7 +93,7 @@
           "max_samples_per_pixel": 0,
           "max_timeout_ms": 5000
         },
-        "summary": "Inspect assets, SHA-256 content hashes, dependency DAG edges, transitive invalidations, and rkyv/lz4 snapshots.",
+        "summary": "Inspect assets, SHA-256 hashes and dependency edges. The rkyv_lz4 snapshot action writes an asset unless dry_run is true.",
         "supported_features": [
           "uri_prefix_scan",
           "kind_filter",
@@ -293,13 +294,13 @@
           "permission": {
             "allow_generative_hallucination": false,
             "allowed_modes": [
-              "read_only"
+              "snapshot_publish"
             ],
             "denied_operations": [
               "raw_blob_delete"
             ],
             "requires_explicit_approval": false,
-            "scope": "read_only"
+            "scope": "scene_mutate"
           },
           "resource_budget": {
             "max_batch_items": 1024,
@@ -779,7 +780,7 @@
             "license": "FirstParty",
             "maturity": "evaluated",
             "provider": "Policy-Gated Generative Upscaler",
-            "summary": "Explicitly gated generative enhancement slot (disabled by default)"
+            "summary": "Reserved generative enhancement slot. No executable backend is installed."
           }
         ],
         "domain": "upscaling_enhancement",
@@ -2916,6 +2917,20 @@
             "min_value": 1.0,
             "name": "samples_per_pixel",
             "param_type": "integer",
+            "required": true
+          },
+          {
+            "allowed_values": [
+              "albedo",
+              "normal",
+              "beauty",
+              "radiance"
+            ],
+            "description": "Unique auxiliary outputs for InvokeRender",
+            "max_value": null,
+            "min_value": null,
+            "name": "aovs",
+            "param_type": "string[]",
             "required": true
           },
           {

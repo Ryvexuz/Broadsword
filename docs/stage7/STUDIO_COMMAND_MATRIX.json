@@ -1,0 +1,2488 @@
+{
+  "actions": {
+    "HostEvent": {
+      "AdjustBrushRadius": {
+        "arguments": "(f32)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "AdjustBrushStrength": {
+        "arguments": "(f32)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "AdjustExposureEv": {
+        "arguments": "(f32)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "AdjustLightingIntensity": {
+        "arguments": "(f32)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "Click": {
+        "arguments": "{ x: i32, y: i32 }",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "Close": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "CycleAdaptiveViz": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "CycleBiome": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": "set_biome",
+        "shared_script_lines": []
+      },
+      "CycleGizmoMode": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "CyclePlacementTool": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "CycleSunAngle": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "CycleViewportAov": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "DeleteSelected": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "DevFindNext": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "DevJumpError": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "DevSaveFile": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "ExportAndPlayLevel": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "FunctionKey": {
+        "arguments": "(u8)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": "switch_mode",
+        "shared_script_lines": []
+      },
+      "LoadLevel": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "OrbitDelta": {
+        "arguments": "{ dyaw: f32, dpitch: f32 }",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "PackagePortableGame": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": "package_game",
+        "shared_script_lines": []
+      },
+      "PanDelta": {
+        "arguments": "{ dx: f32, dy: f32 }",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "Pen": {
+        "arguments": "(window_input::pen::PenSample)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "PenPressure": {
+        "arguments": "{ pressure: f32, tilt_x: i32, tilt_y: i32, is_pen: bool, }",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "PlaytestMove": {
+        "arguments": "{ forward: f32, right: f32 }",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "PointerCancel": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "QuickLoadSession": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": "load_session",
+        "shared_script_lines": []
+      },
+      "QuickSaveSession": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": "save_session",
+        "shared_script_lines": []
+      },
+      "Redo": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": "model_redo",
+        "shared_script_lines": []
+      },
+      "ResetViewportCamera": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "RunPreset": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": "run_studio",
+        "shared_script_lines": []
+      },
+      "SaveLevel": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "SelectStudio": {
+        "arguments": "(StudioId)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": "switch_mode",
+        "shared_script_lines": []
+      },
+      "TextBackspace": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "TextChar": {
+        "arguments": "(char)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "TextColMove": {
+        "arguments": "(isize)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "TextCursorMove": {
+        "arguments": "(isize)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "TextEnd": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "TextEnter": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "TextEscape": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "TextHome": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "ToggleAdaptive": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "ToggleGpuVisBuffer": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "ToggleHeroAnim": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "TogglePathTraced": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "TogglePause": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "TogglePlaytest": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "ToggleSculptMode": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "TransformSelected": {
+        "arguments": "{ dpos: [f32; 3], drot: [f32; 3], dscale: [f32; 3] }",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "Undo": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": "model_undo",
+        "shared_script_lines": []
+      },
+      "ViewportPointerDown": {
+        "arguments": "{ x: i32, y: i32, right_button: bool, shift: bool, }",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "ViewportPointerDrag": {
+        "arguments": "{ x: i32, y: i32, dx: i32, dy: i32, right_button: bool, shift: bool, }",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "ViewportPointerUp": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "ZoomFactor": {
+        "arguments": "(f32)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      }
+    },
+    "ModeUiAction": {
+      "AudioAdjustBpm": {
+        "arguments": "(f32)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "AudioAdjustSelectedGain": {
+        "arguments": "(f32)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "AudioCycleMasterFx": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": "set_audio_fx",
+        "shared_script_lines": []
+      },
+      "AudioPublishWav": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "AudioSelectNextTrack": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "AudioToggleMute": {
+        "arguments": "(usize)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "AudioTogglePlay": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "AudioToggleStep": {
+        "arguments": "{ track: usize, step: usize }",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "AudioToggleStereo": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "CadAdjustFillet": {
+        "arguments": "(f32)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "CadCycleSolid": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "CadExportGcode": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "CadExportStep": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "CadExportStl": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "CadImportVisBuffer": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "DevCursorDown": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "DevCursorUp": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "DevJumpError": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "DevJumpNextSymbol": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "DevNextCrate": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "DevNextFile": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "DevPrevCrate": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "DevPrevFile": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "DevRunCheck": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "DevRunClippy": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "DevRunTest": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "DevSaveFile": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "DevScanWorkspace": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "DevToggleEdit": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "DevToggleLog": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "EdaClearTraces": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "EdaExportGerber": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "EdaRunDrc": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "EdaToggleCell": {
+        "arguments": "{ gx: usize, gy: usize }",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "EdaToggleLayer": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "GeoAdjustElevation": {
+        "arguments": "(f32)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "GeoApplyDemToTerrain": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "GeoCycleBiome": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": "set_biome",
+        "shared_script_lines": []
+      },
+      "GeoCyclePreset": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "GeoExportSvg": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "GeoPackageGame": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": "package_game",
+        "shared_script_lines": []
+      },
+      "ImageAdjustRadius": {
+        "arguments": "(f32)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "ImageApplyProcGraph": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "ImageApplyToHero3d": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "ImageCommitAssetDb": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "ImageCycleColor": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "ImageCycleProcSolid": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": "set_nodegraph",
+        "shared_script_lines": []
+      },
+      "ImageExportPng": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "ImagePaintDrag": {
+        "arguments": "{ u: f32, v: f32 }",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "ImagePaintStart": {
+        "arguments": "{ u: f32, v: f32 }",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "ImageProcRedo": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": "graph_redo",
+        "shared_script_lines": []
+      },
+      "ImageProcUndo": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": "graph_undo",
+        "shared_script_lines": []
+      },
+      "ImageRedo": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "ImageToggleEraser": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "ImageToggleGamePreview": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "ImageUndo": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "MediaAdjustGain": {
+        "arguments": "(f32)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "MediaExportEdl": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "MediaExportMp4": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "MediaNextClip": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "MediaScrub": {
+        "arguments": "(f32)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "MediaSplitClip": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "MediaTogglePlay": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "MediaTrimSelected": {
+        "arguments": "(f32)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "ModelCommand": {
+        "arguments": "(&'static str)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": [
+          "model_new",
+          "model_subdivide 1",
+          "model_undo",
+          "model_redo",
+          "model_show",
+          "model_hide",
+          "model_save",
+          "model_open"
+        ]
+      },
+      "ReturnToTerrain": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "SimAdjustLoad": {
+        "arguments": "(f32)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "SimAdjustStiffness": {
+        "arguments": "(f32)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "SimCheckMesh": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "SimCyclePreset": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "SimSolveAndPublish": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "SimToggleFootprint": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      }
+    },
+    "StudioAction": {
+      "AudioSynthesizeWav": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "AudioToggleStep": {
+        "arguments": "{ track: usize, step: usize }",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "CadCycleSolid": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "CadExportStep": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": false,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "EdaExportGerber": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": false,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "GeoBuildLevel": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": false,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "GeoCyclePreset": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "GeoExportContourSvg": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": false,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "MediaExportEdl": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": false,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "PaintDabAndCommit": {
+        "arguments": "{ u: f32, v: f32 }",
+        "direct_typed_operation": null,
+        "named_in_host_lib": false,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "SimRunSolve": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": false,
+        "related_script": null,
+        "shared_script_lines": []
+      }
+    }
+  },
+  "capabilities": {
+    "asset_db.query": {
+      "declared_scope": "scene_mutate",
+      "descriptor_fields": [
+        "uri_prefix",
+        "kind",
+        "include_dependents_of",
+        "nodes",
+        "output_uri"
+      ],
+      "registered": [
+        "bsdb_v1",
+        "rkyv_lz4"
+      ],
+      "without_generic_provider": []
+    },
+    "code_intel.analyze": {
+      "declared_scope": "read_only",
+      "descriptor_fields": [
+        "language",
+        "source",
+        "apply_incremental_edit"
+      ],
+      "registered": [
+        "tree_sitter_cst",
+        "tree_sitter_index"
+      ],
+      "without_generic_provider": []
+    },
+    "denoising.denoise_aovs": {
+      "declared_scope": "compute",
+      "descriptor_fields": [
+        "aovs"
+      ],
+      "registered": [],
+      "without_generic_provider": [
+        "joint_atrous",
+        "oidn_dynlib"
+      ]
+    },
+    "enhancement.upscale_or_enhance": {
+      "declared_scope": "compute",
+      "descriptor_fields": [
+        "scale_factor",
+        "fidelity_mode",
+        "algorithm"
+      ],
+      "registered": [],
+      "without_generic_provider": [
+        "edge_directed",
+        "lanczos3",
+        "mitchell_netravali",
+        "neural_gated"
+      ]
+    },
+    "geometry.mesh_ops": {
+      "declared_scope": "compute",
+      "descriptor_fields": [
+        "action"
+      ],
+      "registered": [
+        "meshopt",
+        "parry3d",
+        "robust"
+      ],
+      "without_generic_provider": []
+    },
+    "lighting.configure": {
+      "declared_scope": "scene_mutate",
+      "descriptor_fields": [
+        "light_id",
+        "light_type",
+        "intensity"
+      ],
+      "registered": [],
+      "without_generic_provider": [
+        "live_document_lighting"
+      ]
+    },
+    "materials.configure": {
+      "declared_scope": "scene_mutate",
+      "descriptor_fields": [
+        "entity_id",
+        "material_name",
+        "base_color",
+        "roughness",
+        "metallic"
+      ],
+      "registered": [],
+      "without_generic_provider": [
+        "live_document_pbr"
+      ]
+    },
+    "nodegraph.execute_wasm": {
+      "declared_scope": "compute",
+      "descriptor_fields": [
+        "a",
+        "b",
+        "export_name",
+        "max_fuel",
+        "max_memory_bytes",
+        "wasm_hex"
+      ],
+      "registered": [
+        "wasmi_sandbox"
+      ],
+      "without_generic_provider": []
+    },
+    "numerics.compute": {
+      "declared_scope": "compute",
+      "descriptor_fields": [
+        "action",
+        "size",
+        "iters",
+        "stiff_ratio"
+      ],
+      "registered": [
+        "faer",
+        "nedo_fairing",
+        "rustfft"
+      ],
+      "without_generic_provider": []
+    },
+    "physics.rigid_body": {
+      "declared_scope": "compute",
+      "descriptor_fields": [
+        "steps",
+        "dt_s",
+        "drop_height_m"
+      ],
+      "registered": [
+        "builtin_pgs",
+        "rapier3d"
+      ],
+      "without_generic_provider": []
+    },
+    "physics.soft_body": {
+      "declared_scope": "compute",
+      "descriptor_fields": [
+        "mode",
+        "nx",
+        "ny"
+      ],
+      "registered": [
+        "nedo_soft_body",
+        "pure_xpbd"
+      ],
+      "without_generic_provider": []
+    },
+    "rendering.invoke_headless": {
+      "declared_scope": "compute",
+      "descriptor_fields": [
+        "output_uri",
+        "width",
+        "height",
+        "samples_per_pixel",
+        "aovs",
+        "seed"
+      ],
+      "registered": [
+        "bvh_reference",
+        "embree4",
+        "studio_bvh"
+      ],
+      "without_generic_provider": []
+    },
+    "scenes.configure": {
+      "declared_scope": "scene_mutate",
+      "descriptor_fields": [
+        "entity_id",
+        "position",
+        "scale",
+        "rotation_deg"
+      ],
+      "registered": [],
+      "without_generic_provider": [
+        "live_document"
+      ]
+    },
+    "simulation.fem": {
+      "declared_scope": "compute",
+      "descriptor_fields": [
+        "model"
+      ],
+      "registered": [
+        "fem_direct_factor",
+        "fem_nonlinear_nedo"
+      ],
+      "without_generic_provider": []
+    },
+    "visual_eval.compare": {
+      "declared_scope": "read_only",
+      "descriptor_fields": [
+        "reference_uri",
+        "candidate_uris",
+        "locked_seed"
+      ],
+      "registered": [],
+      "without_generic_provider": [
+        "mediaio_visual_eval"
+      ]
+    }
+  },
+  "contract_sorted_json_sha256": "11cedbc618ef06e01414b83f6dd01c15068365c3d4e94964cec6a54944d29c69",
+  "counts": {
+    "HostEvent": 54,
+    "ModeUiAction": 72,
+    "StudioAction": 11,
+    "capabilities": 15,
+    "executed_provider_actions": 20,
+    "modes": 11,
+    "presets": 9,
+    "registered_provider_actions": 20,
+    "script_commands": 35,
+    "script_queries": 15,
+    "ui_fields": 11,
+    "ui_pipelines": 4,
+    "wire_operations": 9
+  },
+  "interpretation": {
+    "actions": "UI event variants and Rust StudioAction helpers. Related scripts can have different targets, arguments and effects.",
+    "fields": "Differences compare exact names at the same level. Typed nesting and aggregate descriptors can differ by design.",
+    "host": "Desktop Studio with its local AgentSession and CapabilityPipeline",
+    "null": "No direct binding identified. Similar workflows may exist through other commands.",
+    "provider_calls": "One explicit invoke_backend call per action with default inputs in a fresh session. Availability is local.",
+    "response": "AgentResponse.request_id correlates replies. Payload fields identify returned objects, not necessarily durable assets.",
+    "scopes": "Declared permission metadata or operation-specific access. Policy enforcement requires separate tests.",
+    "scripts": "DesktopStudioApp.run_script_text includes studio_shell.exec_script. Sequential, no transaction or AgentSession permissions."
+  },
+  "mode_arguments": {
+    "audio": "Audio",
+    "cad": "Cad",
+    "dev": "Dev",
+    "eda": "Eda",
+    "edit": "Edit",
+    "engine": "Engine",
+    "geo": "Geo",
+    "media": "Media",
+    "model": "Model",
+    "paint": "Paint",
+    "sim": "Sim"
+  },
+  "operations": {
+    "configure_lighting": {
+      "capability": "lighting.configure",
+      "descriptor_only": [],
+      "payload_identity": [
+        "light_id",
+        "asset_id"
+      ],
+      "payload_kind": "lighting_configured",
+      "scope": "scene_mutate",
+      "typed_fields": "{ light_id: String, light_type: LightKind, direction_or_pos: [f64; 3], color_rgb: [f64; 3], intensity: f64, environment_hdri_uri: Option<String>, }",
+      "wire_fields": [
+        "light_id",
+        "light_type",
+        "direction_or_pos",
+        "color_rgb",
+        "intensity",
+        "environment_hdri_uri"
+      ],
+      "wire_only": [
+        "color_rgb",
+        "direction_or_pos",
+        "environment_hdri_uri"
+      ]
+    },
+    "configure_material": {
+      "capability": "materials.configure",
+      "descriptor_only": [],
+      "payload_identity": [
+        "entity_id",
+        "material_name",
+        "asset_id"
+      ],
+      "payload_kind": "material_configured",
+      "scope": "scene_mutate",
+      "typed_fields": "{ entity_id: String, material_name: String, base_color: [f64; 4], roughness: f64, metallic: f64, albedo_texture_uri: Option<String>, }",
+      "wire_fields": [
+        "entity_id",
+        "material_name",
+        "base_color",
+        "roughness",
+        "metallic",
+        "albedo_texture_uri"
+      ],
+      "wire_only": [
+        "albedo_texture_uri"
+      ]
+    },
+    "configure_scene": {
+      "capability": "scenes.configure",
+      "descriptor_only": [],
+      "payload_identity": [
+        "entity_id",
+        "asset_id",
+        "version"
+      ],
+      "payload_kind": "scene_configured",
+      "scope": "scene_mutate",
+      "typed_fields": "{ entity_id: String, role: String, position: [f64; 3], scale: [f64; 3], rotation_deg: [f64; 3], visible: bool, }",
+      "wire_fields": [
+        "entity_id",
+        "role",
+        "position",
+        "scale",
+        "rotation_deg",
+        "visible"
+      ],
+      "wire_only": [
+        "role",
+        "visible"
+      ]
+    },
+    "inspect_capabilities": {
+      "capability": null,
+      "payload_identity": [
+        "registry.capabilities"
+      ],
+      "payload_kind": "capabilities",
+      "scope": "read_only",
+      "typed_fields": "{ domain: Option<CapabilityDomain>, }",
+      "wire_fields": [
+        "domain"
+      ]
+    },
+    "invoke_backend": {
+      "capability": null,
+      "payload_identity": [
+        "report.capability_id",
+        "report.backend_id",
+        "report.action",
+        "report.output_uri"
+      ],
+      "payload_kind": "backend_completed",
+      "scope": "per_provider",
+      "typed_fields": "{ capability_id: String, backend_id: Option<String>, action: String, params: BTreeMap<String, JsonValue>, }",
+      "wire_fields": [
+        "capability_id",
+        "backend_id",
+        "action",
+        "params"
+      ]
+    },
+    "invoke_enhancement": {
+      "capability": "enhancement.upscale_or_enhance",
+      "descriptor_only": [],
+      "payload_identity": [
+        "metrics.output_uri",
+        "metrics.output_sha256"
+      ],
+      "payload_kind": "enhancement_completed",
+      "scope": "compute",
+      "typed_fields": "{ input_uri: String, output_uri: String, scale_factor: u32, fidelity_mode: FidelityMode, algorithm: String, denoise: bool, }",
+      "wire_fields": [
+        "input_uri",
+        "output_uri",
+        "scale_factor",
+        "fidelity_mode",
+        "algorithm",
+        "denoise"
+      ],
+      "wire_only": [
+        "denoise",
+        "input_uri",
+        "output_uri"
+      ]
+    },
+    "invoke_render": {
+      "capability": "rendering.invoke_headless",
+      "descriptor_only": [],
+      "payload_identity": [
+        "metrics.output_uri",
+        "metrics.output_sha256"
+      ],
+      "payload_kind": "render_completed",
+      "scope": "compute",
+      "typed_fields": "{ output_uri: String, width: u32, height: u32, samples_per_pixel: u32, aovs: Vec<String>, seed: u64, }",
+      "wire_fields": [
+        "output_uri",
+        "width",
+        "height",
+        "samples_per_pixel",
+        "aovs",
+        "seed"
+      ],
+      "wire_only": []
+    },
+    "query_asset_db": {
+      "capability": "asset_db.query",
+      "descriptor_only": [
+        "kind",
+        "nodes",
+        "output_uri"
+      ],
+      "payload_identity": [
+        "report.assets[].id",
+        "report.assets[].uri"
+      ],
+      "payload_kind": "asset_query_completed",
+      "scope": "read_only",
+      "typed_fields": "{ uri_prefix: Option<String>, kind: Option<String>, include_dependents_of: Option<String>, }",
+      "wire_fields": [
+        "uri_prefix",
+        "asset_kind",
+        "include_dependents_of"
+      ],
+      "wire_only": [
+        "asset_kind"
+      ]
+    },
+    "run_controlled_comparison": {
+      "capability": "visual_eval.compare",
+      "descriptor_only": [
+        "candidate_uris",
+        "locked_seed",
+        "reference_uri"
+      ],
+      "payload_identity": [
+        "report.comparison_id"
+      ],
+      "payload_kind": "comparison_completed",
+      "scope": "read_only",
+      "spec_fields": [
+        "comparison_id",
+        "reference_uri",
+        "candidate_uris",
+        "metrics",
+        "locked_seed",
+        "locked_camera_id",
+        "roi_crop",
+        "fidelity_mode",
+        "pass_thresholds"
+      ],
+      "typed_fields": "{ spec: ControlledComparisonSpec, }",
+      "wire_fields": [
+        "spec"
+      ],
+      "wire_only": [
+        "spec"
+      ]
+    }
+  },
+  "presets": {
+    "Audio": {
+      "arguments": [
+        "audio"
+      ],
+      "default_mode": "Audio",
+      "effect": "Synthesize a master WAV",
+      "roadmap_node": "4.7",
+      "rust_result": "artifact_uri",
+      "workload": "preset_write"
+    },
+    "Cad": {
+      "arguments": [
+        "cad"
+      ],
+      "default_mode": "Cad",
+      "effect": "Publish STEP, fixed motor mount metadata and G-code",
+      "roadmap_node": "4.5",
+      "rust_result": "artifact_uri",
+      "workload": "preset_write"
+    },
+    "Dcc": {
+      "arguments": [
+        "dcc"
+      ],
+      "default_mode": "Model",
+      "effect": "Bind a DCC material preview",
+      "roadmap_node": "4.3",
+      "rust_result": "artifact_uri",
+      "workload": "preview"
+    },
+    "DevSelfHost": {
+      "arguments": [
+        "dev",
+        "dev_selfhost"
+      ],
+      "default_mode": "Dev",
+      "effect": "Record workspace counters and edit state",
+      "roadmap_node": "4.9",
+      "rust_result": "artifact_uri",
+      "workload": "summary"
+    },
+    "Eda": {
+      "arguments": [
+        "eda"
+      ],
+      "default_mode": "Eda",
+      "effect": "Export Gerber and drill data",
+      "roadmap_node": "4.10",
+      "rust_result": "artifact_uri",
+      "workload": "preset_write"
+    },
+    "Geo": {
+      "arguments": [
+        "geo"
+      ],
+      "default_mode": "Geo",
+      "effect": "Generate a terrain level and contour SVG",
+      "roadmap_node": "4.11",
+      "rust_result": "artifact_uri",
+      "workload": "preset_write"
+    },
+    "ImageTexture": {
+      "arguments": [
+        "image",
+        "image_texture"
+      ],
+      "default_mode": "Paint",
+      "effect": "Commit paint, adding a center dab to an empty canvas",
+      "roadmap_node": "4.4",
+      "rust_result": "artifact_uri",
+      "workload": "preset_write"
+    },
+    "Media": {
+      "arguments": [
+        "media"
+      ],
+      "default_mode": "Media",
+      "effect": "Export the edit decision list",
+      "roadmap_node": "4.6",
+      "rust_result": "artifact_uri",
+      "workload": "preset_write"
+    },
+    "SimAnalysis": {
+      "arguments": [
+        "sim",
+        "sim_analysis"
+      ],
+      "default_mode": "Sim",
+      "effect": "Euler-Bernoulli beam summary without 3D FEM or CFD",
+      "roadmap_node": "4.8",
+      "rust_result": "artifact_uri",
+      "workload": "analytic_preview"
+    }
+  },
+  "providers": [
+    {
+      "action": "count_assets",
+      "backend": "bsdb_v1",
+      "capability": "asset_db.query",
+      "inputs": {},
+      "observed_default_call": {
+        "details": [
+          "store"
+        ],
+        "label": "AssetDb / DerivedCache",
+        "metrics": [
+          "asset_count"
+        ],
+        "output_uri": null,
+        "software_fallback": false,
+        "status": "executed"
+      },
+      "required": [],
+      "scope": "read_only",
+      "shape_gaps": {}
+    },
+    {
+      "action": "snapshot_roundtrip",
+      "backend": "rkyv_lz4",
+      "capability": "asset_db.query",
+      "inputs": {
+        "nodes": "integer",
+        "output_uri": "string"
+      },
+      "observed_default_call": {
+        "details": [
+          "codec",
+          "sha256"
+        ],
+        "label": "rkyv 0.8 + lz4_flex",
+        "metrics": [
+          "archived_nodes",
+          "compressed_bytes",
+          "edge_count",
+          "node_count",
+          "snapshot_node_match",
+          "uncompressed_bytes"
+        ],
+        "output_uri": "assetdb://snapshots/graph.bsdc",
+        "software_fallback": false,
+        "status": "executed"
+      },
+      "required": [],
+      "scope": "scene_mutate",
+      "shape_gaps": {}
+    },
+    {
+      "action": "parse_cst",
+      "backend": "tree_sitter_cst",
+      "capability": "code_intel.analyze",
+      "inputs": {
+        "apply_incremental_edit": "boolean",
+        "language": "string",
+        "source": "string"
+      },
+      "observed_default_call": {
+        "details": [
+          "language",
+          "root_kind"
+        ],
+        "label": "tree-sitter 0.27.2 CST",
+        "metrics": [
+          "error_count",
+          "fold_count",
+          "has_errors"
+        ],
+        "output_uri": null,
+        "software_fallback": false,
+        "status": "executed"
+      },
+      "required": [],
+      "scope": "read_only",
+      "shape_gaps": {}
+    },
+    {
+      "action": "index_symbols",
+      "backend": "tree_sitter_index",
+      "capability": "code_intel.analyze",
+      "inputs": {
+        "source": "string"
+      },
+      "observed_default_call": {
+        "details": [
+          "indexer"
+        ],
+        "label": "tree-sitter SemanticIndex",
+        "metrics": [
+          "call_edge_sources",
+          "dead_fn_count",
+          "definition_count",
+          "reference_count"
+        ],
+        "output_uri": null,
+        "software_fallback": false,
+        "status": "executed"
+      },
+      "required": [],
+      "scope": "read_only",
+      "shape_gaps": {}
+    },
+    {
+      "action": "optimize_simplify_meshlets",
+      "backend": "meshopt",
+      "capability": "geometry.mesh_ops",
+      "inputs": {},
+      "observed_default_call": {
+        "details": [
+          "engine"
+        ],
+        "label": "meshopt 0.7.0",
+        "metrics": [
+          "acmr_after",
+          "acmr_before",
+          "meshlet_count",
+          "simplified_tris",
+          "simplify_rel_err",
+          "source_tris"
+        ],
+        "output_uri": null,
+        "software_fallback": false,
+        "status": "executed"
+      },
+      "required": [],
+      "scope": "compute",
+      "shape_gaps": {}
+    },
+    {
+      "action": "spatial_query",
+      "backend": "parry3d",
+      "capability": "geometry.mesh_ops",
+      "inputs": {},
+      "observed_default_call": {
+        "details": [
+          "engine"
+        ],
+        "label": "parry3d 0.31.1",
+        "metrics": [
+          "contact_found",
+          "proj_distance",
+          "ray_hit",
+          "ray_toi",
+          "triangle_count"
+        ],
+        "output_uri": null,
+        "software_fallback": false,
+        "status": "executed"
+      },
+      "required": [],
+      "scope": "compute",
+      "shape_gaps": {}
+    },
+    {
+      "action": "exact_predicates",
+      "backend": "robust",
+      "capability": "geometry.mesh_ops",
+      "inputs": {},
+      "observed_default_call": {
+        "details": [
+          "engine"
+        ],
+        "label": "robust 1.2.0",
+        "metrics": [
+          "incircle",
+          "insphere",
+          "orient2d",
+          "orient3d",
+          "point_in_tet"
+        ],
+        "output_uri": null,
+        "software_fallback": false,
+        "status": "executed"
+      },
+      "required": [],
+      "scope": "compute",
+      "shape_gaps": {}
+    },
+    {
+      "action": "eval_node",
+      "backend": "wasmi_sandbox",
+      "capability": "nodegraph.execute_wasm",
+      "inputs": {
+        "a": "number",
+        "b": "number",
+        "export_name": "string",
+        "max_fuel": "integer",
+        "max_memory_bytes": "integer",
+        "wasm_hex": "hex_bytes"
+      },
+      "observed_default_call": {
+        "details": [
+          "export",
+          "sandbox"
+        ],
+        "label": "wasmi",
+        "metrics": [
+          "fuel_limit",
+          "result_f64"
+        ],
+        "output_uri": null,
+        "software_fallback": false,
+        "status": "executed"
+      },
+      "required": [],
+      "scope": "compute",
+      "shape_gaps": {}
+    },
+    {
+      "action": "solve_linear",
+      "backend": "faer",
+      "capability": "numerics.compute",
+      "inputs": {
+        "size": "integer"
+      },
+      "observed_default_call": {
+        "details": [
+          "solvers"
+        ],
+        "label": "faer 0.24",
+        "metrics": [
+          "dense_sparse_max_diff",
+          "dim",
+          "sparse_residual_l2"
+        ],
+        "output_uri": null,
+        "software_fallback": false,
+        "status": "executed"
+      },
+      "required": [],
+      "scope": "compute",
+      "shape_gaps": {}
+    },
+    {
+      "action": "mesh_fairing",
+      "backend": "nedo_fairing",
+      "capability": "numerics.compute",
+      "inputs": {
+        "iters": "integer",
+        "size": "integer",
+        "stiff_ratio": "number"
+      },
+      "observed_default_call": {
+        "details": [
+          "pilot"
+        ],
+        "label": "NeDO 2026-12-05",
+        "metrics": [
+          "cg_energy",
+          "cg_grad_rms",
+          "gd_energy",
+          "initial_energy",
+          "nedo_energy",
+          "nedo_grad_rms"
+        ],
+        "output_uri": null,
+        "software_fallback": false,
+        "status": "executed"
+      },
+      "required": [],
+      "scope": "compute",
+      "shape_gaps": {}
+    },
+    {
+      "action": "fft_roundtrip",
+      "backend": "rustfft",
+      "capability": "numerics.compute",
+      "inputs": {
+        "size": "integer"
+      },
+      "observed_default_call": {
+        "details": [
+          "plan"
+        ],
+        "label": "rustfft 6.4",
+        "metrics": [
+          "fft_len",
+          "peak_bin",
+          "roundtrip_max_err"
+        ],
+        "output_uri": null,
+        "software_fallback": false,
+        "status": "executed"
+      },
+      "required": [],
+      "scope": "compute",
+      "shape_gaps": {}
+    },
+    {
+      "action": "step_drop",
+      "backend": "builtin_pgs",
+      "capability": "physics.rigid_body",
+      "inputs": {
+        "drop_height_m": "number",
+        "dt_s": "number",
+        "steps": "integer"
+      },
+      "observed_default_call": {
+        "details": [
+          "solver"
+        ],
+        "label": "Broadsword BuiltinPgs",
+        "metrics": [
+          "final_vy_m_s",
+          "final_y_m",
+          "initial_y_m",
+          "mass_kg",
+          "steps"
+        ],
+        "output_uri": null,
+        "software_fallback": false,
+        "status": "executed"
+      },
+      "required": [],
+      "scope": "compute",
+      "shape_gaps": {}
+    },
+    {
+      "action": "step_drop",
+      "backend": "rapier3d",
+      "capability": "physics.rigid_body",
+      "inputs": {
+        "drop_height_m": "number",
+        "dt_s": "number",
+        "steps": "integer"
+      },
+      "observed_default_call": {
+        "details": [
+          "solver"
+        ],
+        "label": "rapier3d 0.36.1",
+        "metrics": [
+          "final_vy_m_s",
+          "final_y_m",
+          "initial_y_m",
+          "mass_kg",
+          "steps"
+        ],
+        "output_uri": null,
+        "software_fallback": false,
+        "status": "executed"
+      },
+      "required": [],
+      "scope": "compute",
+      "shape_gaps": {}
+    },
+    {
+      "action": "step_frame",
+      "backend": "nedo_soft_body",
+      "capability": "physics.soft_body",
+      "inputs": {
+        "nx": "integer",
+        "ny": "integer"
+      },
+      "observed_default_call": {
+        "details": [
+          "tier_label"
+        ],
+        "label": "cpu:fp32",
+        "metrics": [
+          "final_energy",
+          "final_grad_rms",
+          "initial_energy",
+          "initial_grad_rms",
+          "substeps_run"
+        ],
+        "output_uri": null,
+        "software_fallback": false,
+        "status": "executed"
+      },
+      "required": [],
+      "scope": "compute",
+      "shape_gaps": {}
+    },
+    {
+      "action": "validate_profile",
+      "backend": "pure_xpbd",
+      "capability": "physics.soft_body",
+      "inputs": {},
+      "observed_default_call": {
+        "details": [
+          "profile"
+        ],
+        "label": "Broadsword Pure XPBD",
+        "metrics": [
+          "default_steps",
+          "default_substeps",
+          "pure_xpbd_ablation_disabled"
+        ],
+        "output_uri": null,
+        "software_fallback": false,
+        "status": "executed"
+      },
+      "required": [],
+      "scope": "compute",
+      "shape_gaps": {}
+    },
+    {
+      "action": "render_candidate",
+      "backend": "bvh_reference",
+      "capability": "rendering.invoke_headless",
+      "inputs": {
+        "height": "integer",
+        "output_uri": "string",
+        "samples_per_pixel": "integer",
+        "seed": "integer",
+        "width": "integer"
+      },
+      "observed_default_call": {
+        "details": [
+          "active_backend",
+          "sha256"
+        ],
+        "label": "cpu:BvhReference",
+        "metrics": [
+          "height",
+          "width"
+        ],
+        "output_uri": "renders/stage6_cpu_rt.hdr",
+        "software_fallback": false,
+        "status": "executed"
+      },
+      "required": [],
+      "scope": "compute",
+      "shape_gaps": {}
+    },
+    {
+      "action": "trace_rt_scene",
+      "backend": "embree4",
+      "capability": "rendering.invoke_headless",
+      "inputs": {
+        "height": "integer",
+        "output_uri": "string",
+        "samples_per_pixel": "integer",
+        "seed": "integer",
+        "width": "integer"
+      },
+      "observed_default_call": {
+        "details": [
+          "active_backend",
+          "sha256"
+        ],
+        "label": "cpu:Intel Embree 4.5.0 CPU",
+        "metrics": [
+          "build_ms",
+          "height",
+          "total_rays",
+          "triangle_count",
+          "wall_ms",
+          "width"
+        ],
+        "output_uri": "renders/stage6_cpu_rt.hdr",
+        "software_fallback": false,
+        "status": "executed"
+      },
+      "required": [],
+      "scope": "compute",
+      "shape_gaps": {}
+    },
+    {
+      "action": "trace_rt_scene",
+      "backend": "studio_bvh",
+      "capability": "rendering.invoke_headless",
+      "inputs": {
+        "height": "integer",
+        "output_uri": "string",
+        "samples_per_pixel": "integer",
+        "seed": "integer",
+        "width": "integer"
+      },
+      "observed_default_call": {
+        "details": [
+          "active_backend",
+          "sha256"
+        ],
+        "label": "cpu:StudioBvh CPU",
+        "metrics": [
+          "build_ms",
+          "height",
+          "total_rays",
+          "triangle_count",
+          "wall_ms",
+          "width"
+        ],
+        "output_uri": "renders/stage6_cpu_rt.hdr",
+        "software_fallback": false,
+        "status": "executed"
+      },
+      "required": [],
+      "scope": "compute",
+      "shape_gaps": {}
+    },
+    {
+      "action": "solve_linear_and_reuse",
+      "backend": "fem_direct_factor",
+      "capability": "simulation.fem",
+      "inputs": {},
+      "observed_default_call": {
+        "details": [
+          "factorizer"
+        ],
+        "label": "fem::DirectFactor (faer)",
+        "metrics": [
+          "dof_count",
+          "multi_loadcase_ratio",
+          "tet_max_disp_m"
+        ],
+        "output_uri": null,
+        "software_fallback": false,
+        "status": "executed"
+      },
+      "required": [],
+      "scope": "compute",
+      "shape_gaps": {}
+    },
+    {
+      "action": "solve_hyperelastic",
+      "backend": "fem_nonlinear_nedo",
+      "capability": "simulation.fem",
+      "inputs": {
+        "model": "string"
+      },
+      "observed_default_call": {
+        "details": [
+          "model",
+          "solver"
+        ],
+        "label": "fem::nonlinear (NeDO)",
+        "metrics": [
+          "final_energy",
+          "final_grad_rms",
+          "initial_energy",
+          "initial_grad_rms",
+          "iterations",
+          "max_disp_m",
+          "min_tet_jacobian"
+        ],
+        "output_uri": null,
+        "software_fallback": false,
+        "status": "executed"
+      },
+      "required": [],
+      "scope": "compute",
+      "shape_gaps": {}
+    }
+  ],
+  "request_fields": [
+    "schema_version",
+    "request_id",
+    "dry_run",
+    "operation"
+  ],
+  "rust_only_agent_commands": [
+    "AssignMaterial",
+    "PlaceGoal",
+    "PlaceSpawn",
+    "RemoveEntity",
+    "SpawnBox"
+  ],
+  "schema": "studio-command-matrix-v1",
+  "scripts": {
+    "attach_fem": {
+      "arguments": "part_id von_mises_pa sf disp_m freq_hz",
+      "direct_typed_operation": null,
+      "host_only": false,
+      "limitation": "Attaches supplied values without solving",
+      "result": "command_count"
+    },
+    "build_level": {
+      "arguments": "brief...",
+      "direct_typed_operation": null,
+      "host_only": false,
+      "limitation": "Publishes a summary at level://scripted/latest without editable entities",
+      "result": "command_count"
+    },
+    "create_asset": {
+      "arguments": "uri kind payload...",
+      "direct_typed_operation": null,
+      "host_only": false,
+      "result": "command_count"
+    },
+    "focus_asset": {
+      "arguments": "uri x y z",
+      "direct_typed_operation": null,
+      "host_only": false,
+      "result": "command_count"
+    },
+    "graph_abort": {
+      "arguments": "",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "graph_add": {
+      "arguments": "name x y parameters...",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "node_id_as_query_text"
+    },
+    "graph_assign": {
+      "arguments": "out solid",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "graph_connect": {
+      "arguments": "from to port",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "graph_disconnect": {
+      "arguments": "to port",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "graph_new": {
+      "arguments": "",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "graph_redo": {
+      "arguments": "",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "graph_rewire": {
+      "arguments": "from to port",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "graph_set": {
+      "arguments": "node value|factor number",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "graph_undo": {
+      "arguments": "",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "load_session": {
+      "arguments": "path",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "model_dab": {
+      "arguments": "x y z radius strength pressure",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "model_hide": {
+      "arguments": "",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "model_new": {
+      "arguments": "",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "model_open": {
+      "arguments": "[path]",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "model_redo": {
+      "arguments": "",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "model_save": {
+      "arguments": "[path]",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "model_set": {
+      "arguments": "width|floors value",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "model_show": {
+      "arguments": "",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "model_subdivide": {
+      "arguments": "count",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "model_undo": {
+      "arguments": "",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "package_game": {
+      "arguments": "directory",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "publish_cad": {
+      "arguments": "part_id lx ly lz material",
+      "direct_typed_operation": null,
+      "host_only": false,
+      "result": "command_count"
+    },
+    "query asset_count": {
+      "arguments": "",
+      "direct_typed_operation": null,
+      "host_only": false,
+      "result": "query_text"
+    },
+    "query asset_version": {
+      "arguments": "uri",
+      "direct_typed_operation": null,
+      "host_only": false,
+      "result": "query_text"
+    },
+    "query audio_fx": {
+      "arguments": "",
+      "direct_typed_operation": null,
+      "host_only": false,
+      "result": "query_text"
+    },
+    "query biome": {
+      "arguments": "",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "query_text"
+    },
+    "query camera": {
+      "arguments": "",
+      "direct_typed_operation": null,
+      "host_only": false,
+      "result": "query_text"
+    },
+    "query core_copies": {
+      "arguments": "",
+      "direct_typed_operation": null,
+      "host_only": false,
+      "result": "query_text"
+    },
+    "query graph": {
+      "arguments": "",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "query_text"
+    },
+    "query key": {
+      "arguments": "binding",
+      "direct_typed_operation": null,
+      "host_only": false,
+      "result": "query_text"
+    },
+    "query mode": {
+      "arguments": "",
+      "direct_typed_operation": null,
+      "host_only": false,
+      "result": "query_text"
+    },
+    "query model": {
+      "arguments": "",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "query_text"
+    },
+    "query nodegraph": {
+      "arguments": "",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "query_text"
+    },
+    "query part_mass": {
+      "arguments": "part_id",
+      "direct_typed_operation": null,
+      "host_only": false,
+      "result": "query_text"
+    },
+    "query part_sf": {
+      "arguments": "part_id",
+      "direct_typed_operation": null,
+      "host_only": false,
+      "result": "query_text"
+    },
+    "query selected": {
+      "arguments": "",
+      "direct_typed_operation": null,
+      "host_only": false,
+      "result": "query_text"
+    },
+    "query theme": {
+      "arguments": "",
+      "direct_typed_operation": null,
+      "host_only": false,
+      "result": "query_text"
+    },
+    "rebind_key": {
+      "arguments": "key action",
+      "direct_typed_operation": null,
+      "host_only": false,
+      "result": "command_count"
+    },
+    "run_studio": {
+      "arguments": "studio",
+      "direct_typed_operation": null,
+      "host_only": false,
+      "limitation": "Publishes an artifact, see presets for actual workload",
+      "result": "command_count"
+    },
+    "save_session": {
+      "arguments": "path",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "set_audio_fx": {
+      "arguments": "effect",
+      "direct_typed_operation": null,
+      "host_only": false,
+      "result": "command_count"
+    },
+    "set_biome": {
+      "arguments": "biome",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "set_nodegraph": {
+      "arguments": "blend solid",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "set_theme": {
+      "arguments": "theme",
+      "direct_typed_operation": null,
+      "host_only": false,
+      "result": "command_count"
+    },
+    "switch_mode": {
+      "arguments": "mode",
+      "direct_typed_operation": null,
+      "host_only": false,
+      "result": "command_count"
+    }
+  },
+  "ui_pipelines": {
+    "cad.brep_solid_and_export": {
+      "fields": {
+        "fillet_r_mm": {
+          "default": "12.0",
+          "required": false,
+          "same_pipeline_and_field": false,
+          "type": "f64",
+          "widget": "Slider"
+        },
+        "length_mm": {
+          "default": "240.0",
+          "required": true,
+          "same_pipeline_and_field": false,
+          "type": "f64",
+          "widget": "Slider"
+        },
+        "solid_kind": {
+          "default": "filleted_bracket",
+          "required": true,
+          "same_pipeline_and_field": false,
+          "type": "enum",
+          "widget": "ComboBox"
+        }
+      },
+      "registered_capability": false,
+      "studio": "Cad"
+    },
+    "dcc.physics_pathtrace_export": {
+      "fields": {
+        "denoise": {
+          "default": "true",
+          "required": false,
+          "same_pipeline_and_field": false,
+          "type": "bool",
+          "widget": "Toggle"
+        },
+        "samples_per_pixel": {
+          "default": "8",
+          "required": true,
+          "same_pipeline_and_field": false,
+          "type": "u32",
+          "widget": "Slider"
+        }
+      },
+      "registered_capability": false,
+      "studio": "Dcc"
+    },
+    "eda.pcb_drc_and_fab": {
+      "fields": {
+        "active_layer": {
+          "default": "top",
+          "required": true,
+          "same_pipeline_and_field": false,
+          "type": "enum",
+          "widget": "ComboBox"
+        },
+        "min_clearance_mm": {
+          "default": "0.20",
+          "required": true,
+          "same_pipeline_and_field": false,
+          "type": "f64",
+          "widget": "NumericInput"
+        },
+        "min_edge_clearance_mm": {
+          "default": "0.30",
+          "required": true,
+          "same_pipeline_and_field": false,
+          "type": "f64",
+          "widget": "NumericInput"
+        }
+      },
+      "registered_capability": false,
+      "studio": "Eda"
+    },
+    "sim.fem_elasticity_solve": {
+      "fields": {
+        "length_m": {
+          "default": "2.0",
+          "required": true,
+          "same_pipeline_and_field": false,
+          "type": "f64",
+          "widget": "NumericInput"
+        },
+        "load_kn": {
+          "default": "12.0",
+          "required": true,
+          "same_pipeline_and_field": false,
+          "type": "f64",
+          "widget": "Slider"
+        },
+        "stiffness_gpa": {
+          "default": "200.0",
+          "required": true,
+          "same_pipeline_and_field": false,
+          "type": "f64",
+          "widget": "Slider"
+        }
+      },
+      "registered_capability": false,
+      "studio": "SimAnalysis"
+    }
+  }
+}
