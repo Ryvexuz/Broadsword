@@ -89,7 +89,7 @@ Generated deterministically by `python -I scripts/roadmap_status.py --write-stat
 | 4.3 | DCC Studio | 5 | in progress | 4 | `docs/nodes/4.3.md` |
 | 4.4 | Image and Texture Studio | 5 | in progress | 4 | `docs/nodes/4.4.md` |
 | 4.5 | CAD Studio | 8 | in progress | 4 | `docs/nodes/4.5.md` |
-| 4.6 | Media Studio | 9 | in progress | 4 | `docs/nodes/4.6.md` |
+| 4.6 | Media Studio | 9 | in progress | 6 | `docs/nodes/4.6.md` |
 | 4.7 | Audio Studio | 9 | in progress | 4 | `docs/nodes/4.7.md` |
 | 4.8 | Sim and Analysis Studio | 10 | in progress | 5 | `docs/nodes/4.8.md` |
 | 4.9 | Dev Studio | 10 | in progress | 4 | `docs/nodes/4.9.md` |

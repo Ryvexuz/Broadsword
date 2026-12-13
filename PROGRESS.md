@@ -2,6 +2,11 @@
 
 Session snapshots, newest first.
 
+## 2026-12-13 — Studio MP4 export (Forge `a59159f`, local)
+
+- [Node 4.6](docs/nodes/4.6.md) now verifies the reel before publication and preserves live playback during export. At 60, 120 and 240 BPM all three exports delivered 30 frames at 15 fps. The original code delivered 30, 29 and 14.
+- All four regression tests failed before the fix and passed afterward. Nine library tests and six selected Studio integration tests passed. Independent reproduction remains pending. Media Studio stays in progress.
+
 ## 2026-12-13 — Nested job deadlock (Forge `d0caf0a`, local)
 
 - [Node 0.4](docs/nodes/0.4.md) now runs same-pool nested work on the calling worker. The one-worker review case returned 9, matching the non-nested calculation.
