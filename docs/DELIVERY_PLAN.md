@@ -1,5 +1,7 @@
 # Broadsword delivery plan
 
+**After Assignment 38** use the [two-task schedule and product acceptance checks](PARALLEL_PLAN.md) for the next dispatch. The first dispatch below describes the original starting point.
+
 13 December 2026 · Planning snapshot · Root `ab7106628306d96bf08a75f0b87b109f7126997f` · Forge `546922f5403956c3b15a169b52ef534d0878d64f`
 
 **First objective.** Make it safe to run concurrent work, prove that a Studio document can be saved and read, and independently replay the recent fixes. Then deliver a material that survives a restart and reaches the live DCC and game views. Keep the other product teams moving as their inputs become available.
@@ -17,6 +19,8 @@ This is a proposed breakdown of the [71 capabilities](../ROADMAP.md), [root engi
 [All parallel assignments](#suggested-parallel-assignments) · [Group directory](#work-packages-by-group) · [Capability index](#capability-index)
 
 ## First dispatch
+
+This four-seat example is historical. The [current plan](PARALLEL_PLAN.md) uses two active tasks including any reviewer or lead holding a task.
 
 Start with one coordinating lead and up to three workers, subject to actual resource admission. These are logical seats. The lead can work on H01 while the other three are active. Vary concurrency after measuring it. The first assignments use separate write scopes. Of the 109 local packages, 37 have no package prerequisite. These include alternatives in the same group.
 
