@@ -836,8 +836,36 @@
         "related_script": null,
         "shared_script_lines": []
       },
+      "MediaAdjustDissolve": {
+        "arguments": "(i8)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
       "MediaAdjustGain": {
         "arguments": "(f32)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "MediaCloseCut": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "MediaCutRedo": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "MediaCutUndo": {
+        "arguments": "",
         "direct_typed_operation": null,
         "named_in_host_lib": true,
         "related_script": null,
@@ -864,8 +892,36 @@
         "related_script": null,
         "shared_script_lines": []
       },
+      "MediaOpenCut": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "MediaRenderCut": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "MediaSaveCut": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
       "MediaScrub": {
         "arguments": "(f32)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "MediaSelectShot": {
+        "arguments": "(usize)",
         "direct_typed_operation": null,
         "named_in_host_lib": true,
         "related_script": null,
@@ -1286,7 +1342,7 @@
   "contract_sorted_json_sha256": "11cedbc618ef06e01414b83f6dd01c15068365c3d4e94964cec6a54944d29c69",
   "counts": {
     "HostEvent": 54,
-    "ModeUiAction": 82,
+    "ModeUiAction": 90,
     "StudioAction": 11,
     "capabilities": 15,
     "executed_provider_actions": 20,
