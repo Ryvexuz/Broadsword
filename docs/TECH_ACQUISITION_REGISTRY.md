@@ -1,16 +1,22 @@
 # Stage 5 External Technology Acquisition Registry & Open Character Asset Selection
 
-**Scope:** Sections 5, 6, 7, and 14 of the Stage 5 Execution Plan.  
-**Policy Compliance:** [ADR 0003](file:///C:/Users/setup/Desktop/Broadsword/docs/adr/0003-dependency-policy.md) and [ADR 0005](file:///C:/Users/setup/Desktop/Broadsword/docs/adr/0005-four-layer-dag-and-wrap-first.md) (`ZERO GPL` linked or bundled inside Broadsword; permissive `MIT`/`BSD`/`Apache-2.0` preferred; unmodified dynamic `LGPL` allowed only with license notices shipped; machine-readable mirror at [tech_acquisition_registry.json](file:///C:/Users/setup/Desktop/Broadsword/docs/tech_acquisition_registry.json)).
+This registry covers sections 5, 6, 7 and 14 of the Stage 5 execution plan. [ADR 0003](adr/0003-dependency-policy.md) and [ADR 0005](adr/0005-four-layer-dag-and-wrap-first.md) govern dependency selection. The [machine-readable registry](tech_acquisition_registry.json) retains the campaign decisions and license rules.
 
 ---
 
 ## 1. Already-Adopted Baseline (Excluded from New Acquisition)
 
-These dependencies are already adopted in [projects/forge/Cargo.toml](file:///C:/Users/setup/Desktop/Broadsword/projects/forge/Cargo.toml) (member crates) or [native/manifest.toml](file:///C:/Users/setup/Desktop/Broadsword/native/manifest.toml) and are **not** re-scouted as new acquisitions:
+This inventory records declared inputs on 13 December 2026. Use it to avoid scouting an existing dependency twice. The proposals and original release claims in the following sections remain historical. Presence here does not establish runtime use, performance, provenance or permission to redistribute.
 
-- **Rust crates in `projects/forge`:** `wgpu` (`24`), `bytemuck`, `pollster` (`0.4`), `rapier3d` (`0.36.1`), `ezpz` (`0.2.29`), `ruststep` (`0.4.0`), `truck-{modeling,polymesh,meshalgo,stepio}`, `gltf` (`1.4.1`), `image` (`0.25.2`), `exr` (`1.74.3`), `png` (`0.17.16`), `jpeg-encoder` (`0.6.1`), `zune-jpeg` (`0.4.21`), `rustybuzz` (`0.20.1`), `ttf-parser` (`0.25.1`), `unicode-bidi` (`0.3.18`), `serde_json` (`1`), `sha2` (`0.10`), `openusd` / `openusd-schemas` (`0.9.0`, optional).
-- **Prebuilt native C/C++ packages in `native/manifest.toml`:** `ffmpeg-lgpl` (`9.1-15`, dynamic LGPL-3.0-or-later), `clap` (`1.2.11`, MIT header), `lldb-dap` (`23.1.7`, Apache-2.0-with-LLVM-exception tool), `opencolorio` (`2.6.0-3`, BSD-3-Clause), `occt` (`8.0.2-novtk`, dynamic LGPL-2.1), `proj-gdal` (`9.9.0` / `3.13.3`, MIT / dynamic LGPL-2.1), `openusd-native` (`26.08-py313` optional: OpenUSD + TBB `2023.2.0` + MaterialX `1.39.5` + OpenSubdiv `3.7.0`), `oidn` (`2.5.1` optional, Apache-2.0), `openusd-fixtures` (`Kitchen_set`).
+**Rust.** The 63 [Forge members](../projects/forge/Cargo.toml) at `e711f2e` declare 29 external crates directly. Versions below are [locked resolutions](../projects/forge/Cargo.lock). Member manifests specify the allowed ranges. Only [nodegraph](../projects/forge/platform/nodegraph/Cargo.toml) uses `wasm-encoder`, for development. The default [scene](../projects/forge/core/scene/Cargo.toml) feature enables both optional OpenUSD crates.
+
+`bytemuck (1.25.2)`, `exr (1.74.3)`, `faer (0.24.4)`, `gltf (1.4.1)`, `image (0.25.2)`, `jpeg-encoder (0.6.1)`, `libm (0.2.16)`, `lz4_flex (0.14.2)`, `meshopt (0.7.0)`, `openusd (0.9.0, optional, default feature)`, `openusd-schemas (0.9.0, optional, default feature)`, `parry3d (0.31.1)`, `png (0.17.16)`, `pollster (0.4.0)`, `rapier3d (0.36.1)`, `rkyv (0.8.18)`, `robust (1.2.0)`, `rustfft (6.4.1)`, `rustybuzz (0.20.1)`, `tree-sitter (0.27.2)`, `tree-sitter-json (0.24.8)`, `tree-sitter-python (0.25.0)`, `tree-sitter-rust (0.24.2)`, `ttf-parser (0.25.1)`, `unicode-bidi (0.3.18)`, `wasm-encoder (0.262.0, dev only)`, `wasmi (2.0.5)`, `wgpu (24.0.5)`, `zune-jpeg (0.4.21)`.
+
+The lock also contains `bytecheck` and `serde_json` as transitive dependencies. The former baseline entries `ezpz`, `ruststep`, `sha2`, `truck-meshalgo`, `truck-modeling`, `truck-polymesh` and `truck-stepio` are absent from this lock.
+
+**Native.** The [manifest](../native/manifest.toml) at root `50402f1` lists ten entries including the Kitchen_set fixture. License and linkage descriptions retain the registry's existing labels.
+
+`ffmpeg-lgpl (9.1-15-gf808c539ae, LGPL-3.0-or-later dynamic)`, `clap (1.2.11, MIT header-only)`, `lldb-dap (23.1.7-llvm-mingw-20261202, Apache-2.0-with-LLVM-exception tool-process)`, `opencolorio (2.6.0-3-clang64, BSD-3-Clause dynamic)`, `occt (8.0.2-novtk, LGPL-2.1-only dynamic)`, `proj-gdal (9.9.0-3.13.3, MIT / LGPL-2.1-only dynamic)`, `openusd-fixtures (Kitchen_set, TOST-1.0)`, `openusd-native (26.08-py313, optional: OpenUSD + TBB 2023.2.0 + MaterialX 1.39.5 + OpenSubdiv 3.7.0)`, `oidn (2.5.1, optional, Apache-2.0 dynamic)`, `embree (4.5.0, optional, Apache-2.0 dynamic)`.
 
 ---
 
