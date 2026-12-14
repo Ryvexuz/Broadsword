@@ -29,6 +29,7 @@ WORKSPACE = {
 }
 APP = {
     "load_session": "path", "save_session": "path", "package_game": "directory",
+    "checkpoint_session": "path",
     "set_nodegraph": "blend solid", "set_biome": "biome",
     "model_new": "", "model_set": "width|floors value", "model_subdivide": "count",
     "model_dab": "x y z radius strength pressure", "model_save": "[path]",
@@ -361,6 +362,7 @@ def inventory_scripts(src):
                          "direct_typed_operation": local_model_ids(cmd)}
     rows["attach_fem"]["limitation"] = "Attaches supplied values without solving"
     rows["graph_add"]["result"] = "node_id_as_query_text"
+    rows["checkpoint_session"]["result"] = "checkpoint_path_as_query_text"
     for name in ("study_step", "study_walk"):
         rows[name]["limitation"] = "1 through 600 ticks"
     rows["study_cam_export"]["limitation"] = "Simulation review only"

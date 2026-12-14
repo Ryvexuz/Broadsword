@@ -35,6 +35,18 @@ class StudioMatrixTests(unittest.TestCase):
         self.assertNotIn("model_set", lines)
         self.assertIsNone(actions["ModeUiAction"]["ImagePaintDrag"]["direct_typed_operation"])
 
+    def test_checkpoint_reports_a_sibling_path_and_is_host_only(self):
+        key = matrix.HOST + "lib.rs"
+        scripts = matrix.inventory_scripts(self.src)
+        row = scripts["checkpoint_session"]
+        self.assertEqual(row["arguments"], "path")
+        self.assertTrue(row["host_only"])
+        self.assertEqual(row["result"], "checkpoint_path_as_query_text")
+        self.assertIsNone(row["direct_typed_operation"])
+        renamed = self.src[key].replace('"checkpoint_session" if', '"checkpoint_old" if')
+        with self.assertRaisesRegex(ValueError, "host commands changed"):
+            matrix.inventory_scripts({**self.src, key: renamed})
+
     def test_study_and_board_use_host_scripts_and_their_actual_button_lines(self):
         scripts = matrix.inventory_scripts(self.src)
         for prefix, count in (("study", 20), ("eda", 9)):

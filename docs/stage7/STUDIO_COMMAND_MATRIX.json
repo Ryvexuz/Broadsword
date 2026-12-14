@@ -1364,7 +1364,7 @@
     "modes": 11,
     "presets": 9,
     "registered_provider_actions": 20,
-    "script_commands": 64,
+    "script_commands": 65,
     "script_queries": 17,
     "ui_fields": 11,
     "ui_pipelines": 4,
@@ -2368,6 +2368,12 @@
       "host_only": false,
       "limitation": "Publishes a summary at level://scripted/latest without editable entities",
       "result": "command_count"
+    },
+    "checkpoint_session": {
+      "arguments": "path",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "checkpoint_path_as_query_text"
     },
     "create_asset": {
       "arguments": "uri kind payload...",
