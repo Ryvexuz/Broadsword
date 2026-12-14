@@ -197,5 +197,18 @@ class MalformedTests(Base):
         self.assertEqual(self.run_main("--check")[0], 0)
 
 
+class BoundSpotChecks(Base):
+    def test_spot_check_cannot_survive_replacing_the_verdict(self):
+        key = self.selected_keys(1)[0]
+        target = "q-A|" + key
+        self.write_verdicts([vrow("q-A", key, judge="haiku")])
+        sp.record(self.root, target, "false", "opus", "tested case")
+        self.assertFalse(sp.open_rows(self.root))
+        self.write_verdicts([vrow("q-A", key, judge="sonnet")])
+        self.assertEqual(len(sp.open_rows(self.root)), 1)
+        sp.record(self.root, target, "real", "haiku", "different outcome")
+        self.assertFalse(sp.open_rows(self.root))
+
+
 if __name__ == "__main__":
     unittest.main()

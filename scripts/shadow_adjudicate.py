@@ -7,7 +7,9 @@ found it, or it is already on the board or in the records). Appends one row to <
 (header: entry, finding_key, verdict, evidence, judge, date). Rows are never deleted; a later row for the same entry and key
 replaces the earlier one when read. Refuses a verdict outside the three, an entry with no shadow record, a key that is not a
 shadow-only BLOCKING line of that entry (shadow_report.py --open prints the keys), and empty evidence or judge.
-Read-only on state/queue; never calls a model.
+A stamped finding requires a named judge independent of its coder and shadow reviewer. Its decision records
+the original tip, base, attempt and diff digest. Historic unversioned entries lack that guarantee.
+The queue is read-only. No model is called.
 """
 
 import sys
@@ -51,12 +53,16 @@ def add_verdict(root: Path, entry: str, key: str, verdict: str, evidence: str, j
             raise ValueError(f"{key!r} is ambiguous: {len(same_loc)} findings at that location; give the full key: {', '.join(sorted(same_loc))}")
         if len(same_loc) != 1:
             raise ValueError(f"unknown finding key {key!r} for {entry}; its shadow-only keys: {', '.join(sorted(keys)) or '(none)'}")
-    row = "\t".join([entry, key, verdict, evidence, judge, date or time.strftime("%Y-%m-%d", time.gmtime())])
+    stamp = sr.review_stamp(dict(entries)[entry], judge)
+    row = "\t".join([entry, key, verdict, stamp + evidence, judge, date or time.strftime("%Y-%m-%d", time.gmtime())])
     path = root / sr.VERDICT_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
-    new = not path.is_file() or path.stat().st_size == 0
-    with open(path, "a", encoding="utf-8", newline="") as f:
-        f.write((sr.VERDICT_HEADER + "\n" if new else "") + row + "\n")
+    with sr.sc._Lock(root / (str(sr.VERDICT_FILE) + ".lock")):
+        if dict(sr.load_entries(root)).get(entry) != dict(entries)[entry]:
+            raise ValueError("the reviewed entry changed before adjudication")
+        new = not path.is_file() or path.stat().st_size == 0
+        with open(path, "a", encoding="utf-8", newline="") as f:
+            f.write((sr.VERDICT_HEADER + "\n" if new else "") + row + "\n")
     return row
 
 

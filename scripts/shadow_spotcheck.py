@@ -10,7 +10,8 @@ false rows. The hash uses only the entry id and the finding key, never the verdi
 row in or out of the sample by rewording. The row key printed and taken by --record is "<entry>|<finding_key>".
 
 Default: print every due row that has no result yet in <root>/state/shadow-spotchecks.tsv (header: entry, finding_key, result,
-judge, evidence, date); exit 0. --check: same listing, exit 1 while any due row is open (for the session-end check), else 0.
+judge, evidence, date, verdict_sha256). Older six-column ledgers receive the digest in the evidence field.
+An unstamped or replaced verdict needs another spot check. Default exit 0. --check: same listing, exit 1 while any due row is open (for the session-end check), else 0.
 --record: append one result under an OS lock on <spotchecks file>.lock. Refuses a key that is not due, a key already recorded, a
 result outside real|false|unsure, empty evidence or judge, and a judge whose model FAMILY (haiku, sonnet, opus, fable or gpt:
 any name containing one, so `claude-opus-5-5` is opus) equals the family of the row's original judge (first word of the `judge`
@@ -28,14 +29,16 @@ sys.dont_write_bytecode = True  # never write .pyc files into the repo
 import argparse
 import hashlib
 import os
+import re
 import time
 from pathlib import Path
 
 VERDICT_FILE = Path("state") / "shadow-verdicts.tsv"
 SPOT_FILE = Path("state") / "shadow-spotchecks.tsv"
 VERDICT_HEADER = "entry\tfinding_key\tverdict\tevidence\tjudge\tdate"
-SPOT_HEADER = "entry\tfinding_key\tresult\tjudge\tevidence\tdate"
+LEGACY_SPOT_HEADER = "entry\tfinding_key\tresult\tjudge\tevidence\tdate"
 VERDICTS = ("real", "false", "known")
+SPOT_HEADER = LEGACY_SPOT_HEADER + "\tverdict_sha256"
 RESULTS = ("real", "false", "unsure")
 SAMPLE_MOD = 5  # 1 in 5
 
@@ -94,8 +97,29 @@ def due_rows(root: Path) -> list:
     return [cols for (e, k), cols in effective_verdicts(root).items() if cols[2] == "false" and is_selected(e, k)]
 
 
+def verdict_hash(row: list) -> str:
+    return hashlib.sha256("\t".join(row).encode("utf-8")).hexdigest()
+
+
+def spot_header(path: Path) -> str:
+    if path.is_file():
+        with path.open("rb") as f:
+            if f.readline() == (LEGACY_SPOT_HEADER + "\n").encode():
+                return LEGACY_SPOT_HEADER
+    return SPOT_HEADER
+
+
 def recorded(root: Path) -> dict:
-    return {(c[0], c[1]): c for c in _read_rows(root / SPOT_FILE, SPOT_HEADER, RESULTS, "result")}
+    path = root / SPOT_FILE
+    header = spot_header(path)
+    verdicts = effective_verdicts(root)
+    out = {}
+    for c in _read_rows(path, header, RESULTS, "result"):
+        key = (c[0], c[1])
+        stamp = c[6] if header == SPOT_HEADER else c[4].partition(" ")[0].removeprefix("verdict_sha256=")
+        if key in verdicts and stamp == verdict_hash(verdicts[key]):
+            out[key] = c
+    return out
 
 
 def open_rows(root: Path) -> list:
@@ -111,16 +135,38 @@ ORCHESTRATOR_FAMILY = "opus"
 FAMILIES = ("haiku", "sonnet", "opus", "fable", "gpt")
 
 
+def entry_value(value: str) -> str:
+    """Match Record::unesc, including a literal backslash followed by n."""
+    return re.sub(r"\\(.)", lambda m: {"n": "\n", "r": "\r"}.get(m[1], m[1]), value)
+
+
+def matches_binding(record: dict) -> bool:
+    """Verify the queue's length-prefixed review/receipt.rs field sequence."""
+    fields = ("id", "attempt", "project", "main_branch", "task", "branch", "base_head",
+              "reviewed_orig_tip", "reviewed_tip", "risk", "coder", "reviewer_model",
+              "reviewer_cli", "gate", "gate_model_used", "test_hook", "verdict", "review_file",
+              "review_sha256", "diff_sha256", "prompt_sha256")
+    if record.get("risk") == "high":
+        fields += ("done_check", "shadow_model", "shadow_verdict", "shadow_file",
+                   "shadow_sha256", "shadow_model_used", "shadow_reason", "advisory_verdict")
+    digest = hashlib.sha256()
+    for key in fields:
+        value = record.get(key, "").encode()
+        digest.update(len(value).to_bytes(8, "little"))
+        digest.update(value)
+    return digest.hexdigest() == record.get("review_binding")
+
+
 def family(name: str) -> str:
     """The family of a model name: `orchestrator` -> ORCHESTRATOR_FAMILY; a name containing a known family -> that family
     (`claude-opus-5-5` -> opus); empty or unknown -> "" (callers refuse)."""
     n = name.strip().lower()
     if n == "orchestrator":
         return ORCHESTRATOR_FAMILY
-    for f in FAMILIES:
-        if f in n:
-            return f
-    return ""
+    families = {f for f in FAMILIES if f in n}
+    if n.startswith(("codex", "openai")) or re.match(r"o[0-9]", n):
+        families.add("gpt")
+    return next(iter(families)) if len(families) == 1 else ""
 
 
 def judge_family(judge: str) -> str:
@@ -199,6 +245,15 @@ def record(root: Path, rowkey: str, result: str, judge: str, evidence: str, excl
         if not orig:
             raise ValueError(f"the original judge {row[4]!r} of {rowkey!r} has an unknown model family: cannot check independence")
         banned = {orig}
+        # New adjudications carry the actual participants, so a missing
+        # --exclude cannot admit the coder or either original reviewer.
+        if row[3].startswith("attempt="):
+            participants = dict(field.split("=", 1) for field in row[3].split(" | ", 1)[0].split() if "=" in field)
+            for role in ("coder", "gate", "shadow"):
+                actor = family(participants.get(role, ""))
+                if not actor:
+                    raise ValueError(f"missing or ambiguous {role} family in adjudication")
+                banned.add(actor)
         for x in exclude:
             xf = family(x)
             if not xf:
@@ -206,8 +261,15 @@ def record(root: Path, rowkey: str, result: str, judge: str, evidence: str, excl
             banned.add(xf)
         if jf in banned:
             raise ValueError(f"judge {judge!r} (family {jf}) is in the family of the original judge, the gating reviewer or the coder: pick an independent judge")
-        out = "\t".join([entry, key, result, judge, evidence, date or time.strftime("%Y-%m-%d", time.gmtime())])
         path = root / SPOT_FILE
+        header = spot_header(path)
+        digest = verdict_hash(row)
+        if header == LEGACY_SPOT_HEADER:
+            evidence = f"verdict_sha256={digest} {evidence}"
+        fields = [entry, key, result, judge, evidence, date or time.strftime("%Y-%m-%d", time.gmtime())]
+        if header == SPOT_HEADER:
+            fields.append(digest)
+        out = "\t".join(fields)
         new = not path.is_file() or path.stat().st_size == 0
         with open(path, "a", encoding="utf-8", newline="") as f:
             f.write((SPOT_HEADER + "\n" if new else "") + out + "\n")

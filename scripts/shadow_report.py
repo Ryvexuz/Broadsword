@@ -7,6 +7,7 @@ whether they agree, the BLOCKING lines one model found that the other did not (b
 time of the shadow review, and ends with the agreement rate over entries where the shadow gave a real PASS or FAIL.
 Read-only; never calls a model.
 
+Bound entries require the matching review files. A change of attempt or patch reopens the finding.
 Adjudication: `--open` lists every shadow-only BLOCKING line that has no verdict in <root>/state/shadow-verdicts.tsv and exits 3 when
 any are open, else 0. Verdicts (real | false | known) are recorded with scripts/shadow_adjudicate.py. The report ends with a
 summary per shadow model: findings, verdicts, precision = real / (real + false), gating misses = real findings in merged entries.
@@ -18,6 +19,7 @@ sys.dont_write_bytecode = True  # never write .pyc files into the repo
 
 import argparse
 import hashlib
+import importlib.util
 import re
 from pathlib import Path
 
@@ -32,7 +34,7 @@ def parse_entry(text: str) -> dict:
             k, v = line[:-2], ""
         else:
             continue
-        rec[k.strip()] = v.replace("\\n", "\n").replace("\\\\", "\\")
+        rec[k.strip()] = sc.entry_value(v)
     return rec
 
 
@@ -105,6 +107,40 @@ def norm_key(key: str) -> str:
     return norm_loc(key)
 
 
+def check_review_files(path: Path, rec: dict) -> None:
+    """For bound attempts the report must not invent findings from edited entry text."""
+    if path.stem != rec.get("id") or not sc.matches_binding(rec):
+        raise ValueError("queue identity or review binding changed")
+    attempt = rec.get("attempt", "")
+    if not re.fullmatch("[1-9][0-9]*", attempt):
+        raise ValueError("invalid attempt")
+    stem = path.stem if attempt == "1" else f"{path.stem}.{attempt}"
+    for role, suffix, key in (("review", "review", "blocking"), ("shadow", "shadow.review", "shadow_blocking")):
+        if role == "shadow" and rec.get("shadow_verdict") not in ("PASS", "FAIL"):
+            if rec.get(key):
+                raise ValueError("missing shadow verdict")
+            continue
+        file = path.with_name(f"{stem}.{suffix}")
+        if file.is_symlink() or not file.is_file():
+            raise ValueError(f"missing {role} file")
+        raw = file.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != rec.get(role + "_sha256"):
+            raise ValueError(f"changed {role} file")
+        header = raw.decode("utf-8").partition("\n--- raw ")[0]
+        fields = header.splitlines()
+        verdict = rec.get("shadow_verdict" if role == "shadow" else "verdict")
+        model = rec.get("shadow_model" if role == "shadow" else "reviewer_model")
+        if (f"model: {model}" not in fields or f"entry: {path.stem}" not in fields
+                or f"attempt: {attempt}" not in fields
+                or f"diff sha256: {rec.get('diff_sha256')}" not in fields
+                or not any(line.startswith(f"verdict: {verdict} (") for line in fields)):
+            raise ValueError(f"{role} header differs from the entry")
+        lines = header.partition("\nblocking:\n")[2].partition("\nminor:")[0].splitlines()
+        findings = "\n".join(line.removeprefix("  ") for line in lines)
+        if findings != rec.get(key, ""):
+            raise ValueError(f"{role} blocking findings changed")
+
+
 def load_entries(root: Path) -> list:
     """(entry id, record) for every queue entry that has a shadow record."""
     qdir = root / "state" / "queue"
@@ -114,6 +150,11 @@ def load_entries(root: Path) -> list:
             rec = parse_entry(p.read_text(encoding="utf-8", errors="replace"))
         except OSError:
             continue
+        if "review_binding" in rec and (rec.get("shadow_verdict") or rec.get("shadow_sha256")):
+            try:
+                check_review_files(p, rec)
+            except (OSError, ValueError) as err:
+                raise ValueError(f"{p.stem} has incomplete review evidence: {err}") from err
         if rec.get("shadow_verdict"):
             out.append((p.stem, rec))
     return out
@@ -164,6 +205,42 @@ def matched_by_gating(sb: list, gb: list) -> set:
     return {i for i, _ in pair_findings(sb, gb)}
 
 
+def _spotcheck():
+    spec = importlib.util.spec_from_file_location("shadow_spotcheck", Path(__file__).with_name("shadow_spotcheck.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+sc = _spotcheck()
+
+
+def review_stamp(r: dict, judge_name: str) -> str:
+    """Pin adjudication to the reviewed patch. Legacy, unversioned rows stay historical."""
+    if not any(r.get(k) for k in ("attempt", "diff_sha256", "review_sha256", "review_binding")):
+        return ""
+    if "review_binding" in r and not sc.matches_binding(r):
+        raise ValueError("recorded participants or revision do not match the review")
+    tip = r.get("reviewed_orig_tip") or r.get("reviewed_tip")
+    base, diff, attempt = r.get("base_head"), r.get("diff_sha256"), r.get("attempt")
+    if not (re.fullmatch("[0-9a-f]{40}", tip or "") and re.fullmatch("[0-9a-f]{40}", base or "")
+            and re.fullmatch("[0-9a-f]{64}", diff or "") and re.fullmatch("[1-9][0-9]*", attempt or "")):
+        raise ValueError("missing attempt, original commit or diff digest")
+    coder = sc.family(r.get("coder", ""))
+    gate = sc.family(r.get("reviewer_model", ""))
+    shadow = sc.family(r.get("shadow_model", ""))
+    judge = sc.judge_family(judge_name)
+    if not all((coder, gate, shadow, judge)) or judge in (coder, shadow):
+        raise ValueError("an independent, identified judge other than the coder and shadow reviewer is required")
+    for role, family in (("gate", gate), ("shadow", shadow)):
+        used = r.get(role + "_model_used")
+        if used and sc.family(used) != family:
+            raise ValueError(f"unconfirmed {role} identity")
+    if coder in (gate, shadow) or shadow == gate:
+        raise ValueError("the review participants do not have independent identities")
+    return f"attempt={attempt} base={base} tip={tip} diff_sha256={diff} coder={coder} gate={gate} shadow={shadow} | "
+
+
 def shadow_only(entries: list) -> list:
     """Every shadow-only BLOCKING line (gating FAIL entries included; ERROR/SKIPPED shadows have none and are skipped)."""
     out = []
@@ -172,12 +249,12 @@ def shadow_only(entries: list) -> list:
             continue
         gb, sb = unique(grouped_findings(r, "blocking")), unique(grouped_findings(r, "shadow_blocking"))
         merged = r.get("status") == "merged"
-        commit = (r.get("main_sha") if merged else "") or r.get("checked_tip") or r.get("reviewed_tip") or r.get("rebased_tip") or "-"
+        commit = r.get("reviewed_orig_tip") or (r.get("main_sha") if merged else "") or r.get("checked_tip") or r.get("reviewed_tip") or r.get("rebased_tip") or "-"
         model = r.get("shadow_model_used") or r.get("shadow_model") or "unknown"
         known = matched_by_gating(sb, gb)
         for idx, (loc, line) in enumerate(sb):
             if idx not in known:
-                out.append({"entry": eid, "commit": commit, "key": finding_id(line), "loc": loc, "line": line, "model": model, "merged": merged})
+                out.append({"record": r, "entry": eid, "commit": commit, "key": finding_id(line), "loc": loc, "line": line, "model": model, "merged": merged})
     return out
 
 
@@ -198,6 +275,13 @@ def judge(items: list, verdicts: dict) -> list:
                     v = b
             elif v is None:
                 note = f"verdict for bare {it['loc']} ignored: {len(at[(it['entry'], it['loc'])])} findings there; use the full key"
+        if v is not None:
+            try:
+                stamp = review_stamp(it.get("record", {}), v["judge"])
+                if not v["evidence"].startswith(stamp) or (not stamp and v["evidence"].startswith("attempt=")):
+                    v, note = None, "verdict belongs to a different attempt or diff"
+            except ValueError as err:
+                v, note = None, str(err)
         out.append((it, v, note))
     return out
 
@@ -244,7 +328,11 @@ def main(argv=None) -> int:
     ap.add_argument("--open", action="store_true", help="list shadow-only BLOCKING lines with no verdict; exit 3 if any, else 0")
     args = ap.parse_args(argv)
     root = Path(args.root)
-    entries = load_entries(root)
+    try:
+        entries = load_entries(root)
+    except ValueError as err:
+        print(f"refused: {err}", file=sys.stderr)
+        return 2
     if args.open:
         verdicts = load_verdicts(root)
         open_items = [(it, note) for it, v, note in judge(shadow_only(entries), verdicts) if v is None]

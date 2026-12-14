@@ -62,5 +62,28 @@ class AddTests(Base):
         self.assertEqual(len(self.verdicts_text().splitlines()), 3)  # header + both rows kept
 
 
+class PinnedReviewTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.eid = "q-20261214-111111"
+        self.text = entry("merged", "PASS", "", "x.rs:9 - wrong units")
+        self.text += ("coder = sonnet\nreviewer_model = opus\nshadow_model = gpt-x\nattempt = 1\n"
+                      f"reviewed_tip = {'a'*40}\nbase_head = {'b'*40}\ndiff_sha256 = {'c'*64}\n")
+        self.put(self.eid, self.text)
+
+    def test_only_an_independent_judge_can_close_this_finding(self):
+        for name in ("sonnet", "codex", "UNKNOWN"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                sa.add_verdict(self.root, self.eid, "x.rs:9", "real", "supporting test", name)
+
+    def test_changed_attempt_does_not_reuse_the_decision(self):
+        row = sa.add_verdict(self.root, self.eid, "x.rs:9", "real", "supporting test", "haiku")
+        self.assertEqual(self.report("--open")[0], 0)
+        self.put(self.eid, self.text.replace("attempt = 1", "attempt = 2"))
+        self.assertEqual(self.report("--open")[0], 3)
+        self.assertIn("c"*64, row)
+        self.assertIn("a"*40, row)
+
+
 if __name__ == "__main__":
     unittest.main()
