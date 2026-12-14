@@ -976,6 +976,13 @@
         "related_script": null,
         "shared_script_lines": []
       },
+      "Notebook": {
+        "arguments": "(crate::sim_notebook::Action)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
       "ReturnToTerrain": {
         "arguments": "",
         "direct_typed_operation": null,
@@ -1342,7 +1349,7 @@
   "contract_sorted_json_sha256": "11cedbc618ef06e01414b83f6dd01c15068365c3d4e94964cec6a54944d29c69",
   "counts": {
     "HostEvent": 54,
-    "ModeUiAction": 90,
+    "ModeUiAction": 91,
     "StudioAction": 11,
     "capabilities": 15,
     "executed_provider_actions": 20,
