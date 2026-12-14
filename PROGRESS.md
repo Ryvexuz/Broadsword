@@ -2,6 +2,12 @@
 
 Session snapshots, newest first.
 
+## 2026-12-13 — Thirtieth [delivery assignment](docs/DELIVERY_PLAN.md#suggested-parallel-assignments) (local Windows)
+
+- **C04.** Forge `a5eb89f` carries the same rectangular CAD study into [CAM simulation and review export](review/dispatch-c04/README.md). CAM passed 25/25. Studio initially passed 2/2, then failed the new extra-file case at 1/2. After correction 5/5 passed including Study. [Independent replay](review/dispatch-c04-replay/evidence.json) checked four exports, 648 display samples and 24 refused actions. These are local content checks on one geometry. External inspection and physical qualification remain pending.
+- **L04.** Forge `eb98af5` connects Audio Studio fader and mute state to offline recording. [Glass Orchard](review/dispatch-l04/README.md) includes the 28-second master, project and four stems. Three focused tests and eleven DAW tests passed. Before, dry and mute controls isolated the edits. The two exit-1 controls rejected corruption and overwrite. [Independent replay](review/dispatch-l04-replay/evidence.json) matched 13,440,000 PCM16 codes exactly, verified the overdub pitches and rejected three malformed projects. Clean stereo master, software takes and API controls only. Windowed recording and physical input remain open.
+- **[Board 30](review/dispatch-30/index.html).** 82 of 109 local packages verified, eight blocked, six ready and thirteen waiting. Twelve external tasks remain pending. Board 12/12, DAG 63 crates and roadmap status 71 nodes passed. [Independent checks](review/dispatch-30-replay/evidence.json) matched 121 tasks and 169 edges at Forge `eb98af5`. No roadmap node promoted.
+
 ## 2026-12-13 — Twenty-ninth [delivery assignment](docs/DELIVERY_PLAN.md#suggested-parallel-assignments) (local Windows)
 
 - **FND03.** Forge `e838d97` keeps the current plugin alive if state export returns null for a nonempty payload. The [native regression](review/dispatch-fnd03/README.md) went from 1/2 to 2/2. WebAssembly passed 5/5 and editor integration 5/5. The host handled all seven adverse modules without invalid edits. [Independent replay](review/dispatch-fnd03-replay/evidence.json) checked 17 reloads, ABI prefix rejection, module lifetime and resource limits. Trusted DLLs still lack process resource ceilings. WASM fuel and linear memory limits do not cover compilation or whole-process memory. No untrusted plugins or OS sandbox qualification.
