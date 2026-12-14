@@ -2,6 +2,11 @@
 
 Session snapshots, newest first.
 
+## 2026-12-13 — Twenty-eighth [delivery assignment](docs/DELIVERY_PLAN.md#suggested-parallel-assignments) (local Windows)
+
+- **Q04.** Root `89ab957` widens [selective execution](review/dispatch-q04/README.md) on uncertain feature assignments, member manifests and Studio source embedded by two developer tools. Both sides of renames are inspected. The validator rejects malformed and ambiguous graphs. Final Python 30/30, Rust 17/17 and 141/141 graph comparisons passed. All seven paired fixture outcomes matched a workspace run, including five injected failures. The original manifest edit missed a sibling failure. [Independent replay](review/dispatch-q04-replay/README.md) checked 1,980 paths, 24 metadata controls and 63 closures. Only audio-device, destruction and fluids stayed scoped across 63 production probes. No speedup or full Forge test run is claimed.
+- **M02** remains blocked as described below. The [board](review/dispatch-28/index.html) records 78 of 109 local packages verified, eight blocked and 12 external items pending. All 12 board checks, the 63-crate dependency check, 71-node status check and both validators passed. H05 remains open for Model session embedding and tablet sculpting, study projects, interactive Paint, Engine, CAD, Audio, Media, EDA and Geo wiring, Sim notebooks and Dev semantic controls.
+
 ## 2026-12-13 — Assignment 28 checkpoint (local Windows)
 
 - **M02 blocked.** At root `35844e0` and Forge `58ecbfa`, the [inventory](review/dispatch-m02/README.md) passed 17 checks and the [independent review](review/dispatch-m02-replay/README.md) passed 19 including verification of 277 file hashes. The approved inputs contained no cleared artist-authored USD character. The two scene exporters receive reduced geometry and hierarchy data. One writes fixed units and generated names. No character import, native USD run or binary layer parsing is claimed. The last board predates this finding.
