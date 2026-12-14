@@ -81,6 +81,9 @@ impl<'a> Run<'a> {
         if let Some(why) = self.test_hook_refusal() {
             return Err(self.leave_train(BLOCKED, &why, EXIT_RETRY));
         }
+        if let Some(why) = self.review_problem() {
+            return Err(self.leave_train(BLOCKED, &why, EXIT_RETRY));
+        }
         let tip = self.g(wtgit::branch_tip(&dir, &branch))?;
         if tip != reviewed {
             return Err(self.leave_train(STALE, &format!("branch changed after the review: `{branch}` was reviewed at {} but is at {} now; nothing was merged. Run `queue run --entry {}` to check and review it again", short(&reviewed), short(&tip), self.e.id()), EXIT_RETRY));
@@ -163,6 +166,8 @@ impl<'a> Run<'a> {
                 self.e.set("rebased_tip", now.clone());
                 self.e.set("checked_tip", now.clone());
                 self.e.set("reviewed_tip", now.clone());
+                // Only after comparing the complete patch sequence above.
+                self.bind_review();
                 self.e.set("check_deferred", "yes");
                 self.e.set("train_checked", "");
                 self.save()?;

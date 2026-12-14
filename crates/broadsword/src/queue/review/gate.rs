@@ -25,6 +25,9 @@ pub struct Gate {
 /// `reviewer_model_high_fallback` as the Claude fallback for a skipped GPT call; any other coder is gated by `reviewer_model_high`.
 /// Err names the problem when no allowed model is left.
 pub fn gating_model(cfg: &Config, risk: &str, coder: &str) -> Result<Gate, String> {
+    if coder.trim().is_empty() || reviewer::ambiguous_identity(coder) {
+        return Err("a single, unambiguous coder identity is required".into());
+    }
     let claude = |m: &str, why: String| Gate {
         backend: GateBackend::Claude,
         model: m.to_string(),
@@ -75,7 +78,7 @@ pub(crate) fn effort_for<'a>(cfg: &'a Config, risk: &str) -> &'a str {
 
 /// Same model? Compared by family (`sonnet` and `claude-sonnet-4-5` are the same), case-insensitively.
 pub(super) fn same_model(a: &str, b: &str) -> bool {
-    reviewer::model_family(a) == reviewer::model_family(b)
+    reviewer::shadow_family(a) == reviewer::shadow_family(b)
 }
 
 /// Deterministic routing tier metadata from risk level and diff size for review telemetry & prompt budgeting.

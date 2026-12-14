@@ -111,6 +111,7 @@ pub fn cmd_show(cfg: &Config, id: &str) -> ExitCode {
         ("rebased tip", "rebased_tip"),
         ("checked commit", "checked_tip"),
         ("reviewed commit", "reviewed_tip"),
+        ("original reviewed commit", "reviewed_orig_tip"),
         ("reviewer CLI", "reviewer_cli"),
         ("test hook", "test_hook"),
         ("review calls", "review_calls"),
@@ -123,6 +124,9 @@ pub fn cmd_show(cfg: &Config, id: &str) -> ExitCode {
         ("review tokens in", "tokens_in"),
         ("review tokens out", "tokens_out"),
         ("review file", "review_file"),
+        ("review sha256", "review_sha256"),
+        ("diff sha256", "diff_sha256"),
+        ("prompt sha256", "prompt_sha256"),
         ("shadow verdict", "shadow_verdict"),
         ("shadow reason", "shadow_reason"),
         ("shadow model", "shadow_model"),
@@ -131,6 +135,8 @@ pub fn cmd_show(cfg: &Config, id: &str) -> ExitCode {
         ("shadow tokens (in+out)", "shadow_tokens"),
         ("shadow seconds", "shadow_secs"),
         ("shadow file", "shadow_file"),
+        ("shadow sha256", "shadow_sha256"),
+        ("advisory file", "advisory_file"),
         ("main commit", "main_sha"),
         ("merge train", "train"),
         ("position in the train", "train_pos"),
@@ -175,7 +181,11 @@ pub fn cmd_show(cfg: &Config, id: &str) -> ExitCode {
         ("blocking findings", "blocking"),
         ("minor findings", "minor"),
         (
-            "shadow blocking findings (recorded only, never gating)",
+            if e.get("risk") == "high" {
+                "shadow blocking findings (disagreement blocks the merge)"
+            } else {
+                "shadow blocking findings (recorded only, never gating)"
+            },
             "shadow_blocking",
         ),
     ] {

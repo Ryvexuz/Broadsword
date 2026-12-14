@@ -40,7 +40,7 @@ impl Run<'_> {
             ("gating reviewer", self.e.get("reviewer_model").to_string()),
             ("coder", self.e.get("coder").to_string()),
         ] {
-            if reviewer::model_family(&model) == reviewer::model_family(&other) {
+            if reviewer::shadow_family(&model) == reviewer::shadow_family(&other) {
                 let reason = self.secrets.redact(&format!(
                     "the advisory model `{model}` is the same family as the {role} `{other}`"
                 ));
@@ -53,7 +53,17 @@ impl Run<'_> {
                 return None;
             }
         }
-        let path = queue_dir(self.cfg).join(format!("{}.advisory", self.e.id()));
+        let attempt = self.e.get_num("attempt").unwrap_or(1);
+        let path = queue_dir(self.cfg).join(if attempt <= 1 {
+            format!("{}.advisory", self.e.id())
+        } else {
+            format!("{}.{attempt}.advisory", self.e.id())
+        });
+        let mut record = crate::record::Record::parse(&path, "");
+        record.set("entry", self.e.id());
+        for key in ["attempt", "reviewed_tip", "base_head", "diff_sha256", "prompt_sha256"] {
+            record.set(key, self.e.get(key));
+        }
         self.e.set(
             "advisory_file",
             path.strip_prefix(&self.cfg.root)
@@ -66,7 +76,7 @@ impl Run<'_> {
             secrets: self.secrets.clone(),
             model,
             prompt: self.secrets.redact(prompt),
-            record: crate::record::Record::parse(&path, ""),
+            record,
         })
     }
 }

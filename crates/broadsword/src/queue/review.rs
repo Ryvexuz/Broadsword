@@ -3,9 +3,11 @@ use super::view::short;
 use super::{Run, EXIT_REJECTED, EXIT_RETRY, R, REJECTED, STALE};
 use crate::config::Config;
 use crate::reviewer::{self, CallError};
+use crate::task::sha256_hex;
 use crate::wtgit;
 
 mod gate;
+mod receipt;
 mod shadow;
 
 #[cfg(test)]
@@ -173,9 +175,11 @@ impl<'a> Run<'a> {
         let used = if self.e.get("gate") == "gpt" && review.model_reported != Some(true) {
             "model not reported".to_string()
         } else {
-            review.models_used.join(", ")
+            review.answering_models()
         };
         self.e.set("gate_model_used", used);
+        self.e.set("diff_sha256", sha256_hex(diff.as_bytes()));
+        self.e.set("prompt_sha256", sha256_hex(prompt.as_bytes()));
         let verdict = reviewer::judge(&review);
         let file = self.write_review(
             &model,
@@ -228,6 +232,7 @@ impl<'a> Run<'a> {
         // Persist the reservation together with the gate. A crash between these
         // two reviews must never look like a completed high-risk comparison.
         let shadow = self.reserve_shadow();
+        self.bind_review();
         self.save()?;
         self.log("review", &format!("{} by `{model}` (gate: {}); {} blocking, {} minor; cost {} USD; full output in {file}", self.e.get("verdict"), self.e.get("gate"), verdict.blocking.len(), verdict.minor.len(), review.cost_usd.as_deref().unwrap_or("unknown")))?;
         if let Some(advisory) = advisory {
@@ -328,14 +333,15 @@ impl<'a> Run<'a> {
     /// a PASS without a recorded reviewed or checked commit, or for another commit -> `stale` (`queue run --entry` starts a fresh attempt).
     pub(super) fn recorded_verdict_ok(&mut self) -> R<()> {
         let id = self.e.id().to_string();
-        if self.e.get("risk") == "high" && !has_mechanical_donecheck(self.e.get("done_check")) {
-            return Err(self.blocked("high-risk entry requires at least one mechanically executed donecheck command (`broadsword build|run ...`); none was run (`NOT RUN (manual)` alone or missing Done check cannot pass `--risk high`)"));
-        }
-        if self.e.get("risk") == "high" && self.e.get("shadow_verdict") == "PENDING" {
-            return Err(self.blocked("high-risk comparison interrupted before recording its result; blocked for human review"));
-        }
         let recorded_v = self.e.get("verdict").to_string();
-        if let Some(msg) = self.high_risk_disagreement(&recorded_v) {
+        let (checked, reviewed) = (
+            self.e.get("checked_tip").to_string(),
+            self.e.get("reviewed_tip").to_string(),
+        );
+        if recorded_v == "PASS" && (checked.is_empty() || reviewed.is_empty() || checked != reviewed) {
+            return Err(self.end(STALE, &format!("the recorded PASS does not name the checked commit (checked `{}`, reviewed `{}`), so it cannot be trusted; nothing was merged. Run `queue run --entry {id}` to check and review it again", short(&checked), short(&reviewed)), EXIT_RETRY));
+        }
+        if let Some(msg) = self.review_problem() {
             return Err(self.blocked(&msg));
         }
         if recorded_v != "PASS" {
@@ -348,13 +354,6 @@ impl<'a> Run<'a> {
                 blocking
             };
             return Err(self.end(REJECTED, &format!("the `{model}` reviewer FAILED it: {why}. The task is still running and its worktree is kept: fix, commit, and queue it again with `queue add`. Full review: {file}"), EXIT_REJECTED));
-        }
-        let (checked, reviewed) = (
-            self.e.get("checked_tip").to_string(),
-            self.e.get("reviewed_tip").to_string(),
-        );
-        if checked.is_empty() || reviewed.is_empty() || checked != reviewed {
-            return Err(self.end(STALE, &format!("the recorded PASS does not name the checked commit (checked `{}`, reviewed `{}`), so it cannot be trusted; nothing was merged. Run `queue run --entry {id}` to check and review it again", short(&checked), short(&reviewed)), EXIT_RETRY));
         }
         Ok(())
     }
@@ -380,16 +379,18 @@ impl<'a> Run<'a> {
         let path = queue_dir(self.cfg).join(&name);
         let or_unknown = |o: Option<String>| o.unwrap_or_else(|| "unknown".into());
         let text = format!(
-            "entry: {}\nattempt: {attempt}\ntask: {}\nbackend: {}\nreviewer cli: {}\ntest_hook: {}\ngate: {}\nmodel: {model}\nmodels reported by the backend: {}\nrisk: {}\ncoder: {}\nreviewed commit: {tip}\ndiff base: {base}\nprompt bytes: {prompt_bytes}\ncost_usd: {}\ninput tokens: {}\noutput tokens: {}\nverdict: {} (answer followed the format: {})\n{}blocking:\n{}\nminor:\n{}\n--- raw reviewer output (exactly as printed) ---\n{}\n",
+            "entry: {}\nattempt: {attempt}\ntask: {}\nbackend: {}\nreviewer cli: {}\ntest_hook: {}\ngate: {}\nmodel: {model}\nmodels reported by the backend: {}\nrisk: {}\ncoder: {}\nreviewed commit: {tip}\ndiff base: {base}\ndiff sha256: {}\nprompt sha256: {}\nprompt bytes: {prompt_bytes}\ncost_usd: {}\ninput tokens: {}\noutput tokens: {}\nverdict: {} (answer followed the format: {})\n{}blocking:\n{}\nminor:\n{}\n--- raw reviewer output (exactly as printed) ---\n{}\n",
             self.e.id(),
             self.e.get("task"),
             via.0,
             via.1,
             via.2,
             self.e.get("gate"),
-            if r.models_used.is_empty() { "-".to_string() } else { r.models_used.join(", ") },
+            self.e.get("gate_model_used"),
             self.e.get("risk"),
             self.e.get("coder"),
+            self.e.get("diff_sha256"),
+            self.e.get("prompt_sha256"),
             or_unknown(r.cost_usd.clone()),
             or_unknown(r.input_tokens.map(|n| n.to_string())),
             or_unknown(r.output_tokens.map(|n| n.to_string())),
@@ -401,6 +402,7 @@ impl<'a> Run<'a> {
             r.raw
         );
         let text = self.secrets.redact(&text);
+        self.e.set("review_sha256", sha256_hex(text.as_bytes()));
         let tmp = path.with_extension("review.tmp");
         let written =
             std::fs::write(&tmp, text.as_bytes()).and_then(|_| std::fs::rename(&tmp, &path));

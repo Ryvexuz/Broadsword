@@ -919,3 +919,71 @@ fn high_risk_gating_and_shadow_disagreement_blocks_merge() {
     assert_eq!(r.head(), main_before, "main must remain unchanged when gate and shadow disagree");
 }
 
+
+#[test]
+fn resumed_merge_rechecks_review_identity_and_dissent() {
+    let mut unsafe_cases = Vec::new();
+    for (case, risk, reviewer, shadow, advisory) in [
+        ("same", "low", "claude-sonnet-4-5", "", ""),
+        ("absent", "low", "", "", ""),
+        ("dissent", "high", "opus", "FAIL", ""),
+        ("pending", "high", "opus", "PENDING", ""),
+        ("advisory", "high", "opus", "", "FAIL"),
+    ] {
+        let r = Root::new(case, 30);
+        let base = r.head();
+        let task = r.started("src");
+        let tip = r.commit(&r.wt(&task), "src/new.txt", "from worker\n", "edit");
+        let e = if risk == "high" {
+            r.add_high_checked(&task, "sonnet")
+        } else {
+            r.add(&task, "low", "sonnet")
+        };
+        // edit_entry writes the on-disk format verbatim, including escaped newlines.
+        let done = r"1 runnable, 1 run by the queue\n[1] RUN: broadsword build p\n  result: PASS; exit 0";
+        r.edit_entry(
+            &e,
+            &[
+                ("status", "running"),
+                ("step", "merge"),
+                ("attempt", "1"),
+                ("pid", "4000000"),
+                ("main_branch", "main"),
+                ("base_head", &base),
+                ("checked_tip", &tip),
+                ("reviewed_tip", &tip),
+                ("verdict", "PASS"),
+                ("done_check", done),
+                ("reviewer_model", reviewer),
+                ("shadow_verdict", shadow),
+                ("advisory_verdict", advisory),
+            ],
+        );
+        let out = r.run(&["queue", "run"]);
+        let head = r.head();
+        let reason = r.field(&e, "reason");
+        println!(
+            "case={case} code={} status={} base={base} tip={tip} head={head} reason={reason}",
+            out.code,
+            r.status(&e)
+        );
+        let expected = match case {
+            "same" | "absent" => "reviewer identity",
+            "pending" => "interrupted",
+            _ => "disagreed",
+        };
+        if !reason.contains(expected)
+            || head != base
+            || r.calls() != 0
+            || r.p().join("src/new.txt").exists()
+            || !matches!(r.status(&e).as_str(), "blocked" | "stale")
+            || out.code != 3
+        {
+            unsafe_cases.push(case);
+        }
+    }
+    assert!(
+        unsafe_cases.is_empty(),
+        "unprotected cases: {unsafe_cases:?}"
+    );
+}

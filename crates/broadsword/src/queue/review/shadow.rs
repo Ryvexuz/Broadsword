@@ -9,6 +9,9 @@ pub(in crate::queue) struct DeferredShadow {
     task: String,
     attempt: String,
     tip: String,
+    base: String,
+    coder: String,
+    diff_hash: String,
     verdict: String,
     prompt: String,
 }
@@ -20,6 +23,9 @@ impl DeferredShadow {
             task: run.e.get("task").to_string(),
             attempt: run.e.get("attempt").to_string(),
             tip: run.e.get("reviewed_tip").to_string(),
+            base: run.e.get("base_head").to_string(),
+            coder: run.e.get("coder").to_string(),
+            diff_hash: run.e.get("diff_sha256").to_string(),
             verdict: run.e.get("verdict").to_string(),
             prompt,
         }
@@ -39,6 +45,10 @@ impl DeferredShadow {
             && entry.get("attempt") == self.attempt
             && !self.tip.is_empty()
             && original == self.tip
+            && entry.get("base_head") == self.base
+            && entry.get("coder") == self.coder
+            && entry.get("diff_sha256") == self.diff_hash
+            && entry.get("prompt_sha256") == sha256_hex(self.prompt.as_bytes())
             && entry.get("verdict") == self.verdict
             && entry.get("shadow_model") == cfg.shadow_reviewer_model
             && entry.get("shadow_verdict") == "DEFERRED")
@@ -145,7 +155,7 @@ impl Run<'_> {
         self.e.set("shadow_file", file);
         self.e.set(
             "shadow_model_used",
-            self.secrets.redact(&review.models_used.join(", ")),
+            self.secrets.redact(&review.answering_models()),
         );
         self.e.set(
             "shadow_cost_usd",
@@ -176,6 +186,9 @@ impl Run<'_> {
         let reason = self.secrets.redact(reason);
         self.e.set("shadow_verdict", verdict);
         self.e.set("shadow_reason", &reason);
+        if self.e.get("risk") == "high" {
+            self.bind_review();
+        }
         self.save()?;
         let policy = if self.e.get("risk") == "high" {
             "disagreement blocks the merge"
@@ -226,6 +239,10 @@ impl Run<'_> {
             "entry: {}
 attempt: {attempt}
 shadow review: {policy}
+reviewed commit: {}
+diff base: {}
+diff sha256: {}
+prompt sha256: {}
 model: {model}
 models reported: {}
 verdict: {} (answer followed the format: {})
@@ -235,7 +252,14 @@ verdict: {} (answer followed the format: {})
 {}
 ",
             self.e.id(),
-            r.models_used.join(", "),
+            match self.e.get("reviewed_orig_tip") {
+                "" => self.e.get("reviewed_tip"),
+                original => original,
+            },
+            self.e.get("base_head"),
+            self.e.get("diff_sha256"),
+            self.e.get("prompt_sha256"),
+            r.answering_models(),
             if v.pass { "PASS" } else { "FAIL" },
             if v.parsed && r.invalid.is_none() {
                 "yes"
@@ -262,6 +286,7 @@ verdict: {} (answer followed the format: {})
             r.raw
         );
         let text = self.secrets.redact(&text);
+        self.e.set("shadow_sha256", sha256_hex(text.as_bytes()));
         let tmp = path.with_extension("review.tmp");
         if let Err(e) =
             std::fs::write(&tmp, text.as_bytes()).and_then(|_| std::fs::rename(&tmp, &path))

@@ -126,6 +126,9 @@ impl<'a> Run<'a> {
             }
             return self.log("merge", &format!("the reviewed commit {} is already on main (HEAD {} contains it): recorded as merged", short(&reviewed), short(&head)));
         }
+        // Recovery above only accounts for an existing fast-forward. Before moving
+        // trunk, apply the same review checks even when resuming directly here.
+        self.recorded_verdict_ok()?;
         let dirty = self.g(wtgit::status_porcelain_plain(&dir))?;
         if !dirty.is_empty() {
             return Err(self.blocked(&format!("the main checkout got uncommitted or untracked changes while the review ran ({}); nothing merged", some(&dirty))));
@@ -583,6 +586,15 @@ pub(super) fn merge_members<'a>(
     if !dirty.is_empty() {
         for (mut r, t) in members {
             let c = r.leave_train(BLOCKED, &format!("the main checkout got uncommitted or untracked changes while merge train {train_id} was checked ({}); nothing merged", some(&dirty)), EXIT_RETRY);
+            finish_member(cfg, r, code_num(c), t, rows, worst);
+        }
+        return settled;
+    }
+    // The combined check may have taken long enough for a review artifact
+    // to disappear or change. Keep every branch if any receipt is invalid.
+    if let Some(why) = members.iter().find_map(|(r, _)| r.review_problem()) {
+        for (mut r, t) in members {
+            let c = r.leave_train(BLOCKED, &format!("merge train {train_id} stopped before fast-forward: {why}"), EXIT_RETRY);
             finish_member(cfg, r, code_num(c), t, rows, worst);
         }
         return settled;
