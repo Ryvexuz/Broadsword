@@ -486,6 +486,20 @@
         "related_script": null,
         "shared_script_lines": []
       },
+      "DevBookmark": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "DevBuildDebug": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
       "DevCursorDown": {
         "arguments": "",
         "direct_typed_operation": null,
@@ -494,6 +508,13 @@
         "shared_script_lines": []
       },
       "DevCursorUp": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "DevDiff": {
         "arguments": "",
         "direct_typed_operation": null,
         "named_in_host_lib": true,
@@ -536,6 +557,13 @@
         "shared_script_lines": []
       },
       "DevPrevFile": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "DevReopen": {
         "arguments": "",
         "direct_typed_operation": null,
         "named_in_host_lib": true,
@@ -595,35 +623,49 @@
         "arguments": "",
         "direct_typed_operation": null,
         "named_in_host_lib": true,
-        "related_script": null,
+        "related_script": "eda_clear",
         "shared_script_lines": []
       },
       "EdaExportGerber": {
         "arguments": "",
         "direct_typed_operation": null,
         "named_in_host_lib": true,
-        "related_script": null,
+        "related_script": "eda_export",
         "shared_script_lines": []
+      },
+      "EdaProject": {
+        "arguments": "(&'static str)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": [
+          "eda_save",
+          "eda_open",
+          "eda_route vcc top",
+          "eda_route vcc bottom",
+          "eda_route gnd top",
+          "eda_route gnd bottom"
+        ]
       },
       "EdaRunDrc": {
         "arguments": "",
         "direct_typed_operation": null,
         "named_in_host_lib": true,
-        "related_script": null,
+        "related_script": "eda_drc",
         "shared_script_lines": []
       },
       "EdaToggleCell": {
         "arguments": "{ gx: usize, gy: usize }",
         "direct_typed_operation": null,
         "named_in_host_lib": true,
-        "related_script": null,
+        "related_script": "eda_toggle",
         "shared_script_lines": []
       },
       "EdaToggleLayer": {
         "arguments": "",
         "direct_typed_operation": null,
         "named_in_host_lib": true,
-        "related_script": null,
+        "related_script": "eda_layer",
         "shared_script_lines": []
       },
       "GeoAdjustElevation": {
@@ -905,6 +947,36 @@
         "named_in_host_lib": true,
         "related_script": null,
         "shared_script_lines": []
+      },
+      "StudyCommand": {
+        "arguments": "(&'static str)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": [
+          "study_show",
+          "study_new",
+          "study_hide",
+          "study_save",
+          "study_open",
+          "study_length -100",
+          "study_length 100",
+          "study_depth -10",
+          "study_depth 10",
+          "study_height -10",
+          "study_height 10",
+          "study_load -0.25",
+          "study_load 0.25",
+          "study_material",
+          "study_support",
+          "study_play",
+          "study_step 1",
+          "study_walk 15",
+          "study_reset",
+          "study_cam",
+          "study_cam_export",
+          "study_cam_hide"
+        ]
       }
     },
     "StudioAction": {
@@ -940,7 +1012,7 @@
         "arguments": "",
         "direct_typed_operation": null,
         "named_in_host_lib": false,
-        "related_script": null,
+        "related_script": "eda_export",
         "shared_script_lines": []
       },
       "GeoBuildLevel": {
@@ -1193,7 +1265,7 @@
   "contract_sorted_json_sha256": "11cedbc618ef06e01414b83f6dd01c15068365c3d4e94964cec6a54944d29c69",
   "counts": {
     "HostEvent": 54,
-    "ModeUiAction": 73,
+    "ModeUiAction": 79,
     "StudioAction": 11,
     "capabilities": 15,
     "executed_provider_actions": 20,
@@ -1201,8 +1273,8 @@
     "modes": 11,
     "presets": 9,
     "registered_provider_actions": 20,
-    "script_commands": 35,
-    "script_queries": 15,
+    "script_commands": 64,
+    "script_queries": 17,
     "ui_fields": 11,
     "ui_pipelines": 4,
     "wire_operations": 9
@@ -2212,6 +2284,61 @@
       "host_only": false,
       "result": "command_count"
     },
+    "eda_clear": {
+      "arguments": "",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "eda_drc": {
+      "arguments": "",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "eda_export": {
+      "arguments": "[directory]",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "limitation": "Two direct nets on a fixed two-layer continuity board",
+      "result": "command_count"
+    },
+    "eda_layer": {
+      "arguments": "top|bottom",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "eda_open": {
+      "arguments": "[path]",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "eda_route": {
+      "arguments": "vcc|gnd top|bottom",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "eda_save": {
+      "arguments": "[path]",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "eda_toggle": {
+      "arguments": "gx gy",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "eda_verify": {
+      "arguments": "directory",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
     "focus_asset": {
       "arguments": "uri x y z",
       "direct_typed_operation": null,
@@ -2403,6 +2530,12 @@
       "host_only": false,
       "result": "query_text"
     },
+    "query eda": {
+      "arguments": "",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "query_text"
+    },
     "query graph": {
       "arguments": "",
       "direct_typed_operation": null,
@@ -2453,6 +2586,12 @@
       "host_only": false,
       "result": "query_text"
     },
+    "query study": {
+      "arguments": "",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "query_text"
+    },
     "query theme": {
       "arguments": "",
       "direct_typed_operation": null,
@@ -2500,6 +2639,129 @@
       "arguments": "theme",
       "direct_typed_operation": null,
       "host_only": false,
+      "result": "command_count"
+    },
+    "study_cam": {
+      "arguments": "[x_mm y_mm]",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "study_cam_export": {
+      "arguments": "[directory]",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "limitation": "Simulation review only",
+      "result": "command_count"
+    },
+    "study_cam_hide": {
+      "arguments": "",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "study_cam_verify": {
+      "arguments": "directory",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "study_depth": {
+      "arguments": "delta_mm",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "study_edit": {
+      "arguments": "x_mm y_mm z_mm load_kn cantilever|pin-roller aluminum|steel",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "study_height": {
+      "arguments": "delta_mm",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "study_hide": {
+      "arguments": "",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "study_length": {
+      "arguments": "delta_mm",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "study_load": {
+      "arguments": "delta_kn",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "study_material": {
+      "arguments": "",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "study_new": {
+      "arguments": "",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "study_open": {
+      "arguments": "[path]",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "study_play": {
+      "arguments": "",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "study_reset": {
+      "arguments": "",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "study_save": {
+      "arguments": "[path]",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "study_show": {
+      "arguments": "",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "study_step": {
+      "arguments": "ticks",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "limitation": "1 through 600 ticks",
+      "result": "command_count"
+    },
+    "study_support": {
+      "arguments": "",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "command_count"
+    },
+    "study_walk": {
+      "arguments": "ticks",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "limitation": "1 through 600 ticks",
       "result": "command_count"
     },
     "switch_mode": {

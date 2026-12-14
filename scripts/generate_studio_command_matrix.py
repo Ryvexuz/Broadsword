@@ -6,6 +6,7 @@ This inventory covers the Studio host, not the separate Broadsword runner MCP.
 import argparse
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import sys
@@ -37,13 +38,23 @@ APP = {
     "graph_add": "name x y parameters...", "graph_disconnect": "to port",
     "graph_connect": "from to port", "graph_rewire": "from to port",
     "graph_set": "node value|factor number", "graph_undo": "", "graph_redo": "",
+    "study_show": "", "study_hide": "", "study_new": "",
+    "study_edit": "x_mm y_mm z_mm load_kn cantilever|pin-roller aluminum|steel",
+    "study_length": "delta_mm", "study_depth": "delta_mm", "study_height": "delta_mm",
+    "study_load": "delta_kn", "study_material": "", "study_support": "",
+    "study_play": "", "study_step": "ticks", "study_walk": "ticks", "study_reset": "",
+    "study_open": "[path]", "study_save": "[path]", "study_cam": "[x_mm y_mm]",
+    "study_cam_hide": "", "study_cam_export": "[directory]", "study_cam_verify": "directory",
+    "eda_route": "vcc|gnd top|bottom", "eda_layer": "top|bottom", "eda_toggle": "gx gy",
+    "eda_clear": "", "eda_drc": "", "eda_open": "[path]", "eda_save": "[path]",
+    "eda_export": "[directory]", "eda_verify": "directory",
 }
 QUERIES = {
     "mode": "", "theme": "", "audio_fx": "", "core_copies": "", "asset_count": "",
     "camera": "", "selected": "", "key": "binding", "asset_version": "uri",
     "part_mass": "part_id", "part_sf": "part_id",
 }
-APP_QUERIES = {"biome", "nodegraph", "graph", "model"}
+APP_QUERIES = {"biome", "nodegraph", "graph", "model", "study", "eda"}
 
 # Related behavior does not establish identical edits or shared state.
 RELATED = {
@@ -54,6 +65,8 @@ RELATED = {
     "AudioCycleMasterFx": "set_audio_fx", "ImageCycleProcSolid": "set_nodegraph",
     "ImageProcUndo": "graph_undo", "ImageProcRedo": "graph_redo",
     "Undo": "model_undo", "Redo": "model_redo",
+    "EdaToggleLayer": "eda_layer", "EdaToggleCell": "eda_toggle", "EdaRunDrc": "eda_drc",
+    "EdaClearTraces": "eda_clear", "EdaExportGerber": "eda_export",
 }
 PRESETS = {
     "Dcc": ("preview", "Bind a DCC material preview"),
@@ -130,13 +143,50 @@ def check_contract(live, spec):
             "live contract differs from CAPABILITY_CONTRACT_SPEC.json")
 
 
+def check_runtime_tests(text):
+    # --test-threads=1 --nocapture prints the descriptor test's status
+    # on a separate line after the provider records.
+    source = (FORGE / "host/desktop-studio/tests/command_matrix.rs").read_text(encoding="utf-8")
+    expected = re.findall(r"^#\[test\]\s+fn (\w+)\(", source, re.M)
+    descriptor = "api01_descriptors_are_distinct_from_live_provider_results"
+    require(descriptor in expected and len(expected) == source.count("#[test]"),
+            "unrecognized command_matrix test declaration")
+    count = len(expected)
+    lines = text.splitlines()
+    require([s for s in lines if s.startswith("running ")] == [f"running {count} tests"],
+            "need the full command_matrix suite")
+    summary = [s for s in lines if s.startswith("test result: ")]
+    require(len(summary) == 1 and re.fullmatch(
+        rf"test result: ok\. {count} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"
+        r"(?:; finished in [0-9.]+s)?", summary[0]), "need a full passing command_matrix transcript")
+    statuses = [s for s in lines if s.startswith("test ") and not s.startswith("test result: ")]
+    required = [f"test {name} ... " + ("API01_CONTRACT_BEGIN" if name == descriptor else "ok")
+                for name in expected]
+    require(sorted(statuses) == sorted(required) and lines.count("ok") == 1
+            and lines.index("API01_CONTRACT_END") < lines.index("ok") < lines.index(summary[0]),
+            "missing, failed or unexpected command_matrix test")
+    start, end = lines.index("API01_CONTRACT_END"), lines.index("ok")
+    require(all(start < i < end for i, line in enumerate(lines)
+                if line.startswith(("API01_RESULT=", "API01_UI="))),
+            "runtime records outside the live provider test")
+
+
+def check_runtime_report(report):
+    require(type(report["is_software_fallback"]) is bool, "expected boolean software fallback flag")
+    metrics = report["metrics"]
+    require(isinstance(metrics, dict) and all(
+        type(v) in (int, float) and -math.inf < v < math.inf for v in metrics.values()),
+        "expected finite numeric metrics")
+    require(isinstance(report["details"], dict)
+            and all(isinstance(v, str) for v in report["details"].values()),
+            "expected string details")
+    require(report["output_uri"] is None or isinstance(report["output_uri"], str), "invalid output URI")
+
+
 def parse_runtime(text, spec):
     require(text.count("API01_CONTRACT_BEGIN") == text.count("API01_CONTRACT_END") == 1,
             "expected one live provider export")
-    summary = re.findall(r"^test result: (.*)$", text, re.M)
-    require(len(summary) == 1 and re.match(
-        r"ok\. [1-9]\d* passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\b", summary[0]),
-        "need a full passing command_matrix transcript")
+    check_runtime_tests(text)
     live = load(between(text, "API01_CONTRACT_BEGIN", "API01_CONTRACT_END"))
     check_contract(live, spec)
     ui = [load(s) for s in re.findall(r"^API01_UI=(.+)$", text, re.M)]
@@ -155,6 +205,7 @@ def parse_runtime(text, spec):
                     response["payload"]["kind"] == "backend_completed",
                     "missing execution report")
             report = response["payload"]["report"]
+            check_runtime_report(report)
             key = (report["capability_id"], backend, report["action"])
             require(report["backend_id"] == backend, "mismatched backend identity")
             result = {
@@ -273,8 +324,29 @@ def inventory_scripts(src):
     same(re.findall(r'^        "(\w+)" =>', script.split("fn eval_query(", 1)[1], re.M),
          QUERIES, "workspace queries")
     host = set(re.findall(r'^                "(\w+)"(?: if[^\n]+)? =>', wrapper, re.M))
+    same(re.findall(r'tokens\[0\]\.starts_with\("(\w+)"\)', wrapper),
+         {"model_", "graph_", "study_", "eda_"}, "host script prefixes")
     for prefix, name in [("model", "model_editor"), ("graph", "material_graph")]:
         host.update(re.findall(fr'"({prefix}_[a-z]+)"', src[HOST + name + ".rs"]))
+    # Count commands in the handlers, never their button labels. A stale
+    # button must not keep a deleted handler in the inventory.
+    for prefix, module, start, end in [
+        ("study", "study_panel", "fn revised(", "pub(crate) fn render("),
+        ("eda", "eda_project", "fn eda_command(", "pub(crate) fn present("),
+    ]:
+        handler = between(src[HOST + module + ".rs"], start, end)
+        route = (f'if tokens[0].starts_with("{prefix}_") || tokens == ["query", "{prefix}"] {{ '
+                 f'let reply = self.{prefix}_command(line)')
+        require(route in " ".join(wrapper.split()), f"missing {prefix} dispatch")
+        require(f'["query", "{prefix}"]' in handler, f"missing {prefix} query handler")
+        # Ignore repeated literals inside a handler, such as the inner
+        # save/open choice after the outer dispatch has already matched.
+        arms = re.findall(r'^\s*\[("[^]]+)\]\s*=>', handler, re.M)
+        arms += re.findall(r'^        if ((?:name|line) == .+?) \{', handler, re.M)
+        host.update(re.findall(fr'"({prefix}_\w+)"', "\n".join(arms)))
+    require("self.active_studio != StudioId::Cad" in src[HOST + "study_panel.rs"]
+            and "self.active_studio == StudioId::Eda" in src[HOST + "eda_project.rs"],
+            "unexpected Study or EDA mode guard")
     same(host, {*APP, "query"}, "host commands")
     subjects = re.findall(r'\["query", "(\w+)"\]|"query" if .*tokens\[1\] == "(\w+)"', wrapper)
     same([a or b for a, b in subjects], APP_QUERIES, "host queries")
@@ -289,6 +361,10 @@ def inventory_scripts(src):
                          "direct_typed_operation": local_model_ids(cmd)}
     rows["attach_fem"]["limitation"] = "Attaches supplied values without solving"
     rows["graph_add"]["result"] = "node_id_as_query_text"
+    for name in ("study_step", "study_walk"):
+        rows[name]["limitation"] = "1 through 600 ticks"
+    rows["study_cam_export"]["limitation"] = "Simulation review only"
+    rows["eda_export"]["limitation"] = "Two direct nets on a fixed two-layer continuity board"
     rows["build_level"]["limitation"] = "Publishes a summary at level://scripted/latest without editable entities"
     rows["run_studio"]["limitation"] = "Publishes an artifact, see presets for actual workload"
     return rows
@@ -319,9 +395,21 @@ def inventory_ui(src, scripts):
     modes = src[HOST + "modes_ui.rs"]
     controls = between(modes, "const MODEL_CONTROLS:", "\n];")
     commands = re.findall(r'"(model_[^"]+)"', controls)
-    require(commands and all(c.split()[0] in scripts for c in commands), "model control without a script")
+    study = between(src[HOST + "study_panel.rs"], "const BUTTONS:", "\n];")
+    eda = between(modes, "const EDA_CONTROLS:", "\n];")
+    shared = {
+        "ModelCommand": commands,
+        "StudyCommand": re.findall(r'StudyCommand\("(study_\w+)"\)', modes)
+                        + re.findall(r'"(study_[^"]+)"', study),
+        "EdaProject": re.findall(r'"(eda_[^"]+)"', eda),
+    }
+    for action, lines in shared.items():
+        require(lines and all(c.split()[0] in scripts for c in lines), f"{action} control without a script")
     require(set(RELATED.values()) <= scripts.keys(), "unknown script in related action")
     dispatch = src[HOST + "lib.rs"]
+    for action, prefix in (("StudyCommand", "study"), ("EdaProject", "eda")):
+        delegate = f"ModeUiAction::{action}(command) => {{ self.{prefix}_command(command)?"
+        require(delegate in " ".join(dispatch.split()), f"missing {action} delegate")
     for enum, source in [("HostEvent", "win32_host.rs"), ("ModeUiAction", "modes_ui.rs"),
                          ("StudioAction", "studio_shell/studios.rs")]:
         actions[enum] = {}
@@ -329,7 +417,7 @@ def inventory_ui(src, scripts):
             actions[enum][key] = {
                 "arguments": fields, "named_in_host_lib": f"{enum}::{key}" in dispatch,
                 "related_script": RELATED.get(key),
-                "shared_script_lines": commands if key == "ModelCommand" else [],
+                "shared_script_lines": shared.get(key, []),
                 "direct_typed_operation": [
                     op for command in commands
                     for op in (local_model_ids(command.split()[0]) or [])
@@ -400,7 +488,8 @@ def sources():
     paths = [CORE + "protocol.rs", CORE + "lib.rs"]
     paths.extend(HOST + name + ".rs" for name in (
         "lib", "modes_ui", "win32_host", "studio_shell/schema", "studio_shell/studios",
-        "studio_shell/shell", "studio_shell/script", "material_graph", "model_editor", "model_agent"))
+        "studio_shell/shell", "studio_shell/script", "material_graph", "model_editor", "model_agent",
+        "study_panel", "eda_project"))
     return {path: (FORGE / path).read_text(encoding="utf-8") for path in paths}
 
 
