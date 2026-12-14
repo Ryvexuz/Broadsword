@@ -336,7 +336,7 @@ pub(super) fn run_job_recorded(
                                     .collect();
                                 let changed_refs: Vec<&str> =
                                     changed.iter().map(String::as_str).collect();
-                                if let Ok(sel) = crate::affected::select(meta, &changed_refs) {
+                                if let Ok(sel) = crate::affected::for_check(meta, &changed_refs) {
                                     let summary = match sel {
                                         crate::affected::Selection::Full(reasons) => {
                                             format!(
@@ -351,7 +351,7 @@ pub(super) fn run_job_recorded(
                                             let names: Vec<&str> =
                                                 affected.iter().map(|p| p.name.as_str()).collect();
                                             format!(
-                                                "affected: {} direct, {} total [{}]",
+                                                "affected: {} direct, {} total [{}] (graph only)",
                                                 direct.len(),
                                                 affected.len(),
                                                 names.join(", ")

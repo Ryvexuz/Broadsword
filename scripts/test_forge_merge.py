@@ -272,6 +272,50 @@ class TestDepRules(unittest.TestCase):
 
 
 class TestAffectedSelection(unittest.TestCase):
+    def test_uncertain_member_information_cannot_shrink_selection(self):
+        for fault in ("missing", "malformed", "duplicate id", "duplicate name", "duplicate path", "mismatch"):
+            with self.subTest(fault=fault):
+                meta = _sample_metadata()
+                gpu = meta["packages"][3]
+                if fault == "missing":
+                    del gpu["dependencies"]
+                elif fault == "malformed":
+                    gpu["dependencies"] = [None]
+                elif fault == "duplicate id":
+                    meta["packages"].append(dict(gpu, dependencies=[]))
+                elif fault == "duplicate name":
+                    gpu["name"] = "scene"
+                elif fault == "duplicate path":
+                    gpu["manifest_path"] = meta["packages"][2]["manifest_path"]
+                else:
+                    gpu["dependencies"] = [{"name": "foundation", "path": "../../host/studio-shell"}]
+                mode, _, _, reasons = forge_merge.select_affected(meta, ["core/numerics/src/lib.rs"])
+                self.assertEqual(mode, "FULL", reasons)
+                self.assertTrue(forge_merge.check_workspace_deps(meta), fault)
+
+    def test_partial_resolve_cannot_hide_downstream_members(self):
+        meta = _sample_metadata()
+        meta["resolve"] = {"nodes": [{"id": "id-num", "dependencies": []}]}
+        mode, _, _, reasons = forge_merge.select_affected(meta, ["core/numerics/src/lib.rs"])
+        self.assertEqual(mode, "FULL", reasons)
+        self.assertIn("resolve", " ".join(reasons))
+        self.assertTrue(forge_merge.check_workspace_deps(meta))
+        for key in ("dependencies", "deps"):
+            meta["resolve"] = {"nodes": [{"id": "id-num", key: 42}]}
+            self.assertTrue(forge_merge.check_workspace_deps(meta))
+            self.assertEqual(forge_merge.select_affected(meta, ["core/numerics/src/lib.rs"])[0], "FULL")
+
+    def test_declared_path_edges_survive_feature_filtering(self):
+        meta = _sample_metadata()
+        meta["resolve"] = {"nodes": [
+            {"id": mid, "dependencies": []} for mid in meta["workspace_members"]
+        ]}
+        mode, _, affected, reasons = forge_merge.select_affected(
+            meta, ["domains/cad/constraint-sketch/src/solver.rs"]
+        )
+        self.assertEqual(mode, "SCOPED", reasons)
+        self.assertEqual(affected, ["constraint-sketch", "desktop-studio"])
+
     def test_single_crate_edit_is_scoped(self):
         meta = _sample_metadata()
         mode, direct, affected, _ = forge_merge.select_affected(
@@ -309,6 +353,16 @@ class TestAffectedSelection(unittest.TestCase):
             ["domains/image/raster/Cargo.lock"],
             [".cargo/config.toml"],
             ["README.md"],
+            ["host/desktop-studio/src/lib.rs"],
+            [r"host\desktop-studio\src\lib.rs"],
+            ["platform/gpu/Cargo.toml"],
+            ["platform/gpu/src//lib.rs"],
+            ["platform/gpu/src/./lib.rs"],
+            ["platform/gpu/src/lib.rs:extra"],
+            ["platform/gpu/src/lib.rs\n"],
+            ["/core/numerics/src/lib.rs"],
+            ["core/numerics/../../host/desktop-studio/src/lib.rs"],
+            ["core/numerics/src/lib.rs", "shared/native/changed.lib"],
         ):
             mode, direct, affected, reasons = forge_merge.select_affected(meta, case)
             self.assertEqual(mode, "FULL", f"case={case} reasons={reasons}")
@@ -317,6 +371,43 @@ class TestAffectedSelection(unittest.TestCase):
 
 
 class TestGitPreflightAndMergeBatch(unittest.TestCase):
+    def test_scoped_check_detects_different_cargo_feature_activation(self):
+        self.workspace()
+        common = self.repo / "core/foundation/Cargo.toml"
+        common.write_text(common.read_text() + '\n[features]\nwide=[]\n')
+        panel = self.repo / "platform/ui/Cargo.toml"
+        panel.write_text(panel.read_text() + '\n[dependencies]\nfoundation={path="../../core/foundation"}\n')
+        subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=self.repo, check=True)
+        self.assertTrue(forge_merge._same_features(self.repo, ["foundation"]))
+        panel.write_text(panel.read_text().replace('foundation"}', 'foundation",features=["wide"]}'))
+        self.assertFalse(forge_merge._same_features(self.repo, ["foundation"]))
+        self.assertTrue(forge_merge._same_features(self.repo, ["ui"]))
+        # Resolver 2 keeps the build dependency's features separate.
+        panel.write_text(panel.read_text() + '\n[build-dependencies]\nfoundation={path="../../core/foundation"}\n')
+        (panel.parent / "build.rs").write_text("fn main() {}\n")
+        self.assertFalse(forge_merge._same_features(self.repo, ["ui"]))
+
+    def test_committed_rename_selects_old_and_new_owners(self):
+        self._git("config", "diff.renames", "true")
+        old = "core/numerics/src/old.rs"
+        new = "domains/cad/constraint-sketch/src/new.rs"
+        for path in (old, new):
+            (self.repo / path).parent.mkdir(parents=True)
+        (self.repo / old).write_text("pub fn shared() -> u32 { 41 }\n", encoding="utf-8")
+        self._git("add", old)
+        self._git("commit", "-m", "before move")
+        base = self._git("rev-parse", "HEAD")
+        self._git("mv", old, new)
+        self._git("commit", "-m", "move across packages")
+        changed = forge_merge._working_tree_and_diff_files(self.repo, base)
+        branch = forge_merge._branch_files(self.repo, base, "HEAD")
+        self.assertEqual((sorted(changed), sorted(branch)), ([old, new], [old, new]))
+        mode, direct, affected, reasons = forge_merge.select_affected(_sample_metadata(), changed)
+        self.assertEqual(mode, "SCOPED", reasons)
+        self.assertEqual(direct, ["constraint-sketch", "numerics"])
+        self.assertIn("gpu", affected)
+        self.assertIn("desktop-studio", affected)
+
     def setUp(self):
         root = Path(__file__).resolve().parent.parent
         self.repo = root / "scratch" / f"test_forge_merge_{uuid.uuid4().hex[:8]}"

@@ -1,7 +1,7 @@
 //! Tests for affected-package selection (src/affected.rs): `cargo metadata`-shaped JSON in, D / R(D) / reasons out. No
 //! cargo runs; every fixture is built here in cargo's `--format-version 1` shape (with `resolve`).
 
-use broadsword::affected::{select, Picked, Selection};
+use broadsword::affected::{for_check, select, Picked, Selection};
 use broadsword::json::{self, J};
 
 fn s(v: &str) -> J {
@@ -312,6 +312,29 @@ fn several_changed_packages_and_files() {
         reason(&direct, "leaf"),
         "changed: crates/leaf/src/a.rs, crates/leaf/src/b.rs, crates/leaf/src/c.rs and 1 more"
     );
+}
+
+#[test]
+fn workspace_check_widens_manifest_and_non_cargo_fixture_inputs() {
+    let meta = meta_with(
+        "/ws",
+        "/",
+        &[P {
+            name: "desktop-studio",
+            dir: Some("host/desktop-studio"),
+        }],
+        &[],
+        Form::Both,
+    );
+    for (path, cause) in [
+        ("host/desktop-studio/Cargo.toml", "feature activation"),
+        (r"host\desktop-studio\src\lib.rs", "shared source fixture"),
+    ] {
+        let reasons = full(for_check(&meta, &[path]).unwrap());
+        assert!(reasons.iter().any(|r| r.contains(cause)), "{reasons:?}");
+    }
+    let (_, affected) = packages(for_check(&meta, &["host/desktop-studio/src/ui.rs"]).unwrap());
+    assert_eq!(names(&affected), ["desktop-studio"]);
 }
 
 #[test]

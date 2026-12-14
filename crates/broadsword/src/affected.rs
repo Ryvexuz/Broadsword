@@ -66,6 +66,29 @@ struct Member {
     dir: Vec<String>,
 }
 
+/// Report graph impact for a check, widening inputs that reach beyond Cargo edges.
+/// A scoped graph alone cannot establish feature parity for a smaller Cargo invocation.
+pub fn for_check(metadata: &str, changed: &[&str]) -> Result<Selection, String> {
+    let selection = select(metadata, changed)?;
+    if matches!(selection, Selection::Packages { .. }) {
+        for path in changed {
+            let path = path.replace('\\', "/");
+            if path.to_ascii_lowercase().ends_with("/cargo.toml") {
+                return Ok(Selection::Full(vec![format!(
+                    "manifest can change workspace feature activation: {path}"
+                )]));
+            }
+            // code-editor and semantic-index include this source as a CST fixture.
+            if path.eq_ignore_ascii_case("host/desktop-studio/src/lib.rs") {
+                return Ok(Selection::Full(vec![format!(
+                    "shared source fixture changed: {path}"
+                )]));
+            }
+        }
+    }
+    Ok(selection)
+}
+
 /// Select D and R(D) for `changed` from `metadata` (see the module docs).
 pub fn select(metadata: &str, changed: &[&str]) -> Result<Selection, String> {
     let meta = parse(metadata).map_err(|e| format!("cannot read cargo metadata: {e}"))?;

@@ -130,16 +130,56 @@ def _workspace_member_map(metadata: dict) -> tuple[str, dict[str, dict], list[st
 
     by_id: dict[str, dict] = {}
     for pkg in packages:
-        pid = pkg.get("id")
-        if isinstance(pid, str):
-            by_id[pid] = pkg
+        pid = pkg.get("id") if isinstance(pkg, dict) else None
+        if not isinstance(pid, str) or not pid or pid in by_id:
+            errors.append(f"invalid or duplicate package id: {pid!r}")
+            continue
+        by_id[pid] = pkg
 
     member_pkgs: dict[str, dict] = {}
+    dirs: dict[str, str] = {}
+    names: set[str] = set()
+    windows = ws_root_norm[1:2] == ":"
     for mid in members:
         if not isinstance(mid, str) or mid not in by_id:
             errors.append(f"workspace member id not found in `packages`: {mid!r}")
             continue
-        member_pkgs[mid] = by_id[mid]
+        pkg = by_id[mid]
+        name, manifest = pkg.get("name"), pkg.get("manifest_path")
+        if not isinstance(name, str) or not name or name in names:
+            errors.append(f"invalid or duplicate workspace package name: {name!r}")
+            continue
+        if not isinstance(manifest, str) or not _norm_slash(manifest).endswith("/Cargo.toml"):
+            errors.append(f"invalid manifest for {name}")
+            continue
+        folder = _resolve_norm_path("", manifest).rsplit("/", 1)[0]
+        key = folder.lower() if windows else folder
+        if key in dirs:
+            errors.append(f"duplicate member directory: {folder}")
+        dirs[key] = name
+        names.add(name)
+        member_pkgs[mid] = pkg
+    for pkg in member_pkgs.values():
+        deps = pkg.get("dependencies")
+        if not isinstance(deps, list):
+            errors.append(f"invalid dependencies for {pkg['name']}")
+            continue
+        parent = _norm_slash(pkg["manifest_path"]).rsplit("/", 1)[0]
+        for dep in deps:
+            if not isinstance(dep, dict) or not isinstance(dep.get("name"), str) or not dep["name"]:
+                errors.append(f"invalid dependency for {pkg['name']}")
+                continue
+            path = dep.get("path")
+            if path is None:
+                continue
+            if not isinstance(path, str) or not path:
+                errors.append(f"invalid dependency path for {pkg['name']}")
+                continue
+            target = _resolve_norm_path(parent, path)
+            if not _is_under_root(target, ws_root_norm):
+                errors.append(f"{pkg['name']} dependency {dep['name']} path {path} escapes workspace_root")
+            elif dirs.get(target.lower() if windows else target) != dep["name"]:
+                errors.append(f"{pkg['name']} dependency {dep['name']} does not match {path}")
     return ws_root_norm, member_pkgs, errors
 
 
@@ -292,24 +332,14 @@ def check_workspace_deps(metadata: dict, strict_no_intra_group: bool = False) ->
                 # Layer 3 (host/*) may depend on core/*, platform/*, domains/*/*, and host/* (acyclic).
                 pass
 
-    resolve = metadata.get("resolve")
-    if isinstance(resolve, dict) and isinstance(resolve.get("nodes"), list):
-        for node in resolve["nodes"]:
-            if not isinstance(node, dict):
-                continue
-            nid = node.get("id")
-            if not isinstance(nid, str) or nid not in id_to_name:
-                continue
-            from_name = id_to_name[nid]
-            dep_ids: list[str] = list(node.get("dependencies") or [])
-            for item in node.get("deps") or []:
-                if isinstance(item, dict) and isinstance(item.get("pkg"), str):
-                    dep_ids.append(item["pkg"])
-            for did in dep_ids:
-                if isinstance(did, str) and did in id_to_name:
-                    to_name = id_to_name[did]
-                    if to_name != from_name:
-                        adj[from_name].add(to_name)
+    graph, error = _resolved_edges(metadata, member_pkgs)
+    if error:
+        errors.append(error)
+    for nid, deps in graph.items():
+        if nid in id_to_name:
+            for did in deps:
+                if did in id_to_name and did != nid:
+                    adj[id_to_name[nid]].add(id_to_name[did])
 
     for cyc in _find_member_cycles(set(pkg_group.keys()), adj):
         errors.append(f"dependency cycle detected: {' -> '.join(cyc)}")
@@ -318,7 +348,9 @@ def check_workspace_deps(metadata: dict, strict_no_intra_group: bool = False) ->
 
 
 def _is_global_path(comps: list[str]) -> bool:
-    if comps == ["Cargo.toml"] or (len(comps) == 1 and comps[0].lower() == "cargo.toml"):
+    # A member manifest can unify features for otherwise unrelated consumers.
+    # Both developer tools include the Studio source as a CST fixture outside Cargo's DAG.
+    if comps[-1].lower() == "cargo.toml" or "/".join(comps).lower() == "host/desktop-studio/src/lib.rs":
         return True
     for c in comps:
         low = c.lower()
@@ -327,23 +359,37 @@ def _is_global_path(comps: list[str]) -> bool:
     return False
 
 
-def _reverse_member_graph(metadata: dict, member_pkgs: dict[str, dict]) -> dict[str, set[str]]:
+def _resolved_edges(metadata: dict, members: dict[str, dict]) -> tuple[dict[str, list[str]], str | None]:
+    """Read both Cargo edge formats. Keep valid edges for diagnostics on partial graphs."""
+    if "resolve" not in metadata:
+        return {}, None  # Declaration-only input.
+    resolve = metadata["resolve"]
+    if not isinstance(resolve, dict) or not isinstance(resolve.get("nodes"), list):
+        return {}, "invalid cargo resolve graph"
+    fwd: dict[str, list[str]] = {}
+    for node in resolve["nodes"]:
+        nid = node.get("id") if isinstance(node, dict) else None
+        if not isinstance(nid, str) or nid in fwd or not ("dependencies" in node or "deps" in node):
+            return fwd, "invalid or duplicate cargo resolve node"
+        plain, named = node.get("dependencies", []), node.get("deps", [])
+        if not isinstance(plain, list) or not isinstance(named, list):
+            return fwd, "invalid cargo resolve dependency lists"
+        deps = plain + [item.get("pkg") if isinstance(item, dict) else None for item in named]
+        if not all(isinstance(dep, str) for dep in deps):
+            return fwd, "invalid cargo resolve dependency"
+        fwd[nid] = deps
+    if not members.keys() <= fwd.keys() or any(dep not in fwd for deps in fwd.values() for dep in deps):
+        return fwd, "incomplete cargo resolve graph"
+    return fwd, None
+
+
+def _reverse_member_graph(metadata: dict, member_pkgs: dict[str, dict]) -> dict[str, set[str]] | None:
     """Build package-id reverse dependency map among workspace members."""
     reverse: dict[str, set[str]] = defaultdict(set)
-    resolve = metadata.get("resolve")
-    if isinstance(resolve, dict) and isinstance(resolve.get("nodes"), list):
-        nodes = resolve["nodes"]
-        fwd: dict[str, list[str]] = {}
-        for node in nodes:
-            nid = node.get("id")
-            if not isinstance(nid, str):
-                continue
-            deps = list(node.get("dependencies") or [])
-            for item in node.get("deps") or []:
-                if isinstance(item, dict) and isinstance(item.get("pkg"), str):
-                    deps.append(item["pkg"])
-            fwd[nid] = deps
-
+    fwd, error = _resolved_edges(metadata, member_pkgs)
+    if error:
+        return None
+    if fwd:
         # Transitive closure across resolve nodes (matches broadsword affected.rs),
         # recording member -> member reachability cleanly.
         for start_id in member_pkgs:
@@ -357,8 +403,7 @@ def _reverse_member_graph(metadata: dict, member_pkgs: dict[str, dict]) -> dict[
                         if nxt in member_pkgs and nxt != start_id:
                             reverse[nxt].add(start_id)
                         q.append(nxt)
-        return reverse
-
+    # Include declared member edges even when the active feature set omits them.
     name_to_id = {pkg.get("name", ""): mid for mid, pkg in member_pkgs.items()}
     for mid, pkg in member_pkgs.items():
         for dep in pkg.get("dependencies", []):
@@ -389,8 +434,8 @@ def select_affected(metadata: dict, changed_files: list[str]) -> tuple[str, list
     direct_files: dict[str, list[str]] = defaultdict(list)
 
     for raw in changed_files:
-        comps = _split_clean(raw)
-        if not comps:
+        comps = _norm_slash(raw).split("/")
+        if any(c in ("", ".", "..") for c in comps) or ":" in raw or not raw.isprintable():
             full_reasons.append(f"invalid or empty changed path: {raw!r}")
             continue
         if _is_global_path(comps):
@@ -410,6 +455,8 @@ def select_affected(metadata: dict, changed_files: list[str]) -> tuple[str, list
         return ("FULL", [], [], full_reasons)
 
     reverse = _reverse_member_graph(metadata, member_pkgs)
+    if reverse is None:
+        return ("FULL", [], [], ["incomplete cargo resolve graph"])
     id_to_name = {mid: name for mid, name, _ in members}
     direct_names = sorted(id_to_name[mid] for mid in direct_files)
 
@@ -466,7 +513,7 @@ def _parse_nul_list(raw: bytes) -> list[str]:
 def _working_tree_and_diff_files(forge_dir: Path, base: str | None) -> list[str]:
     files: set[str] = set()
     if base:
-        diff = _run_git(forge_dir, ["diff", "-z", "--name-only", f"{base}...HEAD"], binary=True)
+        diff = _run_git(forge_dir, ["diff", "-z", "--name-only", "--no-renames", f"{base}...HEAD"], binary=True)
         if diff.returncode != 0:
             raise RuntimeError(
                 f"git diff failed for {base}...HEAD: {diff.stderr.decode('utf-8', errors='replace').strip()}"
@@ -692,7 +739,38 @@ def cmd_check_deps(args: argparse.Namespace) -> int:
     return 0
 
 
+def _same_features(forge_dir: Path, affected: list[str]) -> bool:
+    """A smaller root set may activate different features on shared dependencies."""
+    def features(flags: list[str]) -> dict[str, set[str]]:
+        cmd = ["cargo", "tree", "--offline", "--locked", "--prefix", "none",
+               "--charset", "ascii", "--format", "{p}\t{f}", *flags]
+        result = subprocess.run(cmd, cwd=forge_dir, capture_output=True, check=True, encoding="utf-8")
+        rows: dict[str, set[str]] = defaultdict(set)
+        for line in result.stdout.splitlines():
+            if line in ("", "[build-dependencies]", "[dev-dependencies]"):
+                continue
+            package, active = line.removesuffix(" (*)").split("\t")
+            rows[package].add(active)
+        return rows
+
+    if not affected:
+        return False
+    try:
+        whole = features(["--workspace"])
+        scoped = features([arg for pkg in affected for arg in ("-p", pkg)])
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        return False
+    # Multiple feature sets for the same package can represent distinct host
+    # and target builds. The flattened tree cannot prove which set goes where.
+    return bool(scoped) and all(
+        len(active) == 1 and whole.get(pkg) == active for pkg, active in scoped.items()
+    )
+
+
 def _run_scoped_cargo(root: Path, forge_dir: Path, mode: str, affected: list[str]) -> int:
+    if mode == "SCOPED" and not _same_features(forge_dir, affected):
+        print("running full workspace: scoped feature parity could not be established")
+        mode = "FULL"
     exe = _broadsword_exe(root)
     proj = _broadsword_project_name(root, forge_dir)
     pkg_flags = ["--workspace"] if mode == "FULL" else [arg for pkg in affected for arg in ("-p", pkg)]
@@ -752,7 +830,7 @@ def cmd_affected(args: argparse.Namespace, root: Path) -> int:
 
 
 def _branch_files(forge_dir: Path, base: str, branch: str) -> list[str]:
-    res = _run_git(forge_dir, ["diff", "-z", "--name-only", f"{base}...{branch}"], binary=True)
+    res = _run_git(forge_dir, ["diff", "-z", "--name-only", "--no-renames", f"{base}...{branch}"], binary=True)
     if res.returncode != 0:
         raise RuntimeError(
             f"git diff failed for {base}...{branch}: {res.stderr.decode('utf-8', errors='replace').strip()}"
