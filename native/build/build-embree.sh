@@ -31,7 +31,7 @@ CONFIGURE_FLAGS=(
     "-DEMBREE_TASKING_SYSTEM=TBB"
     "-DEMBREE_MAX_ISA=AVX2"
     "-DEMBREE_ZIP_MODE=OFF"
-    "-DCMAKE_INSTALL_RPATH=\$ORIGIN"
+    "-DCMAKE_INSTALL_RPATH=\$ORIGIN:\$ORIGIN/../../tools/lib"
 )
 
 bs_require_cmd cmake cmake
