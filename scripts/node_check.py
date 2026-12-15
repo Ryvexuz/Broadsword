@@ -182,7 +182,7 @@ def main(argv=None, env=None):
     ap = argparse.ArgumentParser(prog="node_check.py", description="List and run a node's done checks.")
     ap.add_argument("node")
     ap.add_argument("--root", default=str(pathlib.Path(__file__).resolve().parent.parent))
-    ap.add_argument("--timeout", type=int, default=3600, help="seconds per command (default 3600)")
+    ap.add_argument("--timeout", type=int, help="seconds per command (default unlimited)")
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--list", action="store_true")
     g.add_argument("--run", nargs="?", const="", metavar="ID")

@@ -294,7 +294,7 @@ def main(argv=None, env=None):
     ap.add_argument("--repo", default=str(here_root), help="repository to clone (default: this checkout)")
     ap.add_argument("--root", default=str(here_root), help="Broadsword root whose scratch/ gets the clone")
     ap.add_argument("--crash-sim", default=None, help="local crash-sim repo to clone into the fresh clone when it must be bootstrapped (default: <root>/projects/crash-sim, else the main checkout's)")
-    ap.add_argument("--timeout", type=int, default=3600, help="seconds for each bootstrap step and for the one command (default 3600)")
+    ap.add_argument("--timeout", type=int, help="seconds for each bootstrap step and for the one command (default unlimited)")
     args = ap.parse_args(argv)
     args.repo, args.root = str(pathlib.Path(args.repo).resolve()), str(pathlib.Path(args.root).resolve())  # the command runs elsewhere: no relative paths
     shared = in_job(env, [args.root, args.repo, here_root])
