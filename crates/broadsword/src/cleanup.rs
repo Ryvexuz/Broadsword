@@ -825,7 +825,11 @@ mod tests {
             let ck = git::checkpoint(&proj, &c.state_dir, id, &opts).unwrap();
             // Pruning uses the newest timestamp in each family. Give every
             // snapshot its fixture date, including raw and staged versions.
-            for prefix in [git::CHECKPOINT_REFS, git::CHECKPOINT_RAW_REFS, git::INDEX_REFS] {
+            for prefix in [
+                git::CHECKPOINT_REFS,
+                git::CHECKPOINT_RAW_REFS,
+                git::INDEX_REFS,
+            ] {
                 let reference = format!("{prefix}/{id}");
                 if !git::ref_exists(&proj, &reference) {
                     continue;

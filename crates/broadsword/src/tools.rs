@@ -13,8 +13,8 @@
 use crate::config::Config;
 use crate::error::{Error, InputError};
 mod cli;
-pub use cli::resolve_checked;
 use crate::{cleanup, install, job, json, pause, recover, sys, task, worktree};
+pub use cli::resolve_checked;
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -205,10 +205,12 @@ pub(crate) fn validate_strings(tool: &Tool, inputs: &Inputs) -> crate::error::Re
         let free = FREE_TEXT
             .iter()
             .find(|(t, n, _)| *t == tool.name && *n == p.name);
-        let invalid = |reason: &str| Error::Input(InputError::Invalid {
-            field: p.name,
-            reason: reason.into(),
-        });
+        let invalid = |reason: &str| {
+            Error::Input(InputError::Invalid {
+                field: p.name,
+                reason: reason.into(),
+            })
+        };
         if v.starts_with('-') && free.is_none() {
             return Err(invalid("must not start with `-`: it would be read as a command-line option, not as a value"));
         }
@@ -291,9 +293,7 @@ macro_rules! registered {
 mod board_tools;
 mod handlers;
 pub use handlers::guard_refusal;
-use handlers::{
-    cmd_resume, cmd_status, cmd_tools, cmd_watch, guarded, job_tool, run_cleanup,
-};
+use handlers::{cmd_resume, cmd_status, cmd_tools, cmd_watch, guarded, job_tool, run_cleanup};
 mod job_tools;
 
 pub static TOOLS: &[Tool] = &[

@@ -863,7 +863,11 @@ fn every_cargo_child_gets_the_scrubbed_environment_including_cargo_metadata() {
     let r = Root::new("scrubmeta", 1, 0);
     r.project("p", TWO_TESTS, None);
     let dump = r.dir.join("scratch/meta-env.txt");
-    let fake = r.dir.join(if cfg!(windows) { "scratch/fakecargo.cmd" } else { "scratch/fakecargo.sh" });
+    let fake = r.dir.join(if cfg!(windows) {
+        "scratch/fakecargo.cmd"
+    } else {
+        "scratch/fakecargo.sh"
+    });
     let real = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     #[cfg(windows)]
     fs::write(
@@ -884,12 +888,16 @@ set >> \"{}\"
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::write(&fake, r#"#!/bin/sh
+        fs::write(
+            &fake,
+            r#"#!/bin/sh
 if [ "$1" = metadata ]; then
     { echo '---- metadata'; env; } >> "$METADATA_LOG"
 fi
 exec "$REAL_CARGO" "$@"
-"#).unwrap();
+"#,
+        )
+        .unwrap();
         fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
     }
     let out = r
@@ -1051,7 +1059,10 @@ fn python_tests_run_after_cargo_and_the_first_failing_one_fails_the_job() {
     );
     let log = fs::read_to_string(&r.job_logs()[0]).unwrap();
     assert!(
-        log.contains(&format!("error: python test failed: `{} -I -B py/test_fail.py` (exit 1)", broadsword::job::PYTHON)),
+        log.contains(&format!(
+            "error: python test failed: `{} -I -B py/test_fail.py` (exit 1)",
+            broadsword::job::PYTHON
+        )),
         "the log names the failing script: {log}"
     );
     assert!(
@@ -1091,7 +1102,10 @@ fn python_tests_pass_in_a_test_job_and_are_named_in_the_test_line() {
         .find("build lock: released")
         .expect("the test step releases the build lock");
     let first_py = log
-        .find(&format!("Running {} -I -B py/test_a.py", broadsword::job::PYTHON))
+        .find(&format!(
+            "Running {} -I -B py/test_a.py",
+            broadsword::job::PYTHON
+        ))
         .expect("the log shows the Python test starting");
     assert!(released < first_py, "{log}");
     assert!(
@@ -1687,7 +1701,10 @@ fn a_failing_python_test_beside_others_fails_the_job_and_is_named() {
     );
     let log = fs::read_to_string(&r.job_logs()[0]).unwrap();
     assert!(
-        log.contains(&format!("error: python test failed: `{} -I -B py/test_fail.py` (exit 1)", broadsword::job::PYTHON)),
+        log.contains(&format!(
+            "error: python test failed: `{} -I -B py/test_fail.py` (exit 1)",
+            broadsword::job::PYTHON
+        )),
         "{log}"
     );
     assert!(

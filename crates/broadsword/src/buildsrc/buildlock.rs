@@ -72,11 +72,9 @@ pub fn run_proof(cfg: &Config, marker: &str) -> Result<Lock, String> {
     let (id, proof) = run_proof_paths(cfg);
     std::fs::write(&id, marker).map_err(|e| format!("cannot write {}: {e}", id.display()))?;
     // a nested call may hold a shared lock on it for an instant while it checks it (`nested_in_holder`)
-    lock::acquire(
-        &proof,
-        cfg.build_lock_wait,
-        &|_| format!("{} stayed busy", proof.display()),
-    )
+    lock::acquire(&proof, cfg.build_lock_wait, &|_| {
+        format!("{} stayed busy", proof.display())
+    })
 }
 
 /// Is the build lock held right now by the run whose marker is `marker`? Yes only if the id reads `marker`, the proof lock is

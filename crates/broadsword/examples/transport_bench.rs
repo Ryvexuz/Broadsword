@@ -757,7 +757,9 @@ fn run_case(cfg: BenchConfig<'_>) -> BenchResult {
                         }
                     }
                     if matches!(role, ConsumerRole::Fast) {
-                        stats.latencies_ns.push(recv_ns.saturating_sub(frame.sent_ns));
+                        stats
+                            .latencies_ns
+                            .push(recv_ns.saturating_sub(frame.sent_ns));
                     }
                     stats.delivered += 1;
                     match role {
@@ -820,7 +822,10 @@ fn run_case(cfg: BenchConfig<'_>) -> BenchResult {
     let elapsed_s = publish_elapsed.as_secs_f64().max(1e-9);
     let expected_total = total_sent * k as u64;
     let coalesced_or_evicted = match arm {
-        ArmKind::SlotEpoch => expected_total.saturating_sub(total_delivered) + slot_bus.evictions.load(Ordering::Relaxed),
+        ArmKind::SlotEpoch => {
+            expected_total.saturating_sub(total_delivered)
+                + slot_bus.evictions.load(Ordering::Relaxed)
+        }
         ArmKind::SpscCoalescing => spsc_coal_bus
             .channels
             .iter()
@@ -854,7 +859,8 @@ fn run_case(cfg: BenchConfig<'_>) -> BenchResult {
         order_errors,
         elapsed_ms: elapsed_s * 1000.0,
         throughput_mmsgs: (total_sent as f64 / elapsed_s) / 1_000_000.0,
-        throughput_mb_s: ((total_sent * payload_bytes as u64) as f64 / elapsed_s) / (1024.0 * 1024.0),
+        throughput_mb_s: ((total_sent * payload_bytes as u64) as f64 / elapsed_s)
+            / (1024.0 * 1024.0),
         p50_us: percentile_us(&all_lat_ns, 0.50),
         p95_us: percentile_us(&all_lat_ns, 0.95),
         p99_us: percentile_us(&all_lat_ns, 0.99),
@@ -891,7 +897,9 @@ fn run_negative_controls() -> Result<(), String> {
         inject_corrupt: true,
     });
     if corrupt_res.checksum_errors == 0 {
-        return Err("negative control --inject-real-corrupt failed to detect corrupted payload".into());
+        return Err(
+            "negative control --inject-real-corrupt failed to detect corrupted payload".into(),
+        );
     }
     Ok(())
 }
@@ -937,7 +945,13 @@ fn main() {
             "inject-real-drop: delivered={}/{} order_errors={}",
             res.total_delivered, res.total_sent, res.order_errors
         );
-        process::exit(if res.order_errors > 0 || res.total_delivered < res.total_sent { 1 } else { 0 });
+        process::exit(
+            if res.order_errors > 0 || res.total_delivered < res.total_sent {
+                1
+            } else {
+                0
+            },
+        );
     }
     if args.iter().any(|a| a == "--inject-real-corrupt") {
         let res = run_case(BenchConfig {
@@ -951,7 +965,10 @@ fn main() {
             inject_drop: false,
             inject_corrupt: true,
         });
-        eprintln!("inject-real-corrupt: checksum_errors={}", res.checksum_errors);
+        eprintln!(
+            "inject-real-corrupt: checksum_errors={}",
+            res.checksum_errors
+        );
         process::exit(if res.checksum_errors > 0 { 1 } else { 0 });
     }
 
@@ -996,7 +1013,11 @@ fn main() {
                 inject_drop: false,
                 inject_corrupt: false,
             });
-            assert_eq!(r.checksum_errors, 0, "checksum error in {} {}", r.arm, r.scenario);
+            assert_eq!(
+                r.checksum_errors, 0,
+                "checksum error in {} {}",
+                r.arm, r.scenario
+            );
             assert_eq!(r.order_errors, 0, "order error in {} {}", r.arm, r.scenario);
             print_row(&r);
         }

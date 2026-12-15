@@ -5,20 +5,36 @@ fn garbage_in_the_lock_file_is_ignored_and_a_live_holder_means_board_busy() {
     let r = Root::with_wait("lock", Some(1));
     let a = r.add("p", "a", &["src"]);
     // whatever the file says, only a real OS lock counts: no stale detection exists
-    for junk in ["4000000000\n\n", "", "garbage", &format!("{}\n\n", std::process::id())] {
+    for junk in [
+        "4000000000\n\n",
+        "",
+        "garbage",
+        &format!("{}\n\n", std::process::id()),
+    ] {
         fs::write(lock_path(&r), junk).unwrap();
         assert_eq!(r.run(&["task", "show", &a]).code, 0);
     }
     fs::write(lock_path(&r), "4000000000\n\n").unwrap();
-    assert_eq!(r.start(&a, "x").code, 0, "a garbage lock file does not block");
+    assert_eq!(
+        r.start(&a, "x").code,
+        0,
+        "a garbage lock file does not block"
+    );
     assert!(lock_path(&r).exists(), "the lock file is never deleted");
     let b = r.add("p", "b", &["lib"]);
     let held = hold(&r);
     let t = Instant::now();
     let o = r.start(&b, "y");
     assert_eq!(o.code, 4, "{}", o.stderr);
-    assert!(o.stderr.contains("board busy") && !o.stderr.contains("delete"), "{}", o.stderr);
-    assert!(t.elapsed() >= Duration::from_millis(900), "it waited for the lock");
+    assert!(
+        o.stderr.contains("board busy") && !o.stderr.contains("delete"),
+        "{}",
+        o.stderr
+    );
+    assert!(
+        t.elapsed() >= Duration::from_millis(900),
+        "it waited for the lock"
+    );
     assert_eq!(r.status_of(&b), "open", "nothing changed");
     drop(held);
     assert_eq!(r.start(&b, "y").code, 0);
@@ -28,8 +44,16 @@ fn garbage_in_the_lock_file_is_ignored_and_a_live_holder_means_board_busy() {
 /// announces it with a marker file and sleeps until killed. Without the env var it does nothing.
 #[test]
 fn lock_holder_helper() {
-    let Ok(dir) = std::env::var("BROADSWORD_TEST_HOLD_LOCK_ROOT") else { return };
-    let f = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(Path::new(&dir).join("state/tasks/board.lock")).unwrap();
+    let Ok(dir) = std::env::var("BROADSWORD_TEST_HOLD_LOCK_ROOT") else {
+        return;
+    };
+    let f = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(Path::new(&dir).join("state/tasks/board.lock"))
+        .unwrap();
     f.lock().unwrap();
     fs::write(Path::new(&dir).join("scratch/held"), "x").unwrap();
     std::thread::sleep(Duration::from_secs(120));
@@ -56,7 +80,11 @@ fn a_killed_lock_holder_frees_the_board_at_once() {
     assert_eq!(r.start(&a, "x").code, 4, "a live holder blocks");
     holder.kill().unwrap();
     let _ = holder.wait();
-    let f = fs::OpenOptions::new().read(true).write(true).open(lock_path(&r)).unwrap();
+    let f = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(lock_path(&r))
+        .unwrap();
     if let Err(err) = f.try_lock() {
         panic!("the killed holder's board lock was still held: {err}");
     }
@@ -83,14 +111,32 @@ fn sixteen_gated_starts_with_a_garbage_lock_and_a_big_board_never_give_two_runni
     let mut blocked = 0;
     for round in 0..ROUNDS {
         fs::write(lock_path(&r), "4000000000\n\n").unwrap(); // stale-looking garbage
-        let ids: Vec<String> = (0..16).map(|i| r.add("p", &format!("t{i}"), &["src", &format!("own/f{i}")])).collect();
-        let who: Vec<(&str, String)> = ids.iter().enumerate().map(|(i, id)| (id.as_str(), format!("agent-{i}"))).collect();
+        let ids: Vec<String> = (0..16)
+            .map(|i| r.add("p", &format!("t{i}"), &["src", &format!("own/f{i}")]))
+            .collect();
+        let who: Vec<(&str, String)> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (id.as_str(), format!("agent-{i}")))
+            .collect();
         let res = start_together(&r, &who, round);
         let codes: Vec<i32> = res.iter().map(|x| x.0).collect();
         blocked += codes.iter().filter(|c| **c == 4).count();
-        assert_eq!(codes.iter().filter(|c| **c == 0).count(), 1, "round {round}: exactly one runs: {codes:?}");
-        assert_eq!(codes.iter().filter(|c| **c == 3).count(), 15, "round {round}: fifteen refused with exit 3: {codes:?}");
-        assert_eq!(r.list(&["--status", "running"]).len(), 1, "round {round}: running must be exactly 1");
+        assert_eq!(
+            codes.iter().filter(|c| **c == 0).count(),
+            1,
+            "round {round}: exactly one runs: {codes:?}"
+        );
+        assert_eq!(
+            codes.iter().filter(|c| **c == 3).count(),
+            15,
+            "round {round}: fifteen refused with exit 3: {codes:?}"
+        );
+        assert_eq!(
+            r.list(&["--status", "running"]).len(),
+            1,
+            "round {round}: running must be exactly 1"
+        );
         for id in &ids {
             fs::remove_file(dir.join(format!("{id}.task"))).unwrap();
         }
@@ -107,17 +153,36 @@ fn two_overlapping_starts_in_a_race_one_wins_every_round() {
     let mut wins_first = 0;
     for round in 0..ROUNDS {
         let _ = fs::remove_dir_all(r.dir.join("state/tasks")); // reset the board
-        let (ca, cb) = if round % 2 == 0 { (["src"], ["src/a.rs"]) } else { (["src/a.rs"], ["src"]) };
+        let (ca, cb) = if round % 2 == 0 {
+            (["src"], ["src/a.rs"])
+        } else {
+            (["src/a.rs"], ["src"])
+        };
         let a = r.add("p", "a", &ca);
         let b = r.add("p", "b", &cb);
         let res = start_together(&r, &[(&a, "agent-a".into()), (&b, "agent-b".into())], round);
         let mut codes: Vec<i32> = res.iter().map(|x| x.0).collect();
-        assert_eq!(res.iter().filter(|x| x.0 == 0).count(), 1, "round {round}: exactly one must win, got {codes:?}: {res:?}");
+        assert_eq!(
+            res.iter().filter(|x| x.0 == 0).count(),
+            1,
+            "round {round}: exactly one must win, got {codes:?}: {res:?}"
+        );
         let loser = res.iter().find(|x| x.0 != 0).unwrap();
-        assert_eq!(loser.0, 3, "round {round}: the loser must get exit 3: {loser:?}");
-        assert!(loser.1.contains("agent-") && loser.1.contains("overlaps"), "round {round}: {}", loser.1);
+        assert_eq!(
+            loser.0, 3,
+            "round {round}: the loser must get exit 3: {loser:?}"
+        );
+        assert!(
+            loser.1.contains("agent-") && loser.1.contains("overlaps"),
+            "round {round}: {}",
+            loser.1
+        );
         let running = r.list(&["--status", "running"]);
-        assert_eq!(running.len(), 1, "round {round}: exactly one task is running: {running:?}");
+        assert_eq!(
+            running.len(),
+            1,
+            "round {round}: exactly one task is running: {running:?}"
+        );
         if res[0].0 == 0 {
             wins_first += 1;
         }
@@ -135,12 +200,26 @@ fn eight_mutually_overlapping_starts_in_a_race_exactly_one_runs() {
     for round in 0..ROUNDS {
         let _ = fs::remove_dir_all(r.dir.join("state/tasks"));
         // every task claims `shared` plus its own file, so each pair overlaps through `shared` only
-        let ids: Vec<String> = (0..8).map(|i| r.add("p", &format!("t{i}"), &["shared", &format!("own/f{i}.rs")])).collect();
-        let who: Vec<(&str, String)> = ids.iter().enumerate().map(|(i, id)| (id.as_str(), format!("agent-{i}"))).collect();
+        let ids: Vec<String> = (0..8)
+            .map(|i| r.add("p", &format!("t{i}"), &["shared", &format!("own/f{i}.rs")]))
+            .collect();
+        let who: Vec<(&str, String)> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (id.as_str(), format!("agent-{i}")))
+            .collect();
         let res = start_together(&r, &who, round);
         let codes: Vec<i32> = res.iter().map(|x| x.0).collect();
-        assert_eq!(codes.iter().filter(|c| **c == 0).count(), 1, "round {round}: exactly one runs: {res:?}");
-        assert_eq!(codes.iter().filter(|c| **c == 3).count(), 7, "round {round}: the other seven get exit 3: {res:?}");
+        assert_eq!(
+            codes.iter().filter(|c| **c == 0).count(),
+            1,
+            "round {round}: exactly one runs: {res:?}"
+        );
+        assert_eq!(
+            codes.iter().filter(|c| **c == 3).count(),
+            7,
+            "round {round}: the other seven get exit 3: {res:?}"
+        );
         assert_eq!(r.list(&["--status", "running"]).len(), 1, "round {round}");
         assert_eq!(r.list(&["--status", "open"]).len(), 7, "round {round}");
     }
@@ -150,9 +229,18 @@ fn eight_mutually_overlapping_starts_in_a_race_exactly_one_runs() {
 #[test]
 fn non_overlapping_starts_in_a_race_all_run() {
     let r = Root::new("race-free");
-    let ids: Vec<String> = (0..6).map(|i| r.add("p", &format!("t{i}"), &[&format!("mod{i}")])).collect();
-    let who: Vec<(&str, String)> = ids.iter().enumerate().map(|(i, id)| (id.as_str(), format!("agent-{i}"))).collect();
+    let ids: Vec<String> = (0..6)
+        .map(|i| r.add("p", &format!("t{i}"), &[&format!("mod{i}")]))
+        .collect();
+    let who: Vec<(&str, String)> = ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id.as_str(), format!("agent-{i}")))
+        .collect();
     let res = start_together(&r, &who, 0);
-    assert!(res.iter().all(|x| x.0 == 0), "disjoint claims must all start: {res:?}");
+    assert!(
+        res.iter().all(|x| x.0 == 0),
+        "disjoint claims must all start: {res:?}"
+    );
     assert_eq!(r.list(&["--status", "running"]).len(), 6);
 }

@@ -23,7 +23,9 @@ struct Root {
 impl Root {
     fn new(name: &str, out_kb: u64) -> Root {
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scratch").join(format!("mcpcall-{name}-{}-{n}", std::process::id()));
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scratch")
+            .join(format!("mcpcall-{name}-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("scratch")).unwrap();
         fs::create_dir_all(dir.join("projects")).unwrap();
@@ -40,8 +42,24 @@ impl Root {
         fs::write(p.join("src/lib.rs"), lib_rs).unwrap();
         if git {
             fs::write(p.join(".gitignore"), "target\n").unwrap();
-            for args in [&["init", "-q"][..], &["config", "user.email", "t@t"], &["config", "user.name", "t"], &["config", "core.autocrlf", "false"], &["add", "-A"], &["commit", "-q", "-m", "init"]] {
-                assert!(Command::new("git").args(args).current_dir(&p).output().unwrap().status.success(), "git {args:?}");
+            for args in [
+                &["init", "-q"][..],
+                &["config", "user.email", "t@t"],
+                &["config", "user.name", "t"],
+                &["config", "core.autocrlf", "false"],
+                &["add", "-A"],
+                &["commit", "-q", "-m", "init"],
+            ] {
+                assert!(
+                    Command::new("git")
+                        .args(args)
+                        .current_dir(&p)
+                        .output()
+                        .unwrap()
+                        .status
+                        .success(),
+                    "git {args:?}"
+                );
             }
         }
     }
@@ -54,7 +72,8 @@ impl Drop for Root {
 }
 
 const PASSING: &str = "#[cfg(test)] mod t { #[test] fn a() {} #[test] fn b() {} }\n";
-const FAILING: &str = "#[cfg(test)] mod t { #[test] fn good() {} #[test] fn bad() { panic!(\"no\"); } }\n";
+const FAILING: &str =
+    "#[cfg(test)] mod t { #[test] fn good() {} #[test] fn bad() { panic!(\"no\"); } }\n";
 
 /// A live `broadsword mcp` process. Every stdout line is kept so purity can be checked at the end.
 struct Server {
@@ -73,7 +92,16 @@ impl Server {
 
     /// `envs` are added to the server's environment (the test process's own stays).
     fn start_env(root: Root, envs: &[(&str, &str)]) -> Server {
-        let mut child = Command::new(bin()).arg("mcp").envs(envs.iter().copied()).env_remove("OPENAI_API_KEY").current_dir(&root.dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let mut child = Command::new(bin())
+            .arg("mcp")
+            .envs(envs.iter().copied())
+            .env_remove("OPENAI_API_KEY")
+            .current_dir(&root.dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
         let stdin = child.stdin.take();
         let out = child.stdout.take().unwrap();
         let (tx, rx) = mpsc::channel();
@@ -87,7 +115,14 @@ impl Server {
                 }
             }
         });
-        Server { child, stdin, rx, all, reader: Some(reader), _root: root }
+        Server {
+            child,
+            stdin,
+            rx,
+            all,
+            reader: Some(reader),
+            _root: root,
+        }
     }
 
     fn send(&mut self, line: &str) {
@@ -98,7 +133,9 @@ impl Server {
 
     fn recv(&self, secs: u64) -> Option<J> {
         match self.rx.recv_timeout(Duration::from_secs(secs)) {
-            Ok(l) => Some(parse(&l).unwrap_or_else(|e| panic!("stdout line is not JSON ({e}): {l}"))),
+            Ok(l) => {
+                Some(parse(&l).unwrap_or_else(|e| panic!("stdout line is not JSON ({e}): {l}")))
+            }
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => panic!("server closed stdout"),
         }
@@ -106,11 +143,18 @@ impl Server {
 
     /// Send a request and wait for the response with the same id.
     fn rpc(&mut self, id: i64, method: &str, params: &str) -> J {
-        self.send(&format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"{method}","params":{params}}}"#));
+        self.send(&format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"{method}","params":{params}}}"#
+        ));
         let deadline = Instant::now() + Duration::from_secs(240);
         loop {
-            let left = deadline.saturating_duration_since(Instant::now()).as_secs().max(1);
-            let r = self.recv(left).unwrap_or_else(|| panic!("no response to {method} {id}"));
+            let left = deadline
+                .saturating_duration_since(Instant::now())
+                .as_secs()
+                .max(1);
+            let r = self
+                .recv(left)
+                .unwrap_or_else(|| panic!("no response to {method} {id}"));
             if r.get("id") == Some(&J::Num(id.to_string())) {
                 return r;
             }
@@ -125,7 +169,11 @@ impl Server {
 
     /// `tools/call`; the whole response (result or error).
     fn tool(&mut self, id: i64, name: &str, args: &str) -> J {
-        self.rpc(id, "tools/call", &format!(r#"{{"name":"{name}","arguments":{args}}}"#))
+        self.rpc(
+            id,
+            "tools/call",
+            &format!(r#"{{"name":"{name}","arguments":{args}}}"#),
+        )
     }
 
     /// Close stdin, wait for exit, and check that every stdout line was a JSON-RPC message. Returns the exit code.
@@ -151,7 +199,8 @@ impl Drop for Server {
 }
 
 fn result(r: &J) -> &J {
-    r.get("result").unwrap_or_else(|| panic!("expected a result, got {}", r.to_json()))
+    r.get("result")
+        .unwrap_or_else(|| panic!("expected a result, got {}", r.to_json()))
 }
 
 fn is_error(r: &J) -> bool {
@@ -159,14 +208,18 @@ fn is_error(r: &J) -> bool {
 }
 
 fn text(r: &J) -> String {
-    let Some(J::Arr(c)) = result(r).get("content") else { panic!("no content in {}", r.to_json()) };
+    let Some(J::Arr(c)) = result(r).get("content") else {
+        panic!("no content in {}", r.to_json())
+    };
     assert_eq!(c.len(), 1);
     assert_eq!(c[0].get("type").and_then(J::str), Some("text"));
     c[0].get("text").and_then(J::str).unwrap().to_string()
 }
 
 fn structured(r: &J) -> &J {
-    result(r).get("structuredContent").unwrap_or_else(|| panic!("no structuredContent in {}", r.to_json()))
+    result(r)
+        .get("structuredContent")
+        .unwrap_or_else(|| panic!("no structuredContent in {}", r.to_json()))
 }
 
 fn exit_code(r: &J) -> String {
@@ -179,7 +232,10 @@ fn exit_code(r: &J) -> String {
 fn err_code(r: &J) -> String {
     match r.get("error").and_then(|e| e.get("code")) {
         Some(J::Num(n)) => n.clone(),
-        other => panic!("expected a JSON-RPC error, got {other:?} in {}", r.to_json()),
+        other => panic!(
+            "expected a JSON-RPC error, got {other:?} in {}",
+            r.to_json()
+        ),
     }
 }
 
@@ -200,12 +256,19 @@ fn status_runs_through_mcp() {
     assert!(!is_error(&r), "{}", r.to_json());
     let t = text(&r);
     assert!(
-        t.contains("disk:") && t.contains("build:") && t.contains("paused: no") && t.ends_with("exit code: 0"),
+        t.contains("disk:")
+            && t.contains("build:")
+            && t.contains("paused: no")
+            && t.ends_with("exit code: 0"),
         "{t}"
     );
     assert_eq!(exit_code(&r), "0");
     assert_eq!(structured(&r).get("truncated"), Some(&J::Bool(false)));
-    assert!(structured(&r).get("stdout").and_then(J::str).unwrap().contains("ram:"));
+    assert!(structured(&r)
+        .get("stdout")
+        .and_then(J::str)
+        .unwrap()
+        .contains("ram:"));
     assert_eq!(structured(&r).get("stderr").and_then(J::str), Some(""));
     assert_eq!(s.finish(), 0);
 }
@@ -220,13 +283,25 @@ fn task_add_through_a_real_server_keeps_a_dash_and_two_line_title_intact() {
     let tasks = root.dir.join("state/tasks");
     let mut s = Server::start(root);
     s.init("2025-06-18");
-    let r = s.tool(2, "task_add", r#"{"project":"alpha","title":"- fix \"x\"\n  - and   y","claims":["src"]}"#);
+    let r = s.tool(
+        2,
+        "task_add",
+        r#"{"project":"alpha","title":"- fix \"x\"\n  - and   y","claims":["src"]}"#,
+    );
     assert!(!is_error(&r), "{}", r.to_json());
     assert_eq!(exit_code(&r), "0", "{}", r.to_json());
-    let id = structured(&r).get("stdout").and_then(J::str).unwrap().trim().to_string();
+    let id = structured(&r)
+        .get("stdout")
+        .and_then(J::str)
+        .unwrap()
+        .trim()
+        .to_string();
     assert!(id.starts_with("t-"), "{id}");
     let rec = fs::read_to_string(tasks.join(format!("{id}.task"))).unwrap();
-    assert!(rec.lines().any(|l| l == "title = - fix \"x\" - and y"), "title arrived intact, whitespace collapsed:\n{rec}");
+    assert!(
+        rec.lines().any(|l| l == "title = - fix \"x\" - and y"),
+        "title arrived intact, whitespace collapsed:\n{rec}"
+    );
     assert_eq!(s.finish(), 0);
 }
 
@@ -253,15 +328,26 @@ fn check_passes_and_fails_with_the_job_exit_codes() {
     let ok = s.tool(2, "check", r#"{"project":"good"}"#);
     assert!(!is_error(&ok), "{}", ok.to_json());
     assert_eq!(exit_code(&ok), "0");
-    assert!(text(&ok).contains("test: ok") && text(&ok).ends_with("exit code: 0"), "{}", text(&ok));
+    assert!(
+        text(&ok).contains("test: ok") && text(&ok).ends_with("exit code: 0"),
+        "{}",
+        text(&ok)
+    );
     let bad = s.tool(3, "check", r#"{"project":"bad"}"#);
     assert!(is_error(&bad), "a failing check is isError");
     assert_eq!(exit_code(&bad), "1");
     let t = text(&bad);
-    assert!(t.contains("test: FAILED") && t.contains("stderr:") && t.ends_with("exit code: 1"), "{t}");
+    assert!(
+        t.contains("test: FAILED") && t.contains("stderr:") && t.ends_with("exit code: 1"),
+        "{t}"
+    );
     let unknown = s.tool(4, "check", r#"{"project":"nope"}"#);
     assert!(is_error(&unknown));
-    assert_eq!(exit_code(&unknown), "2", "an unknown project is exit 2, as documented");
+    assert_eq!(
+        exit_code(&unknown),
+        "2",
+        "an unknown project is exit 2, as documented"
+    );
     assert_eq!(s.finish(), 0);
 }
 
@@ -271,20 +357,51 @@ fn unknown_tool_is_a_protocol_error_and_bad_arguments_are_tool_errors() {
     s.init("2025-06-18");
     let r = s.tool(2, "nope", "{}");
     assert_eq!(err_code(&r), "-32602");
-    assert!(r.get("error").and_then(|e| e.get("message")).and_then(J::str).unwrap().contains("Unknown tool: nope"));
-    assert_eq!(err_code(&s.rpc(3, "tools/call", r#"{"arguments":{}}"#)), "-32602");
+    assert!(r
+        .get("error")
+        .and_then(|e| e.get("message"))
+        .and_then(J::str)
+        .unwrap()
+        .contains("Unknown tool: nope"));
+    assert_eq!(
+        err_code(&s.rpc(3, "tools/call", r#"{"arguments":{}}"#)),
+        "-32602"
+    );
     for (id, name, args, needle) in [
         (4, "build", "{}", "missing required argument `project`"),
-        (5, "build", r#"{"project":7}"#, "`project` must be a string, got a number"),
-        (6, "build", r#"{"project":"p","bogus":true}"#, "unknown argument `bogus`"),
+        (
+            5,
+            "build",
+            r#"{"project":7}"#,
+            "`project` must be a string, got a number",
+        ),
+        (
+            6,
+            "build",
+            r#"{"project":"p","bogus":true}"#,
+            "unknown argument `bogus`",
+        ),
         (7, "status", r#"{"x":1}"#, "takes no arguments"),
-        (8, "run", r#"{"project":"p","command":[]}"#, "must not be an empty array"),
-        (9, "resume", r#"{"force":"yes"}"#, "`force` must be a boolean"),
+        (
+            8,
+            "run",
+            r#"{"project":"p","command":[]}"#,
+            "must not be an empty array",
+        ),
+        (
+            9,
+            "resume",
+            r#"{"force":"yes"}"#,
+            "`force` must be a boolean",
+        ),
     ] {
         let r = s.tool(id, name, args);
         assert!(is_error(&r), "{name} {args}: {}", r.to_json());
         assert!(text(&r).contains(needle), "{name} {args}: {}", text(&r));
-        assert!(result(&r).get("structuredContent").is_none(), "nothing ran, so there is no exit code to report");
+        assert!(
+            result(&r).get("structuredContent").is_none(),
+            "nothing ran, so there is no exit code to report"
+        );
     }
     assert_eq!(s.finish(), 0);
 }
@@ -298,19 +415,36 @@ fn watch_is_refused_and_nothing_runs() {
     let r = s.tool(2, "watch", "{}");
     assert!(is_error(&r));
     let t = text(&r);
-    assert!(t.contains("not available over MCP") && t.contains("background") && t.contains("mcp_callable"), "{t}");
+    assert!(
+        t.contains("not available over MCP")
+            && t.contains("background")
+            && t.contains("mcp_callable"),
+        "{t}"
+    );
     // tools/list lets a caller tell in advance
     let list = s.rpc(3, "tools/list", "{}");
-    let Some(J::Arr(tools)) = result(&list).get("tools") else { panic!() };
+    let Some(J::Arr(tools)) = result(&list).get("tools") else {
+        panic!()
+    };
     for t in tools {
         let name = t.get("name").and_then(J::str).unwrap();
-        let flag = t.get("_meta").and_then(|m| m.get("broadsword")).and_then(|b| b.get("mcp_callable"));
+        let flag = t
+            .get("_meta")
+            .and_then(|m| m.get("broadsword"))
+            .and_then(|b| b.get("mcp_callable"));
         assert_eq!(flag, Some(&J::Bool(name != "watch")), "{name}");
         if name == "watch" {
-            assert!(t.get("description").and_then(J::str).unwrap().contains("NOT AVAILABLE OVER MCP"));
+            assert!(t
+                .get("description")
+                .and_then(J::str)
+                .unwrap()
+                .contains("NOT AVAILABLE OVER MCP"));
         }
     }
-    assert!(!dir.join("scratch/logs/monitor.log").exists(), "watch must not have started");
+    assert!(
+        !dir.join("scratch/logs/monitor.log").exists(),
+        "watch must not have started"
+    );
     assert_eq!(s.finish(), 0);
 }
 
@@ -322,16 +456,31 @@ fn long_output_is_cut_to_its_tail_and_says_so() {
     assert!(!is_error(&r));
     assert_eq!(structured(&r).get("truncated"), Some(&J::Bool(true)));
     let out = structured(&r).get("stdout").and_then(J::str).unwrap();
-    assert!(out.len() <= 1024 && out.len() > 100, "kept {} bytes", out.len());
-    assert!(out.ends_with("prints the registry as JSON.\n"), "the END of the output is kept: {out:?}");
+    assert!(
+        out.len() <= 1024 && out.len() > 100,
+        "kept {} bytes",
+        out.len()
+    );
+    assert!(
+        out.ends_with("prints the registry as JSON.\n"),
+        "the END of the output is kept: {out:?}"
+    );
     let t = text(&r);
-    assert!(t.starts_with("[stdout truncated: only its last 1 KB are shown]\n") && t.ends_with("exit code: 0"), "{t}");
+    assert!(
+        t.starts_with("[stdout truncated: only its last 1 KB are shown]\n")
+            && t.ends_with("exit code: 0"),
+        "{t}"
+    );
     // and it is complete when it fits
     let mut s2 = Server::start(Root::new("trunc2", 1024));
     s2.init("2025-06-18");
     let full = s2.tool(2, "tools", "{}");
     assert_eq!(structured(&full).get("truncated"), Some(&J::Bool(false)));
-    assert!(structured(&full).get("stdout").and_then(J::str).unwrap().starts_with("status "));
+    assert!(structured(&full)
+        .get("stdout")
+        .and_then(J::str)
+        .unwrap()
+        .starts_with("status "));
     assert_eq!(s.finish() + s2.finish(), 0);
 }
 
@@ -339,7 +488,11 @@ fn long_output_is_cut_to_its_tail_and_says_so() {
 fn a_paused_root_refuses_check_with_exit_3_through_mcp() {
     let root = Root::new("paused", 1024);
     root.project("good", PASSING, false);
-    fs::write(root.dir.join("broadsword.paused"), "time: now\nfree: 0.5 GB\nreason: test\n").unwrap();
+    fs::write(
+        root.dir.join("broadsword.paused"),
+        "time: now\nfree: 0.5 GB\nreason: test\n",
+    )
+    .unwrap();
     let dir = root.dir.clone();
     let mut s = Server::start(root);
     s.init("2025-06-18");
@@ -348,7 +501,10 @@ fn a_paused_root_refuses_check_with_exit_3_through_mcp() {
     assert_eq!(exit_code(&r), "3");
     let t = text(&r);
     assert!(t.contains("paused") && t.ends_with("exit code: 3"), "{t}");
-    assert!(!dir.join("build").join("debug").exists(), "cargo must not have started");
+    assert!(
+        !dir.join("build").join("debug").exists(),
+        "cargo must not have started"
+    );
     // the read-only tools and resume are still available while paused (the job guard only stops jobs)
     let st = s.tool(3, "status", "{}");
     assert!(text(&st).contains("paused: YES"), "{}", text(&st));
@@ -360,16 +516,33 @@ fn structured_content_and_output_schema_follow_the_protocol_version() {
     for v in ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"] {
         let mut s = Server::start(Root::new("ver", 1024));
         let init = s.init(v);
-        assert_eq!(result(&init).get("protocolVersion").and_then(J::str), Some(v));
+        assert_eq!(
+            result(&init).get("protocolVersion").and_then(J::str),
+            Some(v)
+        );
         let newer = v >= "2025-06-18";
         let r = s.tool(2, "projects", "{}");
         assert!(!is_error(&r));
-        assert_eq!(result(&r).get("structuredContent").is_some(), newer, "{v}: structuredContent");
-        assert!(text(&r).ends_with("exit code: 0"), "{v}: the text form is always there");
+        assert_eq!(
+            result(&r).get("structuredContent").is_some(),
+            newer,
+            "{v}: structuredContent"
+        );
+        assert!(
+            text(&r).ends_with("exit code: 0"),
+            "{v}: the text form is always there"
+        );
         let list = s.rpc(3, "tools/list", "{}");
-        let Some(J::Arr(tools)) = result(&list).get("tools") else { panic!() };
+        let Some(J::Arr(tools)) = result(&list).get("tools") else {
+            panic!()
+        };
         assert_eq!(tools.len(), support::MCP_TOOL_COUNT);
-        assert!(tools.iter().all(|t| t.get("outputSchema").is_some() == newer), "{v}: outputSchema");
+        assert!(
+            tools
+                .iter()
+                .all(|t| t.get("outputSchema").is_some() == newer),
+            "{v}: outputSchema"
+        );
         assert_eq!(s.finish(), 0, "{v}");
     }
 }
@@ -385,19 +558,46 @@ fn ping_is_answered_and_a_cancel_kills_the_running_call() {
     // other requests wait their turn; ping does not
     s.send(r#"{"jsonrpc":"2.0","id":8,"method":"tools/list"}"#);
     s.send(r#"{"jsonrpc":"2.0","id":9,"method":"ping"}"#);
-    let first = s.recv(20).expect("ping must be answered while the call runs");
-    assert_eq!(first.get("id"), Some(&J::Num("9".into())), "the first thing back is the ping, not the call or the list: {}", first.to_json());
+    let first = s
+        .recv(20)
+        .expect("ping must be answered while the call runs");
+    assert_eq!(
+        first.get("id"),
+        Some(&J::Num("9".into())),
+        "the first thing back is the ping, not the call or the list: {}",
+        first.to_json()
+    );
     assert_eq!(first.get("result"), Some(&J::Obj(vec![])));
-    assert!(s.recv(1).is_none(), "tools/list waits for the call to end, and the call is still running");
+    assert!(
+        s.recv(1).is_none(),
+        "tools/list waits for the call to end, and the call is still running"
+    );
     // cancel the call: it is killed and, as the spec says, gets no response; the queued list is then served
     s.send(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7,"reason":"test"}}"#);
-    let next = s.recv(30).expect("the queued tools/list is answered after the cancel");
-    assert_eq!(next.get("id"), Some(&J::Num("8".into())), "{}", next.to_json());
+    let next = s
+        .recv(30)
+        .expect("the queued tools/list is answered after the cancel");
+    assert_eq!(
+        next.get("id"),
+        Some(&J::Num("8".into())),
+        "{}",
+        next.to_json()
+    );
     assert!(result(&next).get("tools").is_some());
-    assert!(t0.elapsed() < Duration::from_secs(35), "the 40 s command must have been killed");
+    assert!(
+        t0.elapsed() < Duration::from_secs(35),
+        "the 40 s command must have been killed"
+    );
     assert_eq!(s.rpc(10, "ping", "{}").get("result"), Some(&J::Obj(vec![])));
     // nobody ever answered request 7
-    assert!(s.all.lock().unwrap().iter().all(|l| parse(l).unwrap().get("id") != Some(&J::Num("7".into()))), "a cancelled call gets no response");
+    assert!(
+        s.all
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|l| parse(l).unwrap().get("id") != Some(&J::Num("7".into()))),
+        "a cancelled call gets no response"
+    );
     assert_eq!(s.finish(), 0);
 }
 
@@ -408,26 +608,64 @@ fn closing_stdin_during_a_call_still_delivers_its_response() {
     s.send(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"status","arguments":{}}}"#);
     s.send(r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#);
     s.stdin = None; // the client hangs up right after asking
-    let ids: Vec<String> = (0..3).map(|_| s.recv(30).expect("a response").get("id").map(J::to_json).unwrap()).collect();
+    let ids: Vec<String> = (0..3)
+        .map(|_| {
+            s.recv(30)
+                .expect("a response")
+                .get("id")
+                .map(J::to_json)
+                .unwrap()
+        })
+        .collect();
     // ping is answered during the call, so it may come first; the call response must come, and the queue is drained
-    assert!(ids.contains(&"2".to_string()) && ids.contains(&"3".to_string()) && ids.contains(&"1".to_string()), "{ids:?}");
+    assert!(
+        ids.contains(&"2".to_string())
+            && ids.contains(&"3".to_string())
+            && ids.contains(&"1".to_string()),
+        "{ids:?}"
+    );
     assert_eq!(s.finish(), 0);
 }
 
 #[test]
 fn the_pause_hook_lets_read_only_mcp_tools_through() {
     let root = Root::new("hook", 1024);
-    fs::write(root.dir.join("broadsword.paused"), "time: now\nfree: 0.5 GB\nreason: test\n").unwrap();
+    fs::write(
+        root.dir.join("broadsword.paused"),
+        "time: now\nfree: 0.5 GB\nreason: test\n",
+    )
+    .unwrap();
     let hook = |tool: &str| {
-        let mut c = Command::new(bin()).args(["hook", "pre-tool"]).current_dir(&root.dir).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-        c.stdin.take().unwrap().write_all(format!(r#"{{"tool_name":"{tool}","tool_input":{{}}}}"#).as_bytes()).unwrap();
+        let mut c = Command::new(bin())
+            .args(["hook", "pre-tool"])
+            .current_dir(&root.dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        c.stdin
+            .take()
+            .unwrap()
+            .write_all(format!(r#"{{"tool_name":"{tool}","tool_input":{{}}}}"#).as_bytes())
+            .unwrap();
         c.wait().unwrap().code().unwrap()
     };
     for ok in ["status", "tools", "projects", "jobs", "resume", "cleanup"] {
-        assert_eq!(hook(&format!("mcp__broadsword__{ok}")), 0, "{ok} is allowed while paused");
+        assert_eq!(
+            hook(&format!("mcp__broadsword__{ok}")),
+            0,
+            "{ok} is allowed while paused"
+        );
     }
-    for blocked in ["build", "test", "check", "run", "recover", "abandon", "watch", "install"] {
-        assert_eq!(hook(&format!("mcp__broadsword__{blocked}")), 2, "{blocked} is blocked while paused");
+    for blocked in [
+        "build", "test", "check", "run", "recover", "abandon", "watch", "install",
+    ] {
+        assert_eq!(
+            hook(&format!("mcp__broadsword__{blocked}")),
+            2,
+            "{blocked} is blocked while paused"
+        );
     }
     assert_eq!(hook("mcp__other__status"), 2);
 }
@@ -446,22 +684,45 @@ fn the_tool_child_gets_a_scrubbed_environment_and_its_output_is_redacted() {
     root.project("p", PASSING, true);
     fs::write(root.dir.join(".env"), "FAKE_TOKEN=zzsecretvalue123\n").unwrap(); // a fake .env in the throwaway root
     let dir = root.dir.clone();
-    let mut s = Server::start_env(root, &[("SOME_API_KEY", "zzsecretvalue123"), ("CONTAINS_IT", "prefix-zzsecretvalue123-suffix"), ("HARMLESS", "ok")]);
+    let mut s = Server::start_env(
+        root,
+        &[
+            ("SOME_API_KEY", "zzsecretvalue123"),
+            ("CONTAINS_IT", "prefix-zzsecretvalue123-suffix"),
+            ("HARMLESS", "ok"),
+        ],
+    );
     s.init("2025-06-18");
     // the job's own environment: the harmless variable arrives, the secrets do not
-    let r = s.tool(2, "run", &format!(r#"{{"project":"p","command":{}}}"#, print_env_args()));
+    let r = s.tool(
+        2,
+        "run",
+        &format!(r#"{{"project":"p","command":{}}}"#, print_env_args()),
+    );
     let t = text(&r);
     assert_eq!(exit_code(&r), "0", "{t}");
     assert!(t.lines().any(|l| l.trim_end() == "HARMLESS=ok"), "{t}");
-    assert!(!t.contains("SOME_API_KEY") && !t.contains("CONTAINS_IT") && !t.contains("zzsecretvalue123"), "{t}");
+    assert!(
+        !t.contains("SOME_API_KEY")
+            && !t.contains("CONTAINS_IT")
+            && !t.contains("zzsecretvalue123"),
+        "{t}"
+    );
     // a command that prints the .env file: the value comes back redacted
-    let show = if cfg!(windows) { r#"["type","..\\..\\.env"]"# } else { r#"["cat","../../.env"]"# };
+    let show = if cfg!(windows) {
+        r#"["type","..\\..\\.env"]"#
+    } else {
+        r#"["cat","../../.env"]"#
+    };
     let r = s.tool(3, "run", &format!(r#"{{"project":"p","command":{show}}}"#));
     let t = text(&r);
     assert_eq!(exit_code(&r), "0", "{t}");
     assert!(t.contains("[REDACTED]"), "{t}");
     assert!(!t.contains("zzsecretvalue123"), "{t}");
-    assert!(!structured(&r).to_json().contains("zzsecretvalue123"), "structuredContent must be redacted too");
+    assert!(
+        !structured(&r).to_json().contains("zzsecretvalue123"),
+        "structuredContent must be redacted too"
+    );
     assert_eq!(s.finish(), 0);
     // nothing written under this root's scratch holds the value: not the MCP log, not a job log
     fn scan(d: &Path, hits: &mut Vec<PathBuf>) {
@@ -469,14 +730,19 @@ fn the_tool_child_gets_a_scrubbed_environment_and_its_output_is_redacted() {
             let p = e.path();
             if p.is_dir() {
                 scan(&p, hits);
-            } else if fs::read(&p).is_ok_and(|b| String::from_utf8_lossy(&b).contains("zzsecretvalue123")) {
+            } else if fs::read(&p)
+                .is_ok_and(|b| String::from_utf8_lossy(&b).contains("zzsecretvalue123"))
+            {
                 hits.push(p);
             }
         }
     }
     let mut hits = Vec::new();
     scan(&dir.join("scratch"), &mut hits);
-    assert!(hits.is_empty(), "files under scratch hold the secret: {hits:?}");
+    assert!(
+        hits.is_empty(),
+        "files under scratch hold the secret: {hits:?}"
+    );
 }
 
 #[test]
@@ -505,16 +771,42 @@ fn a_cancel_removes_a_queued_call_and_an_unknown_id_is_ignored() {
     s.send(r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}"#);
     assert_eq!(s.rpc(10, "ping", "{}").get("result"), Some(&J::Obj(vec![])));
     assert_eq!(s.finish(), 0);
-    let ids: Vec<String> = s.all.lock().unwrap().iter().filter_map(|l| parse(l).unwrap().get("id").map(J::to_json)).collect();
-    assert!(!ids.contains(&"7".to_string()) && !ids.contains(&"8".to_string()), "a cancelled request gets no response: {ids:?}");
+    let ids: Vec<String> = s
+        .all
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|l| parse(l).unwrap().get("id").map(J::to_json))
+        .collect();
+    assert!(
+        !ids.contains(&"7".to_string()) && !ids.contains(&"8".to_string()),
+        "a cancelled request gets no response: {ids:?}"
+    );
     let log = fs::read_to_string(dir.join("scratch/logs/mcp.log")).unwrap();
-    assert!(log.contains("queued request: removed from the queue"), "{log}");
+    assert!(
+        log.contains("queued request: removed from the queue"),
+        "{log}"
+    );
     assert!(log.contains("unknown id): ignored"), "{log}");
     // the check never ran: no job log for it (the cancelled `run` may have left its own)
-    let jobs: Vec<String> = fs::read_dir(dir.join("scratch/logs/jobs")).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    let jobs: Vec<String> = fs::read_dir(dir.join("scratch/logs/jobs"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
     assert!(jobs.iter().all(|n| !n.contains("-check")), "{jobs:?}");
-    let recs: Vec<String> = fs::read_dir(dir.join("state/jobs")).into_iter().flatten().flatten().map(|e| fs::read_to_string(e.path()).unwrap_or_default()).collect();
-    assert!(recs.iter().all(|r| !r.lines().any(|l| l.trim() == "kind = check")), "no job record for a check: {recs:?}");
+    let recs: Vec<String> = fs::read_dir(dir.join("state/jobs"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| fs::read_to_string(e.path()).unwrap_or_default())
+        .collect();
+    assert!(
+        recs.iter()
+            .all(|r| !r.lines().any(|l| l.trim() == "kind = check")),
+        "no job record for a check: {recs:?}"
+    );
 }
 
 #[test]
@@ -532,7 +824,12 @@ fn read_only_tool_responds_while_mutating_call_runs() {
     let first = s
         .recv(15)
         .expect("read-only `status` must answer while mutating `run` is still running");
-    assert_eq!(first.get("id"), Some(&J::Num("8".into())), "{}", first.to_json());
+    assert_eq!(
+        first.get("id"),
+        Some(&J::Num("8".into())),
+        "{}",
+        first.to_json()
+    );
     assert!(!is_error(&first), "{}", first.to_json());
     let t = text(&first);
     assert!(t.contains("disk:") && t.contains("build:"), "{t}");
@@ -638,17 +935,12 @@ fn main() {
             .collect();
         assert_eq!(records.len(), index + 1);
         let shown = J::Arr(display.iter().map(|v| J::Str((*v).to_string())).collect());
-        assert!(
-            records
-                .iter()
-                .any(|r| r.get("command_mode") == "argv"
-                    && parse(r.get("command")).unwrap() == shown)
-        );
-        assert!(
-            records
-                .iter()
-                .all(|r| !r.get("command").contains("synthetic display control"))
-        );
+        assert!(records
+            .iter()
+            .any(|r| r.get("command_mode") == "argv" && parse(r.get("command")).unwrap() == shown));
+        assert!(records
+            .iter()
+            .all(|r| !r.get("command").contains("synthetic display control")));
     }
     if let Some(s) = server.as_mut() {
         assert_eq!(s.finish(), 0);
@@ -876,18 +1168,16 @@ pathlib.Path(sys.argv[1] + '-survived').write_text('finished')
         let python = if cfg!(windows) { "python" } else { "python3" };
         s.send(&format!(r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"run","arguments":{{"project":"p","command":["{python}","-I","-B","tree.py","parent"]}}}}}}"#));
         let deadline = Instant::now() + Duration::from_secs(15);
-        let identities = ["parent", "leaf"].map(|name| {
-            loop {
-                if let Some(identity) = fs::read_to_string(p.join(name))
-                    .ok()
-                    .and_then(|raw| raw.parse::<u32>().ok())
-                    .and_then(|pid| sys::start_time(pid).map(|start| (pid, start)))
-                {
-                    break identity;
-                }
-                assert!(Instant::now() < deadline, "{name} did not start");
-                std::thread::sleep(Duration::from_millis(10));
+        let identities = ["parent", "leaf"].map(|name| loop {
+            if let Some(identity) = fs::read_to_string(p.join(name))
+                .ok()
+                .and_then(|raw| raw.parse::<u32>().ok())
+                .and_then(|pid| sys::start_time(pid).map(|start| (pid, start)))
+            {
+                break identity;
             }
+            assert!(Instant::now() < deadline, "{name} did not start");
+            std::thread::sleep(Duration::from_millis(10));
         });
         (s, identities)
     }
@@ -902,11 +1192,9 @@ pathlib.Path(sys.argv[1] + '-survived').write_text('finished')
                 "{file}"
             );
         }
-        assert!(
-            replies(s)
-                .iter()
-                .all(|v| v.get("id") != Some(&J::Num("7".into())))
-        );
+        assert!(replies(s)
+            .iter()
+            .all(|v| v.get("id") != Some(&J::Num("7".into()))));
     }
 
     #[test]
@@ -958,9 +1246,15 @@ pathlib.Path(sys.argv[1] + '-survived').write_text('finished')
         let (mut s, ids) = running();
         s.send(&add("8", "pending"));
         s.send(r#"{"jsonrpc":"1.0","method":"notifications/cancelled","params":{"requestId":7}}"#);
-        assert_eq!(err_code(&s.recv(10).expect("invalid notification")), "-32600");
+        assert_eq!(
+            err_code(&s.recv(10).expect("invalid notification")),
+            "-32600"
+        );
         for (pid, start) in ids {
-            assert!(sys::is_alive(pid, Some(start)), "malformed cancellation killed {pid}");
+            assert!(
+                sys::is_alive(pid, Some(start)),
+                "malformed cancellation killed {pid}"
+            );
         }
         s.send(&[cancel(7), cancel(8)].join("\n"));
         assert_eq!(result(&s.rpc(9, "ping", "{}")), &J::Obj(vec![]));

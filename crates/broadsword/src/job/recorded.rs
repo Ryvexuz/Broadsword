@@ -29,7 +29,10 @@ fn prepare_run(
         Some(args) if args.iter().any(|arg| arg.contains("--manifest-path")) => {
             // Cargo forwards the tail after -- verbatim. Keep that data out
             // of the scanner, but never hide another manifest flag from it.
-            let end = args.iter().position(|arg| *arg == "--").unwrap_or(args.len());
+            let end = args
+                .iter()
+                .position(|arg| *arg == "--")
+                .unwrap_or(args.len());
             let (args, tail) = args.split_at(end);
             if tail.iter().any(|arg| arg.contains("--manifest-path"))
                 || args.iter().any(|arg| arg.is_empty() || arg.contains('"'))
@@ -97,7 +100,14 @@ pub(super) fn run_job_recorded(
             // only and never used to construct the child or the manifest check.
             let parts: Vec<_> = args.iter().map(|s| (*s).to_string()).collect();
             use crate::json::J;
-            J::Arr(secrets.redact_args(&parts).into_iter().map(J::Str).collect()).to_json()
+            J::Arr(
+                secrets
+                    .redact_args(&parts)
+                    .into_iter()
+                    .map(J::Str)
+                    .collect(),
+            )
+            .to_json()
         }
         (None, Some(c)) => {
             let parts: Vec<String> = c.split_whitespace().map(str::to_string).collect();
@@ -158,7 +168,10 @@ pub(super) fn run_job_recorded(
     );
     rec.set("command", command_text);
     if kind == "run" {
-        rec.set("command_mode", if argv.is_some() { "argv" } else { "shell" });
+        rec.set(
+            "command_mode",
+            if argv.is_some() { "argv" } else { "shell" },
+        );
     }
     rec.set("status", record::RUNNING);
     rec.set("pid", me.to_string());
@@ -693,11 +706,9 @@ pub(super) fn run_job_recorded(
                 }
             }
         }
-        let redacted_summary = secrets.redact_chunks(summary.iter().flat_map(|l| [l.as_str(), "\n"]));
-        let summary: Vec<String> = redacted_summary
-            .lines()
-            .map(str::to_string)
-            .collect();
+        let redacted_summary =
+            secrets.redact_chunks(summary.iter().flat_map(|l| [l.as_str(), "\n"]));
+        let summary: Vec<String> = redacted_summary.lines().map(str::to_string).collect();
         info.summary = summary.clone();
         println!("--- summary ---");
         for l in &summary {

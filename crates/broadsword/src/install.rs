@@ -281,9 +281,10 @@ mod tests {
 
     #[test]
     fn install_dir_inside_build_distinguishes_build_bin_and_tools_bin() {
-        let mut cfg = Config::from_text(&Config::default_test_toml(), Path::new("C:/dummy")).unwrap_or_else(|_| {
-            Config::from_text(&Config::default_test_toml(), Path::new("/tmp/dummy")).unwrap()
-        });
+        let mut cfg = Config::from_text(&Config::default_test_toml(), Path::new("C:/dummy"))
+            .unwrap_or_else(|_| {
+                Config::from_text(&Config::default_test_toml(), Path::new("/tmp/dummy")).unwrap()
+            });
         assert!(install_dir_inside_build(&cfg));
         cfg.install_dir = cfg.root.join("tools").join("bin");
         assert!(!install_dir_inside_build(&cfg));

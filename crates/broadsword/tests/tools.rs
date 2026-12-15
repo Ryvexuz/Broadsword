@@ -14,17 +14,27 @@ struct Root {
 
 impl Root {
     fn new(name: &str, floor_gb: u64) -> Root {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scratch").join(format!("tools-{name}-{}", std::process::id()));
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scratch")
+            .join(format!("tools-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("scratch")).unwrap();
         fs::create_dir_all(dir.join("projects")).unwrap();
-        let toml = support::config(&[("disk_floor_gb", &floor_gb.to_string()), ("job_disk_reserve_gb", "2")]);
+        let toml = support::config(&[
+            ("disk_floor_gb", &floor_gb.to_string()),
+            ("job_disk_reserve_gb", "2"),
+        ]);
         fs::write(dir.join("broadsword.toml"), toml).unwrap();
         Root { dir }
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(bin()).args(args).current_dir(&self.dir).stdin(Stdio::null()).output().unwrap()
+        Command::new(bin())
+            .args(args)
+            .current_dir(&self.dir)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
     }
 }
 
@@ -48,10 +58,19 @@ fn tools_lists_every_tool() {
     let o = r.run(&["tools"]);
     assert_eq!(code(&o), 0);
     let text = out(&o);
-    for name in ["status", "cleanup", "watch", "resume", "projects", "build", "test", "check", "run", "recover", "abandon", "jobs", "tools"] {
-        assert!(text.lines().any(|l| l.starts_with(&format!("{name} "))), "missing {name} in:\n{text}");
+    for name in [
+        "status", "cleanup", "watch", "resume", "projects", "build", "test", "check", "run",
+        "recover", "abandon", "jobs", "tools",
+    ] {
+        assert!(
+            text.lines().any(|l| l.starts_with(&format!("{name} "))),
+            "missing {name} in:\n{text}"
+        );
     }
-    assert!(!text.lines().any(|l| l.starts_with("hook ")), "hook is not a tool");
+    assert!(
+        !text.lines().any(|l| l.starts_with("hook ")),
+        "hook is not a tool"
+    );
 }
 
 #[test]
@@ -60,11 +79,20 @@ fn tools_one_in_full_and_json() {
     let o = r.run(&["tools", "check"]);
     assert_eq!(code(&o), 0);
     let text = out(&o);
-    assert!(text.contains("broadsword check <project>") && text.contains("exit codes:") && text.contains("project (string, required)"), "{text}");
+    assert!(
+        text.contains("broadsword check <project>")
+            && text.contains("exit codes:")
+            && text.contains("project (string, required)"),
+        "{text}"
+    );
     let o = r.run(&["tools", "--json"]);
     assert_eq!(code(&o), 0);
     let j = out(&o);
-    assert!(j.trim_start().starts_with('[') && j.contains("\"inputSchema\"") && j.contains("\"name\": \"check\""));
+    assert!(
+        j.trim_start().starts_with('[')
+            && j.contains("\"inputSchema\"")
+            && j.contains("\"name\": \"check\"")
+    );
     let o = r.run(&["tools", "check", "--json"]);
     assert_eq!(code(&o), 0);
     assert!(out(&o).trim_start().starts_with('{'));
@@ -87,7 +115,22 @@ fn usage_lists_every_tool_and_exits_64() {
     let o = r.run(&["bogus"]);
     assert_eq!(code(&o), 64);
     let err = String::from_utf8_lossy(&o.stderr).into_owned();
-    for w in ["status", "cleanup", "watch", "resume [--force]", "projects", "build <project> [--task <id>]", "test <project> [--task <id>]", "check <project> [--task <id>]", "run <project> [--task <id>] -- <command...>", "recover [--all | <job id>]", "recover --abandon <id>", "jobs", "tools", "hook pre-tool"] {
+    for w in [
+        "status",
+        "cleanup",
+        "watch",
+        "resume [--force]",
+        "projects",
+        "build <project> [--task <id>]",
+        "test <project> [--task <id>]",
+        "check <project> [--task <id>]",
+        "run <project> [--task <id>] -- <command...>",
+        "recover [--all | <job id>]",
+        "recover --abandon <id>",
+        "jobs",
+        "tools",
+        "hook pre-tool",
+    ] {
         assert!(err.contains(w), "usage lacks `{w}`:\n{err}");
     }
 }
@@ -101,7 +144,7 @@ fn documented_exit_codes_through_the_binary() {
     assert_eq!(code(&r.run(&["recover", "--list"])), 0);
     assert_eq!(code(&r.run(&["projects"])), 0);
     assert_eq!(code(&r.run(&["resume"])), 0); // not paused
-    // 1: resume refused while paused with the floor out of reach; 3: a job refused while paused
+                                              // 1: resume refused while paused with the floor out of reach; 3: a job refused while paused
     let r = Root::new("paused", 100_000_000);
     fs::write(r.dir.join("broadsword.paused"), "test pause\n").unwrap();
     let o = r.run(&["resume"]);
@@ -116,8 +159,18 @@ fn documented_exit_codes_through_the_binary() {
 // ends on its own, so it has no exit code to drive.
 
 fn git(dir: &Path, args: &[&str]) {
-    let o = Command::new("git").args(args).current_dir(dir).env_remove("GIT_DIR").env_remove("GIT_INDEX_FILE").output().expect("git must be installed");
-    assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    let o = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_INDEX_FILE")
+        .output()
+        .expect("git must be installed");
+    assert!(
+        o.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
 }
 
 impl Root {
@@ -163,8 +216,18 @@ fn build_test_check_exit_0_1_2_and_3() {
     r.project("bad", "fn oops( {\n", false);
     for k in ["build", "test", "check"] {
         let o = r.run(&[k, "ok"]);
-        assert_eq!(code(&o), 0, "{k} ok: {}{}", out(&o), String::from_utf8_lossy(&o.stderr));
-        assert_eq!(code(&r.run(&[k, "bad"])), 1, "{k} on a project that does not compile");
+        assert_eq!(
+            code(&o),
+            0,
+            "{k} ok: {}{}",
+            out(&o),
+            String::from_utf8_lossy(&o.stderr)
+        );
+        assert_eq!(
+            code(&r.run(&[k, "bad"])),
+            1,
+            "{k} on a project that does not compile"
+        );
         assert_eq!(code(&r.run(&[k, "nope"])), 2, "{k} on an unknown project");
     }
     fs::write(r.dir.join("broadsword.paused"), "test pause\n").unwrap();
@@ -180,13 +243,23 @@ fn run_passes_the_commands_exit_code_and_summary_line_tells_it_from_a_refusal() 
     r.project("nogit", ONE_TEST, false);
     let summary = "--- summary ---";
     let o = r.run(&["run", "g", "--", "exit 0"]);
-    assert_eq!(code(&o), 0, "{}{}", out(&o), String::from_utf8_lossy(&o.stderr));
+    assert_eq!(
+        code(&o),
+        0,
+        "{}{}",
+        out(&o),
+        String::from_utf8_lossy(&o.stderr)
+    );
     assert!(out(&o).contains(summary) && out(&o).contains("run: ok"));
     // the command's own 3 (and 7): a summary line, `run: FAILED (exit N)`
     for n in ["3", "7"] {
         let o = r.run(&["run", "g", "--", &format!("exit {n}")]);
         assert_eq!(code(&o), n.parse::<i32>().unwrap());
-        assert!(out(&o).contains(summary) && out(&o).contains(&format!("run: FAILED (exit {n})")), "{}", out(&o));
+        assert!(
+            out(&o).contains(summary) && out(&o).contains(&format!("run: FAILED (exit {n})")),
+            "{}",
+            out(&o)
+        );
     }
     // Broadsword's own 2 and 3: no summary line, a `broadsword:` reason on stderr
     let o = r.run(&["run", "nope", "--", "exit 0"]);
@@ -194,7 +267,9 @@ fn run_passes_the_commands_exit_code_and_summary_line_tells_it_from_a_refusal() 
     assert!(!out(&o).contains(summary));
     let o = r.run(&["run", "nogit", "--", "exit 0"]);
     assert_eq!(code(&o), 3);
-    assert!(!out(&o).contains(summary) && String::from_utf8_lossy(&o.stderr).contains("broadsword:"));
+    assert!(
+        !out(&o).contains(summary) && String::from_utf8_lossy(&o.stderr).contains("broadsword:")
+    );
     fs::write(r.dir.join("broadsword.paused"), "test pause\n").unwrap();
     let o = r.run(&["run", "g", "--", "exit 0"]);
     assert_eq!(code(&o), 3);
@@ -205,11 +280,19 @@ fn run_passes_the_commands_exit_code_and_summary_line_tells_it_from_a_refusal() 
 fn a_command_cannot_fake_the_verdict() {
     let r = Root::new("fake", 1);
     r.project("g", ONE_TEST, true);
-    let line = if cfg!(windows) { "echo --- summary --- & echo run: ok & exit 3" } else { "echo '--- summary ---'; echo 'run: ok'; exit 3" };
+    let line = if cfg!(windows) {
+        "echo --- summary --- & echo run: ok & exit 3"
+    } else {
+        "echo '--- summary ---'; echo 'run: ok'; exit 3"
+    };
     let o = r.run(&["run", "g", "--", line]);
     assert_eq!(code(&o), 3);
     let so = out(&o);
-    assert_eq!(so.matches("run: ok").count(), 1, "the command's own output is printed too: {so}");
+    assert_eq!(
+        so.matches("run: ok").count(),
+        1,
+        "the command's own output is printed too: {so}"
+    );
     let last = so.lines().rev().find(|l| l.starts_with("run:")).unwrap();
     assert_eq!(last.trim(), "run: FAILED (exit 3)", "{so}");
     assert!(so.rfind("--- summary ---").unwrap() < so.rfind("run: FAILED").unwrap());
@@ -220,8 +303,12 @@ fn recover_and_abandon_exit_codes() {
     let r = Root::new("recover", 1);
     r.project("g", ONE_TEST, true);
     assert_eq!(code(&r.run(&["recover"])), 0); // nothing to do
-    // a dead process id
-    let mut c = Command::new("git").arg("--version").stdout(std::process::Stdio::null()).spawn().unwrap();
+                                               // a dead process id
+    let mut c = Command::new("git")
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
     let dead = c.id().to_string();
     c.wait().unwrap();
     let jobs = r.dir.join("state/jobs");
@@ -231,9 +318,16 @@ fn recover_and_abandon_exit_codes() {
     };
     // abandon: 0 for a dead running job
     rec("20260101-000001-g-check", "check", "none");
-    assert_eq!(code(&r.run(&["recover", "--abandon", "20260101-000001-g-check"])), 0);
+    assert_eq!(
+        code(&r.run(&["recover", "--abandon", "20260101-000001-g-check"])),
+        0
+    );
     // recover: 1 when a run job cannot be rolled back
-    rec("20260101-000002-g-run", "run", "refs/broadsword/checkpoints/does-not-exist");
+    rec(
+        "20260101-000002-g-run",
+        "run",
+        "refs/broadsword/checkpoints/does-not-exist",
+    );
     // plain recover lists it (1, nothing rolled back); recover <id> and recover --all try the rollback and fail (1);
     // an id that is not an interrupted run is refused (2)
     let o = r.run(&["recover"]);
@@ -256,7 +350,10 @@ fn recover_refuses_an_id_that_is_not_a_job_id_with_exit_2() {
     for bad in ["a/b", "a b", "..", "x.rec"] {
         let o = r.run(&["recover", bad]);
         assert_eq!(code(&o), 2, "{bad}: {}", String::from_utf8_lossy(&o.stderr));
-        assert!(String::from_utf8_lossy(&o.stderr).contains("not a valid job id"), "{bad}");
+        assert!(
+            String::from_utf8_lossy(&o.stderr).contains("not a valid job id"),
+            "{bad}"
+        );
     }
 }
 
@@ -267,7 +364,11 @@ fn an_mcp_option_like_id_is_refused_and_changes_nothing() {
     use std::io::Write;
     let r = Root::new("mcpinject", 1);
     r.project("g", ONE_TEST, true);
-    let mut c = Command::new("git").arg("--version").stdout(std::process::Stdio::null()).spawn().unwrap();
+    let mut c = Command::new("git")
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
     let dead = c.id().to_string();
     c.wait().unwrap();
     let jobs = r.dir.join("state/jobs");
@@ -275,7 +376,14 @@ fn an_mcp_option_like_id_is_refused_and_changes_nothing() {
     let rec = jobs.join("20260101-000002-g-run.rec");
     fs::write(&rec, format!("id = 20260101-000002-g-run\nproject = g\nkind = run\nstatus = running\npid = {dead}\ncheckpoint = refs/broadsword/checkpoints/does-not-exist\n")).unwrap();
     let before = fs::read_to_string(&rec).unwrap();
-    let mut child = Command::new(bin()).arg("mcp").current_dir(&r.dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let mut child = Command::new(bin())
+        .arg("mcp")
+        .current_dir(&r.dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
     {
         let mut si = child.stdin.take().unwrap();
         let lines = [
@@ -292,9 +400,26 @@ fn an_mcp_option_like_id_is_refused_and_changes_nothing() {
     let o = child.wait_with_output().unwrap();
     let so = String::from_utf8_lossy(&o.stdout);
     for id in [2, 3, 4] {
-        let line = so.lines().find(|l| l.contains(&format!("\"id\":{id},"))).unwrap_or_else(|| panic!("no response {id}: {so}"));
-        assert!(line.contains("\"isError\":true") && line.contains("must not start with"), "{line}");
+        let line = so
+            .lines()
+            .find(|l| l.contains(&format!("\"id\":{id},")))
+            .unwrap_or_else(|| panic!("no response {id}: {so}"));
+        assert!(
+            line.contains("\"isError\":true") && line.contains("must not start with"),
+            "{line}"
+        );
     }
-    assert_eq!(fs::read_to_string(&rec).unwrap(), before, "the interrupted run's record must not change");
-    assert!(!r.dir.join("state/tasks").exists() || fs::read_dir(r.dir.join("state/tasks")).unwrap().next().is_none(), "no task may be started");
+    assert_eq!(
+        fs::read_to_string(&rec).unwrap(),
+        before,
+        "the interrupted run's record must not change"
+    );
+    assert!(
+        !r.dir.join("state/tasks").exists()
+            || fs::read_dir(r.dir.join("state/tasks"))
+                .unwrap()
+                .next()
+                .is_none(),
+        "no task may be started"
+    );
 }

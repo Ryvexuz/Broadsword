@@ -225,10 +225,15 @@ fn python_parallel_a_failing_script_fails_the_job_and_is_named() {
     );
     let rec = r.records();
     assert!(rec.contains("status = failed"), "{rec}");
-    assert!(rec.contains("python_tests = failed: fail.py (exit 1)"), "{rec}");
     assert!(
-        r.log()
-            .contains(&format!("error: python test failed: `{} -I -B fail.py` (exit 1)", broadsword::job::PYTHON)),
+        rec.contains("python_tests = failed: fail.py (exit 1)"),
+        "{rec}"
+    );
+    assert!(
+        r.log().contains(&format!(
+            "error: python test failed: `{} -I -B fail.py` (exit 1)",
+            broadsword::job::PYTHON
+        )),
         "{}",
         r.log()
     );
@@ -317,12 +322,7 @@ fn python_parallel_preflights_all_scripts_before_starting_any() {
 
 #[test]
 fn python_parallel_stops_new_starts_and_names_the_first_failure_in_declared_order() {
-    let r = Root::new(
-        "ordered-failure",
-        "2",
-        "first.py second.py never.py",
-        PASS,
-    );
+    let r = Root::new("ordered-failure", "2", "first.py second.py never.py", PASS);
     // The second script fails first in time; the first must still name the failure.
     // Each waits for the other, so this also proves both initial slots were filled.
     for (name, other, delay, code) in [("first", "second", 1, 2), ("second", "first", 0, 1)] {
@@ -338,12 +338,14 @@ fn python_parallel_stops_new_starts_and_names_the_first_failure_in_declared_orde
     assert_eq!(out.status.code(), Some(1), "{}", text(&out));
     assert!(!r.project().join("never.ran").exists());
     assert!(
-        r.records().contains("python_tests = failed: first.py (exit 2)"),
+        r.records()
+            .contains("python_tests = failed: first.py (exit 2)"),
         "{}",
         r.records()
     );
     assert!(
-        r.log().contains("1 test child(ren) not started after a failure"),
+        r.log()
+            .contains("1 test child(ren) not started after a failure"),
         "{}",
         r.log()
     );
@@ -372,7 +374,10 @@ fn python_parallel_keeps_isolation_scrubbing_and_whole_ordered_output() {
     }
     let mut cmd = r.cmd();
     cmd.env("PLANTED_API_KEY", "planted-parallel-value")
-        .env("PARALLEL_VALUE_HOLDER", "prefix-planted-parallel-value-suffix")
+        .env(
+            "PARALLEL_VALUE_HOLDER",
+            "prefix-planted-parallel-value-suffix",
+        )
         .env("HARMLESS_PARALLEL", "visible");
     let out = r.run(cmd);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
@@ -441,7 +446,11 @@ fn python_parallel_disk_drop_kills_scripts_and_their_pipe_holding_children() {
     }
     let rec = r.records();
     // The pool's Killed maps to Outcome::DiskDropped in job.rs (as on the serial path), recorded as the job status.
-    assert!(rec.lines().any(|l| l.trim_end() == "status = killed_low_disk"), "{rec}");
+    assert!(
+        rec.lines()
+            .any(|l| l.trim_end() == "status = killed_low_disk"),
+        "{rec}"
+    );
     assert!(
         rec.lines().any(|l| l.trim_end() == "child_pids ="),
         "job ended with live children: {rec}"

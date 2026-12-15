@@ -97,10 +97,15 @@ fn sleepy_change() -> &'static str {
 fn kill_hard(pid: u32) {
     // Kill only the job controller to leave a real orphan for recovery.
     let status = if cfg!(windows) {
-        Command::new("taskkill").args(["/PID", &pid.to_string(), "/F"]).status()
+        Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/F"])
+            .status()
     } else {
-        Command::new("kill").args(["-KILL", &pid.to_string()]).status()
-    }.unwrap();
+        Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status()
+    }
+    .unwrap();
     assert!(status.success(), "failed to kill {pid}: {status}");
 }
 
@@ -442,7 +447,10 @@ mod t {
     });
     let rec = r.only_record();
     let (old_id, child) = (Root::field(&rec, "id"), recorded_child(&rec));
-    assert!(child.alive(), "test child exited before the crash: {child:?}");
+    assert!(
+        child.alive(),
+        "test child exited before the crash: {child:?}"
+    );
     kill_hard(bs_pid);
     #[cfg(windows)]
     wait_until(
@@ -552,10 +560,7 @@ impl Root {
             c.arg("60");
             c
         };
-        let c = sleeper
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
+        let c = sleeper.stdout(Stdio::null()).spawn().unwrap();
         let pid = c.id();
         self.children.push(c);
         pid
@@ -563,7 +568,11 @@ impl Root {
 }
 
 fn dead_pid() -> u32 {
-    let mut c = Command::new("git").arg("--version").stdout(Stdio::null()).spawn().unwrap();
+    let mut c = Command::new("git")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
     let pid = c.id();
     c.wait().unwrap();
     pid
@@ -619,9 +628,9 @@ fn ignored_checkpoint_messages_match_saved_and_recovered_files() {
         let pid = child.id();
         r.children.push(child);
         wait_until("both ignored files changed", 60, || {
-            ["keep.log", "other.log"].iter().all(|file| {
-                fs::read_to_string(p.join(file)).is_ok_and(|s| s.trim() == "changed")
-            })
+            ["keep.log", "other.log"]
+                .iter()
+                .all(|file| fs::read_to_string(p.join(file)).is_ok_and(|s| s.trim() == "changed"))
         });
         kill_hard(pid);
         let rec = r.only_record();
@@ -629,7 +638,10 @@ fn ignored_checkpoint_messages_match_saved_and_recovered_files() {
         let saved = Root::field(&rec, "checkpoint_ignored");
         let coverage = if allow {
             assert_eq!(saved, format!("refs/broadsword/checkpoints-ignored/{id}"));
-            assert_eq!(git(&p, &["ls-tree", "-r", "--name-only", &saved]), "keep.log");
+            assert_eq!(
+                git(&p, &["ls-tree", "-r", "--name-only", &saved]),
+                "keep.log"
+            );
             format!("ignored files: only paths in {saved}")
         } else {
             assert!(saved.is_empty());
@@ -1308,11 +1320,16 @@ fn closed_stdout_never_leaves_a_job_running() {
     let r = Root::new("pipe");
     r.project("pub fn f() {}\n", true);
     let mut child = r
-        .cmd(&["run", "p", "--", if cfg!(windows) {
-            "ping -n 4 127.0.0.1"
-        } else {
-            "echo first; sleep 1; echo second; sleep 1; echo third"
-        }])
+        .cmd(&[
+            "run",
+            "p",
+            "--",
+            if cfg!(windows) {
+                "ping -n 4 127.0.0.1"
+            } else {
+                "echo first; sleep 1; echo second; sleep 1; echo third"
+            },
+        ])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()

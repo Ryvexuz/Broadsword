@@ -88,7 +88,11 @@ impl Root {
             format!("fn main() {{ println!(\"{marker}\"); }}\n"),
         )
         .unwrap();
-        fs::write(dir.join(".gitignore"), "/scratch\n/build\n/state\n/projects\n").unwrap();
+        fs::write(
+            dir.join(".gitignore"),
+            "/scratch\n/build\n/state\n/projects\n",
+        )
+        .unwrap();
     }
 
     /// Files, not pipes: an inherited stdout held by a descendant cannot hang the test's output collection.

@@ -1002,7 +1002,9 @@ fn rolling_cut_index(buf: &str, tail_non_nl: usize) -> usize {
     }
     if token_start < bytes.len() {
         let tail_tok = buf[token_start..].to_ascii_lowercase();
-        let looks_pattern = DB_SCHEMES.iter().any(|s| tail_tok.starts_with(s) || s.starts_with(tail_tok.as_str()))
+        let looks_pattern = DB_SCHEMES
+            .iter()
+            .any(|s| tail_tok.starts_with(s) || s.starts_with(tail_tok.as_str()))
             || tail_tok.starts_with("sk-")
             || tail_tok.starts_with("ghp_")
             || tail_tok.starts_with("gho_")
@@ -1446,7 +1448,10 @@ mod tests {
         let s8 = one("ABCDEFGH");
         assert_eq!(s8.max_secret_len(), 8);
         assert_eq!(s8.redact_chunks(["ABCDEFG\r\n", "H"]), "[REDACTED]\n");
-        assert_eq!(s8.redact_chunks(["pre-ABCDEFG\r\n", "H-post"]), "pre-[REDACTED]\n-post");
+        assert_eq!(
+            s8.redact_chunks(["pre-ABCDEFG\r\n", "H-post"]),
+            "pre-[REDACTED]\n-post"
+        );
 
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -1466,15 +1471,33 @@ mod tests {
         assert!(!red.contains("alice") && !red.contains("s3cr3t"), "{red}");
         assert!(red.contains("http://[REDACTED]@proxy.local:8080"), "{red}");
         assert!(!red.contains("bob") && !red.contains("pw99"), "{red}");
-        assert!(red.contains("https://[REDACTED]@secure-proxy.local:8443/v1"), "{red}");
-        assert!(!red.contains("ftppass") && red.contains("ftp://[REDACTED]@files.example.com:21/dir"), "{red}");
-        assert!(!red.contains("u:p") && red.contains("socks5://[REDACTED]@127.0.0.1:1080"), "{red}");
-        assert!(red.contains("CLEAN=https://example.com/path?x=1&y=2"), "{red}");
-        assert!(red.contains("CLEAN_AT=https://example.com/@handle"), "{red}");
+        assert!(
+            red.contains("https://[REDACTED]@secure-proxy.local:8443/v1"),
+            "{red}"
+        );
+        assert!(
+            !red.contains("ftppass") && red.contains("ftp://[REDACTED]@files.example.com:21/dir"),
+            "{red}"
+        );
+        assert!(
+            !red.contains("u:p") && red.contains("socks5://[REDACTED]@127.0.0.1:1080"),
+            "{red}"
+        );
+        assert!(
+            red.contains("CLEAN=https://example.com/path?x=1&y=2"),
+            "{red}"
+        );
+        assert!(
+            red.contains("CLEAN_AT=https://example.com/@handle"),
+            "{red}"
+        );
 
         // Also across chunk boundary
         let chunked = s.redact_chunks(["HTTPS_PROXY=https://user:pass", "@proxy.local:8080/ok"]);
-        assert_eq!(chunked, "HTTPS_PROXY=https://[REDACTED]@proxy.local:8080/ok");
+        assert_eq!(
+            chunked,
+            "HTTPS_PROXY=https://[REDACTED]@proxy.local:8080/ok"
+        );
     }
 
     #[test]

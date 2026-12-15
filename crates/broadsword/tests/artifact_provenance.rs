@@ -106,11 +106,7 @@ impl SandboxRoot {
             "[package]\nname = \"cached_dep\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
         )
         .unwrap();
-        fs::write(
-            cached.join("src/lib.rs"),
-            "pub fn value() -> u32 { 42 }\n",
-        )
-        .unwrap();
+        fs::write(cached.join("src/lib.rs"), "pub fn value() -> u32 { 42 }\n").unwrap();
         fs::write(
             cached.join("src/main.rs"),
             "fn main() { println!(\"{}\", cached_dep::value()); }\n",
@@ -119,7 +115,10 @@ impl SandboxRoot {
 
         let toml = support::config(&[("build_lock_wait_seconds", "60")]);
         fs::write(dir.join("broadsword.toml"), toml).unwrap();
-        Self { _permit: permit, dir }
+        Self {
+            _permit: permit,
+            dir,
+        }
     }
 
     fn cmd(&self, args: &[&str]) -> Command {
@@ -242,7 +241,14 @@ fn raw_cargo_worktree_contamination_is_detected_selectively_cleaned_and_rebuilt(
     fs::create_dir_all(wt.parent().unwrap()).unwrap();
     git(
         &r.proj_dir(),
-        &["worktree", "add", "-q", "-b", "wt-raw", &wt.to_string_lossy()],
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "wt-raw",
+            &wt.to_string_lossy(),
+        ],
     );
     bump_mtime(&wt.join("src/lib.rs"));
     run_raw_cargo_test_no_run(&wt, &r.build_dir());
@@ -255,9 +261,15 @@ fn raw_cargo_worktree_contamination_is_detected_selectively_cleaned_and_rebuilt(
         "projects/proj"
     );
 
-    git(&r.proj_dir(), &["worktree", "remove", "--force", &wt.to_string_lossy()]);
+    git(
+        &r.proj_dir(),
+        &["worktree", "remove", "--force", &wt.to_string_lossy()],
+    );
     git(&r.proj_dir(), &["worktree", "prune"]);
-    assert!(!wt.exists(), "temporary worktree must be deleted before broadsword test");
+    assert!(
+        !wt.exists(),
+        "temporary worktree must be deleted before broadsword test"
+    );
 
     // 3. Run `broadsword test proj` from primary checkout:
     //    must detect the foreign path baked into the artifact, selectively clean `-p provprobe`
@@ -292,17 +304,30 @@ fn raw_cargo_arbitrary_deleted_worktree_contamination_is_detected_and_cleaned() 
     let wt = r.dir.join("temp-git-wt");
     git(
         &r.proj_dir(),
-        &["worktree", "add", "-q", "-b", "wt-arb", &wt.to_string_lossy()],
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "wt-arb",
+            &wt.to_string_lossy(),
+        ],
     );
     bump_mtime(&wt.join("src/lib.rs"));
     run_raw_cargo_test_no_run(&wt, &r.build_dir());
-    git(&r.proj_dir(), &["worktree", "remove", "--force", &wt.to_string_lossy()]);
+    git(
+        &r.proj_dir(),
+        &["worktree", "remove", "--force", &wt.to_string_lossy()],
+    );
     assert!(!wt.exists());
 
     let o = r.ok(&["test", "proj"]);
     assert!(o.stdout.contains("cleaned `provprobe`"), "{}", o.stdout);
     assert!(o.stdout.contains("test: ok"), "{}", o.stdout);
-    assert_eq!(snapshot_pkg_files(&r.build_dir(), "cached_dep"), cached_before);
+    assert_eq!(
+        snapshot_pkg_files(&r.build_dir(), "cached_dep"),
+        cached_before
+    );
 }
 
 #[cfg(windows)]
@@ -314,7 +339,14 @@ fn teststep_recovers_once_and_fails_loudly_if_contamination_persists() {
     fs::create_dir_all(wt.parent().unwrap()).unwrap();
     git(
         &r.proj_dir(),
-        &["worktree", "add", "-q", "-b", "wt-plant", &wt.to_string_lossy()],
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "wt-plant",
+            &wt.to_string_lossy(),
+        ],
     );
     run_raw_cargo_test_no_run(&wt, &r.build_dir());
     let mut contaminated_exe = None;
@@ -336,7 +368,10 @@ fn teststep_recovers_once_and_fails_loudly_if_contamination_persists() {
     let src_bad = contaminated_exe.expect("expected manifest_dir test exe");
     let saved_bad = r.dir.join("scratch").join("bad_manifest_dir.exe");
     fs::copy(&src_bad, &saved_bad).unwrap();
-    git(&r.proj_dir(), &["worktree", "remove", "--force", &wt.to_string_lossy()]);
+    git(
+        &r.proj_dir(),
+        &["worktree", "remove", "--force", &wt.to_string_lossy()],
+    );
     // Clean `provprobe` so `prepare` sees no contamination before `teststep` runs.
     let _ = Command::new("cargo")
         .args(["clean", "-p", "provprobe", "--offline"])
@@ -360,7 +395,11 @@ fn teststep_recovers_once_and_fails_loudly_if_contamination_persists() {
     );
     fs::write(&wrapper, script).unwrap();
 
-    let o = r.cmd(&["test", "proj"]).env("CARGO", &wrapper).output().unwrap();
+    let o = r
+        .cmd(&["test", "proj"])
+        .env("CARGO", &wrapper)
+        .output()
+        .unwrap();
     let stdout = String::from_utf8_lossy(&o.stdout);
     let stderr = String::from_utf8_lossy(&o.stderr);
     assert_eq!(
@@ -390,7 +429,11 @@ fn teststep_recovers_once_and_fails_loudly_if_contamination_persists() {
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&o.stderr);
-    assert_ne!(o.status.code(), Some(0), "persistent contamination must fail loudly");
+    assert_ne!(
+        o.status.code(),
+        Some(0),
+        "persistent contamination must fail loudly"
+    );
     assert!(
         stderr.contains("contamination persisted after selective `cargo clean -p` and rebuild"),
         "expected loud fail message:\n{stderr}"

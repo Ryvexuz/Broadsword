@@ -23,8 +23,8 @@
 use crate::config::Config;
 use crate::error::InputError;
 use crate::json::{self, J};
-use crate::scrub::Secrets;
 use crate::scrub;
+use crate::scrub::Secrets;
 use crate::sys;
 use crate::tools::{self, Inputs, Ty, Val};
 use std::collections::VecDeque;
@@ -517,14 +517,7 @@ pub fn call_result(c: &Captured, cap_kb: u64, structured: bool) -> J {
         members.push((
             "structuredContent",
             obj(vec![
-                (
-                    "exit_code",
-                    J::Num(
-                        c.code
-                            .unwrap_or(-1)
-                            .to_string(),
-                    ),
-                ),
+                ("exit_code", J::Num(c.code.unwrap_or(-1).to_string())),
                 ("stdout", J::Str(c.stdout.clone())),
                 ("stderr", J::Str(c.stderr.clone())),
                 ("truncated", J::Bool(c.stdout_cut || c.stderr_cut)),
@@ -1787,8 +1780,7 @@ mod tests {
         let to = captured(None, "partial\n", "");
         let t = render_text(&to, 1);
         assert!(
-            t.contains("partial")
-                && t.ends_with("exit code: none (killed)"),
+            t.contains("partial") && t.ends_with("exit code: none (killed)"),
             "{t}"
         );
     }
@@ -1816,11 +1808,7 @@ mod tests {
                 .and_then(|s| s.get("exit_code")),
             Some(&J::Num("1".into()))
         );
-        let to = call_result(
-            &captured(None, "", ""),
-            1,
-            true,
-        );
+        let to = call_result(&captured(None, "", ""), 1, true);
         assert_eq!(
             (
                 to.get("isError"),

@@ -907,7 +907,8 @@ mod tests {
         assert_eq!((d.total, d.free), (100000 * 1024, 60000 * 1024));
 
         assert_eq!(posix_parse::proc_ppid_pgid(stat), Some((1, 1234)));
-        let desc = posix_parse::descendants_from_table(10, &[(11, 10), (12, 10), (13, 11), (99, 1)]);
+        let desc =
+            posix_parse::descendants_from_table(10, &[(11, 10), (12, 10), (13, 11), (99, 1)]);
         assert_eq!(desc, vec![11, 12, 13]);
     }
 }

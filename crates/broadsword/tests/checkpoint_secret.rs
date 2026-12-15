@@ -238,10 +238,19 @@ fn force_staged_secrets_never_reach_the_index_tree() {
 fn checkpoint_capture_and_rollback_never_store_ssh_keys_credentials_or_npmrc_objects() {
     let planted: &[(&str, &str)] = &[
         ("id_rsa", "SECRET_MARKER_SSH_PRIVATE_KEY_ID_RSA_001\n"),
-        ("service-account.json", "{\"private_key\":\"SECRET_MARKER_GCP_SA_002\"}\n"),
-        (".npmrc", "//registry.npmjs.org/:_authToken=SECRET_MARKER_NPMRC_003\n"),
+        (
+            "service-account.json",
+            "{\"private_key\":\"SECRET_MARKER_GCP_SA_002\"}\n",
+        ),
+        (
+            ".npmrc",
+            "//registry.npmjs.org/:_authToken=SECRET_MARKER_NPMRC_003\n",
+        ),
         (".env.local", "API_KEY=SECRET_MARKER_DOTENV_LOCAL_004\n"),
-        (".aws/credentials", "[default]\naws_secret_access_key=SECRET_MARKER_AWS_005\n"),
+        (
+            ".aws/credentials",
+            "[default]\naws_secret_access_key=SECRET_MARKER_AWS_005\n",
+        ),
         ("cert.pem", "SECRET_MARKER_PEM_006\n"),
         ("secrets.toml", "token = \"SECRET_MARKER_TOML_007\"\n"),
     ];
@@ -314,17 +323,35 @@ fn checkpoint_capture_and_rollback_never_store_ssh_keys_credentials_or_npmrc_obj
         let id = rec_field(rec, "id");
         let ign_ref = rec_field(rec, "checkpoint_ignored");
         if opt_in {
-            assert!(ign_ref.starts_with("refs/broadsword/checkpoints-ignored/"), "opt-in must capture keep.log: {rec}");
-            assert_eq!(git(&p, &["show", &format!("{ign_ref}:keep.log")]).trim(), "ordinary ignored content");
+            assert!(
+                ign_ref.starts_with("refs/broadsword/checkpoints-ignored/"),
+                "opt-in must capture keep.log: {rec}"
+            );
+            assert_eq!(
+                git(&p, &["show", &format!("{ign_ref}:keep.log")]).trim(),
+                "ordinary ignored content"
+            );
         } else {
-            assert!(ign_ref.is_empty(), "default-off ignored capture must not create checkpoints-ignored: {rec}");
+            assert!(
+                ign_ref.is_empty(),
+                "default-off ignored capture must not create checkpoints-ignored: {rec}"
+            );
         }
 
         child.kill().unwrap();
         let _ = child.wait();
         let rec_out = r.run(&["recover", &id]);
-        assert_eq!(rec_out.status.code(), Some(0), "{}{}", text(&rec_out.stdout), text(&rec_out.stderr));
-        assert_eq!(fs::read_to_string(p.join("tracked.txt")).unwrap(), "original\n");
+        assert_eq!(
+            rec_out.status.code(),
+            Some(0),
+            "{}{}",
+            text(&rec_out.stdout),
+            text(&rec_out.stderr)
+        );
+        assert_eq!(
+            fs::read_to_string(p.join("tracked.txt")).unwrap(),
+            "original\n"
+        );
 
         // Inspect EVERY reachable object in the entire repository (`git rev-list --objects --all`).
         let objs = git(&p, &["rev-list", "--objects", "--all"]);

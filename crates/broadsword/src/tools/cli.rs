@@ -220,9 +220,7 @@ pub fn resolve_checked(args: &[&str]) -> Result<(&'static Tool, Inputs), InputEr
     let (name, rest) = match args {
         ["recover", "--abandon", rest @ ..] => ("abandon".to_string(), rest),
         ["recover", "--list", rest @ ..] => ("jobs".to_string(), rest),
-        [family @ ("task" | "worktree"), sub, rest @ ..] => {
-            (format!("{family}_{sub}"), rest)
-        }
+        [family @ ("task" | "worktree"), sub, rest @ ..] => (format!("{family}_{sub}"), rest),
         [word, rest @ ..] if *word != "abandon" && !word.contains('_') => {
             ((*word).to_string(), rest)
         }

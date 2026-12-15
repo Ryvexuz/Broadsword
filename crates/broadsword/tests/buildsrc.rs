@@ -76,7 +76,10 @@ impl PriorityRoot {
                 if human { "human" } else { "agent" },
             )
             .env("BROADSWORD_TEST_PRIORITY_WAIT_MS", wait_ms.to_string())
-            .env("BROADSWORD_TEST_PRIORITY_GO", self.dir.join(format!("{name}.go")))
+            .env(
+                "BROADSWORD_TEST_PRIORITY_GO",
+                self.dir.join(format!("{name}.go")),
+            )
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(fs::File::create(self.dir.join(format!("{name}.err"))).unwrap())
@@ -159,7 +162,10 @@ fn priority_waiter_child() {
     };
     let dir = PathBuf::from(dir);
     let name = std::env::var("BROADSWORD_TEST_PRIORITY_NAME").unwrap();
-    let priority = match std::env::var("BROADSWORD_TEST_PRIORITY_CLASS").unwrap().as_str() {
+    let priority = match std::env::var("BROADSWORD_TEST_PRIORITY_CLASS")
+        .unwrap()
+        .as_str()
+    {
         "human" => priority_lock::Priority::Human,
         "agent" => priority_lock::Priority::Agent,
         other => panic!("invalid test priority {other}"),
@@ -178,8 +184,9 @@ fn priority_waiter_child() {
         std::thread::sleep(Duration::from_millis(10));
     }
     let started = Instant::now();
-    let lock =
-        priority_lock::acquire_priority(&dir.join("build.lock"), wait, priority, &|_| "busy".into());
+    let lock = priority_lock::acquire_priority(&dir.join("build.lock"), wait, priority, &|_| {
+        "busy".into()
+    });
     match lock {
         Ok(_lock) => {
             fs::write(dir.join(format!("{name}.taken")), "taken").unwrap();
@@ -262,16 +269,25 @@ fn humans_cut_in_without_reordering_the_agents_they_pass() {
     drop(holder);
     u1.taken();
     for name in ["a1", "a2", "u2"] {
-        assert!(!r.dir.join(format!("{name}.taken")).exists(), "{name} jumped u1");
+        assert!(
+            !r.dir.join(format!("{name}.taken")).exists(),
+            "{name} jumped u1"
+        );
     }
     u1.release();
     u2.taken();
     for name in ["a1", "a2"] {
-        assert!(!r.dir.join(format!("{name}.taken")).exists(), "{name} jumped u2");
+        assert!(
+            !r.dir.join(format!("{name}.taken")).exists(),
+            "{name} jumped u2"
+        );
     }
     u2.release();
     a1.taken();
-    assert!(!r.dir.join("a2.taken").exists(), "a2 jumped a1 after humans cut in");
+    assert!(
+        !r.dir.join("a2.taken").exists(),
+        "a2 jumped a1 after humans cut in"
+    );
     a1.release();
     a2.taken();
     a2.release();
@@ -367,7 +383,12 @@ fn git(dir: &Path, args: &[&str]) -> String {
         .stdin(Stdio::null())
         .output()
         .unwrap();
-    assert!(o.status.success(), "git {args:?} in {}: {}", dir.display(), String::from_utf8_lossy(&o.stderr));
+    assert!(
+        o.status.success(),
+        "git {args:?} in {}: {}",
+        dir.display(),
+        String::from_utf8_lossy(&o.stderr)
+    );
     String::from_utf8_lossy(&o.stdout).trim().to_string()
 }
 
@@ -378,7 +399,9 @@ struct Root {
 impl Root {
     fn new(name: &str, build_lock_wait: u64) -> Root {
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scratch").join(format!("bsrc-{name}-{}-{n}", std::process::id()));
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scratch")
+            .join(format!("bsrc-{name}-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("scratch")).unwrap();
         let dir = fs::canonicalize(&dir).unwrap();
@@ -389,7 +412,11 @@ impl Root {
         fs::create_dir_all(p.join("tests")).unwrap();
         fs::write(p.join("Cargo.toml"), "[package]\nname = \"markprobe\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n").unwrap();
         fs::write(p.join(".gitignore"), "target\n").unwrap();
-        fs::write(p.join("src/main.rs"), "fn main() { print!(\"{}\", markprobe::MARKER); }\n").unwrap();
+        fs::write(
+            p.join("src/main.rs"),
+            "fn main() { print!(\"{}\", markprobe::MARKER); }\n",
+        )
+        .unwrap();
         fs::write(
             p.join("tests/marker.rs"),
             // cargo runs a test with the package root of the checkout being tested as its working directory, so reading
@@ -405,7 +432,11 @@ impl Root {
         git(&p, &["commit", "-q", "-m", "first"]);
         let o = dir.join("projects/other");
         fs::create_dir_all(o.join("src")).unwrap();
-        fs::write(o.join("Cargo.toml"), "[package]\nname = \"other\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n").unwrap();
+        fs::write(
+            o.join("Cargo.toml"),
+            "[package]\nname = \"other\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n",
+        )
+        .unwrap();
         fs::write(o.join("src/lib.rs"), "").unwrap();
         let toml = support::config(&[("build_lock_wait_seconds", &build_lock_wait.to_string())]);
         fs::write(dir.join("broadsword.toml"), toml).unwrap();
@@ -414,24 +445,40 @@ impl Root {
 
     fn cmd(&self, args: &[&str]) -> Command {
         let mut c = Command::new(bin());
-        c.args(args).current_dir(&self.dir).env_remove(SYNC_GATE).env_remove(RUN_MARKER).stdin(Stdio::null());
+        c.args(args)
+            .current_dir(&self.dir)
+            .env_remove(SYNC_GATE)
+            .env_remove(RUN_MARKER)
+            .stdin(Stdio::null());
         c
     }
 
     fn run(&self, args: &[&str]) -> Out {
         let o = self.cmd(args).output().unwrap();
-        Out { code: o.status.code().unwrap(), stdout: String::from_utf8_lossy(&o.stdout).into_owned(), stderr: String::from_utf8_lossy(&o.stderr).into_owned() }
+        Out {
+            code: o.status.code().unwrap(),
+            stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
+        }
     }
 
     fn ok(&self, args: &[&str]) -> Out {
         let o = self.run(args);
-        assert_eq!(o.code, 0, "{args:?}\nstdout:\n{}\nstderr:\n{}", o.stdout, o.stderr);
+        assert_eq!(
+            o.code, 0,
+            "{args:?}\nstdout:\n{}\nstderr:\n{}",
+            o.stdout, o.stderr
+        );
         o
     }
 
     /// A task in `proj` with its own worktree whose marker is `marker`. Returns the id.
     fn task(&self, claim: &str, marker: &str) -> String {
-        let id = self.ok(&["task", "add", "proj", "--title", "t", "--claim", claim]).stdout.trim().to_string();
+        let id = self
+            .ok(&["task", "add", "proj", "--title", "t", "--claim", claim])
+            .stdout
+            .trim()
+            .to_string();
         self.ok(&["task", "start", &id, "--owner", "coder", "--worktree"]);
         set_marker(&self.worktree(&id), marker);
         id
@@ -443,22 +490,33 @@ impl Root {
 
     /// What the binary in the shared build folder prints.
     fn probe(&self) -> String {
-        let exe = self.dir.join("build/debug").join(format!("markprobe{}", std::env::consts::EXE_SUFFIX));
-        let o = Command::new(&exe).output().unwrap_or_else(|e| panic!("no binary at {}: {e}", exe.display()));
+        let exe = self
+            .dir
+            .join("build/debug")
+            .join(format!("markprobe{}", std::env::consts::EXE_SUFFIX));
+        let o = Command::new(&exe)
+            .output()
+            .unwrap_or_else(|e| panic!("no binary at {}: {e}", exe.display()));
         String::from_utf8_lossy(&o.stdout).into_owned()
     }
 
     fn note(&self) -> Option<String> {
-        fs::read_to_string(self.dir.join("state/build-sources/markprobe")).ok().map(|s| s.trim().to_string())
+        fs::read_to_string(self.dir.join("state/build-sources/markprobe"))
+            .ok()
+            .map(|s| s.trim().to_string())
     }
 
     /// The note of the binary target `markprobe` (state/build-sources/bin.markprobe).
     fn bin_note(&self) -> Option<String> {
-        fs::read_to_string(self.dir.join("state/build-sources/bin.markprobe")).ok().map(|s| s.trim().to_string())
+        fs::read_to_string(self.dir.join("state/build-sources/bin.markprobe"))
+            .ok()
+            .map(|s| s.trim().to_string())
     }
 
     fn job_records(&self) -> Vec<PathBuf> {
-        let mut v: Vec<PathBuf> = fs::read_dir(self.dir.join("state/jobs")).map(|rd| rd.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+        let mut v: Vec<PathBuf> = fs::read_dir(self.dir.join("state/jobs"))
+            .map(|rd| rd.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default();
         v.sort();
         v
     }
@@ -469,7 +527,12 @@ impl Root {
 
     /// Start a job in the background with its stderr in a scratch file and the sync gate set to `gate` (a scratch path).
     fn spawn_gated(&self, args: &[&str], gate: &Path, err: &Path) -> Child {
-        self.cmd(args).env(SYNC_GATE, gate).stdout(Stdio::null()).stderr(fs::File::create(err).unwrap()).spawn().unwrap()
+        self.cmd(args)
+            .env(SYNC_GATE, gate)
+            .stdout(Stdio::null())
+            .stderr(fs::File::create(err).unwrap())
+            .spawn()
+            .unwrap()
     }
 }
 
@@ -480,7 +543,11 @@ impl Drop for Root {
 }
 
 fn set_marker(project: &Path, marker: &str) {
-    fs::write(project.join("src/lib.rs"), format!("pub const MARKER: &str = \"{marker}\";\n")).unwrap();
+    fs::write(
+        project.join("src/lib.rs"),
+        format!("pub const MARKER: &str = \"{marker}\";\n"),
+    )
+    .unwrap();
 }
 
 fn wait_for(file: &Path, text: &str, secs: u64) -> bool {
@@ -500,7 +567,10 @@ fn finish(mut c: Child, secs: u64) -> i32 {
         if let Some(s) = c.try_wait().unwrap() {
             return s.code().unwrap();
         }
-        assert!(Instant::now() < end, "the job did not finish within {secs} s");
+        assert!(
+            Instant::now() < end,
+            "the job did not finish within {secs} s"
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -521,9 +591,22 @@ fn task_builds_the_worktrees_code_and_main_afterwards_is_not_stale() {
     let before = r.job_records();
     let o = r.ok(&["build", "proj", "--task", &t1]);
     let source = format!("worktrees/proj/{t1}");
-    assert!(o.stdout.contains(&format!("source: {source} (task {t1})")), "{}", o.stdout);
-    assert!(o.stdout.contains("cleaned `markprobe`") && o.stdout.contains("last built from projects/proj"), "{}", o.stdout);
-    assert_eq!(r.probe(), "MARK-t1", "the shared folder holds the worktree's binary");
+    assert!(
+        o.stdout.contains(&format!("source: {source} (task {t1})")),
+        "{}",
+        o.stdout
+    );
+    assert!(
+        o.stdout.contains("cleaned `markprobe`")
+            && o.stdout.contains("last built from projects/proj"),
+        "{}",
+        o.stdout
+    );
+    assert_eq!(
+        r.probe(),
+        "MARK-t1",
+        "the shared folder holds the worktree's binary"
+    );
     assert_eq!(r.note().as_deref(), Some(source.as_str()));
     let after = r.job_records();
     let new_records: Vec<_> = after.iter().filter(|p| !before.contains(p)).collect();
@@ -533,12 +616,24 @@ fn task_builds_the_worktrees_code_and_main_afterwards_is_not_stale() {
         "expected exactly one new job record from the --task build; new: {new_records:?}; before: {before:?}; after: {after:?}"
     );
     let rec = fs::read_to_string(new_records[0]).unwrap();
-    assert!(rec.contains(&format!("source = {source}")) && rec.contains(&format!("task = {t1}")), "{rec}");
+    assert!(
+        rec.contains(&format!("source = {source}")) && rec.contains(&format!("task = {t1}")),
+        "{rec}"
+    );
 
     // the stale-binary case: main again, cargo would say `Finished` for main's still-fresh build and leave t1's binary
     let o = r.ok(&["build", "proj"]);
-    assert!(o.stdout.contains("cleaned `markprobe`") && o.stdout.contains(&format!("last built from {source}")), "{}", o.stdout);
-    assert_eq!(r.probe(), "MARK-main", "building main after a worktree must give main's binary, not the worktree's");
+    assert!(
+        o.stdout.contains("cleaned `markprobe`")
+            && o.stdout.contains(&format!("last built from {source}")),
+        "{}",
+        o.stdout
+    );
+    assert_eq!(
+        r.probe(),
+        "MARK-main",
+        "building main after a worktree must give main's binary, not the worktree's"
+    );
     assert_eq!(r.note().as_deref(), Some("projects/proj"));
 
     // and the tests, which run that binary, agree in both directions
@@ -570,22 +665,52 @@ fn a_renamed_package_with_the_same_bin_name_does_not_leave_its_exe_vouched_for_m
     fs::write(wt.join("Cargo.toml"), manifest).unwrap();
     let source = format!("worktrees/proj/{t1}");
     let o = r.ok(&["build", "proj", "--task", &t1]);
-    assert!(o.stdout.contains(&format!("source: {source} (task {t1})")), "{}", o.stdout);
-    assert_eq!(r.probe(), "MARK-t1", "the worktree's package overwrote the exe of the same name");
-    assert_eq!(r.note().as_deref(), Some("projects/proj"), "the package note is still main's: this is the hole");
+    assert!(
+        o.stdout.contains(&format!("source: {source} (task {t1})")),
+        "{}",
+        o.stdout
+    );
+    assert_eq!(
+        r.probe(),
+        "MARK-t1",
+        "the worktree's package overwrote the exe of the same name"
+    );
+    assert_eq!(
+        r.note().as_deref(),
+        Some("projects/proj"),
+        "the package note is still main's: this is the hole"
+    );
 
     // main again: its package note is fresh, but the exe is not its own, so it is cleaned and rebuilt
     let o = r.ok(&["build", "proj"]);
-    assert_eq!(r.probe(), "MARK-main", "main's build must give main's binary, not the renamed package's\n{}", o.stdout);
-    assert!(o.stdout.contains("cleaned `markprobe`") && o.stdout.contains(&format!("last built from {source}")), "{}", o.stdout);
-    assert_eq!(r.bin_note().as_deref(), Some("projects/proj"), "the bin note names main's folder again");
+    assert_eq!(
+        r.probe(),
+        "MARK-main",
+        "main's build must give main's binary, not the renamed package's\n{}",
+        o.stdout
+    );
+    assert!(
+        o.stdout.contains("cleaned `markprobe`")
+            && o.stdout.contains(&format!("last built from {source}")),
+        "{}",
+        o.stdout
+    );
+    assert_eq!(
+        r.bin_note().as_deref(),
+        Some("projects/proj"),
+        "the bin note names main's folder again"
+    );
     // and a second build of the same source cleans nothing
     let o = r.ok(&["build", "proj"]);
     assert!(!o.stdout.contains("cleaned"), "{}", o.stdout);
 
     // the worktree once more: its build leaves a bin note that names the worktree, which is what `install` reads
     r.ok(&["build", "proj", "--task", &t1]);
-    assert_eq!(r.bin_note().as_deref(), Some(source.as_str()), "the bin note names the folder that built the exe");
+    assert_eq!(
+        r.bin_note().as_deref(),
+        Some(source.as_str()),
+        "the bin note names the folder that built the exe"
+    );
 }
 
 /// t-20261120-191700 (Lazlo's retest, 2026-11-20 19:15Z): he built `crash-sim` from projects/crash-sim, and one second later the
@@ -601,51 +726,146 @@ fn a_worktree_that_builds_only_an_example_leaves_mains_binary_kept_and_none_in_c
     let r = Root::new("keepmain", 120);
     let proj = r.dir.join("projects/proj");
     fs::create_dir_all(proj.join("examples")).unwrap();
-    fs::write(proj.join("examples/only.rs"), "fn main() { print!(\"example {}\", markprobe::MARKER); }\n").unwrap();
+    fs::write(
+        proj.join("examples/only.rs"),
+        "fn main() { print!(\"example {}\", markprobe::MARKER); }\n",
+    )
+    .unwrap();
     git(&proj, &["add", "."]);
     git(&proj, &["commit", "-q", "-m", "example"]);
     let t1 = r.task("a", "MARK-t1");
     let t2 = r.task("b", "MARK-t2");
-    let exe = |profile: &str| r.dir.join("build").join(profile).join(format!("markprobe{}", std::env::consts::EXE_SUFFIX));
-    let kept = |profile: &str| r.dir.join("build/main.bins/proj").join(profile).join(format!("markprobe{}", std::env::consts::EXE_SUFFIX));
+    let exe = |profile: &str| {
+        r.dir
+            .join("build")
+            .join(profile)
+            .join(format!("markprobe{}", std::env::consts::EXE_SUFFIX))
+    };
+    let kept = |profile: &str| {
+        r.dir
+            .join("build/main.bins/proj")
+            .join(profile)
+            .join(format!("markprobe{}", std::env::consts::EXE_SUFFIX))
+    };
     let prints = |p: &Path| -> String {
-        let o = Command::new(p).output().unwrap_or_else(|e| panic!("no binary at {}: {e}", p.display()));
+        let o = Command::new(p)
+            .output()
+            .unwrap_or_else(|e| panic!("no binary at {}: {e}", p.display()));
         String::from_utf8_lossy(&o.stdout).into_owned()
     };
-    let kept_note = |profile: &str| fs::read_to_string(format!("{}.source", kept(profile).display())).ok().map(|s| s.trim().to_string());
+    let kept_note = |profile: &str| {
+        fs::read_to_string(format!("{}.source", kept(profile).display()))
+            .ok()
+            .map(|s| s.trim().to_string())
+    };
 
     // A = the main checkout builds the bin, in both profiles
     r.ok(&["build", "proj"]);
-    r.ok(&["run", "proj", "--", "cargo", "build", "--release", "--offline"]);
+    r.ok(&[
+        "run",
+        "proj",
+        "--",
+        "cargo",
+        "build",
+        "--release",
+        "--offline",
+    ]);
     assert_eq!(prints(&exe("debug")), "MARK-main");
     assert_eq!(prints(&exe("release")), "MARK-main");
 
     // B = a worktree builds only an example of the same package (release, like the perf gate's bench); its job cleans first
-    let o = r.ok(&["run", "proj", "--task", &t1, "--", "cargo", "build", "--release", "--offline", "--example", "only"]);
-    assert!(o.stdout.contains("cleaned `markprobe`") && o.stdout.contains("last built from projects/proj"), "the race needs the clean:\n{}", o.stdout);
+    let o = r.ok(&[
+        "run",
+        "proj",
+        "--task",
+        &t1,
+        "--",
+        "cargo",
+        "build",
+        "--release",
+        "--offline",
+        "--example",
+        "only",
+    ]);
+    assert!(
+        o.stdout.contains("cleaned `markprobe`")
+            && o.stdout.contains("last built from projects/proj"),
+        "the race needs the clean:\n{}",
+        o.stdout
+    );
     for profile in ["debug", "release"] {
         assert!(!exe(profile).exists(), "cargo's {profile} folder holds only what this job built, never main's exe under the worktree's note:\n{}", o.stdout);
-        assert_eq!(prints(&kept(profile)), "MARK-main", "main's {profile} binary is still available, still main's, in main.bins:\n{}", o.stdout);
+        assert_eq!(
+            prints(&kept(profile)),
+            "MARK-main",
+            "main's {profile} binary is still available, still main's, in main.bins:\n{}",
+            o.stdout
+        );
         // each kept copy names the step that built it: debug by `build`, release by the `run` (round 9: the release `run` did
         // not write the debug exe, so it left that copy and its note alone)
-        let built_by = if profile == "debug" { "projects/proj" } else { "run:projects/proj" };
-        assert_eq!(kept_note(profile).as_deref(), Some(built_by), "the kept {profile} copy names the main step that built it");
+        let built_by = if profile == "debug" {
+            "projects/proj"
+        } else {
+            "run:projects/proj"
+        };
+        assert_eq!(
+            kept_note(profile).as_deref(),
+            Some(built_by),
+            "the kept {profile} copy names the main step that built it"
+        );
     }
-    assert!(!o.stdout.contains("restored"), "nothing is put back into cargo's folder:\n{}", o.stdout);
-    let example = r.dir.join("build/release/examples").join(format!("only{}", std::env::consts::EXE_SUFFIX));
-    assert_eq!(prints(&example), "example MARK-t1", "the job's own cargo step built the worktree's example");
-    assert_eq!(r.bin_note().as_deref(), Some(format!("run:worktrees/proj/{t1}").as_str()));
+    assert!(
+        !o.stdout.contains("restored"),
+        "nothing is put back into cargo's folder:\n{}",
+        o.stdout
+    );
+    let example = r
+        .dir
+        .join("build/release/examples")
+        .join(format!("only{}", std::env::consts::EXE_SUFFIX));
+    assert_eq!(
+        prints(&example),
+        "example MARK-t1",
+        "the job's own cargo step built the worktree's example"
+    );
+    assert_eq!(
+        r.bin_note().as_deref(),
+        Some(format!("run:worktrees/proj/{t1}").as_str())
+    );
 
     // a worktree whose cargo step needs the bin rebuilds it from its own source (the clean removed cargo's fingerprint)
     let o = r.ok(&["check", "proj", "--task", &t2]);
     assert!(o.stdout.contains("test: ok"), "{}", o.stdout);
-    assert_eq!(prints(&exe("debug")), "MARK-t2", "the worktree's own build gives its own binary");
-    assert_eq!(r.bin_note().as_deref(), Some(format!("worktrees/proj/{t2}").as_str()), "and its bin note says so");
-    assert_eq!(prints(&kept("debug")), "MARK-main", "the kept copy is never replaced by a worktree's exe");
+    assert_eq!(
+        prints(&exe("debug")),
+        "MARK-t2",
+        "the worktree's own build gives its own binary"
+    );
+    assert_eq!(
+        r.bin_note().as_deref(),
+        Some(format!("worktrees/proj/{t2}").as_str()),
+        "and its bin note says so"
+    );
+    assert_eq!(
+        prints(&kept("debug")),
+        "MARK-main",
+        "the kept copy is never replaced by a worktree's exe"
+    );
     assert_eq!(kept_note("debug").as_deref(), Some("projects/proj"));
 
     // the next job of another folder that cleans leaves no exe in cargo's folder, and main's kept copy as it was
-    let o = r.ok(&["run", "proj", "--task", &t1, "--", "cargo", "build", "--offline", "--example", "only"]);
+    let o = r.ok(&[
+        "run",
+        "proj",
+        "--task",
+        &t1,
+        "--",
+        "cargo",
+        "build",
+        "--offline",
+        "--example",
+        "only",
+    ]);
     assert!(o.stdout.contains("cleaned `markprobe`"), "{}", o.stdout);
     assert!(!exe("debug").exists(), "{}", o.stdout);
     assert_eq!(prints(&kept("debug")), "MARK-main");
@@ -665,17 +885,42 @@ fn a_worktree_that_builds_only_an_example_leaves_mains_binary_kept_and_none_in_c
 fn a_worktree_job_that_cleans_and_builds_nothing_leaves_no_binary_in_cargos_folder() {
     let r = Root::new("cleannothing", 120);
     let t1 = r.task("a", "MARK-t1");
-    let exe = r.dir.join("build/debug").join(format!("markprobe{}", std::env::consts::EXE_SUFFIX));
-    let kept = r.dir.join("build/main.bins/proj/debug").join(format!("markprobe{}", std::env::consts::EXE_SUFFIX));
+    let exe = r
+        .dir
+        .join("build/debug")
+        .join(format!("markprobe{}", std::env::consts::EXE_SUFFIX));
+    let kept = r
+        .dir
+        .join("build/main.bins/proj/debug")
+        .join(format!("markprobe{}", std::env::consts::EXE_SUFFIX));
     r.ok(&["build", "proj"]);
     assert_eq!(r.probe(), "MARK-main");
-    let before = fs::read(&kept).unwrap_or_else(|e| panic!("main's build kept no copy at {}: {e}", kept.display()));
+    let before = fs::read(&kept)
+        .unwrap_or_else(|e| panic!("main's build kept no copy at {}: {e}", kept.display()));
 
     let o = r.ok(&["run", "proj", "--task", &t1, "--", "echo", "nothing"]);
-    assert!(o.stdout.contains("cleaned `markprobe`") && o.stdout.contains("last built from projects/proj"), "the job cleans:\n{}", o.stdout);
-    assert!(!exe.exists(), "cargo's folder has no binary for `markprobe` after the clean:\n{}", o.stdout);
-    assert_eq!(fs::read(&kept).unwrap(), before, "main.bins still has main's copy, byte for byte");
-    assert_eq!(fs::read_to_string(format!("{}.source", kept.display())).unwrap().trim(), "projects/proj");
+    assert!(
+        o.stdout.contains("cleaned `markprobe`")
+            && o.stdout.contains("last built from projects/proj"),
+        "the job cleans:\n{}",
+        o.stdout
+    );
+    assert!(
+        !exe.exists(),
+        "cargo's folder has no binary for `markprobe` after the clean:\n{}",
+        o.stdout
+    );
+    assert_eq!(
+        fs::read(&kept).unwrap(),
+        before,
+        "main.bins still has main's copy, byte for byte"
+    );
+    assert_eq!(
+        fs::read_to_string(format!("{}.source", kept.display()))
+            .unwrap()
+            .trim(),
+        "projects/proj"
+    );
 }
 
 /// Round 8 (review q-20261121-011535, minor at keep_main_bins): a main build that FAILS can leave an exe it did build in cargo's
@@ -687,11 +932,19 @@ fn a_failed_main_build_never_reaches_main_bins_even_through_a_foreign_clean() {
     let r = Root::new("failedkeep", 120);
     let t1 = r.task("a", "MARK-t1");
     let proj = r.dir.join("projects/proj");
-    let exe = r.dir.join("build/debug").join(format!("markprobe{}", std::env::consts::EXE_SUFFIX));
-    let kept = r.dir.join("build/main.bins/proj/debug").join(format!("markprobe{}", std::env::consts::EXE_SUFFIX));
+    let exe = r
+        .dir
+        .join("build/debug")
+        .join(format!("markprobe{}", std::env::consts::EXE_SUFFIX));
+    let kept = r
+        .dir
+        .join("build/main.bins/proj/debug")
+        .join(format!("markprobe{}", std::env::consts::EXE_SUFFIX));
     let note = PathBuf::from(format!("{}.source", kept.display()));
     let prints = |p: &Path| -> String {
-        let o = Command::new(p).output().unwrap_or_else(|e| panic!("no binary at {}: {e}", p.display()));
+        let o = Command::new(p)
+            .output()
+            .unwrap_or_else(|e| panic!("no binary at {}: {e}", p.display()));
         String::from_utf8_lossy(&o.stdout).into_owned()
     };
     r.ok(&["build", "proj"]);
@@ -701,17 +954,53 @@ fn a_failed_main_build_never_reaches_main_bins_even_through_a_foreign_clean() {
     // new code for bin A (`markprobe`) and a second bin B that does not compile; --keep-going builds A although B fails
     set_marker(&proj, "MARK-new");
     fs::create_dir_all(proj.join("src/bin")).unwrap();
-    fs::write(proj.join("src/bin/broken.rs"), "fn main() { this does not compile }\n").unwrap();
-    let o = r.run(&["run", "proj", "--", "cargo", "build", "--offline", "--keep-going"]);
-    assert_ne!(o.code, 0, "the main build fails:\n{}\n{}", o.stdout, o.stderr);
-    assert_eq!(prints(&exe), "MARK-new", "bin A compiled into cargo's folder (the partial build):\n{}\n{}", o.stdout, o.stderr);
-    assert_eq!(fs::read(&kept).unwrap(), before, "the failed build refreshed nothing");
+    fs::write(
+        proj.join("src/bin/broken.rs"),
+        "fn main() { this does not compile }\n",
+    )
+    .unwrap();
+    let o = r.run(&[
+        "run",
+        "proj",
+        "--",
+        "cargo",
+        "build",
+        "--offline",
+        "--keep-going",
+    ]);
+    assert_ne!(
+        o.code, 0,
+        "the main build fails:\n{}\n{}",
+        o.stdout, o.stderr
+    );
+    assert_eq!(
+        prints(&exe),
+        "MARK-new",
+        "bin A compiled into cargo's folder (the partial build):\n{}\n{}",
+        o.stdout,
+        o.stderr
+    );
+    assert_eq!(
+        fs::read(&kept).unwrap(),
+        before,
+        "the failed build refreshed nothing"
+    );
 
     // a worktree job cleans the package: its keep must not take the failed build's exe
     let o = r.ok(&["run", "proj", "--task", &t1, "--", "echo", "nothing"]);
     assert!(o.stdout.contains("cleaned `markprobe`"), "{}", o.stdout);
-    assert!(o.stdout.contains("main.bins: `markprobe` (debug) not kept from"), "{}", o.stdout);
-    assert_eq!(fs::read(&kept).unwrap(), before, "main.bins is unchanged, byte for byte:\n{}", o.stdout);
+    assert!(
+        o.stdout
+            .contains("main.bins: `markprobe` (debug) not kept from"),
+        "{}",
+        o.stdout
+    );
+    assert_eq!(
+        fs::read(&kept).unwrap(),
+        before,
+        "main.bins is unchanged, byte for byte:\n{}",
+        o.stdout
+    );
     assert_eq!(fs::read(&note).unwrap(), before_note, "and its note too");
     assert_eq!(prints(&kept), "MARK-main");
 }
@@ -726,12 +1015,24 @@ fn a_successful_step_refreshes_only_the_bins_it_built_never_a_failed_steps_lefto
     let r = Root::new("onlyproduced", 120);
     let proj = r.dir.join("projects/proj");
     fs::create_dir_all(proj.join("examples")).unwrap();
-    fs::write(proj.join("examples/only.rs"), "fn main() { print!(\"example {}\", markprobe::MARKER); }\n").unwrap();
-    let exe = r.dir.join("build/debug").join(format!("markprobe{}", std::env::consts::EXE_SUFFIX));
-    let kept = r.dir.join("build/main.bins/proj/debug").join(format!("markprobe{}", std::env::consts::EXE_SUFFIX));
+    fs::write(
+        proj.join("examples/only.rs"),
+        "fn main() { print!(\"example {}\", markprobe::MARKER); }\n",
+    )
+    .unwrap();
+    let exe = r
+        .dir
+        .join("build/debug")
+        .join(format!("markprobe{}", std::env::consts::EXE_SUFFIX));
+    let kept = r
+        .dir
+        .join("build/main.bins/proj/debug")
+        .join(format!("markprobe{}", std::env::consts::EXE_SUFFIX));
     let note = PathBuf::from(format!("{}.source", kept.display()));
     let prints = |p: &Path| -> String {
-        let o = Command::new(p).output().unwrap_or_else(|e| panic!("no binary at {}: {e}", p.display()));
+        let o = Command::new(p)
+            .output()
+            .unwrap_or_else(|e| panic!("no binary at {}: {e}", p.display()));
         String::from_utf8_lossy(&o.stdout).into_owned()
     };
     r.ok(&["build", "proj"]);
@@ -741,24 +1042,77 @@ fn a_successful_step_refreshes_only_the_bins_it_built_never_a_failed_steps_lefto
     // the failed main build: A links (MARK-new), B does not compile
     set_marker(&proj, "MARK-new");
     fs::create_dir_all(proj.join("src/bin")).unwrap();
-    fs::write(proj.join("src/bin/broken.rs"), "fn main() { this does not compile }\n").unwrap();
-    let o = r.run(&["run", "proj", "--", "cargo", "build", "--offline", "--keep-going"]);
-    assert_ne!(o.code, 0, "the main build fails:\n{}\n{}", o.stdout, o.stderr);
-    assert_eq!(prints(&exe), "MARK-new", "bin A from the failed build is in cargo's folder:\n{}\n{}", o.stdout, o.stderr);
+    fs::write(
+        proj.join("src/bin/broken.rs"),
+        "fn main() { this does not compile }\n",
+    )
+    .unwrap();
+    let o = r.run(&[
+        "run",
+        "proj",
+        "--",
+        "cargo",
+        "build",
+        "--offline",
+        "--keep-going",
+    ]);
+    assert_ne!(
+        o.code, 0,
+        "the main build fails:\n{}\n{}",
+        o.stdout, o.stderr
+    );
+    assert_eq!(
+        prints(&exe),
+        "MARK-new",
+        "bin A from the failed build is in cargo's folder:\n{}\n{}",
+        o.stdout,
+        o.stderr
+    );
 
     // a successful main step that builds only the example: A is not its output
-    let o = r.ok(&["run", "proj", "--", "cargo", "build", "--offline", "--example", "only"]);
-    assert_eq!(prints(&exe), "MARK-new", "the example build left cargo's A as it was");
-    assert!(!o.stdout.contains("kept main's `markprobe`"), "the example build kept nothing it did not build:\n{}", o.stdout);
-    assert_eq!(fs::read(&kept).unwrap(), before, "main.bins keeps main's last good A, byte for byte:\n{}", o.stdout);
+    let o = r.ok(&[
+        "run",
+        "proj",
+        "--",
+        "cargo",
+        "build",
+        "--offline",
+        "--example",
+        "only",
+    ]);
+    assert_eq!(
+        prints(&exe),
+        "MARK-new",
+        "the example build left cargo's A as it was"
+    );
+    assert!(
+        !o.stdout.contains("kept main's `markprobe`"),
+        "the example build kept nothing it did not build:\n{}",
+        o.stdout
+    );
+    assert_eq!(
+        fs::read(&kept).unwrap(),
+        before,
+        "main.bins keeps main's last good A, byte for byte:\n{}",
+        o.stdout
+    );
     assert_eq!(fs::read(&note).unwrap(), before_note, "and its note");
 
     // the positive case: a successful build that writes A refreshes it
     fs::remove_file(proj.join("src/bin/broken.rs")).unwrap();
     set_marker(&proj, "MARK-good");
     let o = r.ok(&["build", "proj"]);
-    assert!(o.stdout.contains("kept main's `markprobe` (debug"), "{}", o.stdout);
-    assert_eq!(prints(&kept), "MARK-good", "a successful build of A refreshes A:\n{}", o.stdout);
+    assert!(
+        o.stdout.contains("kept main's `markprobe` (debug"),
+        "{}",
+        o.stdout
+    );
+    assert_eq!(
+        prints(&kept),
+        "MARK-good",
+        "a successful build of A refreshes A:\n{}",
+        o.stdout
+    );
     assert_eq!(fs::read_to_string(&note).unwrap().trim(), "projects/proj");
 }
 
@@ -772,54 +1126,132 @@ fn every_successful_main_build_refreshes_main_bins_and_no_worktree_build_replace
     let t1 = r.task("a", "MARK-t1");
     let proj = r.dir.join("projects/proj");
     let suffix = std::env::consts::EXE_SUFFIX;
-    let kept = |profile: &str| r.dir.join("build/main.bins/proj").join(profile).join(format!("markprobe{suffix}"));
+    let kept = |profile: &str| {
+        r.dir
+            .join("build/main.bins/proj")
+            .join(profile)
+            .join(format!("markprobe{suffix}"))
+    };
     let prints = |p: &Path| -> String {
-        let o = Command::new(p).output().unwrap_or_else(|e| panic!("no binary at {}: {e}", p.display()));
+        let o = Command::new(p)
+            .output()
+            .unwrap_or_else(|e| panic!("no binary at {}: {e}", p.display()));
         String::from_utf8_lossy(&o.stdout).into_owned()
     };
-    let kept_note = |profile: &str| fs::read_to_string(format!("{}.source", kept(profile).display())).ok().map(|s| s.trim().to_string());
+    let kept_note = |profile: &str| {
+        fs::read_to_string(format!("{}.source", kept(profile).display()))
+            .ok()
+            .map(|s| s.trim().to_string())
+    };
 
     // a main build refreshes main.bins
     let o = r.ok(&["build", "proj"]);
-    assert_eq!(prints(&kept("debug")), "MARK-main", "a main build keeps its binary:\n{}", o.stdout);
+    assert_eq!(
+        prints(&kept("debug")),
+        "MARK-main",
+        "a main build keeps its binary:\n{}",
+        o.stdout
+    );
     assert_eq!(kept_note("debug").as_deref(), Some("projects/proj"));
-    assert!(o.stdout.contains("kept main's `markprobe` (debug"), "{}", o.stdout);
+    assert!(
+        o.stdout.contains("kept main's `markprobe` (debug"),
+        "{}",
+        o.stdout
+    );
     // a second main build of new code refreshes it again, with no other folder's job in between
     set_marker(&proj, "MARK-main2");
     r.ok(&["build", "proj"]);
-    assert_eq!(prints(&kept("debug")), "MARK-main2", "main.bins holds main's NEWEST build");
+    assert_eq!(
+        prints(&kept("debug")),
+        "MARK-main2",
+        "main.bins holds main's NEWEST build"
+    );
     // the same build again copies nothing (unchanged)
     let o = r.ok(&["build", "proj"]);
     assert!(!o.stdout.contains("kept main's"), "{}", o.stdout);
 
     // a worktree builds the bin itself: cargo's cache holds its exe, main.bins is still main's
     r.ok(&["build", "proj", "--task", &t1]);
-    assert_eq!(r.probe(), "MARK-t1", "cargo's own folder is a cache a worktree may overwrite");
-    assert_eq!(prints(&kept("debug")), "MARK-main2", "a worktree build never replaces main's kept binary");
+    assert_eq!(
+        r.probe(),
+        "MARK-t1",
+        "cargo's own folder is a cache a worktree may overwrite"
+    );
+    assert_eq!(
+        prints(&kept("debug")),
+        "MARK-main2",
+        "a worktree build never replaces main's kept binary"
+    );
     r.ok(&["check", "proj", "--task", &t1]);
-    assert_eq!(prints(&kept("debug")), "MARK-main2", "nor does a worktree check");
+    assert_eq!(
+        prints(&kept("debug")),
+        "MARK-main2",
+        "nor does a worktree check"
+    );
 
     // the test step's compile refreshes it too (a `test` job has no build step)
     set_marker(&proj, "MARK-main3");
     let o = r.ok(&["test", "proj"]);
     assert!(o.stdout.contains("test: ok"), "{}", o.stdout);
-    assert_eq!(prints(&kept("debug")), "MARK-main3", "a main test job keeps what it compiled:\n{}", o.stdout);
+    assert_eq!(
+        prints(&kept("debug")),
+        "MARK-main3",
+        "a main test job keeps what it compiled:\n{}",
+        o.stdout
+    );
 
     // a main `run` that builds release refreshes the release copy; its note says it came from a `run`
-    let o = r.ok(&["run", "proj", "--", "cargo", "build", "--release", "--offline"]);
+    let o = r.ok(&[
+        "run",
+        "proj",
+        "--",
+        "cargo",
+        "build",
+        "--release",
+        "--offline",
+    ]);
     assert_eq!(prints(&kept("release")), "MARK-main3", "{}", o.stdout);
     assert_eq!(kept_note("release").as_deref(), Some("run:projects/proj"));
 
     // a FAILED main build refreshes nothing: main.bins keeps the last good build
-    fs::write(proj.join("src/lib.rs"), "pub const MARKER: &str = \"MARK-broken\" this does not compile;\n").unwrap();
+    fs::write(
+        proj.join("src/lib.rs"),
+        "pub const MARKER: &str = \"MARK-broken\" this does not compile;\n",
+    )
+    .unwrap();
     let o = r.run(&["build", "proj"]);
     assert_ne!(o.code, 0, "{}", o.stdout);
-    assert_eq!(prints(&kept("debug")), "MARK-main3", "a failed build never touches main.bins");
+    assert_eq!(
+        prints(&kept("debug")),
+        "MARK-main3",
+        "a failed build never touches main.bins"
+    );
 
     // a worktree release build after all that leaves the release copy main's
-    r.ok(&["run", "proj", "--task", &t1, "--", "cargo", "build", "--release", "--offline"]);
-    assert_eq!(prints(&r.dir.join("build/release").join(format!("markprobe{suffix}"))), "MARK-t1");
-    assert_eq!(prints(&kept("release")), "MARK-main3", "a worktree release build never replaces main's kept release binary");
+    r.ok(&[
+        "run",
+        "proj",
+        "--task",
+        &t1,
+        "--",
+        "cargo",
+        "build",
+        "--release",
+        "--offline",
+    ]);
+    assert_eq!(
+        prints(
+            &r.dir
+                .join("build/release")
+                .join(format!("markprobe{suffix}"))
+        ),
+        "MARK-t1"
+    );
+    assert_eq!(
+        prints(&kept("release")),
+        "MARK-main3",
+        "a worktree release build never replaces main's kept release binary"
+    );
 }
 
 /// A kept copy that is RUNNING (Lazlo drives main's crash-sim from main.bins) cannot be replaced on Windows. A successful main
@@ -833,41 +1265,88 @@ fn a_kept_copy_in_use_is_left_marked_stale_and_refreshed_by_the_next_main_build(
     let proj = r.dir.join("projects/proj");
     // main's binary waits while it is given `wait`, so the kept copy can be kept running
     fs::write(proj.join("src/main.rs"), "fn main() {\n    if std::env::args().nth(1).as_deref() == Some(\"wait\") {\n        std::thread::sleep(std::time::Duration::from_secs(120));\n    }\n    print!(\"{}\", markprobe::MARKER);\n}\n").unwrap();
-    let kept = r.dir.join("build/main.bins/proj/debug").join(format!("markprobe{}", std::env::consts::EXE_SUFFIX));
+    let kept = r
+        .dir
+        .join("build/main.bins/proj/debug")
+        .join(format!("markprobe{}", std::env::consts::EXE_SUFFIX));
     let stale = PathBuf::from(format!("{}.stale", kept.display()));
     let prints = |p: &Path| -> String {
-        let o = Command::new(p).output().unwrap_or_else(|e| panic!("no binary at {}: {e}", p.display()));
+        let o = Command::new(p)
+            .output()
+            .unwrap_or_else(|e| panic!("no binary at {}: {e}", p.display()));
         String::from_utf8_lossy(&o.stdout).into_owned()
     };
     r.ok(&["build", "proj"]);
     assert_eq!(prints(&kept), "MARK-main");
 
     // run the kept copy, then build new main code
-    let mut running = Command::new(&kept).arg("wait").stdout(Stdio::null()).spawn().unwrap();
+    let mut running = Command::new(&kept)
+        .arg("wait")
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
     set_marker(&proj, "MARK-main2");
     let o = r.run(&["build", "proj"]);
     let _ = running.kill();
     let _ = running.wait();
-    assert_eq!(o.code, 0, "a kept copy in use must not fail a successful main build:\n{}\n{}", o.stdout, o.stderr);
-    assert!(o.stdout.contains("main.bins: `markprobe` (debug) NOT refreshed (in use") && o.stdout.contains("the copy is from projects/proj"), "{}", o.stdout);
-    assert_eq!(r.probe(), "MARK-main2", "the new build is in cargo's folder");
+    assert_eq!(
+        o.code, 0,
+        "a kept copy in use must not fail a successful main build:\n{}\n{}",
+        o.stdout, o.stderr
+    );
+    assert!(
+        o.stdout
+            .contains("main.bins: `markprobe` (debug) NOT refreshed (in use")
+            && o.stdout.contains("the copy is from projects/proj"),
+        "{}",
+        o.stdout
+    );
+    assert_eq!(
+        r.probe(),
+        "MARK-main2",
+        "the new build is in cargo's folder"
+    );
     assert_eq!(prints(&kept), "MARK-main", "the old copy stays as it was");
-    let marker = fs::read_to_string(&stale).unwrap_or_else(|e| panic!("no stale marker at {}: {e}\n{}", stale.display(), o.stdout));
-    assert!(marker.starts_with("stale: projects/proj, in use at "), "{marker}");
-    assert_eq!(fs::read_to_string(format!("{}.source", kept.display())).unwrap().trim(), "projects/proj", "the copy is still named by its own note");
+    let marker = fs::read_to_string(&stale)
+        .unwrap_or_else(|e| panic!("no stale marker at {}: {e}\n{}", stale.display(), o.stdout));
+    assert!(
+        marker.starts_with("stale: projects/proj, in use at "),
+        "{marker}"
+    );
+    assert_eq!(
+        fs::read_to_string(format!("{}.source", kept.display()))
+            .unwrap()
+            .trim(),
+        "projects/proj",
+        "the copy is still named by its own note"
+    );
 
-    assert!(marker.lines().nth(1).is_some_and(|l| l.starts_with("built: ") && l.contains(" bytes, modified ")), "the marker names the new exe: {marker}");
+    assert!(
+        marker
+            .lines()
+            .nth(1)
+            .is_some_and(|l| l.starts_with("built: ") && l.contains(" bytes, modified ")),
+        "the marker names the new exe: {marker}"
+    );
 
     // nothing runs it now: the next main build (no code change) refreshes it and removes the marker
     let o = r.ok(&["build", "proj"]);
-    assert!(o.stdout.contains("kept main's `markprobe` (debug"), "{}", o.stdout);
+    assert!(
+        o.stdout.contains("kept main's `markprobe` (debug"),
+        "{}",
+        o.stdout
+    );
     assert_eq!(prints(&kept), "MARK-main2");
     assert!(!stale.exists(), "the marker is gone once the copy is fresh");
 
     // a stale copy before ANOTHER folder's clean: the exe its marker vouches for (main's successful build) is kept, and while
     // the copy is still in use that job is refused (its clean would delete main's newest build with no copy of it)
     let t1 = r.task("a", "MARK-t1");
-    let mut running = Command::new(&kept).arg("wait").stdout(Stdio::null()).spawn().unwrap();
+    let mut running = Command::new(&kept)
+        .arg("wait")
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
     set_marker(&proj, "MARK-main3");
     r.ok(&["build", "proj"]);
     assert!(stale.exists());
@@ -875,12 +1354,29 @@ fn a_kept_copy_in_use_is_left_marked_stale_and_refreshed_by_the_next_main_build(
     let still = r.probe();
     let _ = running.kill();
     let _ = running.wait();
-    assert_ne!(o.code, 0, "refused while the vouched copy is in use:\n{}\n{}", o.stdout, o.stderr);
-    assert!(o.stderr.contains("before cleaning `markprobe`"), "{}", o.stderr);
+    assert_ne!(
+        o.code, 0,
+        "refused while the vouched copy is in use:\n{}\n{}",
+        o.stdout, o.stderr
+    );
+    assert!(
+        o.stderr.contains("before cleaning `markprobe`"),
+        "{}",
+        o.stderr
+    );
     assert_eq!(still, "MARK-main3", "nothing was cleaned");
     let o = r.ok(&["run", "proj", "--task", &t1, "--", "echo", "nothing"]);
-    assert!(o.stdout.contains("kept main's `markprobe` (debug") && o.stdout.contains("cleaned `markprobe`"), "{}", o.stdout);
-    assert_eq!(prints(&kept), "MARK-main3", "main's newest successful build reached main.bins before the clean");
+    assert!(
+        o.stdout.contains("kept main's `markprobe` (debug")
+            && o.stdout.contains("cleaned `markprobe`"),
+        "{}",
+        o.stdout
+    );
+    assert_eq!(
+        prints(&kept),
+        "MARK-main3",
+        "main's newest successful build reached main.bins before the clean"
+    );
     assert!(!stale.exists());
 }
 
@@ -890,7 +1386,10 @@ fn a_kept_copy_in_use_is_left_marked_stale_and_refreshed_by_the_next_main_build(
 /// and A's newer exe is only in cargo's folder. Returns B's task id, the running copy, A's kept exe and its stale marker.
 /// Round 11 (review q-20261121-041528) uses it with another package name for B: only the bin (exe path) is shared.
 #[cfg(windows)]
-fn shared_exe_path_with_a_stale_copy_in_use(r: &Root, b_package: &str) -> (String, Child, PathBuf, PathBuf) {
+fn shared_exe_path_with_a_stale_copy_in_use(
+    r: &Root,
+    b_package: &str,
+) -> (String, Child, PathBuf, PathBuf) {
     let proj = r.dir.join("projects/proj");
     fs::write(proj.join("src/main.rs"), "fn main() {\n    if std::env::args().nth(1).as_deref() == Some(\"wait\") {\n        std::thread::sleep(std::time::Duration::from_secs(120));\n    }\n    print!(\"{}\", markprobe::MARKER);\n}\n").unwrap();
     // project B: another repo whose package `b_package` has a bin named `markprobe`
@@ -903,18 +1402,33 @@ fn shared_exe_path_with_a_stale_copy_in_use(r: &Root, b_package: &str) -> (Strin
     git(&b, &["config", "core.autocrlf", "false"]);
     git(&b, &["add", "."]);
     git(&b, &["commit", "-q", "-m", "first"]);
-    let tb = r.ok(&["task", "add", "projb", "--title", "t", "--claim", "b"]).stdout.trim().to_string();
+    let tb = r
+        .ok(&["task", "add", "projb", "--title", "t", "--claim", "b"])
+        .stdout
+        .trim()
+        .to_string();
     r.ok(&["task", "start", &tb, "--owner", "coder", "--worktree"]);
 
-    let kept = r.dir.join("build/main.bins/proj/debug").join(format!("markprobe{}", std::env::consts::EXE_SUFFIX));
+    let kept = r
+        .dir
+        .join("build/main.bins/proj/debug")
+        .join(format!("markprobe{}", std::env::consts::EXE_SUFFIX));
     let stale = PathBuf::from(format!("{}.stale", kept.display()));
     r.ok(&["build", "proj"]);
-    let running = Command::new(&kept).arg("wait").stdout(Stdio::null()).spawn().unwrap();
+    let running = Command::new(&kept)
+        .arg("wait")
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
     set_marker(&proj, "MARK-main2");
     let o = r.ok(&["build", "proj"]);
     assert!(o.stdout.contains("NOT refreshed (in use"), "{}", o.stdout);
     assert!(stale.is_file());
-    assert_eq!(r.probe(), "MARK-main2", "A's newer exe is only in cargo's folder");
+    assert_eq!(
+        r.probe(),
+        "MARK-main2",
+        "A's newer exe is only in cargo's folder"
+    );
     (tb, running, kept, stale)
 }
 
@@ -930,8 +1444,16 @@ fn another_projects_worktree_with_the_same_package_name_refuses_while_the_stale_
     let left = r.probe();
     let _ = running.kill();
     let _ = running.wait();
-    assert_ne!(o.code, 0, "B's clean must be refused while A's vouched copy is in use:\n{}\n{}", o.stdout, o.stderr);
-    assert!(o.stderr.contains("before cleaning `markprobe`"), "{}", o.stderr);
+    assert_ne!(
+        o.code, 0,
+        "B's clean must be refused while A's vouched copy is in use:\n{}\n{}",
+        o.stdout, o.stderr
+    );
+    assert!(
+        o.stderr.contains("before cleaning `markprobe`"),
+        "{}",
+        o.stderr
+    );
     assert_eq!(left, "MARK-main2", "A's newer exe was not deleted");
     assert!(stale.is_file() && kept.is_file());
 }
@@ -947,11 +1469,26 @@ fn another_projects_worktree_with_the_same_package_name_keeps_the_vouched_exe_be
     let _ = running.kill();
     let _ = running.wait();
     let o = r.ok(&["run", "projb", "--task", &tb, "--", "echo", "nothing"]);
-    assert!(o.stdout.contains("kept main's `markprobe` (debug") && o.stdout.contains("cleaned `markprobe`"), "{}", o.stdout);
+    assert!(
+        o.stdout.contains("kept main's `markprobe` (debug")
+            && o.stdout.contains("cleaned `markprobe`"),
+        "{}",
+        o.stdout
+    );
     let printed = Command::new(&kept).output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&printed.stdout), "MARK-main2", "A's newest successful build reached main.bins/proj before B's clean");
+    assert_eq!(
+        String::from_utf8_lossy(&printed.stdout),
+        "MARK-main2",
+        "A's newest successful build reached main.bins/proj before B's clean"
+    );
     assert!(!stale.exists(), "the copy is fresh again");
-    assert!(!r.dir.join("build/debug").join(format!("markprobe{}", std::env::consts::EXE_SUFFIX)).exists(), "and B's clean ran");
+    assert!(
+        !r.dir
+            .join("build/debug")
+            .join(format!("markprobe{}", std::env::consts::EXE_SUFFIX))
+            .exists(),
+        "and B's clean ran"
+    );
 }
 
 /// Round 11 (review q-20261121-041528): B's package has ANOTHER name (`otherpkg`) but the same bin name `markprobe`, so both
@@ -963,14 +1500,37 @@ fn another_projects_worktree_with_the_same_package_name_keeps_the_vouched_exe_be
 fn another_projects_worktree_with_only_the_same_bin_name_refuses_while_the_stale_copy_is_in_use() {
     let r = Root::new("binrefuse", 120);
     let (tb, mut running, kept, stale) = shared_exe_path_with_a_stale_copy_in_use(&r, "otherpkg");
-    let o = r.run(&["run", "projb", "--task", &tb, "--", "cargo", "build", "--offline"]);
-    let exe = r.dir.join("build/debug").join(format!("markprobe{}", std::env::consts::EXE_SUFFIX));
+    let o = r.run(&[
+        "run",
+        "projb",
+        "--task",
+        &tb,
+        "--",
+        "cargo",
+        "build",
+        "--offline",
+    ]);
+    let exe = r
+        .dir
+        .join("build/debug")
+        .join(format!("markprobe{}", std::env::consts::EXE_SUFFIX));
     let left = fs::read(&exe).ok();
     let _ = running.kill();
     let _ = running.wait();
-    assert_ne!(o.code, 0, "B's job must be refused while A's vouched copy is in use:\n{}\n{}", o.stdout, o.stderr);
-    assert!(o.stderr.contains("before cleaning `otherpkg`"), "{}", o.stderr);
-    let printed = Command::new(&exe).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    assert_ne!(
+        o.code, 0,
+        "B's job must be refused while A's vouched copy is in use:\n{}\n{}",
+        o.stdout, o.stderr
+    );
+    assert!(
+        o.stderr.contains("before cleaning `otherpkg`"),
+        "{}",
+        o.stderr
+    );
+    let printed = Command::new(&exe)
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
     assert!(left.is_some() && printed == "MARK-main2", "A's newer exe is still in cargo's folder, not removed or overwritten (it prints {printed:?})");
     assert!(stale.is_file() && kept.is_file());
 }
@@ -980,24 +1540,56 @@ fn another_projects_worktree_with_only_the_same_bin_name_refuses_while_the_stale
 /// A's MARK-main2 (main.bins kept the older MARK-main; this test failed at the `kept main's` assertion). Windows only.
 #[cfg(windows)]
 #[test]
-fn another_projects_worktree_with_only_the_same_bin_name_keeps_the_vouched_exe_before_writing_its_path() {
+fn another_projects_worktree_with_only_the_same_bin_name_keeps_the_vouched_exe_before_writing_its_path(
+) {
     let r = Root::new("binkeep", 120);
     let (tb, mut running, kept, stale) = shared_exe_path_with_a_stale_copy_in_use(&r, "otherpkg");
     let _ = running.kill();
     let _ = running.wait();
-    let o = r.ok(&["run", "projb", "--task", &tb, "--", "cargo", "build", "--offline"]);
-    assert!(o.stdout.contains("kept main's `markprobe` (debug") && o.stdout.contains("cleaned `otherpkg`"), "{}", o.stdout);
-    let prints = |p: &Path| String::from_utf8_lossy(&Command::new(p).output().unwrap().stdout).into_owned();
-    assert_eq!(prints(&kept), "MARK-main2", "A's newest successful build reached main.bins/proj before B wrote the path");
+    let o = r.ok(&[
+        "run",
+        "projb",
+        "--task",
+        &tb,
+        "--",
+        "cargo",
+        "build",
+        "--offline",
+    ]);
+    assert!(
+        o.stdout.contains("kept main's `markprobe` (debug")
+            && o.stdout.contains("cleaned `otherpkg`"),
+        "{}",
+        o.stdout
+    );
+    let prints =
+        |p: &Path| String::from_utf8_lossy(&Command::new(p).output().unwrap().stdout).into_owned();
+    assert_eq!(
+        prints(&kept),
+        "MARK-main2",
+        "A's newest successful build reached main.bins/proj before B wrote the path"
+    );
     assert!(!stale.exists(), "the copy is fresh again");
-    assert_eq!(prints(&r.dir.join("build/debug").join(format!("markprobe{}", std::env::consts::EXE_SUFFIX))), "MARK-b", "B's own build then wrote the shared path");
+    assert_eq!(
+        prints(
+            &r.dir
+                .join("build/debug")
+                .join(format!("markprobe{}", std::env::consts::EXE_SUFFIX))
+        ),
+        "MARK-b",
+        "B's own build then wrote the shared path"
+    );
 }
 
 fn main_build_with_empty_other_workspace(name: &str) -> (Root, String) {
     let r = Root::new(name, 120);
     let t1 = r.task("a", "MARK-t1");
     r.ok(&["build", "proj"]);
-    fs::write(r.dir.join("projects/other/Cargo.toml"), "[workspace]\nmembers = []\n").unwrap();
+    fs::write(
+        r.dir.join("projects/other/Cargo.toml"),
+        "[workspace]\nmembers = []\n",
+    )
+    .unwrap();
     (r, t1)
 }
 
@@ -1007,8 +1599,17 @@ fn a_clean_succeeds_when_another_main_is_an_empty_workspace() {
     let (r, t1) = main_build_with_empty_other_workspace("emptymain");
     let source = format!("worktrees/proj/{t1}");
     let o = r.ok(&["build", "proj", "--task", &t1]);
-    assert!(o.stdout.contains("cleaned `markprobe`") && o.stdout.contains("last built from projects/proj"), "{}", o.stdout);
-    assert_eq!(r.probe(), "MARK-t1", "the worktree built its own binary after cleaning");
+    assert!(
+        o.stdout.contains("cleaned `markprobe`")
+            && o.stdout.contains("last built from projects/proj"),
+        "{}",
+        o.stdout
+    );
+    assert_eq!(
+        r.probe(),
+        "MARK-t1",
+        "the worktree built its own binary after cleaning"
+    );
     assert_eq!(r.note().as_deref(), Some(source.as_str()));
     assert_eq!(r.bin_note().as_deref(), Some(source.as_str()));
 }
@@ -1017,10 +1618,19 @@ fn a_clean_succeeds_when_another_main_is_an_empty_workspace() {
 #[test]
 fn a_clean_is_refused_when_an_empty_other_workspace_manifest_is_invalid() {
     let (r, t1) = main_build_with_empty_other_workspace("emptyinvalid");
-    fs::write(r.dir.join("projects/other/Cargo.toml"), "[workspace\nmembers = []\n").unwrap();
+    fs::write(
+        r.dir.join("projects/other/Cargo.toml"),
+        "[workspace\nmembers = []\n",
+    )
+    .unwrap();
     let o = r.run(&["build", "proj", "--task", &t1]);
     assert_ne!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
-    assert!(o.stderr.contains("refusing to clean: the packages of project `other` cannot be listed"), "{}", o.stderr);
+    assert!(
+        o.stderr
+            .contains("refusing to clean: the packages of project `other` cannot be listed"),
+        "{}",
+        o.stderr
+    );
     assert!(o.stderr.contains("cargo metadata failed"), "{}", o.stderr);
     assert_eq!(r.probe(), "MARK-main", "nothing was cleaned or built");
     assert_eq!(r.note().as_deref(), Some("projects/proj"));
@@ -1033,10 +1643,22 @@ fn building_an_empty_workspace_itself_is_refused() {
     let (r, _) = main_build_with_empty_other_workspace("emptybuild");
     let o = r.run(&["build", "other"]);
     assert_ne!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
-    assert!(o.stderr.contains("cargo metadata lists no packages in this folder"), "{}", o.stderr);
-    assert_eq!(r.probe(), "MARK-main", "the unrelated main binary was not touched");
+    assert!(
+        o.stderr
+            .contains("cargo metadata lists no packages in this folder"),
+        "{}",
+        o.stderr
+    );
+    assert_eq!(
+        r.probe(),
+        "MARK-main",
+        "the unrelated main binary was not touched"
+    );
     assert_eq!(r.note().as_deref(), Some("projects/proj"));
-    assert!(!r.dir.join("state/build-sources/other").exists(), "the empty workspace was not recorded as built");
+    assert!(
+        !r.dir.join("state/build-sources/other").exists(),
+        "the empty workspace was not recorded as built"
+    );
 }
 
 /// Round 10: if any project's packages cannot be listed, a clean is refused (fail closed): nothing then tells whether it would
@@ -1046,10 +1668,19 @@ fn a_clean_is_refused_when_some_projects_packages_cannot_be_listed() {
     let r = Root::new("listfail", 120);
     let t1 = r.task("a", "MARK-t1");
     r.ok(&["build", "proj"]);
-    fs::write(r.dir.join("projects/other/Cargo.toml"), "this is not toml\n").unwrap();
+    fs::write(
+        r.dir.join("projects/other/Cargo.toml"),
+        "this is not toml\n",
+    )
+    .unwrap();
     let o = r.run(&["build", "proj", "--task", &t1]);
     assert_ne!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
-    assert!(o.stderr.contains("refusing to clean: the packages of project `other` cannot be listed"), "{}", o.stderr);
+    assert!(
+        o.stderr
+            .contains("refusing to clean: the packages of project `other` cannot be listed"),
+        "{}",
+        o.stderr
+    );
     assert_eq!(r.probe(), "MARK-main", "nothing was cleaned or built");
 }
 
@@ -1070,12 +1701,35 @@ fn a_junction_in_main_bins_makes_the_refresh_refuse_and_writes_nothing_outside()
     fs::create_dir_all(&outside).unwrap();
     let exe_name = format!("markprobe{}", std::env::consts::EXE_SUFFIX);
     fs::write(outside.join(&exe_name), "not ours").unwrap();
-    fs::write(outside.join(format!("{exe_name}.source")), "projects/proj\n").unwrap();
+    fs::write(
+        outside.join(format!("{exe_name}.source")),
+        "projects/proj\n",
+    )
+    .unwrap();
     fs::remove_dir_all(&debug).unwrap();
-    let ok = Command::new("cmd").arg("/C").raw_arg(format!("mklink /J \"{}\" \"{}\"", debug.display(), outside.display())).output().unwrap().status.success();
+    let ok = Command::new("cmd")
+        .arg("/C")
+        .raw_arg(format!(
+            "mklink /J \"{}\" \"{}\"",
+            debug.display(),
+            outside.display()
+        ))
+        .output()
+        .unwrap()
+        .status
+        .success();
     assert!(ok, "mklink /J failed");
     let before: Vec<(String, Vec<u8>)> = {
-        let mut v: Vec<_> = fs::read_dir(&outside).unwrap().flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), fs::read(e.path()).unwrap())).collect();
+        let mut v: Vec<_> = fs::read_dir(&outside)
+            .unwrap()
+            .flatten()
+            .map(|e| {
+                (
+                    e.file_name().to_string_lossy().into_owned(),
+                    fs::read(e.path()).unwrap(),
+                )
+            })
+            .collect();
         v.sort();
         v
     };
@@ -1085,20 +1739,54 @@ fn a_junction_in_main_bins_makes_the_refresh_refuse_and_writes_nothing_outside()
     let o = r.run(&["build", "proj"]);
     let ot = r.run(&["test", "proj"]);
     let after: Vec<(String, Vec<u8>)> = {
-        let mut v: Vec<_> = fs::read_dir(&outside).unwrap().flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), fs::read(e.path()).unwrap())).collect();
+        let mut v: Vec<_> = fs::read_dir(&outside)
+            .unwrap()
+            .flatten()
+            .map(|e| {
+                (
+                    e.file_name().to_string_lossy().into_owned(),
+                    fs::read(e.path()).unwrap(),
+                )
+            })
+            .collect();
         v.sort();
         v
     };
     let _ = fs::remove_dir(&debug); // the junction only, not its target
-    assert_eq!(after, before, "nothing outside the build folder was written, removed or replaced:\n{}\n{}", o.stdout, o.stderr);
+    assert_eq!(
+        after, before,
+        "nothing outside the build folder was written, removed or replaced:\n{}\n{}",
+        o.stdout, o.stderr
+    );
     assert_eq!(o.code, 1, "the job refuses:\n{}\n{}", o.stdout, o.stderr);
-    assert!(o.stderr.contains("refusing to keep main's binaries") && o.stderr.contains("junction"), "{}", o.stderr);
+    assert!(
+        o.stderr.contains("refusing to keep main's binaries") && o.stderr.contains("junction"),
+        "{}",
+        o.stderr
+    );
     // round 8 (review q-20261121-011535, minor at job.rs:1611): a job whose build steps succeeded still prints its summary
     // block before it reports the refresh failure and fails (on ce4ca63 it ended without the summary)
-    assert!(o.stdout.contains("--- summary ---\nbuild: ok"), "the summary is printed:\n{}", o.stdout);
-    assert_eq!(ot.code, 1, "the test job fails too:\n{}\n{}", ot.stdout, ot.stderr);
-    assert!(ot.stdout.contains("--- summary ---\ntest: ok"), "its tests ran and its summary is printed:\n{}\n{}", ot.stdout, ot.stderr);
-    assert!(ot.stderr.contains("refusing to keep main's binaries") && ot.stderr.contains("junction"), "{}", ot.stderr);
+    assert!(
+        o.stdout.contains("--- summary ---\nbuild: ok"),
+        "the summary is printed:\n{}",
+        o.stdout
+    );
+    assert_eq!(
+        ot.code, 1,
+        "the test job fails too:\n{}\n{}",
+        ot.stdout, ot.stderr
+    );
+    assert!(
+        ot.stdout.contains("--- summary ---\ntest: ok"),
+        "its tests ran and its summary is printed:\n{}\n{}",
+        ot.stdout,
+        ot.stderr
+    );
+    assert!(
+        ot.stderr.contains("refusing to keep main's binaries") && ot.stderr.contains("junction"),
+        "{}",
+        ot.stderr
+    );
 }
 
 /// Review q-20261120-233123: the temp names beside a kept exe (`<exe>.source.tmp`, `.stale.tmp`, `.bskeep.tmp`) are written too,
@@ -1114,10 +1802,15 @@ fn a_link_planted_at_a_temp_name_beside_a_kept_exe_never_writes_outside() {
     let r = Root::new("keeptmp", 120);
     let proj = r.dir.join("projects/proj");
     r.ok(&["build", "proj"]);
-    let kept = r.dir.join("build/main.bins/proj/debug").join(format!("markprobe{}", std::env::consts::EXE_SUFFIX));
+    let kept = r
+        .dir
+        .join("build/main.bins/proj/debug")
+        .join(format!("markprobe{}", std::env::consts::EXE_SUFFIX));
     let tmp = PathBuf::from(format!("{}.source.tmp", kept.display()));
     let prints = |p: &Path| -> String {
-        let o = Command::new(p).output().unwrap_or_else(|e| panic!("no binary at {}: {e}", p.display()));
+        let o = Command::new(p)
+            .output()
+            .unwrap_or_else(|e| panic!("no binary at {}: {e}", p.display()));
         String::from_utf8_lossy(&o.stdout).into_owned()
     };
 
@@ -1125,16 +1818,43 @@ fn a_link_planted_at_a_temp_name_beside_a_kept_exe_never_writes_outside() {
     let outside = r.dir.join("outside-dir");
     fs::create_dir_all(&outside).unwrap();
     fs::write(outside.join("precious.txt"), "precious").unwrap();
-    let ok = Command::new("cmd").arg("/C").raw_arg(format!("mklink /J \"{}\" \"{}\"", tmp.display(), outside.display())).output().unwrap().status.success();
+    let ok = Command::new("cmd")
+        .arg("/C")
+        .raw_arg(format!(
+            "mklink /J \"{}\" \"{}\"",
+            tmp.display(),
+            outside.display()
+        ))
+        .output()
+        .unwrap()
+        .status
+        .success();
     assert!(ok, "mklink /J failed");
     set_marker(&proj, "MARK-main2");
     let o = r.run(&["build", "proj"]);
-    let listing: Vec<String> = fs::read_dir(&outside).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    let listing: Vec<String> = fs::read_dir(&outside)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
     let _ = fs::remove_dir(&tmp); // the junction only
-    assert_eq!(listing, ["precious.txt"], "nothing was created in the outside folder");
-    assert_eq!(fs::read_to_string(outside.join("precious.txt")).unwrap(), "precious");
+    assert_eq!(
+        listing,
+        ["precious.txt"],
+        "nothing was created in the outside folder"
+    );
+    assert_eq!(
+        fs::read_to_string(outside.join("precious.txt")).unwrap(),
+        "precious"
+    );
     assert_eq!(o.code, 1, "the job refuses:\n{}\n{}", o.stdout, o.stderr);
-    assert!(o.stderr.contains("refusing to keep main's binaries") && o.stderr.contains("junction") && o.stderr.contains(".source.tmp"), "{}", o.stderr);
+    assert!(
+        o.stderr.contains("refusing to keep main's binaries")
+            && o.stderr.contains("junction")
+            && o.stderr.contains(".source.tmp"),
+        "{}",
+        o.stderr
+    );
     assert_eq!(prints(&kept), "MARK-main", "nothing was kept through it");
 
     // (b) a hard link to an outside file
@@ -1145,34 +1865,77 @@ fn a_link_planted_at_a_temp_name_beside_a_kept_exe_never_writes_outside() {
     // whose refresh refused, and a build that finds it fresh does not vouch for it)
     set_marker(&proj, "MARK-main3");
     let o = r.ok(&["build", "proj"]);
-    assert_eq!(fs::read_to_string(&precious).unwrap(), "precious file", "the outside file keeps its bytes:\n{}", o.stdout);
-    assert_eq!(prints(&kept), "MARK-main3", "and the kept copy is refreshed through a new temp file:\n{}", o.stdout);
-    assert_eq!(fs::read_to_string(format!("{}.source", kept.display())).unwrap().trim(), "projects/proj");
+    assert_eq!(
+        fs::read_to_string(&precious).unwrap(),
+        "precious file",
+        "the outside file keeps its bytes:\n{}",
+        o.stdout
+    );
+    assert_eq!(
+        prints(&kept),
+        "MARK-main3",
+        "and the kept copy is refreshed through a new temp file:\n{}",
+        o.stdout
+    );
+    assert_eq!(
+        fs::read_to_string(format!("{}.source", kept.display()))
+            .unwrap()
+            .trim(),
+        "projects/proj"
+    );
     assert!(!tmp.exists(), "no temp name is left");
 }
 
 #[test]
 fn a_main_build_that_compiles_nothing_says_main_bins_has_no_kept_copy() {
     let r = Root::new("nokept", 120);
-    let kept = r.dir.join("build/main.bins/proj/debug").join(format!("markprobe{}", std::env::consts::EXE_SUFFIX));
+    let kept = r
+        .dir
+        .join("build/main.bins/proj/debug")
+        .join(format!("markprobe{}", std::env::consts::EXE_SUFFIX));
     let note = PathBuf::from(format!("{}.source", kept.display()));
     let line = "main.bins: `markprobe` (debug) has no kept copy, and this build did not write that exe (cargo had nothing to compile), so it was not copied; the next main build that compiles it fills main.bins";
     let o = r.ok(&["build", "proj"]);
-    assert!(kept.is_file(), "the initial build kept its exe:\n{}", o.stdout);
-    assert!(note.is_file(), "the initial build wrote its note:\n{}", o.stdout);
+    assert!(
+        kept.is_file(),
+        "the initial build kept its exe:\n{}",
+        o.stdout
+    );
+    assert!(
+        note.is_file(),
+        "the initial build wrote its note:\n{}",
+        o.stdout
+    );
     assert!(!o.stdout.contains(line), "{}", o.stdout);
     fs::remove_file(&kept).unwrap();
     fs::remove_file(&note).unwrap();
 
     let o = r.ok(&["build", "proj"]);
-    assert_eq!(o.stdout.lines().filter(|s| *s == line).count(), 1, "{}", o.stdout);
-    assert!(!o.stdout.contains("kept main's `markprobe`"), "{}", o.stdout);
-    assert!(!kept.exists(), "the cached exe was not copied:\n{}", o.stdout);
+    assert_eq!(
+        o.stdout.lines().filter(|s| *s == line).count(),
+        1,
+        "{}",
+        o.stdout
+    );
+    assert!(
+        !o.stdout.contains("kept main's `markprobe`"),
+        "{}",
+        o.stdout
+    );
+    assert!(
+        !kept.exists(),
+        "the cached exe was not copied:\n{}",
+        o.stdout
+    );
     assert!(!note.exists(), "no kept note was written:\n{}", o.stdout);
 
     set_marker(&r.dir.join("projects/proj"), "MARK-main2");
     let o = r.ok(&["build", "proj"]);
-    assert!(o.stdout.contains("kept main's `markprobe` (debug"), "{}", o.stdout);
+    assert!(
+        o.stdout.contains("kept main's `markprobe` (debug"),
+        "{}",
+        o.stdout
+    );
     assert!(!o.stdout.contains(line), "{}", o.stdout);
     assert!(kept.is_file(), "the rebuilt exe was kept:\n{}", o.stdout);
     assert_eq!(fs::read_to_string(&note).unwrap().trim(), "projects/proj");
@@ -1185,12 +1948,28 @@ fn run_with_task_runs_in_the_worktree_and_checkpoints_it() {
     fs::write(r.worktree(&t1).join("only-here.txt"), "x").unwrap();
     let list = if cfg!(windows) { "dir /b" } else { "ls" };
     let o = r.ok(&["run", "proj", "--task", &t1, "--", list]);
-    assert!(o.stdout.contains("only-here.txt"), "the command ran in the worktree: {}", o.stdout);
+    assert!(
+        o.stdout.contains("only-here.txt"),
+        "the command ran in the worktree: {}",
+        o.stdout
+    );
     let rec = fs::read_to_string(r.job_records().last().unwrap()).unwrap();
-    assert!(rec.contains(&format!("task = {t1}")) && rec.contains("checkpoint = refs/broadsword/checkpoints/"), "{rec}");
+    assert!(
+        rec.contains(&format!("task = {t1}"))
+            && rec.contains("checkpoint = refs/broadsword/checkpoints/"),
+        "{rec}"
+    );
     let o = r.ok(&["run", "proj", "--", list]);
-    assert!(!o.stdout.contains("only-here.txt"), "without --task it ran in the main checkout: {}", o.stdout);
-    assert_eq!(r.note().as_deref(), Some("run:projects/proj"), "`run` leaves a `run:` note: it names the folder but vouches for nothing");
+    assert!(
+        !o.stdout.contains("only-here.txt"),
+        "without --task it ran in the main checkout: {}",
+        o.stdout
+    );
+    assert_eq!(
+        r.note().as_deref(),
+        Some("run:projects/proj"),
+        "`run` leaves a `run:` note: it names the folder but vouches for nothing"
+    );
 }
 
 /// Blocker 2: `run <project> -- cargo build` in a worktree puts the worktree's binary in the shared folder. `run` does not
@@ -1204,12 +1983,39 @@ fn run_that_builds_in_a_worktree_marks_the_note_as_a_run_so_the_next_build_elsew
     assert_eq!(r.note().as_deref(), Some("projects/proj"));
     set_marker(&r.worktree(&t1), "MARK-t1"); // newer than main's build, so cargo rebuilds for the worktree
     let target = r.dir.join("build").to_string_lossy().replace('\\', "/");
-    let o = r.ok(&["run", "proj", "--task", &t1, "--", "cargo", "build", "--offline", "--target-dir", &target]);
-    assert_eq!(r.probe(), "MARK-t1", "the run command really did put the worktree's binary in the shared folder:
-{}{}", o.stdout, o.stderr);
-    assert_eq!(r.note().as_deref(), Some(format!("run:worktrees/proj/{t1}").as_str()), "the note no longer vouches for main, and is never installable");
+    let o = r.ok(&[
+        "run",
+        "proj",
+        "--task",
+        &t1,
+        "--",
+        "cargo",
+        "build",
+        "--offline",
+        "--target-dir",
+        &target,
+    ]);
+    assert_eq!(
+        r.probe(),
+        "MARK-t1",
+        "the run command really did put the worktree's binary in the shared folder:
+{}{}",
+        o.stdout,
+        o.stderr
+    );
+    assert_eq!(
+        r.note().as_deref(),
+        Some(format!("run:worktrees/proj/{t1}").as_str()),
+        "the note no longer vouches for main, and is never installable"
+    );
     let o = r.ok(&["build", "proj"]);
-    assert!(o.stdout.contains("cleaned `markprobe`") && o.stdout.contains(&format!("last built from worktrees/proj/{t1}")), "{}", o.stdout);
+    assert!(
+        o.stdout.contains("cleaned `markprobe`")
+            && o.stdout
+                .contains(&format!("last built from worktrees/proj/{t1}")),
+        "{}",
+        o.stdout
+    );
     assert_eq!(r.probe(), "MARK-main");
     assert_eq!(r.note().as_deref(), Some("projects/proj"));
 }
@@ -1227,11 +2033,40 @@ fn run_after_another_worktrees_build_tests_its_own_code_not_the_other_binary() {
     r.ok(&["build", "proj", "--task", &t1]); // A built after it: the shared folder holds A's binary
     assert_eq!(r.probe(), "MARK-t1");
     let target = r.dir.join("build").to_string_lossy().replace('\\', "/");
-    let o = r.ok(&["run", "proj", "--task", &t2, "--", "cargo", "test", "--offline", "--target-dir", &target]);
-    assert!(o.stdout.contains("cleaned `markprobe`"), "run prepared the build folder before its command: {}", o.stdout);
-    assert!(o.stdout.contains("test result: ok") && o.stdout.contains("the_binary_is_this_checkouts_binary"), "B's test ran and passed against B's own binary: {}\n{}", o.stdout, o.stderr);
-    assert_eq!(r.probe(), "MARK-t2", "the binary in the shared folder is B's: the run tested B's code");
-    assert_eq!(r.note().as_deref(), Some(format!("run:worktrees/proj/{t2}").as_str()), "a `run` build is still never installable: the note is a `run:` note");
+    let o = r.ok(&[
+        "run",
+        "proj",
+        "--task",
+        &t2,
+        "--",
+        "cargo",
+        "test",
+        "--offline",
+        "--target-dir",
+        &target,
+    ]);
+    assert!(
+        o.stdout.contains("cleaned `markprobe`"),
+        "run prepared the build folder before its command: {}",
+        o.stdout
+    );
+    assert!(
+        o.stdout.contains("test result: ok")
+            && o.stdout.contains("the_binary_is_this_checkouts_binary"),
+        "B's test ran and passed against B's own binary: {}\n{}",
+        o.stdout,
+        o.stderr
+    );
+    assert_eq!(
+        r.probe(),
+        "MARK-t2",
+        "the binary in the shared folder is B's: the run tested B's code"
+    );
+    assert_eq!(
+        r.note().as_deref(),
+        Some(format!("run:worktrees/proj/{t2}").as_str()),
+        "a `run` build is still never installable: the note is a `run:` note"
+    );
 }
 
 /// The stale `--release` case (found by the merge queue's perf gate): checkout B builds release, checkout A builds release,
@@ -1244,13 +2079,38 @@ fn a_release_build_after_another_checkouts_release_build_rebuilds_its_own_binary
     let t1 = r.task("a", "MARK-t1");
     let t2 = r.task("b", "MARK-t2");
     let probe_release = || {
-        let exe = r.dir.join("build/release").join(format!("markprobe{}", std::env::consts::EXE_SUFFIX));
-        let o = Command::new(&exe).output().unwrap_or_else(|e| panic!("no binary at {}: {e}", exe.display()));
+        let exe = r
+            .dir
+            .join("build/release")
+            .join(format!("markprobe{}", std::env::consts::EXE_SUFFIX));
+        let o = Command::new(&exe)
+            .output()
+            .unwrap_or_else(|e| panic!("no binary at {}: {e}", exe.display()));
         String::from_utf8_lossy(&o.stdout).into_owned()
     };
-    for (id, want) in [(&t2, "MARK-t2"), (&t1, "MARK-t1"), (&t2, "MARK-t2"), (&t1, "MARK-t1")] {
-        let o = r.ok(&["run", "proj", "--task", id, "--", "cargo", "build", "--release", "--offline"]);
-        assert_eq!(probe_release(), want, "the release exe after a release build in {id} must be its own:\n{}", o.stdout);
+    for (id, want) in [
+        (&t2, "MARK-t2"),
+        (&t1, "MARK-t1"),
+        (&t2, "MARK-t2"),
+        (&t1, "MARK-t1"),
+    ] {
+        let o = r.ok(&[
+            "run",
+            "proj",
+            "--task",
+            id,
+            "--",
+            "cargo",
+            "build",
+            "--release",
+            "--offline",
+        ]);
+        assert_eq!(
+            probe_release(),
+            want,
+            "the release exe after a release build in {id} must be its own:\n{}",
+            o.stdout
+        );
     }
 }
 
@@ -1261,19 +2121,50 @@ fn a_release_build_after_another_checkouts_release_build_rebuilds_its_own_binary
 fn a_second_run_in_the_same_folder_cleans_nothing_and_the_built_file_survives() {
     let r = Root::new("runrun", 120);
     let target = r.dir.join("build").to_string_lossy().replace('\\', "/");
-    let o = r.ok(&["run", "proj", "--", "cargo", "build", "--offline", "--target-dir", &target]);
-    assert!(o.stdout.contains("cleaned `markprobe`"), "the first run had no note, so it prepared the folder: {}", o.stdout);
+    let o = r.ok(&[
+        "run",
+        "proj",
+        "--",
+        "cargo",
+        "build",
+        "--offline",
+        "--target-dir",
+        &target,
+    ]);
+    assert!(
+        o.stdout.contains("cleaned `markprobe`"),
+        "the first run had no note, so it prepared the folder: {}",
+        o.stdout
+    );
     assert_eq!(r.probe(), "MARK-main");
-    let exe = r.dir.join("build/debug").join(format!("markprobe{}", std::env::consts::EXE_SUFFIX));
+    let exe = r
+        .dir
+        .join("build/debug")
+        .join(format!("markprobe{}", std::env::consts::EXE_SUFFIX));
     // the second command only checks that the built file is still there
-    let check = if cfg!(windows) { format!("if exist \"{}\" (exit 0) else (exit 7)", exe.display()) } else { format!("test -f '{}'", exe.display()) };
+    let check = if cfg!(windows) {
+        format!("if exist \"{}\" (exit 0) else (exit 7)", exe.display())
+    } else {
+        format!("test -f '{}'", exe.display())
+    };
     let o = r.ok(&["run", "proj", "--", &check]);
-    assert!(!o.stdout.contains("cleaned"), "no clean in the same folder: {}", o.stdout);
-    assert!(exe.is_file(), "the program built by the first run is still there");
+    assert!(
+        !o.stdout.contains("cleaned"),
+        "no clean in the same folder: {}",
+        o.stdout
+    );
+    assert!(
+        exe.is_file(),
+        "the program built by the first run is still there"
+    );
     assert_eq!(r.note().as_deref(), Some("run:projects/proj"));
     // the first plain build in the same folder afterwards cleans once (a run may have replaced the exe), and its note is plain again
     let o = r.ok(&["build", "proj"]);
-    assert!(o.stdout.contains("cleaned `markprobe`") && o.stdout.contains("a `run` in this folder"), "{}", o.stdout);
+    assert!(
+        o.stdout.contains("cleaned `markprobe`") && o.stdout.contains("a `run` in this folder"),
+        "{}",
+        o.stdout
+    );
     assert_eq!(r.note().as_deref(), Some("projects/proj"));
     assert_eq!(r.probe(), "MARK-main");
     // a second plain build needs no clean
@@ -1292,18 +2183,29 @@ fn the_first_plain_build_after_a_run_rebuilds_an_exe_the_run_replaced() {
     let t1 = r.task("a", "MARK-t1");
     r.ok(&["build", "proj", "--task", &t1]);
     assert_eq!(r.probe(), "MARK-t1");
-    let exe = r.dir.join("build/debug").join(format!("markprobe{}", std::env::consts::EXE_SUFFIX));
+    let exe = r
+        .dir
+        .join("build/debug")
+        .join(format!("markprobe{}", std::env::consts::EXE_SUFFIX));
     let saved = r.scratch("t1-exe");
     fs::copy(&exe, &saved).unwrap(); // a different, working markprobe
     r.ok(&["build", "proj"]);
     assert_eq!(r.probe(), "MARK-main");
-    let copy = if cfg!(windows) { format!("copy /Y \"{}\" \"{}\"", saved.display(), exe.display()) } else { format!("cp '{}' '{}'", saved.display(), exe.display()) };
+    let copy = if cfg!(windows) {
+        format!("copy /Y \"{}\" \"{}\"", saved.display(), exe.display())
+    } else {
+        format!("cp '{}' '{}'", saved.display(), exe.display())
+    };
     r.ok(&["run", "proj", "--", &copy]);
     assert_eq!(r.probe(), "MARK-t1", "the run really replaced the exe");
     assert_eq!(r.note().as_deref(), Some("run:projects/proj"));
     let o = r.ok(&["build", "proj"]);
     assert!(o.stdout.contains("cleaned `markprobe`"), "{}", o.stdout);
-    assert_eq!(r.probe(), "MARK-main", "the exe was rebuilt, not the one the run left");
+    assert_eq!(
+        r.probe(),
+        "MARK-main",
+        "the exe was rebuilt, not the one the run left"
+    );
     assert_eq!(r.note().as_deref(), Some("projects/proj"));
 }
 
@@ -1311,11 +2213,20 @@ fn the_first_plain_build_after_a_run_rebuilds_an_exe_the_run_replaced() {
 /// never installable: a package name it can read gets a `run:` note; otherwise a marker file for that folder that the next plain build of that folder clears.
 #[test]
 fn a_run_in_a_folder_whose_packages_cannot_be_listed_still_marks_it() {
-    for (broken, expect_note) in [("[package]
+    for (broken, expect_note) in [
+        (
+            "[package]
 name = \"markprobe\"
 version = 
-", true), ("this is not toml at all
-", false)] {
+",
+            true,
+        ),
+        (
+            "this is not toml at all
+",
+            false,
+        ),
+    ] {
         let r = Root::new("runbroken", 120);
         r.ok(&["build", "proj"]);
         assert_eq!(r.note().as_deref(), Some("projects/proj"));
@@ -1323,15 +2234,36 @@ version =
         let good = r.scratch("Cargo.good");
         fs::copy(proj.join("Cargo.toml"), &good).unwrap();
         fs::write(proj.join("Cargo.toml"), broken).unwrap();
-        let fix = if cfg!(windows) { format!("copy /Y \"{}\" Cargo.toml && cargo build --offline", good.display()) } else { format!("cp '{}' Cargo.toml && cargo build --offline", good.display()) };
+        let fix = if cfg!(windows) {
+            format!(
+                "copy /Y \"{}\" Cargo.toml && cargo build --offline",
+                good.display()
+            )
+        } else {
+            format!(
+                "cp '{}' Cargo.toml && cargo build --offline",
+                good.display()
+            )
+        };
         let o = r.ok(&["run", "proj", "--", &fix]);
         assert!(o.stdout.contains("not checked"), "{}", o.stdout);
-        let marker = r.dir.join("state/build-sources/unlisted-run.d/projects%2Fproj");
+        let marker = r
+            .dir
+            .join("state/build-sources/unlisted-run.d/projects%2Fproj");
         if expect_note {
-            assert_eq!(r.note().as_deref(), Some("run:projects/proj"), "{}", o.stdout);
+            assert_eq!(
+                r.note().as_deref(),
+                Some("run:projects/proj"),
+                "{}",
+                o.stdout
+            );
             assert!(!marker.exists());
         } else {
-            assert!(marker.is_file(), "no name could be found, so the folder is marked: {}", o.stdout);
+            assert!(
+                marker.is_file(),
+                "no name could be found, so the folder is marked: {}",
+                o.stdout
+            );
         }
         // a plain build clears whatever the run left and vouches again
         let o = r.ok(&["build", "proj"]);
@@ -1354,24 +2286,53 @@ fn a_folder_marker_survives_plain_builds_of_other_folders() {
     let good = r.scratch("Cargo.good");
     fs::copy(wt.join("Cargo.toml"), &good).unwrap();
     fs::write(wt.join("Cargo.toml"), "this is not toml at all\n").unwrap();
-    let fix = if cfg!(windows) { format!("copy /Y \"{}\" Cargo.toml && cargo build --offline", good.display()) } else { format!("cp '{}' Cargo.toml && cargo build --offline", good.display()) };
+    let fix = if cfg!(windows) {
+        format!(
+            "copy /Y \"{}\" Cargo.toml && cargo build --offline",
+            good.display()
+        )
+    } else {
+        format!(
+            "cp '{}' Cargo.toml && cargo build --offline",
+            good.display()
+        )
+    };
     let o = r.ok(&["run", "proj", "--task", &t1, "--", &fix]);
     assert!(o.stdout.contains("folder is marked"), "{}", o.stdout);
     let dir = r.dir.join("state/build-sources/unlisted-run.d");
-    let names = |d: &Path| -> Vec<String> { fs::read_dir(d).map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default() };
+    let names = |d: &Path| -> Vec<String> {
+        fs::read_dir(d)
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
     let wt_marker = format!("worktrees%2Fproj%2F{t1}");
     assert_eq!(names(&dir), std::slice::from_ref(&wt_marker));
-    assert_eq!(fs::read_to_string(dir.join(&wt_marker)).unwrap().trim(), format!("worktrees/proj/{t1}"));
+    assert_eq!(
+        fs::read_to_string(dir.join(&wt_marker)).unwrap().trim(),
+        format!("worktrees/proj/{t1}")
+    );
     let refused = |r: &Root| {
         let o = r.run(&["install"]);
         assert_eq!(o.code, 1, "{}{}", o.stdout, o.stderr);
-        assert!(o.stderr.contains("folder marker") && o.stderr.contains(&t1), "{}", o.stderr);
+        assert!(
+            o.stderr.contains("folder marker") && o.stderr.contains(&t1),
+            "{}",
+            o.stderr
+        );
     };
     refused(&r);
     // plain builds of the main checkout and of the other project, in between: the marker stays, install stays refused
     r.ok(&["build", "proj"]);
     r.ok(&["build", "other"]);
-    assert_eq!(names(&dir), std::slice::from_ref(&wt_marker), "another folder's build must not remove it");
+    assert_eq!(
+        names(&dir),
+        std::slice::from_ref(&wt_marker),
+        "another folder's build must not remove it"
+    );
     refused(&r);
     // the worktree's own plain build cleans every package there, then removes only its marker
     let o = r.ok(&["build", "proj", "--task", &t1]);
@@ -1394,20 +2355,45 @@ fn a_run_notes_workspace_member_packages_and_marks_the_folder_if_one_is_unreadab
         git(&proj, &["commit", "-q", "-m", "member"]);
         fs::write(proj.join("Cargo.toml"), good).unwrap();
         if !member_ok {
-            fs::write(proj.join("Cargo.toml"), good.replace("crates/m1", "crates/gone")).unwrap();
+            fs::write(
+                proj.join("Cargo.toml"),
+                good.replace("crates/m1", "crates/gone"),
+            )
+            .unwrap();
         }
         // the root is broken by a stray line after the members, so cargo metadata fails but the names are readable
-        let broken = format!("{}\nversion = = =\n", fs::read_to_string(proj.join("Cargo.toml")).unwrap());
+        let broken = format!(
+            "{}\nversion = = =\n",
+            fs::read_to_string(proj.join("Cargo.toml")).unwrap()
+        );
         fs::write(proj.join("Cargo.toml"), broken).unwrap();
         let o = r.ok(&["run", "proj", "--", "echo hi"]);
         assert!(o.stdout.contains("not checked"), "{}", o.stdout);
         let notes = r.dir.join("state/build-sources");
-        assert_eq!(fs::read_to_string(notes.join("markprobe")).unwrap().trim(), "run:projects/proj", "{}", o.stdout);
+        assert_eq!(
+            fs::read_to_string(notes.join("markprobe")).unwrap().trim(),
+            "run:projects/proj",
+            "{}",
+            o.stdout
+        );
         if member_ok {
-            assert_eq!(fs::read_to_string(notes.join("memberone")).unwrap().trim(), "run:projects/proj", "{}", o.stdout);
-            assert!(!notes.join("decoy").exists(), "[package.metadata.x] is not [package]");
+            assert_eq!(
+                fs::read_to_string(notes.join("memberone")).unwrap().trim(),
+                "run:projects/proj",
+                "{}",
+                o.stdout
+            );
+            assert!(
+                !notes.join("decoy").exists(),
+                "[package.metadata.x] is not [package]"
+            );
         }
-        assert_eq!(notes.join("unlisted-run.d/projects%2Fproj").exists(), want_marker, "{}", o.stdout);
+        assert_eq!(
+            notes.join("unlisted-run.d/projects%2Fproj").exists(),
+            want_marker,
+            "{}",
+            o.stdout
+        );
     }
 }
 
@@ -1443,7 +2429,12 @@ fn run_holds_the_build_lock_while_it_runs() {
         format!("echo x > {flag_s}; deadline=$(($(date +%s) + 120)); while [ -e {release_s} ] && [ \"$(date +%s)\" -lt \"$deadline\" ]; do sleep 0.2; done")
     };
     let args = ["run", "proj", "--", &cmd];
-    let j = r.cmd(&args).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let j = r
+        .cmd(&args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
     assert!(wait_for(&flag, "x", 60), "the run command never started");
     let o = r.run(&["build", "proj"]);
     assert_eq!(o.code, 3, "{}", o.stderr);
@@ -1459,7 +2450,15 @@ fn lock_waits(r: &Root, status: &str) -> Vec<Option<f64>> {
         .iter()
         .filter_map(|p| fs::read_to_string(p).ok())
         .filter(|t| t.lines().any(|l| l.trim() == format!("status = {status}")))
-        .map(|t| t.lines().find_map(|l| l.strip_prefix("build_lock_wait_secs = ")).map(|v| v.trim().parse::<f64>().unwrap_or_else(|e| panic!("bad build_lock_wait_secs {v:?}: {e}"))))
+        .map(|t| {
+            t.lines()
+                .find_map(|l| l.strip_prefix("build_lock_wait_secs = "))
+                .map(|v| {
+                    v.trim()
+                        .parse::<f64>()
+                        .unwrap_or_else(|e| panic!("bad build_lock_wait_secs {v:?}: {e}"))
+                })
+        })
         .collect()
 }
 
@@ -1472,11 +2471,24 @@ fn nested_build_inside_run_is_refused_at_once() {
     let o = r.run(&["run", "proj", "--", bin(), "build", "proj"]);
     let took = started.elapsed();
     let all = format!("{}\n{}", o.stdout, o.stderr);
-    assert!(took < Duration::from_secs(60), "the nested build waited {took:?} (the lock wait is 120 s)\n{all}");
-    assert_eq!(o.code, 3, "the run ends with the inner call's exit 3\n{all}");
-    assert!(all.contains("runs inside") && all.contains("`broadsword run` job"), "{all}");
+    assert!(
+        took < Duration::from_secs(60),
+        "the nested build waited {took:?} (the lock wait is 120 s)\n{all}"
+    );
+    assert_eq!(
+        o.code, 3,
+        "the run ends with the inner call's exit 3\n{all}"
+    );
+    assert!(
+        all.contains("runs inside") && all.contains("`broadsword run` job"),
+        "{all}"
+    );
     let refused = lock_waits(&r, "refused");
-    assert_eq!(refused.len(), 1, "one refused record, the inner build: {refused:?}");
+    assert_eq!(
+        refused.len(),
+        1,
+        "one refused record, the inner build: {refused:?}"
+    );
     assert!(refused[0].is_some_and(|w| w < 60.0), "{refused:?}");
     // the run itself let go of the lock when its command ended: a plain build takes it
     r.ok(&["build", "proj"]);
@@ -1487,21 +2499,50 @@ fn nested_build_inside_run_is_refused_at_once() {
 #[test]
 fn stale_run_marker_does_not_refuse() {
     let r = Root::new("stalemark", 1);
-    let o = r.cmd(&["build", "proj"]).env(RUN_MARKER, format!("20200101-000000-proj-run:{}", dead_pid())).output().unwrap();
-    assert_eq!(o.status.code(), Some(0), "free lock, stale marker: the build runs\n{}", String::from_utf8_lossy(&o.stderr));
+    let o = r
+        .cmd(&["build", "proj"])
+        .env(
+            RUN_MARKER,
+            format!("20200101-000000-proj-run:{}", dead_pid()),
+        )
+        .output()
+        .unwrap();
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "free lock, stale marker: the build runs\n{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
     assert_eq!(r.probe(), "MARK-main");
     let t1 = r.task("a", "MARK-t1");
     let (g1, e1) = (r.scratch("gate1"), r.scratch("err1.txt"));
     let j1 = r.spawn_gated(&["build", "proj", "--task", &t1], &g1, &e1);
-    assert!(wait_for(&e1, "TEST HOOK ACTIVE", 60), "job 1 never reached the sync gate");
+    assert!(
+        wait_for(&e1, "TEST HOOK ACTIVE", 60),
+        "job 1 never reached the sync gate"
+    );
     // a live pid that is not the holder (this test process), and a malformed marker
-    for marker in [format!("x-run:{}", std::process::id()), "garbage".to_string()] {
+    for marker in [
+        format!("x-run:{}", std::process::id()),
+        "garbage".to_string(),
+    ] {
         let started = Instant::now();
-        let o = r.cmd(&["build", "proj"]).env(RUN_MARKER, &marker).output().unwrap();
+        let o = r
+            .cmd(&["build", "proj"])
+            .env(RUN_MARKER, &marker)
+            .output()
+            .unwrap();
         let err = String::from_utf8_lossy(&o.stderr).into_owned();
         assert_eq!(o.status.code(), Some(3), "{marker}: {err}");
-        assert!(err.contains("build_lock_wait_seconds") && !err.contains("runs inside"), "{marker}: the normal refusal after the full wait: {err}");
-        assert!(started.elapsed() >= Duration::from_secs(1), "{marker}: it waited the configured time: {:?}", started.elapsed());
+        assert!(
+            err.contains("build_lock_wait_seconds") && !err.contains("runs inside"),
+            "{marker}: the normal refusal after the full wait: {err}"
+        );
+        assert!(
+            started.elapsed() >= Duration::from_secs(1),
+            "{marker}: it waited the configured time: {:?}",
+            started.elapsed()
+        );
     }
     fs::write(&g1, "go").unwrap();
     assert_eq!(finish(j1, 300), 0);
@@ -1518,21 +2559,38 @@ fn stale_owner_record_of_a_live_previous_owner_does_not_refuse() {
     let t1 = r.task("a", "MARK-t1");
     let (g1, e1) = (r.scratch("gate1"), r.scratch("err1.txt"));
     let j1 = r.spawn_gated(&["build", "proj", "--task", &t1], &g1, &e1);
-    assert!(wait_for(&e1, "TEST HOOK ACTIVE", 60), "job 1 never reached the sync gate");
+    assert!(
+        wait_for(&e1, "TEST HOOK ACTIVE", 60),
+        "job 1 never reached the sync gate"
+    );
     let me = std::process::id();
     let start = sys::start_time(me).expect("this test process's start time");
     let marker = format!("20261121-000000-proj-run:{me}");
-    fs::write(r.dir.join("state/build.lock.owner"), format!("{me} {start}\n")).unwrap();
+    fs::write(
+        r.dir.join("state/build.lock.owner"),
+        format!("{me} {start}\n"),
+    )
+    .unwrap();
     fs::write(r.dir.join("state/build.lock.run.id"), &marker).unwrap();
     let started = Instant::now();
-    let o = r.cmd(&["build", "proj"]).env(RUN_MARKER, &marker).output().unwrap();
+    let o = r
+        .cmd(&["build", "proj"])
+        .env(RUN_MARKER, &marker)
+        .output()
+        .unwrap();
     let err = String::from_utf8_lossy(&o.stderr).into_owned();
     let took = started.elapsed();
     fs::write(&g1, "go").unwrap();
     assert_eq!(finish(j1, 300), 0);
     assert_eq!(o.status.code(), Some(3), "{err}");
-    assert!(!err.contains("runs inside") && err.contains("build_lock_wait_seconds"), "a stale owner record refused at once: {err}");
-    assert!(took >= Duration::from_secs(1), "it waited the configured time: {took:?}");
+    assert!(
+        !err.contains("runs inside") && err.contains("build_lock_wait_seconds"),
+        "a stale owner record refused at once: {err}"
+    );
+    assert!(
+        took >= Duration::from_secs(1),
+        "it waited the configured time: {took:?}"
+    );
 }
 
 /// A job refused after the full lock wait records how long it waited.
@@ -1542,13 +2600,19 @@ fn refused_job_records_its_lock_wait() {
     let t1 = r.task("a", "MARK-t1");
     let (g1, e1) = (r.scratch("gate1"), r.scratch("err1.txt"));
     let j1 = r.spawn_gated(&["build", "proj", "--task", &t1], &g1, &e1);
-    assert!(wait_for(&e1, "TEST HOOK ACTIVE", 60), "job 1 never reached the sync gate");
+    assert!(
+        wait_for(&e1, "TEST HOOK ACTIVE", 60),
+        "job 1 never reached the sync gate"
+    );
     assert_eq!(r.run(&["build", "proj"]).code, 3);
     let refused = lock_waits(&r, "refused");
     fs::write(&g1, "go").unwrap();
     assert_eq!(finish(j1, 300), 0);
     assert_eq!(refused.len(), 1, "{refused:?}");
-    assert!(refused[0].is_some_and(|w| w >= 1.0), "build_lock_wait_secs present and at least the 1 s wait: {refused:?}");
+    assert!(
+        refused[0].is_some_and(|w| w >= 1.0),
+        "build_lock_wait_secs present and at least the 1 s wait: {refused:?}"
+    );
 }
 
 /// Review q-20261121-222529: when a `run` cannot prove it holds the build lock (here the proof id cannot be written: a folder
@@ -1560,7 +2624,11 @@ fn run_that_cannot_prove_its_lock_never_starts_its_command() {
     fs::create_dir_all(r.dir.join("state/build.lock.run.id")).unwrap();
     let flag = r.scratch("noproof-started.txt");
     let flag_s = flag.to_string_lossy().replace('\\', "/");
-    let cmd: Vec<&str> = if cfg!(windows) { vec!["echo", "x>", &flag_s, "&&", bin(), "build", "proj"] } else { vec!["echo x >", &flag_s, ";", bin(), "build", "proj"] };
+    let cmd: Vec<&str> = if cfg!(windows) {
+        vec!["echo", "x>", &flag_s, "&&", bin(), "build", "proj"]
+    } else {
+        vec!["echo x >", &flag_s, ";", bin(), "build", "proj"]
+    };
     let mut args = vec!["run", "proj", "--"];
     args.extend(cmd);
     let started = Instant::now();
@@ -1570,17 +2638,31 @@ fn run_that_cannot_prove_its_lock_never_starts_its_command() {
     // The fail-fast path is not instant (checkpoint, lock and build-folder preparation: 6-17 s alone, 23-31 s with several full
     // checks running); it does not scale with the lock wait (16-17 s at a 30 s wait, 6-8 s at 180 s). A run that wrongly waited out
     // the lock takes at least the 180 s wait, so a bound well under it proves the point, and 90 s leaves a margin that load cannot eat.
-    assert!(took < Duration::from_secs(90), "the run took {took:?} (the lock wait is 180 s)\n{all}");
+    assert!(
+        took < Duration::from_secs(90),
+        "the run took {took:?} (the lock wait is 180 s)\n{all}"
+    );
     assert_eq!(o.code, 1, "the run fails (EXIT_FAILED)\n{all}");
-    assert!(all.contains("cannot prove this run holds the build lock"), "{all}");
+    assert!(
+        all.contains("cannot prove this run holds the build lock"),
+        "{all}"
+    );
     assert!(!flag.exists(), "the run's command never started\n{all}");
-    assert_eq!(lock_waits(&r, "failed").len(), 1, "one failed record, the run itself");
+    assert_eq!(
+        lock_waits(&r, "failed").len(),
+        1,
+        "one failed record, the run itself"
+    );
     // the run let go of the lock: a plain build takes it
     r.ok(&["build", "proj"]);
 }
 
 fn dead_pid() -> u32 {
-    let mut c = if cfg!(windows) { Command::new("cmd").args(["/C", "exit 0"]).spawn().unwrap() } else { Command::new("true").spawn().unwrap() };
+    let mut c = if cfg!(windows) {
+        Command::new("cmd").args(["/C", "exit 0"]).spawn().unwrap()
+    } else {
+        Command::new("true").spawn().unwrap()
+    };
     let pid = c.id();
     c.wait().unwrap();
     pid
@@ -1600,23 +2682,37 @@ fn a_check_resumed_at_the_test_step_prepares_the_build_folder_first() {
     fs::create_dir_all(&dir).unwrap();
     fs::write(
         dir.join("20260101-000001-proj-check.rec"),
-        format!("id = 20260101-000001-proj-check
+        format!(
+            "id = 20260101-000001-proj-check
 project = proj
 kind = check
 status = running
 pid = {dead}
 step = test
 task = {t1}
-"),
+"
+        ),
     )
     .unwrap();
     let o = r.ok(&["recover"]);
     let out = format!("{}{}", o.stdout, o.stderr);
-    assert!(out.contains("resuming `check proj` from step `test`"), "{out}");
-    assert!(o.stdout.contains("cleaned `markprobe`"), "the resumed job prepared the folder: {out}");
-    assert!(o.stdout.contains("test: ok"), "the resumed test ran against its own source: {out}");
+    assert!(
+        out.contains("resuming `check proj` from step `test`"),
+        "{out}"
+    );
+    assert!(
+        o.stdout.contains("cleaned `markprobe`"),
+        "the resumed job prepared the folder: {out}"
+    );
+    assert!(
+        o.stdout.contains("test: ok"),
+        "the resumed test ran against its own source: {out}"
+    );
     assert_eq!(r.probe(), "MARK-t1");
-    assert_eq!(r.note().as_deref(), Some(format!("worktrees/proj/{t1}").as_str()));
+    assert_eq!(
+        r.note().as_deref(),
+        Some(format!("worktrees/proj/{t1}").as_str())
+    );
 }
 
 // ---- refusals ---------------------------------------------------------------------------
@@ -1629,20 +2725,48 @@ fn a_task_that_may_not_be_used_is_refused_and_nothing_runs() {
     let refused = |args: &[&str], code: i32, needle: &str| {
         let o = r.run(args);
         assert_eq!(o.code, code, "{args:?}: {}", o.stderr);
-        assert!(o.stderr.contains(needle), "{args:?}: wanted `{needle}` in:\n{}", o.stderr);
+        assert!(
+            o.stderr.contains(needle),
+            "{args:?}: wanted `{needle}` in:\n{}",
+            o.stderr
+        );
         assert!(!o.stdout.contains("job:"), "{args:?}: no job started");
     };
     // wrong project
-    refused(&["build", "other", "--task", &good], 3, "belongs to project `proj`, not `other`");
-    refused(&["check", "OTHER", "--task", &good], 3, "belongs to project `proj`");
+    refused(
+        &["build", "other", "--task", &good],
+        3,
+        "belongs to project `proj`, not `other`",
+    );
+    refused(
+        &["check", "OTHER", "--task", &good],
+        3,
+        "belongs to project `proj`",
+    );
     // no such task: exit 2 like an unknown project
-    refused(&["build", "proj", "--task", "t-nope"], 2, "no task with the exact id");
-    refused(&["test", "proj", "--task", "../x"], 2, "no task with the exact id");
+    refused(
+        &["build", "proj", "--task", "t-nope"],
+        2,
+        "no task with the exact id",
+    );
+    refused(
+        &["test", "proj", "--task", "../x"],
+        2,
+        "no task with the exact id",
+    );
     // open (never started)
-    let open = r.ok(&["task", "add", "proj", "--title", "o", "--claim", "b"]).stdout.trim().to_string();
+    let open = r
+        .ok(&["task", "add", "proj", "--title", "o", "--claim", "b"])
+        .stdout
+        .trim()
+        .to_string();
     refused(&["build", "proj", "--task", &open], 3, "it is `open`");
     // running but without a worktree
-    let plain = r.ok(&["task", "add", "proj", "--title", "p", "--claim", "c"]).stdout.trim().to_string();
+    let plain = r
+        .ok(&["task", "add", "proj", "--title", "p", "--claim", "c"])
+        .stdout
+        .trim()
+        .to_string();
     r.ok(&["task", "start", &plain, "--owner", "coder"]);
     refused(&["build", "proj", "--task", &plain], 3, "no worktree");
     // not running any more: failed keeps its worktree folder, but the task no longer owns it
@@ -1655,10 +2779,22 @@ fn a_task_that_may_not_be_used_is_refused_and_nothing_runs() {
     let stray = r.task("e", "MARK-t3");
     fs::remove_dir_all(r.worktree(&stray)).unwrap();
     fs::create_dir_all(r.worktree(&stray).join("src")).unwrap();
-    fs::copy(r.dir.join("projects/proj/Cargo.toml"), r.worktree(&stray).join("Cargo.toml")).unwrap();
+    fs::copy(
+        r.dir.join("projects/proj/Cargo.toml"),
+        r.worktree(&stray).join("Cargo.toml"),
+    )
+    .unwrap();
     set_marker(&r.worktree(&stray), "MARK-stray");
-    refused(&["build", "proj", "--task", &stray], 3, "not a git worktree of project `proj`");
-    refused(&["run", "proj", "--task", &stray, "--", "echo", "hi"], 3, "not a git worktree of project `proj`");
+    refused(
+        &["build", "proj", "--task", &stray],
+        3,
+        "not a git worktree of project `proj`",
+    );
+    refused(
+        &["run", "proj", "--task", &stray, "--", "echo", "hi"],
+        3,
+        "not a git worktree of project `proj`",
+    );
     // the worktree folder is gone altogether
     let gone = r.task("f", "MARK-t4");
     fs::remove_dir_all(r.worktree(&gone)).unwrap();
@@ -1675,7 +2811,11 @@ fn a_task_that_may_not_be_used_is_refused_and_nothing_runs() {
 #[test]
 fn a_flag_without_its_value_is_a_usage_error() {
     let r = Root::new("usage", 120);
-    for args in [&["build", "proj", "--task"][..], &["run", "proj", "--task", "--", "x"], &["check", "--task", "t", "proj"]] {
+    for args in [
+        &["build", "proj", "--task"][..],
+        &["run", "proj", "--task", "--", "x"],
+        &["check", "--task", "t", "proj"],
+    ] {
         let o = r.run(args);
         assert_eq!(o.code, 64, "{args:?}: {}", o.stderr);
     }
@@ -1689,25 +2829,44 @@ fn mcp_check_with_task_builds_and_tests_the_worktree() {
     let r = Root::new("mcp", 120);
     let t1 = r.task("a", "MARK-t1");
     r.ok(&["build", "proj"]); // main first, so the call below has to clean
-    let mut child = Command::new(bin()).arg("mcp").current_dir(&r.dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let mut child = Command::new(bin())
+        .arg("mcp")
+        .current_dir(&r.dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let mut out = BufReader::new(child.stdout.take().unwrap());
     writeln!(stdin, r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"check","arguments":{{"project":"proj","task":"{t1}"}}}}}}"#).unwrap();
     let mut line = String::new();
     out.read_line(&mut line).unwrap();
     assert!(line.contains(r#""isError":false"#), "{line}");
-    assert!(line.contains(&format!("source: worktrees/proj/{t1} (task {t1})")) && line.contains("test: ok"), "{line}");
+    assert!(
+        line.contains(&format!("source: worktrees/proj/{t1} (task {t1})"))
+            && line.contains("test: ok"),
+        "{line}"
+    );
     assert_eq!(r.probe(), "MARK-t1");
     // a refused task is an MCP error that carries the reason and the exit code
     writeln!(stdin, r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"build","arguments":{{"project":"other","task":"{t1}"}}}}}}"#).unwrap();
     line.clear();
     out.read_line(&mut line).unwrap();
-    assert!(line.contains(r#""isError":true"#) && line.contains("belongs to project") && line.contains("exit code: 3"), "{line}");
+    assert!(
+        line.contains(r#""isError":true"#)
+            && line.contains("belongs to project")
+            && line.contains("exit code: 3"),
+        "{line}"
+    );
     // the tool list documents the input
     writeln!(stdin, r#"{{"jsonrpc":"2.0","id":3,"method":"tools/list"}}"#).unwrap();
     line.clear();
     out.read_line(&mut line).unwrap();
-    assert!(line.contains(r#""task":{"type":"string""#) || line.contains(r#""task":{"#), "{line}");
+    assert!(
+        line.contains(r#""task":{"type":"string""#) || line.contains(r#""task":{"#),
+        "{line}"
+    );
     drop(stdin);
     child.wait().unwrap();
 }
@@ -1730,9 +2889,18 @@ fn two_checkouts_building_at_once_each_get_their_own_binary() {
     let t2 = r.task("b", "MARK-t2");
     r.ok(&["build", "proj", "--task", &t2]); // the folder now holds t2's binary and the note says t2
     assert_eq!(r.probe(), "MARK-t2");
-    let (g1, g2, e1, e2) = (r.scratch("gate1"), r.scratch("gate2"), r.scratch("err1.txt"), r.scratch("err2.txt"));
+    let (g1, g2, e1, e2) = (
+        r.scratch("gate1"),
+        r.scratch("gate2"),
+        r.scratch("err1.txt"),
+        r.scratch("err2.txt"),
+    );
     let j1 = r.spawn_gated(&["test", "proj", "--task", &t1], &g1, &e1);
-    assert!(wait_for(&e1, "TEST HOOK ACTIVE", 60), "job 1 never reached the sync gate:\n{}", fs::read_to_string(&e1).unwrap_or_default());
+    assert!(
+        wait_for(&e1, "TEST HOOK ACTIVE", 60),
+        "job 1 never reached the sync gate:\n{}",
+        fs::read_to_string(&e1).unwrap_or_default()
+    );
     let j2 = r.spawn_gated(&["test", "proj", "--task", &t2], &g2, &e2);
     // Unlocked, job 2 reaches its own gate within moments (it never waits for anything). Locked, it never does until job 1
     // has ended. Either way the test goes on after this wait; only the outcome below tells the two apart.
@@ -1741,9 +2909,22 @@ fn two_checkouts_building_at_once_each_get_their_own_binary() {
     // open both gates: job 1's doc-tests need the lock again after its copies run, and job 2 holds it at its own gate
     fs::write(&g1, "go").unwrap();
     fs::write(&g2, "go").unwrap();
-    assert_eq!(finish(j1, 300), 0, "job 1 (t1) failed:\n{}", fs::read_to_string(&e1).unwrap_or_default());
-    assert_eq!(finish(j2, 300), 0, "job 2 (t2) got a binary that is not its own:\n{}", fs::read_to_string(&e2).unwrap_or_default());
-    assert!(!reached, "with the lock job 2 must not get past reading the note while job 1 holds it");
+    assert_eq!(
+        finish(j1, 300),
+        0,
+        "job 1 (t1) failed:\n{}",
+        fs::read_to_string(&e1).unwrap_or_default()
+    );
+    assert_eq!(
+        finish(j2, 300),
+        0,
+        "job 2 (t2) got a binary that is not its own:\n{}",
+        fs::read_to_string(&e2).unwrap_or_default()
+    );
+    assert!(
+        !reached,
+        "with the lock job 2 must not get past reading the note while job 1 holds it"
+    );
 }
 
 #[test]
@@ -1752,16 +2933,39 @@ fn a_second_job_is_refused_with_exit_3_when_the_build_lock_stays_busy() {
     let t1 = r.task("a", "MARK-t1");
     let (g1, e1) = (r.scratch("gate1"), r.scratch("err1.txt"));
     let j1 = r.spawn_gated(&["build", "proj", "--task", &t1], &g1, &e1);
-    assert!(wait_for(&e1, "TEST HOOK ACTIVE", 60), "job 1 never reached the sync gate");
+    assert!(
+        wait_for(&e1, "TEST HOOK ACTIVE", 60),
+        "job 1 never reached the sync gate"
+    );
     let started = Instant::now();
     let o = r.run(&["build", "proj"]);
     assert_eq!(o.code, 3, "{}", o.stderr);
-    assert!(o.stderr.contains("build folder busy") && o.stderr.contains("build_lock_wait_seconds") && o.stderr.contains("nothing was built, cleaned or recorded"), "{}", o.stderr);
-    assert!(started.elapsed() >= Duration::from_secs(1) && started.elapsed() < Duration::from_secs(20), "it waited the configured time, not forever: {:?}", started.elapsed());
+    assert!(
+        o.stderr.contains("build folder busy")
+            && o.stderr.contains("build_lock_wait_seconds")
+            && o.stderr.contains("nothing was built, cleaned or recorded"),
+        "{}",
+        o.stderr
+    );
+    assert!(
+        started.elapsed() >= Duration::from_secs(1) && started.elapsed() < Duration::from_secs(20),
+        "it waited the configured time, not forever: {:?}",
+        started.elapsed()
+    );
     // ids sort by name and two jobs of one second share a stem, so look for the refused record instead of taking the last one
-    let recs: Vec<String> = r.job_records().iter().map(|p| fs::read_to_string(p).unwrap()).collect();
-    assert!(recs.iter().any(|rec| rec.contains("status = refused")), "{recs:?}");
-    assert!(!r.dir.join("build").exists() || r.note().is_none(), "the refused job changed nothing");
+    let recs: Vec<String> = r
+        .job_records()
+        .iter()
+        .map(|p| fs::read_to_string(p).unwrap())
+        .collect();
+    assert!(
+        recs.iter().any(|rec| rec.contains("status = refused")),
+        "{recs:?}"
+    );
+    assert!(
+        !r.dir.join("build").exists() || r.note().is_none(),
+        "the refused job changed nothing"
+    );
     // the same through check and test
     for k in ["test", "check"] {
         assert_eq!(r.run(&[k, "proj"]).code, 3);
@@ -1779,17 +2983,37 @@ fn a_clean_that_fails_stops_the_job_before_building_and_keeps_the_old_note() {
     let t1 = r.task("a", "MARK-t1");
     r.ok(&["build", "proj"]);
     // a cargo that fails to clean: the job must stop (exit 1), say so, build nothing, and leave the note alone
-    let fake = r.dir.join(if cfg!(windows) { "fakecargo.cmd" } else { "fakecargo.sh" });
+    let fake = r.dir.join(if cfg!(windows) {
+        "fakecargo.cmd"
+    } else {
+        "fakecargo.sh"
+    });
     fs::write(&fake, if cfg!(windows) { "@echo off\r\nif \"%1\"==\"clean\" (echo access denied 1>&2 & exit /b 1)\r\ncargo %*\r\n" } else { "#!/bin/sh\nif [ \"$1\" = clean ]; then echo denied >&2; exit 1; fi\nexec cargo \"$@\"\n" }).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
     }
-    let o = r.cmd(&["build", "proj", "--task", &t1]).env("CARGO", &fake).output().unwrap();
-    assert_eq!(o.status.code(), Some(1), "{}", String::from_utf8_lossy(&o.stderr));
+    let o = r
+        .cmd(&["build", "proj", "--task", &t1])
+        .env("CARGO", &fake)
+        .output()
+        .unwrap();
+    assert_eq!(
+        o.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
     let err = String::from_utf8_lossy(&o.stderr);
-    assert!(err.contains("cargo clean -p markprobe") && err.contains("nothing was built"), "{err}");
-    assert_eq!(r.note().as_deref(), Some("projects/proj"), "the note still names the folder whose binary is there");
+    assert!(
+        err.contains("cargo clean -p markprobe") && err.contains("nothing was built"),
+        "{err}"
+    );
+    assert_eq!(
+        r.note().as_deref(),
+        Some("projects/proj"),
+        "the note still names the folder whose binary is there"
+    );
     assert_eq!(r.probe(), "MARK-main");
 }

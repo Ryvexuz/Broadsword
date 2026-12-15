@@ -47,8 +47,8 @@ use crate::buildsrc;
 use crate::config::Config;
 use crate::pause;
 use crate::record::{self, Record};
-use crate::scrub::Secrets;
 use crate::scrub;
+use crate::scrub::Secrets;
 use crate::sys;
 use crate::worktree::{self, JobDirError};
 use std::io::{BufRead, Read, Write};
@@ -185,7 +185,10 @@ pub fn cmd_job(cfg: &Config, kind: &str, name: &str, task: Option<&str>) -> Exit
 }
 
 pub(crate) fn validate_run(command: &[&str]) -> Result<(), String> {
-    if command.first().is_none_or(|program| program.trim().is_empty()) {
+    if command
+        .first()
+        .is_none_or(|program| program.trim().is_empty())
+    {
         return Err("argument `command` must start with a nonblank program or shell line".into());
     }
     if command.iter().any(|arg| arg.contains('\0')) {
@@ -277,7 +280,13 @@ pub struct JobInfo {
 /// Run a job: `kind` is build, test, check or run. Writes a durable record, takes a Git checkpoint
 /// before the first step (`run` only, and the project must be a Git repo), and runs the steps.
 pub fn run_job(cfg: &Config, spec: JobSpec) -> ExitCode {
-    ExitCode::from(run_job_recorded(cfg, spec, &mut JobInfo::default(), true, None))
+    ExitCode::from(run_job_recorded(
+        cfg,
+        spec,
+        &mut JobInfo::default(),
+        true,
+        None,
+    ))
 }
 
 /// Return the job information to the caller.
@@ -562,5 +571,4 @@ mod tests {
             );
         }
     }
-
 }

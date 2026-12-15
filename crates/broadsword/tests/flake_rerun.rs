@@ -266,7 +266,9 @@ fn expect_failure(out: &Output, note: &str) {
 fn listed_flip_passes_after_one_rerun() {
     let r = Root::serial("flip");
     r.executable("a", "flip");
-    r.list(format!("# header\r\n{ALLOW_A}p --test a flaky # duplicate\r\n"));
+    r.list(format!(
+        "# header\r\n{ALLOW_A}p --test a flaky # duplicate\r\n"
+    ));
     let out = r.run(false);
     expect_exit(&out, 0);
     let so = stdout(&out);
@@ -397,7 +399,10 @@ fn parallel_failure_only_reports_that_rerun_is_disabled() {
     r.executable("a", "flip");
     r.list(ALLOW_A);
     let out = r.run(false);
-    expect_failure(&out, "flaky rerun: none (test_parallel_binaries is above 1)");
+    expect_failure(
+        &out,
+        "flaky rerun: none (test_parallel_binaries is above 1)",
+    );
     assert_eq!(r.calls("a"), FIRST);
 }
 

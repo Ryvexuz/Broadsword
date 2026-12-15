@@ -295,16 +295,12 @@ fn acquire_record(cfg: &Config, id: &str) -> Result<Lock, String> {
         .state_dir
         .join("recover-locks")
         .join(format!("{id}.lock"));
-    lock::acquire(
-        &path,
-        cfg.recover_lock_wait,
-        &|owner| {
-            match owner {
+    lock::acquire(&path, cfg.recover_lock_wait, &|owner| {
+        match owner {
         Some(pid) => format!("job {id} is being recovered by another process (pid {pid}); try again when it has finished"),
         None => format!("job {id} is being recovered by another process; try again when it has finished"),
     }
-        },
-    )
+    })
 }
 
 /// Re-read record `id` from disk (after its lock is taken): `Ok` only if it is still `running` with a dead broadsword.

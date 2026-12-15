@@ -214,8 +214,7 @@ pub fn acquire_priority(
                     live.push((priority, n));
                 }
                 let own = lease.as_ref().map(|(_, _, n)| (priority, *n));
-                if live.iter().min().copied() == own && try_take(&mut file, path)?
-                {
+                if live.iter().min().copied() == own && try_take(&mut file, path)? {
                     return Ok(Lock { file });
                 }
             }

@@ -152,8 +152,7 @@ fn plan(cfg: &Config, now: u64) -> Result<(Vec<(Record, String)>, usize), String
             kept += 1;
             continue;
         }
-        if !r.get("worktree").is_empty() && r.get("worktree_removed").is_empty()
-        {
+        if !r.get("worktree").is_empty() && r.get("worktree_removed").is_empty() {
             continue;
         }
         let stamp = job::file_stamp(ended);

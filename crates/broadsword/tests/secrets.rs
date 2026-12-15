@@ -19,7 +19,13 @@ fn text(b: &[u8]) -> String {
 }
 
 fn git_out(dir: &Path, args: &[&str]) -> Output {
-    Command::new("git").args(args).current_dir(dir).env_remove("GIT_DIR").env_remove("GIT_INDEX_FILE").output().expect("git must be installed")
+    Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_INDEX_FILE")
+        .output()
+        .expect("git must be installed")
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -42,10 +48,15 @@ fn wait_until(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
 fn kill_hard(pid: u32) {
     // Kill only the job controller to leave a real orphan for recovery.
     let status = if cfg!(windows) {
-        Command::new("taskkill").args(["/PID", &pid.to_string(), "/F"]).status()
+        Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/F"])
+            .status()
     } else {
-        Command::new("kill").args(["-KILL", &pid.to_string()]).status()
-    }.unwrap();
+        Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status()
+    }
+    .unwrap();
     assert!(status.success(), "failed to kill {pid}: {status}");
 }
 
@@ -63,7 +74,10 @@ impl Root {
         fs::create_dir_all(dir.join("projects")).unwrap();
         let toml = support::config(&[]);
         fs::write(dir.join("broadsword.toml"), toml).unwrap();
-        Root { dir, children: Vec::new() }
+        Root {
+            dir,
+            children: Vec::new(),
+        }
     }
 
     fn project_dir(&self) -> PathBuf {
@@ -74,11 +88,26 @@ impl Root {
     fn project(&self) -> PathBuf {
         let p = self.project_dir();
         fs::create_dir_all(p.join("src")).unwrap();
-        fs::write(p.join("Cargo.toml"), "[package]\nname = \"p\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n").unwrap();
+        fs::write(
+            p.join("Cargo.toml"),
+            "[package]\nname = \"p\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n",
+        )
+        .unwrap();
         fs::write(p.join("src/lib.rs"), "").unwrap();
         fs::write(p.join("tracked.txt"), "original\n").unwrap();
-        fs::write(p.join(".gitignore"), ".env\n.envrc\n.env.*\n.env-*\n.env_*\n*.log\n").unwrap();
-        for a in [&["init", "-q"][..], &["config", "user.email", "t@t"], &["config", "user.name", "t"], &["config", "core.autocrlf", "false"], &["add", "-A"], &["commit", "-q", "-m", "init"]] {
+        fs::write(
+            p.join(".gitignore"),
+            ".env\n.envrc\n.env.*\n.env-*\n.env_*\n*.log\n",
+        )
+        .unwrap();
+        for a in [
+            &["init", "-q"][..],
+            &["config", "user.email", "t@t"],
+            &["config", "user.name", "t"],
+            &["config", "core.autocrlf", "false"],
+            &["add", "-A"],
+            &["commit", "-q", "-m", "init"],
+        ] {
             git(&p, a);
         }
         p
@@ -96,7 +125,12 @@ impl Root {
 
     /// Start broadsword in the background (stdout/stderr discarded).
     fn spawn(&mut self, args: &[&str]) -> u32 {
-        let child = self.cmd(args).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let child = self
+            .cmd(args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
         let pid = child.id();
         self.children.push(child);
         pid
@@ -104,14 +138,27 @@ impl Root {
 
     fn records(&self) -> Vec<String> {
         let mut v: Vec<(String, String)> = fs::read_dir(self.dir.join("state/jobs"))
-            .map(|rd| rd.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "rec")).map(|e| (e.file_name().to_string_lossy().into_owned(), fs::read_to_string(e.path()).unwrap())).collect())
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| e.path().extension().is_some_and(|x| x == "rec"))
+                    .map(|e| {
+                        (
+                            e.file_name().to_string_lossy().into_owned(),
+                            fs::read_to_string(e.path()).unwrap(),
+                        )
+                    })
+                    .collect()
+            })
             .unwrap_or_default();
         v.sort();
         v.into_iter().map(|(_, r)| r).collect()
     }
 
     fn field(rec: &str, key: &str) -> String {
-        rec.lines().find_map(|l| l.strip_prefix(&format!("{key} = "))).unwrap_or("").to_string()
+        rec.lines()
+            .find_map(|l| l.strip_prefix(&format!("{key} = ")))
+            .unwrap_or("")
+            .to_string()
     }
 
     fn only_record(&self) -> String {
@@ -124,16 +171,23 @@ impl Root {
 impl Drop for Root {
     fn drop(&mut self) {
         for c in &mut self.children {
-            let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &c.id().to_string()]).output();
+            let _ = Command::new("taskkill")
+                .args(["/T", "/F", "/PID", &c.id().to_string()])
+                .output();
             let _ = c.kill();
             let _ = c.wait();
         }
         // an orphan recorded by a crashed job, killed only if it is verifiably the recorded process
         for rec in self.records() {
-            let (pid, start) = (Root::field(&rec, "child_pid"), Root::field(&rec, "child_start"));
+            let (pid, start) = (
+                Root::field(&rec, "child_pid"),
+                Root::field(&rec, "child_start"),
+            );
             if let Ok(pid) = pid.parse::<u32>() {
                 if sys::exact_match(start.parse::<u64>().ok(), sys::process_state(pid)) {
-                    let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).output();
+                    let _ = Command::new("taskkill")
+                        .args(["/T", "/F", "/PID", &pid.to_string()])
+                        .output();
                 }
             }
         }
@@ -144,18 +198,27 @@ impl Drop for Root {
 
 /// Paths in a tree-ish, recursively.
 fn tree_paths(p: &Path, r: &str) -> Vec<String> {
-    git(p, &["ls-tree", "-r", "--name-only", "--full-tree", r]).lines().map(str::to_string).collect()
+    git(p, &["ls-tree", "-r", "--name-only", "--full-tree", r])
+        .lines()
+        .map(str::to_string)
+        .collect()
 }
 
 /// No object reachable from any `refs/broadsword/*` ref has this id. (A blob someone `git add`ed exists in the object store
 /// by then; what matters is that no Broadsword ref keeps it.)
 fn assert_unreachable_from_broadsword_refs(p: &Path, hash: &str) {
-    let refs = git(p, &["for-each-ref", "--format=%(refname)", "refs/broadsword/"]);
+    let refs = git(
+        p,
+        &["for-each-ref", "--format=%(refname)", "refs/broadsword/"],
+    );
     let mut args = vec!["rev-list", "--objects"];
     args.extend(refs.lines());
     assert!(args.len() > 2, "there are broadsword refs to check");
     let objs = git(p, &args);
-    assert!(!objs.lines().any(|l| l.starts_with(hash)), "blob {hash} of a secret file is reachable from a broadsword ref");
+    assert!(
+        !objs.lines().any(|l| l.starts_with(hash)),
+        "blob {hash} of a secret file is reachable from a broadsword ref"
+    );
 }
 
 /// The done check: a staged `.env` and `.envrc` are absent from `refs/broadsword/index/<id>`, a secret the killed job staged
@@ -168,7 +231,11 @@ fn staged_env_is_never_in_an_index_ref_and_lookalike_names_roll_back() {
     fs::write(p.join(".env"), "API_KEY=sk-fake-staged-before-the-job\n").unwrap();
     git(&p, &["add", "-f", ".env"]);
     let env_blob = git(&p, &["rev-parse", ":.env"]);
-    fs::write(p.join(".envrc"), "export API_KEY=sk-fake-direnv-before-the-job\n").unwrap();
+    fs::write(
+        p.join(".envrc"),
+        "export API_KEY=sk-fake-direnv-before-the-job\n",
+    )
+    .unwrap();
     git(&p, &["add", "-f", ".envrc"]);
     let envrc_blob = git(&p, &["rev-parse", ":.envrc"]);
     fs::write(p.join(".envoy.yaml"), "envoy: original\n").unwrap();
@@ -179,25 +246,42 @@ fn staged_env_is_never_in_an_index_ref_and_lookalike_names_roll_back() {
         "echo 'envoy: job' > .envoy.yaml; rm .environment; echo DIRENV=job > .envrc; echo API_KEY=sk-fake-staged-by-the-job > .env-prod; git add -f .env-prod; sleep 30"
     };
     let bs_pid = r.spawn(&["run", "p", "--", line]);
-    wait_until("the job to have changed the look-alikes and .envrc and staged .env-prod", 90, || {
-        let recs = r.records();
-        recs.len() == 1
-            && !Root::field(&recs[0], "child_pid").is_empty()
-            && !p.join(".environment").exists()
-            && fs::read_to_string(p.join(".envoy.yaml")).is_ok_and(|s| s.contains("job"))
-            && fs::read_to_string(p.join(".envrc")).is_ok_and(|s| s.contains("DIRENV=job"))
-            && git_out(&p, &["ls-files", "--", ".env-prod"]).stdout.starts_with(b".env-prod")
-    });
+    wait_until(
+        "the job to have changed the look-alikes and .envrc and staged .env-prod",
+        90,
+        || {
+            let recs = r.records();
+            recs.len() == 1
+                && !Root::field(&recs[0], "child_pid").is_empty()
+                && !p.join(".environment").exists()
+                && fs::read_to_string(p.join(".envoy.yaml")).is_ok_and(|s| s.contains("job"))
+                && fs::read_to_string(p.join(".envrc")).is_ok_and(|s| s.contains("DIRENV=job"))
+                && git_out(&p, &["ls-files", "--", ".env-prod"])
+                    .stdout
+                    .starts_with(b".env-prod")
+        },
+    );
     let rec = r.only_record();
     let id = Root::field(&rec, "id");
     assert_eq!(Root::field(&rec, "secret_skipped"), ".env|.envrc", "{rec}");
     let index_ref = format!("refs/broadsword/index/{id}");
     let in_index = tree_paths(&p, &index_ref);
-    assert!(!in_index.iter().any(|f| f == ".env" || f == ".envrc"), "the staged .env and .envrc are not in {index_ref}: {in_index:?}");
+    assert!(
+        !in_index.iter().any(|f| f == ".env" || f == ".envrc"),
+        "the staged .env and .envrc are not in {index_ref}: {in_index:?}"
+    );
     assert!(in_index.iter().any(|f| f == "tracked.txt"), "{in_index:?}");
     let ckpt = format!("refs/broadsword/checkpoints/{id}");
-    assert_eq!(git(&p, &["show", &format!("{ckpt}:.envoy.yaml")]), "envoy: original", ".envoy.yaml is checkpointed");
-    assert_eq!(git(&p, &["show", &format!("{ckpt}:.environment")]), "ENVIRONMENT=original", ".environment is checkpointed");
+    assert_eq!(
+        git(&p, &["show", &format!("{ckpt}:.envoy.yaml")]),
+        "envoy: original",
+        ".envoy.yaml is checkpointed"
+    );
+    assert_eq!(
+        git(&p, &["show", &format!("{ckpt}:.environment")]),
+        "ENVIRONMENT=original",
+        ".environment is checkpointed"
+    );
     let prod_blob = git(&p, &["rev-parse", ":.env-prod"]);
 
     kill_hard(bs_pid);
@@ -205,20 +289,46 @@ fn staged_env_is_never_in_an_index_ref_and_lookalike_names_roll_back() {
     let so = text(&out.stdout);
     println!("{so}{}", text(&out.stderr));
     assert_eq!(out.status.code(), Some(0), "{so}{}", text(&out.stderr));
-    assert_eq!(fs::read(p.join(".envoy.yaml")).unwrap(), b"envoy: original\n", ".envoy.yaml is restored byte for byte");
-    assert_eq!(fs::read(p.join(".environment")).unwrap(), b"ENVIRONMENT=original\n", ".environment is restored");
-    assert!(fs::read_to_string(p.join(".env-prod")).unwrap().contains("staged-by-the-job"), "secret files are never touched");
-    assert!(fs::read_to_string(p.join(".envrc")).unwrap().contains("DIRENV=job"), ".envrc is a secret: never restored");
+    assert_eq!(
+        fs::read(p.join(".envoy.yaml")).unwrap(),
+        b"envoy: original\n",
+        ".envoy.yaml is restored byte for byte"
+    );
+    assert_eq!(
+        fs::read(p.join(".environment")).unwrap(),
+        b"ENVIRONMENT=original\n",
+        ".environment is restored"
+    );
+    assert!(
+        fs::read_to_string(p.join(".env-prod"))
+            .unwrap()
+            .contains("staged-by-the-job"),
+        "secret files are never touched"
+    );
+    assert!(
+        fs::read_to_string(p.join(".envrc"))
+            .unwrap()
+            .contains("DIRENV=job"),
+        ".envrc is a secret: never restored"
+    );
     let int_index = format!("refs/broadsword/interrupted-index/{id}/1");
     let in_int = tree_paths(&p, &int_index);
-    assert!(!in_int.iter().any(|f| f == ".env" || f == ".envrc" || f == ".env-prod"), "no secret in {int_index}: {in_int:?}");
+    assert!(
+        !in_int
+            .iter()
+            .any(|f| f == ".env" || f == ".envrc" || f == ".env-prod"),
+        "no secret in {int_index}: {in_int:?}"
+    );
     for h in [&env_blob, &envrc_blob, &prod_blob] {
         assert_unreachable_from_broadsword_refs(&p, h);
     }
     assert_eq!(Root::field(&r.only_record(), "status"), "rolled_back");
     // (the job's own command line is in the record, so only the content of the file staged before the job is checked)
     for s in ["staged-before-the-job", "direnv-before-the-job"] {
-        assert!(!so.contains(s) && !rec.contains(s), "no secret content in output or record");
+        assert!(
+            !so.contains(s) && !rec.contains(s),
+            "no secret content in output or record"
+        );
     }
     r.children.clear();
 }
@@ -236,8 +346,13 @@ fn short_name(p: &Path) -> Option<String> {
     let wide: Vec<u16> = p.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut buf = vec![0u16; 1024];
     // SAFETY: `wide` is NUL-terminated and `buf` holds 1024 u16s; the call writes at most that many.
-    let n = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    assert!(n > 0 && n < buf.len(), "GetShortPathNameW failed for {}", p.display());
+    let n =
+        unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    assert!(
+        n > 0 && n < buf.len(),
+        "GetShortPathNameW failed for {}",
+        p.display()
+    );
     buf.truncate(n);
     let short = OsString::from_wide(&buf).to_string_lossy().into_owned();
     let name = short.rsplit(['/', '\\']).next().unwrap().to_string();
@@ -264,42 +379,81 @@ fn an_8dot3_alias_of_a_secret_file_is_a_secret() {
     fs::write(p.join(".env"), "API_KEY=sk-fake-alias-env-original\n").unwrap();
     fs::write(p.join(".env.local"), "API_KEY=sk-fake-alias-local\n").unwrap();
     fs::write(p.join(".envoy.yaml"), "envoy: original\n").unwrap();
-    let (Some(s_env), Some(s_local), Some(s_envoy)) = (short_name(&p.join(".env")), short_name(&p.join(".env.local")), short_name(&p.join(".envoy.yaml"))) else {
+    let (Some(s_env), Some(s_local), Some(s_envoy)) = (
+        short_name(&p.join(".env")),
+        short_name(&p.join(".env.local")),
+        short_name(&p.join(".envoy.yaml")),
+    ) else {
         say_skipped("an_8dot3_alias_of_a_secret_file_is_a_secret", &format!("the volume holding {} gives files no 8.3 short names (fsutil 8dot3name), so there is no alias to test", p.display()));
         return;
     };
     println!("aliases: .env = {s_env}, .env.local = {s_local}, .envoy.yaml = {s_envoy}");
     git(&p, &["update-index", "--add", &s_env, &s_local, &s_envoy]);
-    let blobs: Vec<String> = [".env", ".env.local"].iter().map(|f| git(&p, &["hash-object", "--no-filters", f])).collect();
+    let blobs: Vec<String> = [".env", ".env.local"]
+        .iter()
+        .map(|f| git(&p, &["hash-object", "--no-filters", f]))
+        .collect();
     let line = "echo API_KEY=sk-fake-alias-env-job> .env & echo changed> tracked.txt & ping -n 30 127.0.0.1 >nul";
     let bs_pid = r.spawn(&["run", "p", "--", line]);
     wait_until("the job to have changed .env", 90, || {
         let recs = r.records();
-        recs.len() == 1 && !Root::field(&recs[0], "child_pid").is_empty() && fs::read_to_string(p.join(".env")).is_ok_and(|s| s.contains("env-job"))
+        recs.len() == 1
+            && !Root::field(&recs[0], "child_pid").is_empty()
+            && fs::read_to_string(p.join(".env")).is_ok_and(|s| s.contains("env-job"))
     });
     let rec = r.only_record();
     let id = Root::field(&rec, "id");
     for s in [&s_env, &s_local] {
-        assert!(Root::field(&rec, "secret_skipped").split('|').any(|f| f == s.as_str()), "{s} is listed as a secret: {rec}");
+        assert!(
+            Root::field(&rec, "secret_skipped")
+                .split('|')
+                .any(|f| f == s.as_str()),
+            "{s} is listed as a secret: {rec}"
+        );
     }
-    let (ckpt, index_ref) = (format!("refs/broadsword/checkpoints/{id}"), format!("refs/broadsword/index/{id}"));
+    let (ckpt, index_ref) = (
+        format!("refs/broadsword/checkpoints/{id}"),
+        format!("refs/broadsword/index/{id}"),
+    );
     for rf in [&ckpt, &index_ref] {
         let paths = tree_paths(&p, rf);
-        assert!(!paths.iter().any(|f| f == &s_env || f == &s_local), "no alias of a secret in {rf}: {paths:?}");
-        assert!(paths.iter().any(|f| f == &s_envoy), "the alias of an ordinary file is kept in {rf}: {paths:?}");
+        assert!(
+            !paths.iter().any(|f| f == &s_env || f == &s_local),
+            "no alias of a secret in {rf}: {paths:?}"
+        );
+        assert!(
+            paths.iter().any(|f| f == &s_envoy),
+            "the alias of an ordinary file is kept in {rf}: {paths:?}"
+        );
     }
     kill_hard(bs_pid);
     let out = r.run(&["recover", &id]);
     let so = text(&out.stdout);
     println!("{so}{}", text(&out.stderr));
     assert_eq!(out.status.code(), Some(0), "{so}{}", text(&out.stderr));
-    assert_eq!(fs::read_to_string(p.join("tracked.txt")).unwrap(), "original\n", "ordinary files roll back");
+    assert_eq!(
+        fs::read_to_string(p.join("tracked.txt")).unwrap(),
+        "original\n",
+        "ordinary files roll back"
+    );
     let env_now = fs::read_to_string(p.join(".env")).unwrap();
-    assert!(env_now.starts_with("API_KEY=sk-fake-alias-env-job"), "rollback never writes into .env through its alias: {env_now:?}");
-    assert_eq!(fs::read_to_string(p.join(".env.local")).unwrap(), "API_KEY=sk-fake-alias-local\n");
-    for rf in [format!("refs/broadsword/interrupted/{id}/1"), format!("refs/broadsword/interrupted-index/{id}/1")] {
+    assert!(
+        env_now.starts_with("API_KEY=sk-fake-alias-env-job"),
+        "rollback never writes into .env through its alias: {env_now:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(p.join(".env.local")).unwrap(),
+        "API_KEY=sk-fake-alias-local\n"
+    );
+    for rf in [
+        format!("refs/broadsword/interrupted/{id}/1"),
+        format!("refs/broadsword/interrupted-index/{id}/1"),
+    ] {
         let paths = tree_paths(&p, &rf);
-        assert!(!paths.iter().any(|f| f == &s_env || f == &s_local), "no alias of a secret in {rf}: {paths:?}");
+        assert!(
+            !paths.iter().any(|f| f == &s_env || f == &s_local),
+            "no alias of a secret in {rf}: {paths:?}"
+        );
     }
     let job_blob = git(&p, &["hash-object", "--no-filters", ".env"]);
     for h in blobs.iter().chain([&job_blob]) {
@@ -318,23 +472,49 @@ fn a_stream_of_a_secret_file_is_a_secret() {
     git(&p, &["config", "core.protectNTFS", "false"]);
     fs::write(p.join(".env"), "API_KEY=sk-fake-plain\n").unwrap();
     if fs::write(p.join(".env:s"), "API_KEY=sk-fake-in-a-stream\n").is_err() {
-        say_skipped("a_stream_of_a_secret_file_is_a_secret", &format!("the volume holding {} has no NTFS streams", p.display()));
+        say_skipped(
+            "a_stream_of_a_secret_file_is_a_secret",
+            &format!("the volume holding {} has no NTFS streams", p.display()),
+        );
         return;
     }
-    assert_eq!(fs::read_to_string(p.join(".env:s")).unwrap(), "API_KEY=sk-fake-in-a-stream\n", "a real stream, not a file");
+    assert_eq!(
+        fs::read_to_string(p.join(".env:s")).unwrap(),
+        "API_KEY=sk-fake-in-a-stream\n",
+        "a real stream, not a file"
+    );
     let blob = git(&p, &["hash-object", "--no-filters", ".env:s"]);
     let staged = git(&p, &["hash-object", "-w", "--no-filters", ".env:s"]);
     assert_eq!(staged, blob);
-    git(&p, &["update-index", "--add", "--cacheinfo", &format!("100644,{blob},.env:s")]);
+    git(
+        &p,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("100644,{blob},.env:s"),
+        ],
+    );
     let out = r.run(&["run", "p", "--", "echo hi"]);
     let so = text(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{so}{}", text(&out.stderr));
     let rec = r.only_record();
     let id = Root::field(&rec, "id");
-    assert!(Root::field(&rec, "secret_skipped").split('|').any(|f| f == ".env:s"), "{rec}");
-    for rf in [format!("refs/broadsword/checkpoints/{id}"), format!("refs/broadsword/index/{id}")] {
+    assert!(
+        Root::field(&rec, "secret_skipped")
+            .split('|')
+            .any(|f| f == ".env:s"),
+        "{rec}"
+    );
+    for rf in [
+        format!("refs/broadsword/checkpoints/{id}"),
+        format!("refs/broadsword/index/{id}"),
+    ] {
         let paths = tree_paths(&p, &rf);
-        assert!(!paths.iter().any(|f| f.contains(':')), "no stream in {rf}: {paths:?}");
+        assert!(
+            !paths.iter().any(|f| f.contains(':')),
+            "no stream in {rf}: {paths:?}"
+        );
     }
     assert_unreachable_from_broadsword_refs(&p, &blob);
 }
@@ -353,15 +533,34 @@ fn a_short_name_of_a_secret_in_a_folder_past_max_path_is_a_secret() {
     // Made in a short folder (fsutil cannot name a `\\?\` path), then the folder is moved deep: short names move with it.
     fs::create_dir_all(p.join("z")).unwrap();
     fs::create_dir_all(p.join("y")).unwrap();
-    fs::write(p.join("z").join(".env"), "API_KEY=sk-fake-deep-custom-short-name\n").unwrap();
-    fs::write(p.join("y").join(".env"), "API_KEY=sk-fake-deep-env-tilde-alias\n").unwrap();
-    let custom = Command::new("fsutil").args(["file", "setshortname"]).arg(p.join("z").join(".env")).arg("KEYS.TXT").output().expect("fsutil");
+    fs::write(
+        p.join("z").join(".env"),
+        "API_KEY=sk-fake-deep-custom-short-name\n",
+    )
+    .unwrap();
+    fs::write(
+        p.join("y").join(".env"),
+        "API_KEY=sk-fake-deep-env-tilde-alias\n",
+    )
+    .unwrap();
+    let custom = Command::new("fsutil")
+        .args(["file", "setshortname"])
+        .arg(p.join("z").join(".env"))
+        .arg("KEYS.TXT")
+        .output()
+        .expect("fsutil");
     if !custom.status.success() {
         say_skipped(TEST, &format!("`fsutil file setshortname` is not permitted here (it needs admin rights and 8.3 names on the volume): {}", text(&custom.stdout).trim()));
         return;
     }
     let Some(tilde) = short_name(&p.join("y").join(".env")) else {
-        say_skipped(TEST, &format!("the volume holding {} gives files no 8.3 short names", p.display()));
+        say_skipped(
+            TEST,
+            &format!(
+                "the volume holding {} gives files no 8.3 short names",
+                p.display()
+            ),
+        );
         return;
     };
     let deep_rel = vec!["d".repeat(60); 5].join("/");
@@ -369,22 +568,46 @@ fn a_short_name_of_a_secret_in_a_folder_past_max_path_is_a_secret() {
     fs::create_dir_all(&deep).unwrap();
     fs::rename(p.join("z"), deep.join("z")).unwrap();
     fs::rename(p.join("y"), deep.join("y")).unwrap();
-    let (keys, alias) = (format!("{deep_rel}/z/KEYS.TXT"), format!("{deep_rel}/y/{tilde}"));
-    assert!(p.join(&keys).display().to_string().len() > 300, "the path really is past MAX_PATH");
-    assert_eq!(fs::read_to_string(p.join(&keys)).unwrap(), "API_KEY=sk-fake-deep-custom-short-name\n", "KEYS.TXT is .env");
+    let (keys, alias) = (
+        format!("{deep_rel}/z/KEYS.TXT"),
+        format!("{deep_rel}/y/{tilde}"),
+    );
+    assert!(
+        p.join(&keys).display().to_string().len() > 300,
+        "the path really is past MAX_PATH"
+    );
+    assert_eq!(
+        fs::read_to_string(p.join(&keys)).unwrap(),
+        "API_KEY=sk-fake-deep-custom-short-name\n",
+        "KEYS.TXT is .env"
+    );
     git(&p, &["update-index", "--add", &keys, &alias]);
-    let blobs: Vec<String> = [&keys, &alias].iter().map(|f| git(&p, &["hash-object", "--no-filters", f])).collect();
+    let blobs: Vec<String> = [&keys, &alias]
+        .iter()
+        .map(|f| git(&p, &["hash-object", "--no-filters", f]))
+        .collect();
     let out = r.run(&["run", "p", "--", "echo hi"]);
     let so = text(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{so}{}", text(&out.stderr));
     let rec = r.only_record();
     let id = Root::field(&rec, "id");
     for s in [&keys, &alias] {
-        assert!(Root::field(&rec, "secret_skipped").split('|').any(|f| f == s.as_str()), "{s} is listed as a secret: {rec}");
+        assert!(
+            Root::field(&rec, "secret_skipped")
+                .split('|')
+                .any(|f| f == s.as_str()),
+            "{s} is listed as a secret: {rec}"
+        );
     }
-    for rf in [format!("refs/broadsword/checkpoints/{id}"), format!("refs/broadsword/index/{id}")] {
+    for rf in [
+        format!("refs/broadsword/checkpoints/{id}"),
+        format!("refs/broadsword/index/{id}"),
+    ] {
         let paths = tree_paths(&p, &rf);
-        assert!(!paths.iter().any(|f| f == &keys || f == &alias), "no short name of a secret in {rf}: {paths:?}");
+        assert!(
+            !paths.iter().any(|f| f == &keys || f == &alias),
+            "no short name of a secret in {rf}: {paths:?}"
+        );
         assert!(paths.iter().any(|f| f == "tracked.txt"), "{paths:?}");
     }
     for h in &blobs {
@@ -416,14 +639,18 @@ fn ordinary_files_with_alias_shaped_names_are_restored_by_recover() {
     };
     let line = "del report~1.txt & del draft~2.doc & echo API_KEY=sk-fake-tilde-job> .env & ping -n 30 127.0.0.1 >nul";
     let bs_pid = r.spawn(&["run", "p", "--", line]);
-    wait_until("the job to have deleted both files and changed .env", 90, || {
-        let recs = r.records();
-        recs.len() == 1
-            && !Root::field(&recs[0], "child_pid").is_empty()
-            && !p.join("report~1.txt").exists()
-            && !p.join("draft~2.doc").exists()
-            && fs::read_to_string(p.join(".env")).is_ok_and(|s| s.contains("tilde-job"))
-    });
+    wait_until(
+        "the job to have deleted both files and changed .env",
+        90,
+        || {
+            let recs = r.records();
+            recs.len() == 1
+                && !Root::field(&recs[0], "child_pid").is_empty()
+                && !p.join("report~1.txt").exists()
+                && !p.join("draft~2.doc").exists()
+                && fs::read_to_string(p.join(".env")).is_ok_and(|s| s.contains("tilde-job"))
+        },
+    );
     let id = Root::field(&r.only_record(), "id");
     kill_hard(bs_pid);
     let out = r.run(&["recover", &id]);
@@ -431,16 +658,30 @@ fn ordinary_files_with_alias_shaped_names_are_restored_by_recover() {
     println!("{so}{}", text(&out.stderr));
     assert_eq!(out.status.code(), Some(0), "{so}{}", text(&out.stderr));
     assert!(so.contains("restored 2 file(s)"), "{so}");
-    assert_eq!(fs::read(p.join("report~1.txt")).unwrap(), b"report bytes\r\nline 2\n", "restored byte for byte");
-    assert_eq!(fs::read(p.join("draft~2.doc")).unwrap(), b"\x00draft\xff bytes", "restored byte for byte");
+    assert_eq!(
+        fs::read(p.join("report~1.txt")).unwrap(),
+        b"report bytes\r\nline 2\n",
+        "restored byte for byte"
+    );
+    assert_eq!(
+        fs::read(p.join("draft~2.doc")).unwrap(),
+        b"\x00draft\xff bytes",
+        "restored byte for byte"
+    );
     let env_now = fs::read_to_string(p.join(".env")).unwrap();
-    assert!(env_now.starts_with("API_KEY=sk-fake-tilde-job"), "the secret is never restored, through its alias or otherwise: {env_now:?}");
+    assert!(
+        env_now.starts_with("API_KEY=sk-fake-tilde-job"),
+        "the secret is never restored, through its alias or otherwise: {env_now:?}"
+    );
     let job_blob = git(&p, &["hash-object", "--no-filters", ".env"]);
     for h in [&env_blob, &job_blob] {
         assert_unreachable_from_broadsword_refs(&p, h);
     }
     if let Some(a) = &alias {
-        for rf in [format!("refs/broadsword/checkpoints/{id}"), format!("refs/broadsword/interrupted/{id}/1")] {
+        for rf in [
+            format!("refs/broadsword/checkpoints/{id}"),
+            format!("refs/broadsword/interrupted/{id}/1"),
+        ] {
             assert!(!tree_paths(&p, &rf).contains(a), "{a} is not in {rf}");
         }
     }
@@ -462,10 +703,13 @@ fn a_path_rollback_skips_as_secret_is_listed_in_the_recover_output() {
     let bs_pid = r.spawn(&["run", "p", "--", line]);
     wait_until("the job to have made .env.swap", 90, || {
         let recs = r.records();
-        recs.len() == 1 && !Root::field(&recs[0], "child_pid").is_empty() && p.join(".env.swap").exists()
+        recs.len() == 1
+            && !Root::field(&recs[0], "child_pid").is_empty()
+            && p.join(".env.swap").exists()
     });
     // fsutil runs right after: wait (bounded) until it has really named the secret NOTES.TXT, or say why not
-    let renamed = || short_name(&p.join(".env.swap")).is_some_and(|s| s.eq_ignore_ascii_case("NOTES.TXT"));
+    let renamed =
+        || short_name(&p.join(".env.swap")).is_some_and(|s| s.eq_ignore_ascii_case("NOTES.TXT"));
     let end = Instant::now() + Duration::from_secs(20);
     while !renamed() && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(200));
@@ -481,8 +725,17 @@ fn a_path_rollback_skips_as_secret_is_listed_in_the_recover_output() {
     let so = text(&out.stdout);
     println!("{so}{}", text(&out.stderr));
     assert_eq!(out.status.code(), Some(0), "{so}{}", text(&out.stderr));
-    assert!(fs::read_to_string(p.join(".env.swap")).unwrap().starts_with("API_KEY=sk-fake-swap"), "never written through notes.txt");
-    assert!(so.lines().any(|l| l.contains("secret file left exactly as it is") && l.contains("notes.txt")), "the skip is listed: {so}");
+    assert!(
+        fs::read_to_string(p.join(".env.swap"))
+            .unwrap()
+            .starts_with("API_KEY=sk-fake-swap"),
+        "never written through notes.txt"
+    );
+    assert!(
+        so.lines()
+            .any(|l| l.contains("secret file left exactly as it is") && l.contains("notes.txt")),
+        "the skip is listed: {so}"
+    );
     r.children.clear();
 }
 
@@ -501,37 +754,79 @@ fn secret_names_with_a_pipe_and_a_newline_round_trip_through_the_record_and_reco
         info.extend_from_slice(format!("100644 {blob}\t{name}").as_bytes());
         info.push(0);
     }
-    let mut c = Command::new("git").args(["update-index", "-z", "--add", "--index-info"]).current_dir(&p).stdin(Stdio::piped()).spawn().unwrap();
+    let mut c = Command::new("git")
+        .args(["update-index", "-z", "--add", "--index-info"])
+        .current_dir(&p)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
     std::io::Write::write_all(c.stdin.as_mut().unwrap(), &info).unwrap();
     drop(c.stdin.take());
     assert!(c.wait().unwrap().success());
     let staged = text(&git_out(&p, &["ls-files", "-z"]).stdout);
-    assert!(staged.split('\0').any(|f| f == ".env.a|b") && staged.split('\0').any(|f| f == ".env.c\nd"), "{staged:?}");
-    let line = if cfg!(windows) { "echo changed> tracked.txt & ping -n 30 127.0.0.1 >nul" } else { "echo changed > tracked.txt; sleep 30" };
+    assert!(
+        staged.split('\0').any(|f| f == ".env.a|b") && staged.split('\0').any(|f| f == ".env.c\nd"),
+        "{staged:?}"
+    );
+    let line = if cfg!(windows) {
+        "echo changed> tracked.txt & ping -n 30 127.0.0.1 >nul"
+    } else {
+        "echo changed > tracked.txt; sleep 30"
+    };
     let bs_pid = r.spawn(&["run", "p", "--", line]);
     wait_until("the job to have changed tracked.txt", 90, || {
         let recs = r.records();
-        recs.len() == 1 && !Root::field(&recs[0], "child_pid").is_empty() && fs::read_to_string(p.join("tracked.txt")).is_ok_and(|s| s.contains("changed"))
+        recs.len() == 1
+            && !Root::field(&recs[0], "child_pid").is_empty()
+            && fs::read_to_string(p.join("tracked.txt")).is_ok_and(|s| s.contains("changed"))
     });
     let rec = r.only_record();
     let id = Root::field(&rec, "id");
     // the record file: `|` inside a name escaped as `\|`, the list split only on a bare `|`, the newline escaped by the record
-    assert_eq!(Root::field(&rec, "secret_skipped"), r".env.a\\|b|.env.c\nd", "{rec}");
-    for rf in [format!("refs/broadsword/checkpoints/{id}"), format!("refs/broadsword/index/{id}")] {
+    assert_eq!(
+        Root::field(&rec, "secret_skipped"),
+        r".env.a\\|b|.env.c\nd",
+        "{rec}"
+    );
+    for rf in [
+        format!("refs/broadsword/checkpoints/{id}"),
+        format!("refs/broadsword/index/{id}"),
+    ] {
         let paths = tree_paths(&p, &rf);
-        assert!(!paths.iter().any(|f| f.starts_with(".env.")), "{rf}: {paths:?}");
+        assert!(
+            !paths.iter().any(|f| f.starts_with(".env.")),
+            "{rf}: {paths:?}"
+        );
     }
     kill_hard(bs_pid);
     let out = r.run(&["recover", &id]);
     let so = text(&out.stdout);
     println!("{so}{}", text(&out.stderr));
     assert_eq!(out.status.code(), Some(0), "{so}{}", text(&out.stderr));
-    assert_eq!(fs::read_to_string(p.join("tracked.txt")).unwrap(), "original\n");
-    let names = |what: &str| -> Vec<String> { so.lines().filter_map(|l| l.split_once(what).map(|(_, n)| n.to_string())).collect() };
-    assert_eq!(names("secret file the checkpoint did not save, left as it is: "), [".env.a|b", r".env.c\nd"], "read back whole from the record: {so}");
-    assert_eq!(names("secret index entry left as it is: "), [".env.a|b", r".env.c\nd"], "{so}");
+    assert_eq!(
+        fs::read_to_string(p.join("tracked.txt")).unwrap(),
+        "original\n"
+    );
+    let names = |what: &str| -> Vec<String> {
+        so.lines()
+            .filter_map(|l| l.split_once(what).map(|(_, n)| n.to_string()))
+            .collect()
+    };
+    assert_eq!(
+        names("secret file the checkpoint did not save, left as it is: "),
+        [".env.a|b", r".env.c\nd"],
+        "read back whole from the record: {so}"
+    );
+    assert_eq!(
+        names("secret index entry left as it is: "),
+        [".env.a|b", r".env.c\nd"],
+        "{so}"
+    );
     let staged = text(&git_out(&p, &["ls-files", "-z"]).stdout);
-    assert!(staged.split('\0').any(|f| f == ".env.a|b") && staged.split('\0').any(|f| f == ".env.c\nd"), "index entries kept: {staged:?}");
+    assert!(
+        staged.split('\0').any(|f| f == ".env.a|b") && staged.split('\0').any(|f| f == ".env.c\nd"),
+        "index entries kept: {staged:?}"
+    );
     r.children.clear();
 }
 
@@ -552,24 +847,47 @@ fn recover_names_secret_files_the_job_created() {
     let bs_pid = r.spawn(&["run", "p", "--", line]);
     wait_until("the job to have made both secret files", 90, || {
         let recs = r.records();
-        recs.len() == 1 && !Root::field(&recs[0], "child_pid").is_empty() && p.join(".env.job").exists() && fs::read_to_string(p.join(".env.new")).is_ok_and(|s| s.contains("made-2"))
+        recs.len() == 1
+            && !Root::field(&recs[0], "child_pid").is_empty()
+            && p.join(".env.job").exists()
+            && fs::read_to_string(p.join(".env.new")).is_ok_and(|s| s.contains("made-2"))
     });
-    assert_eq!(text(&git_out(&p, &["check-ignore", ".env.job"]).stdout).trim(), ".env.job", ".env.job is ignored");
-    assert!(!git_out(&p, &["check-ignore", ".env.new"]).status.success(), ".env.new is not ignored");
-    let before: Vec<Vec<u8>> = [".env.job", ".env.new"].iter().map(|f| fs::read(p.join(f)).unwrap()).collect();
+    assert_eq!(
+        text(&git_out(&p, &["check-ignore", ".env.job"]).stdout).trim(),
+        ".env.job",
+        ".env.job is ignored"
+    );
+    assert!(
+        !git_out(&p, &["check-ignore", ".env.new"]).status.success(),
+        ".env.new is not ignored"
+    );
+    let before: Vec<Vec<u8>> = [".env.job", ".env.new"]
+        .iter()
+        .map(|f| fs::read(p.join(f)).unwrap())
+        .collect();
     let id = Root::field(&r.only_record(), "id");
     kill_hard(bs_pid);
     let out = r.run(&["recover", &id]);
     let so = text(&out.stdout);
     println!("{so}{}", text(&out.stderr));
     assert_eq!(out.status.code(), Some(0), "{so}{}", text(&out.stderr));
-    assert_eq!(fs::read_to_string(p.join("tracked.txt")).unwrap(), "original\n", "tracked files are restored");
-    let after: Vec<Vec<u8>> = [".env.job", ".env.new"].iter().map(|f| fs::read(p.join(f)).unwrap()).collect();
+    assert_eq!(
+        fs::read_to_string(p.join("tracked.txt")).unwrap(),
+        "original\n",
+        "tracked files are restored"
+    );
+    let after: Vec<Vec<u8>> = [".env.job", ".env.new"]
+        .iter()
+        .map(|f| fs::read(p.join(f)).unwrap())
+        .collect();
     assert_eq!(after, before, "both secrets are left exactly as they are");
     let named: Vec<&str> = so.lines().filter_map(|l| l.split_once("secret file left exactly as it is (a rollback never restores, overwrites or deletes one): ").map(|(_, n)| n)).collect();
     for f in [".env.job", ".env.new"] {
         assert!(named.contains(&f), "{f} is named: {so}");
     }
-    assert!(!so.contains("sk-fake-job-made"), "names only, never content: {so}");
+    assert!(
+        !so.contains("sk-fake-job-made"),
+        "names only, never content: {so}"
+    );
     r.children.clear();
 }

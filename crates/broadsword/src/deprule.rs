@@ -533,7 +533,10 @@ mod tests {
         match check_four_layer_metadata(bad_foundation_ext) {
             Err(DepRuleError::Forbidden(v)) => {
                 assert_eq!(v.len(), 1);
-                assert_eq!((v[0].from.as_str(), v[0].to.as_str(), v[0].to_group.as_str()), ("foundation", "serde", "external"));
+                assert_eq!(
+                    (v[0].from.as_str(), v[0].to.as_str(), v[0].to_group.as_str()),
+                    ("foundation", "serde", "external")
+                );
             }
             other => panic!("expected Forbidden external dep for foundation, got {other:?}"),
         }

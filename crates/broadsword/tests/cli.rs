@@ -22,7 +22,11 @@ impl Project {
         let dir = scratch_root.join(format!("cli-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("scratch")).unwrap();
-        let toml = support::config(&[("disk_floor_gb", &disk_floor_gb.to_string()), ("job_disk_reserve_gb", "2"), ("job_disk_poll_seconds", "5")]);
+        let toml = support::config(&[
+            ("disk_floor_gb", &disk_floor_gb.to_string()),
+            ("job_disk_reserve_gb", "2"),
+            ("job_disk_poll_seconds", "5"),
+        ]);
         fs::write(dir.join("broadsword.toml"), toml).unwrap();
         Project { dir }
     }
@@ -49,22 +53,35 @@ impl Project {
             .stderr(Stdio::piped())
             .spawn()
             .expect("failed to start broadsword");
-        child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .unwrap();
         child.wait_with_output().unwrap()
     }
 
     /// Run `broadsword cleanup` and check that it paused the project.
     fn pause_via_cleanup(&self) {
         let out = self.run(&["cleanup"], "");
-        assert!(out.status.success(), "cleanup failed: {}", text(&out.stderr));
-        assert!(self.pause_file().is_file(), "cleanup below the floor should create broadsword.paused");
+        assert!(
+            out.status.success(),
+            "cleanup failed: {}",
+            text(&out.stderr)
+        );
+        assert!(
+            self.pause_file().is_file(),
+            "cleanup below the floor should create broadsword.paused"
+        );
     }
 
     /// Set a file's modified time to `hours` ago.
     fn age(&self, rel: &str, hours: u64) {
         let p = self.path(rel);
         let f = File::options().write(true).open(&p).unwrap();
-        f.set_modified(SystemTime::now() - Duration::from_secs(hours * 3600)).unwrap();
+        f.set_modified(SystemTime::now() - Duration::from_secs(hours * 3600))
+            .unwrap();
     }
 }
 
@@ -107,10 +124,16 @@ fn cleanup_below_floor_creates_pause_file_and_appends_log() {
 
     let stdout = text(&out.stdout);
     assert!(stdout.contains("PAUSED"), "stdout: {stdout}");
-    assert!(text(&out.stderr).contains("ALERT:"), "alert should go to stderr");
+    assert!(
+        text(&out.stderr).contains("ALERT:"),
+        "alert should go to stderr"
+    );
 
     let log = fs::read_to_string(p.monitor_log()).unwrap();
-    assert!(log.starts_with("earlier line\n"), "log was overwritten: {log}");
+    assert!(
+        log.starts_with("earlier line\n"),
+        "log was overwritten: {log}"
+    );
     assert!(log.contains("PAUSED"), "log: {log}");
 }
 
@@ -119,8 +142,16 @@ fn cleanup_above_floor_does_not_pause() {
     let p = Project::new("above-floor", 1);
     let out = p.run(&["cleanup"], "");
     assert_eq!(code(&out), Some(0), "stderr: {}", text(&out.stderr));
-    assert!(!p.pause_file().exists(), "no pause file expected above the floor");
-    assert!(!p.monitor_log().exists() || !fs::read_to_string(p.monitor_log()).unwrap().contains("PAUSED"));
+    assert!(
+        !p.pause_file().exists(),
+        "no pause file expected above the floor"
+    );
+    assert!(
+        !p.monitor_log().exists()
+            || !fs::read_to_string(p.monitor_log())
+                .unwrap()
+                .contains("PAUSED")
+    );
 }
 
 #[test]
@@ -138,9 +169,18 @@ fn cleanup_deletes_only_old_scratch_files() {
 
     let out = p.run(&["cleanup"], "");
     assert_eq!(code(&out), Some(0), "stderr: {}", text(&out.stderr));
-    assert!(!p.path("scratch/old.txt").exists(), "old scratch file should be deleted");
-    assert!(!p.path("scratch/sub/old-nested.txt").exists(), "old nested scratch file should be deleted");
-    assert!(p.path("scratch/fresh.txt").exists(), "fresh scratch file must be kept");
+    assert!(
+        !p.path("scratch/old.txt").exists(),
+        "old scratch file should be deleted"
+    );
+    assert!(
+        !p.path("scratch/sub/old-nested.txt").exists(),
+        "old nested scratch file should be deleted"
+    );
+    assert!(
+        p.path("scratch/fresh.txt").exists(),
+        "fresh scratch file must be kept"
+    );
     assert!(p.path("scratch/.gitkeep").exists(), ".gitkeep must be kept");
 }
 
@@ -157,9 +197,18 @@ fn cleanup_never_deletes_files_outside_scratch() {
 
     let out = p.run(&["cleanup"], "");
     assert_eq!(code(&out), Some(0), "stderr: {}", text(&out.stderr));
-    assert!(p.path("keep.txt").exists(), "file outside scratch was deleted");
-    assert!(p.path("notes/keep-too.txt").exists(), "file in sibling folder was deleted");
-    assert!(!p.path("scratch/old.txt").exists(), "control: old scratch file should be gone");
+    assert!(
+        p.path("keep.txt").exists(),
+        "file outside scratch was deleted"
+    );
+    assert!(
+        p.path("notes/keep-too.txt").exists(),
+        "file in sibling folder was deleted"
+    );
+    assert!(
+        !p.path("scratch/old.txt").exists(),
+        "control: old scratch file should be gone"
+    );
 }
 
 // ---- hook exit codes -------------------------------------------------------
@@ -179,7 +228,12 @@ fn hook_read_glob_grep_allowed_while_paused() {
     p.pause_via_cleanup();
     for tool in ["Read", "Glob", "Grep"] {
         let out = p.run(&["hook", "pre-tool"], &hook_json(tool));
-        assert_eq!(code(&out), Some(0), "{tool} should pass while paused: {}", text(&out.stderr));
+        assert_eq!(
+            code(&out),
+            Some(0),
+            "{tool} should pass while paused: {}",
+            text(&out.stderr)
+        );
     }
 }
 
@@ -223,12 +277,30 @@ fn hook_bypass_attempts_are_blocked_while_paused_and_a_real_exe_path_passes() {
         "broadsword status $(rm x)",
     ] {
         let out = p.run(&["hook", "pre-tool"], &bash_json(bad));
-        assert_eq!(code(&out), Some(2), "`{bad}` must be denied while paused; stderr: {}", text(&out.stderr));
-        assert!(text(&out.stderr).contains("PAUSED"), "{}", text(&out.stderr));
+        assert_eq!(
+            code(&out),
+            Some(2),
+            "`{bad}` must be denied while paused; stderr: {}",
+            text(&out.stderr)
+        );
+        assert!(
+            text(&out.stderr).contains("PAUSED"),
+            "{}",
+            text(&out.stderr)
+        );
     }
-    for ok in ["C:/some/dir/build/bin/broadsword.exe status", "./build/bin/broadsword.exe cleanup", "broadsword resume --force"] {
+    for ok in [
+        "C:/some/dir/build/bin/broadsword.exe status",
+        "./build/bin/broadsword.exe cleanup",
+        "broadsword resume --force",
+    ] {
         let out = p.run(&["hook", "pre-tool"], &bash_json(ok));
-        assert_eq!(code(&out), Some(0), "`{ok}` must pass while paused; stderr: {}", text(&out.stderr));
+        assert_eq!(
+            code(&out),
+            Some(0),
+            "`{ok}` must pass while paused; stderr: {}",
+            text(&out.stderr)
+        );
     }
 }
 
@@ -236,27 +308,67 @@ fn hook_bypass_attempts_are_blocked_while_paused_and_a_real_exe_path_passes() {
 fn hook_with_a_broken_config_fails_closed_and_says_why() {
     let p = Project::new("hook-broken-config", 1);
     // not paused, config present: everything passes (control)
-    assert_eq!(code(&p.run(&["hook", "pre-tool"], &hook_json("Write"))), Some(0));
-    for (what, toml) in [("an unreadable value", "root = \".\"\ndisk_floor_gb = banana\n"), ("missing keys", "root = \".\"\n")] {
+    assert_eq!(
+        code(&p.run(&["hook", "pre-tool"], &hook_json("Write"))),
+        Some(0)
+    );
+    for (what, toml) in [
+        (
+            "an unreadable value",
+            "root = \".\"\ndisk_floor_gb = banana\n",
+        ),
+        ("missing keys", "root = \".\"\n"),
+    ] {
         fs::write(p.path("broadsword.toml"), toml).unwrap();
-        for tool in ["Write", "Edit", "WebFetch", "Agent", "mcp__broadsword__build", "mcp__broadsword__cleanup"] {
+        for tool in [
+            "Write",
+            "Edit",
+            "WebFetch",
+            "Agent",
+            "mcp__broadsword__build",
+            "mcp__broadsword__cleanup",
+        ] {
             let out = p.run(&["hook", "pre-tool"], &hook_json(tool));
             let se = text(&out.stderr);
-            assert_eq!(code(&out), Some(2), "{tool} must be denied with {what}: {se}");
-            assert!(se.contains("DENIED") && se.contains("broadsword.toml could not be loaded") && se.contains("Why:"), "{se}");
+            assert_eq!(
+                code(&out),
+                Some(2),
+                "{tool} must be denied with {what}: {se}"
+            );
+            assert!(
+                se.contains("DENIED")
+                    && se.contains("broadsword.toml could not be loaded")
+                    && se.contains("Why:"),
+                "{se}"
+            );
         }
         for cmd in ["rm x", "broadsword cleanup", "rm x; broadsword status"] {
             let out = p.run(&["hook", "pre-tool"], &bash_json(cmd));
-            assert_eq!(code(&out), Some(2), "`{cmd}` must be denied with {what}: {}", text(&out.stderr));
+            assert_eq!(
+                code(&out),
+                Some(2),
+                "`{cmd}` must be denied with {what}: {}",
+                text(&out.stderr)
+            );
         }
         for tool in ["Read", "Glob", "Grep", "mcp__broadsword__status"] {
             let out = p.run(&["hook", "pre-tool"], &hook_json(tool));
-            assert_eq!(code(&out), Some(0), "read-only {tool} passes with {what}: {}", text(&out.stderr));
+            assert_eq!(
+                code(&out),
+                Some(0),
+                "read-only {tool} passes with {what}: {}",
+                text(&out.stderr)
+            );
         }
         let out = p.run(&["hook", "pre-tool"], &bash_json("broadsword status"));
         assert_eq!(code(&out), Some(0), "{}", text(&out.stderr));
         let out = p.run(&["hook", "pre-tool"], "not json at all");
-        assert_eq!(code(&out), Some(2), "unparseable hook input is denied: {}", text(&out.stderr));
+        assert_eq!(
+            code(&out),
+            Some(2),
+            "unparseable hook input is denied: {}",
+            text(&out.stderr)
+        );
     }
     // the same broken config is still an ordinary error (exit 1) for every other command
     assert_eq!(code(&p.run(&["status"], "")), Some(1));
@@ -265,14 +377,26 @@ fn hook_with_a_broken_config_fails_closed_and_says_why() {
 #[test]
 fn cleanup_says_clearly_when_cargo_sweep_is_missing() {
     let p = Project::new("sweep-note", 1);
-    let installed = Command::new("cargo").args(["sweep", "--version"]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    let installed = Command::new("cargo")
+        .args(["sweep", "--version"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
     let out = p.run(&["cleanup"], "");
     let so = text(&out.stdout);
     assert_eq!(code(&out), Some(0), "{so}\n{}", text(&out.stderr));
     if installed {
-        assert!(so.contains("cargo sweep ran") || so.contains("cargo sweep failed"), "{so}");
+        assert!(
+            so.contains("cargo sweep ran") || so.contains("cargo sweep failed"),
+            "{so}"
+        );
     } else {
-        assert!(so.contains("WARNING: cargo-sweep is NOT installed") && so.contains("build folder was NOT swept"), "{so}");
+        assert!(
+            so.contains("WARNING: cargo-sweep is NOT installed")
+                && so.contains("build folder was NOT swept"),
+            "{so}"
+        );
     }
 }
 
@@ -285,7 +409,10 @@ fn resume_refused_while_below_floor() {
     let out = p.run(&["resume"], "");
     assert_eq!(code(&out), Some(1), "stdout: {}", text(&out.stdout));
     assert!(text(&out.stderr).contains("refusing to resume"));
-    assert!(p.pause_file().is_file(), "refused resume must keep the pause file");
+    assert!(
+        p.pause_file().is_file(),
+        "refused resume must keep the pause file"
+    );
     let hook = p.run(&["hook", "pre-tool"], &hook_json("Write"));
     assert_eq!(code(&hook), Some(2), "still paused after refused resume");
 }
@@ -296,9 +423,16 @@ fn resume_force_removes_pause_file() {
     p.pause_via_cleanup();
     let out = p.run(&["resume", "--force"], "");
     assert_eq!(code(&out), Some(0), "stderr: {}", text(&out.stderr));
-    assert!(!p.pause_file().exists(), "--force should remove broadsword.paused");
+    assert!(
+        !p.pause_file().exists(),
+        "--force should remove broadsword.paused"
+    );
     let hook = p.run(&["hook", "pre-tool"], &hook_json("Write"));
-    assert_eq!(code(&hook), Some(0), "Write should pass after forced resume");
+    assert_eq!(
+        code(&hook),
+        Some(0),
+        "Write should pass after forced resume"
+    );
 }
 
 #[test]
@@ -343,11 +477,21 @@ fn hook_in_linked_worktree_honours_main_root_pause() {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .unwrap();
         child.wait_with_output().unwrap()
     };
     let out = run_in_wt(&hook_json("Write"));
-    assert_eq!(code(&out), Some(2), "worktree hook must see the main root's pause: {}", text(&out.stderr));
+    assert_eq!(
+        code(&out),
+        Some(2),
+        "worktree hook must see the main root's pause: {}",
+        text(&out.stderr)
+    );
     assert_eq!(code(&run_in_wt(&hook_json("Read"))), Some(0));
 }
 
@@ -355,12 +499,18 @@ fn hook_in_linked_worktree_honours_main_root_pause() {
 fn alert_command_receives_full_message() {
     let p = Project::new("alertcmd", 99999);
     let toml = fs::read_to_string(p.path("broadsword.toml")).unwrap();
-    fs::write(p.path("broadsword.toml"), toml.replace("alert_command = \"\"", "alert_command = \"echo ALERTCMD\"")).unwrap();
+    fs::write(
+        p.path("broadsword.toml"),
+        toml.replace("alert_command = \"\"", "alert_command = \"echo ALERTCMD\""),
+    )
+    .unwrap();
     let out = p.run(&["cleanup"], "");
     assert_eq!(code(&out), Some(0), "stderr: {}", text(&out.stderr));
     let stdout = text(&out.stdout);
     assert!(
-        stdout.contains("ALERTCMD") && stdout.contains("Broadsword PAUSED: free space") && stdout.contains("GB floor after cleanup"),
+        stdout.contains("ALERTCMD")
+            && stdout.contains("Broadsword PAUSED: free space")
+            && stdout.contains("GB floor after cleanup"),
         "alert command output missing the full message: {stdout}"
     );
 }

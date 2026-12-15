@@ -279,9 +279,9 @@ pub fn parse_python_tests(v: &str) -> Result<Vec<(String, Vec<String>)>> {
         }
         for s in &scripts {
             let p = Path::new(s);
-            let relative = !has_drive_prefix(s) && p
-                .components()
-                .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+            let relative = !has_drive_prefix(s)
+                && p.components()
+                    .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
                 && p.components().any(|c| matches!(c, Component::Normal(_)));
             if !relative || !s.ends_with(".py") || s.starts_with('-') {
                 return Err(bad(format!("`{s}` must be a relative `.py` path inside the project folder (no absolute path, no `..`, not starting with `-`)")));
@@ -328,9 +328,9 @@ fn inside_root(m: &HashMap<String, Value>, k: &str, required: bool) -> Result<Pa
     }
     let v = get_str(m, k)?;
     let p = Path::new(&v);
-    let ok = !has_drive_prefix(&v) && p
-        .components()
-        .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+    let ok = !has_drive_prefix(&v)
+        && p.components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
         && p.components().any(|c| matches!(c, Component::Normal(_)));
     if ok {
         Ok(p.to_path_buf())
@@ -603,7 +603,10 @@ impl Config {
         ("native_lldb_dap_dir", "\"shared/native/lldb-dap-23.1.7\""),
         ("native_occt_dir", "\"shared/native/occt-8.0.2\""),
         ("native_proj_gdal_dir", "\"shared/native/proj-gdal-3.13.3\""),
-        ("native_usd_fixtures_dir", "\"shared/native/openusd-fixtures\""),
+        (
+            "native_usd_fixtures_dir",
+            "\"shared/native/openusd-fixtures\"",
+        ),
         ("native_openusd_dir", "\"shared/native/openusd-26.08\""),
         ("native_oidn_dir", "\"shared/native/oidn-2.5.1\""),
         ("native_embree_dir", "\"shared/native/embree-4.5.0\""),
@@ -908,7 +911,11 @@ mod tests {
         let text = include_str!("../../../broadsword.toml");
         let config = Config::from_text(text, Path::new("p")).unwrap();
         assert_eq!(
-            [config.build_lock_wait, config.task_lock_wait, config.recover_lock_wait],
+            [
+                config.build_lock_wait,
+                config.task_lock_wait,
+                config.recover_lock_wait
+            ],
             [Duration::MAX; 3]
         );
         let finite = format!(
@@ -916,10 +923,18 @@ mod tests {
         );
         let config = Config::from_text(&finite, Path::new("p")).unwrap();
         assert_eq!(
-            [config.build_lock_wait, config.task_lock_wait, config.recover_lock_wait],
+            [
+                config.build_lock_wait,
+                config.task_lock_wait,
+                config.recover_lock_wait
+            ],
             [4, 3, 2].map(Duration::from_secs)
         );
-        for key in ["build_lock_wait_seconds", "task_lock_wait_seconds", "recover_lock_wait_seconds"] {
+        for key in [
+            "build_lock_wait_seconds",
+            "task_lock_wait_seconds",
+            "recover_lock_wait_seconds",
+        ] {
             let err = Config::from_text(&format!("{text}\n{key} = 0"), Path::new("p")).unwrap_err();
             assert!(err.to_string().contains(key), "{err}");
         }
@@ -1285,10 +1300,7 @@ mod tests {
         let text = include_str!("../../../broadsword.toml");
         let c = Config::from_text(text, Path::new("p")).unwrap();
         assert_eq!(
-            (
-                c.sweep_older_than_days,
-                c.redact_min_chars
-            ),
+            (c.sweep_older_than_days, c.redact_min_chars),
             (7, 6),
             "the shipped values are the old constants"
         );
