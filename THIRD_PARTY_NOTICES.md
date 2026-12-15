@@ -382,11 +382,22 @@ and certificate directory `/etc/ssl/certs`. Stock RHEL 8 lacks OpenSSL 3.
 | `oidn` | `2.5.1` | `Apache-2.0` | `dynamic-permissive` | `shared/native/oidn-2.5.1` | `f11f91bc072a5e3a564515724cb72ab8fcfbc445c84a84c197ff9b16cc01396f` | `doc/LICENSE.txt`, `doc/third-party-programs.txt` |
 | `embree` | `4.5.0` | `Apache-2.0` | `dynamic-permissive` | `shared/native/embree-4.5.0` | `06771c1463008e2fac2c9ae165902de302946f70b1b0fd21f91c55a4c88683f6` | `share/doc/Embree_superbuild/LICENSE.txt`, `share/doc/Embree_superbuild/third-party-programs.txt`, `share/doc/Embree_superbuild/third-party-programs-TBB.txt` |
 
-### FFmpeg Zero-GPL Codec Verification (`ffmpeg-lgpl`)
+### FFmpeg (`ffmpeg-lgpl`)
+
+The Linux SDK builds unmodified FFmpeg 9.1 (LGPL-3.0-or-later) with shared
+libraries, OpenH264 2.6.0 (BSD-2-Clause), zlib 1.4 (Zlib) and XZ 5.8.5
+(liblzma only, 0BSD). In 9.1, `--disable-gpl` alone leaves GPL-marked
+helpers in libavfilter. The [Linux build](native/build/build-ffmpeg-lgpl.sh)
+also disables `perlin` and `codecview`. See `share/licenses/ffmpeg/NOTICE`
+in the SDK for configure arguments, source hashes and the AVC patent notice.
+[Cisco's binary patent coverage](https://www.openh264.org/faq.html) does
+not apply to this source build.
+
+#### Windows codec verification
 
 - **Verified binary:** `shared/native/ffmpeg-lgpl-9.1/bin/ffmpeg.exe` (`ffmpeg version n9.1-15-gf808c539ae-20261208`)
 - **Confirmed flags:** `--enable-version3 --enable-shared --disable-static --enable-libopenh264 --disable-libx264 --disable-libx265 --disable-libxavs2 --disable-libxvid` (zero `--enable-gpl`)
-- **Codec policy:** GPL encoders (`libx264`, `libx265`, `libxavs2`, `libxvid`) are explicitly excluded; H.264 uses LGPL/BSD `libopenh264` dynamically.
+- **Codec policy:** The Windows build excludes GPL encoders (`libx264`, `libx265`, `libxavs2`, `libxvid`) and dynamically links the BSD-licensed `libopenh264`.
 
 ### Native Bundle Subcomponents
 

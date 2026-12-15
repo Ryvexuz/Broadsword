@@ -128,7 +128,82 @@ mkdir -p "$INSTALL_PREFIX/share/licenses/ffmpeg"
 cp "$FFMPEG_SRC"/{COPYING.LGPLv3,COPYING.GPLv3,LICENSE.md} "$INSTALL_PREFIX/share/licenses/ffmpeg/"
 cp "$FFMPEG_SRC/COPYING.LGPLv3" "$INSTALL_PREFIX/LICENSE.txt"
 
-# Verify zero-GPL configuration on the built ffmpeg binary.
+licenses="$INSTALL_PREFIX/share/licenses"
+{
+    cat <<EOF
+FFmpeg $PKG_VERSION for Linux x86_64
+Copyright (c) 2000-2026 the FFmpeg developers
+
+This SDK uses unmodified FFmpeg source. The ffmpeg and ffprobe programs
+dynamically link the FFmpeg libraries libavcodec, libavdevice, libavfilter,
+libavformat, libavutil, libswresample and libswscale.
+
+FFmpeg is licensed under LGPL-3.0-or-later. See COPYING.LGPLv3 (also
+installed as LICENSE.txt at the SDK root). LGPLv3 incorporates the terms
+of GPLv3, so COPYING.GPLv3 accompanies it. This build excludes GPL code.
+LICENSE.md describes the whole upstream tree, including optional components.
+The --enable-version3 option selects version 3 for LGPL-2.1-or-later files.
+The perlin and codecview filters are disabled because FFmpeg 9.1 otherwise
+links GPL-marked helpers even with --disable-gpl.
+
+This software is based in part on the work of the Independent JPEG Group.
+The SDK makes no changes to FFmpeg's jfdctfst.c, jfdctint_template.c or
+jrevdct.c. See THIRD_PARTY.txt for additional notices from compiled sources.
+
+SDK component licenses (SPDX)
+$PKG_LICENSE
+
+FFmpeg configure arguments (one per line)
+EOF
+    printf '%s\n' "${FFMPEG_FLAGS[@]}"
+    printf '\nVerified source archives\n'
+    for entry in "${BS_SOURCES_JSON_ITEMS[@]}"; do
+        IFS='|' read -r archive url sha256 <<< "$entry"
+        printf '\n%s\n%s\nSHA-256 %s\n' "$archive" "$url" "$sha256"
+    done
+
+    cat <<'EOF'
+
+OpenH264 (libopenh264, BSD-2-Clause)
+AVC/H.264 patent notice
+This SDK builds OpenH264 from source. Cisco's AVC/H.264 Patent Portfolio
+License for its separately distributed binary does not cover this build.
+Users and distributors may need separate patent licenses.
+See https://www.openh264.org/faq.html and, for Cisco's binary only,
+https://www.openh264.org/BINARY_LICENSE.txt
+
+EOF
+    cat "$licenses/openh264/LICENSE"
+    printf '\n\nzlib (libz, Zlib)\n'
+    cat "$licenses/zlib.txt"
+    printf '\nXZ Utils (liblzma only, 0BSD)\nCopyright (C) The XZ Utils authors and contributors\n\n'
+    cat "$licenses/liblzma.txt"
+} > "$licenses/ffmpeg/NOTICE"
+
+# Use compiler dependencies to include embedded notices from the selected
+# FFmpeg sources and headers, without shipping notices for disabled codecs.
+(
+    cd "$FFMPEG_BUILD"
+    python3 -I -B - <<'PY'
+from pathlib import Path
+import re
+
+sources = {Path(name) for dep in Path().glob("lib*/**/*.d")
+           for name in dep.read_text().split() if name.startswith("src/")}
+notice = re.compile(r"redistributions in binary|permission is hereby granted|"
+                    r"permission to use, copy|copyright notice must be maintained|"
+                    r"based on BSD licensed|distributed under the \(new\) BSD", re.I)
+for source in sorted(sources):
+    text = source.read_text()
+    if not notice.search(text):
+        continue
+    for block in re.findall(r"/\*.*?\*/|(?:^;[^\n]*\n)+", text, re.S | re.M):
+        if notice.search(block):
+            print(source.relative_to("src"), block, "", sep="\n")
+PY
+) > "$licenses/ffmpeg/THIRD_PARTY.txt"
+
+# Verify the configuration reported by the installed executable.
 VERSION_OUT="$("${INSTALL_PREFIX}/bin/ffmpeg" -version)"
 if printf '%s\n' "$VERSION_OUT" | grep -qE -- '--enable-gpl|--enable-nonfree'; then
     bs_die "Built ffmpeg unexpectedly contains --enable-gpl or --enable-nonfree!"
