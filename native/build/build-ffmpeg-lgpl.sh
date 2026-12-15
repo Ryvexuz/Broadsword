@@ -40,7 +40,8 @@ CONFIGURE_FLAGS=(
     "--disable-doc"
     "--disable-debug"
     "--extra-cflags=-I${INSTALL_PREFIX}/include"
-    "--extra-ldflags=-L${INSTALL_PREFIX}/lib -Wl,-rpath,\$ORIGIN/../lib -Wl,-rpath,\$ORIGIN"
+    "--extra-ldflags=-L${INSTALL_PREFIX}/lib"
+    "--enable-rpath"
 )
 
 bs_require_cmd gcc build-essential
