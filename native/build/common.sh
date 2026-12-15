@@ -507,6 +507,13 @@ for root, dirs, filenames in os.walk(prefix, followlinks=False):
 
 files.sort(key=lambda item: item["path"])
 
+app_inventory = {}
+if os.environ["BS_RCPT_PKG_ID"] == "opencolorio":
+    app_inventory["apps"] = sorted(
+        path.name for path in (prefix / "bin").glob("*")
+        if path.is_file() and path.stat().st_mode & 0o111
+    )
+
 if os.environ["BS_RCPT_ACTION"] == "verify":
     try:
         previous = json.loads(receipt_path.read_text(encoding="utf-8"))
@@ -521,6 +528,7 @@ if os.environ["BS_RCPT_ACTION"] == "verify":
         "sources": sources,
         "files": files,
         "file_count": len(files),
+        **app_inventory,
     }
     sys.exit(0 if isinstance(previous, dict) and previous.get("elf") and
              all(previous.get(k) == v for k, v in expected.items()) else 1)
@@ -560,6 +568,7 @@ receipt = {
     "finished_at": os.environ["BS_RCPT_FINISHED_AT"],
     "file_count": len(files),
     "files": files,
+    **app_inventory,
     **audit,
 }
 

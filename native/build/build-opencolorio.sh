@@ -31,6 +31,10 @@ OCIO_FLAGS=(
     "-DBUILD_SHARED_LIBS=ON"
     "-DOCIO_BUILD_APPS=ON"
     "-DOCIO_USE_OIIO_FOR_APPS=OFF"
+    # CheckSupportGL.cmake auto-enables GL for apps when host headers are present.
+    "-DCMAKE_DISABLE_FIND_PACKAGE_OpenGL=ON"
+    "-DCMAKE_DISABLE_FIND_PACKAGE_GLEW=ON"
+    "-DCMAKE_DISABLE_FIND_PACKAGE_GLUT=ON"
     "-DOCIO_BUILD_PYTHON=OFF"
     "-DOCIO_BUILD_JAVA=OFF"
     "-DOCIO_BUILD_OPENFX=OFF"
@@ -111,6 +115,7 @@ bs_fetch_zlib
 CONFIGURE_FLAGS+=("--- zlib ---" "${ZLIB_FLAGS[@]}")
 bs_fetch_expat
 CONFIGURE_FLAGS+=("--- expat ---" "${EXPAT_FLAGS[@]}")
+bs_log "GL preview (ociodisplay) disabled intentionally. Building CLI apps without OpenGL, GLEW or GLUT."
 bs_print_plan
 
 if [[ "$BS_CHECK_ONLY" -eq 1 ]]; then
