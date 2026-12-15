@@ -63,12 +63,12 @@ fetch_headers libXrandr-1.5.4.tar.xz https://www.x.org/releases/individual/lib/l
 fetch_headers libXrender-0.9.12.tar.xz https://www.x.org/releases/individual/lib/libXrender-0.9.12.tar.xz \
     b832128da48b39c8d608224481743403ad1691bf4e554e4be9c174df171d1b97
 
+bs_print_plan
 display_libs=(X11.so.6 Xext.so.6 Xcursor.so.1 Xfixes.so.3 Xi.so.6 Xrandr.so.2 Xrender.so.1
     GL.so.1 EGL.so.1 wayland-client.so.0 wayland-cursor.so.0 wayland-egl.so.1 xkbcommon.so.0)
 for lib in "${display_libs[@]}"; do
     [[ -f "$(gcc -print-file-name="lib$lib")" ]] || bs_die "Missing display runtime lib$lib"
 done
-bs_print_plan
 if (( BS_CHECK_ONLY )); then exit 0; fi
 bs_acquire_build_lock
 if bs_should_skip_existing; then exit 0; fi

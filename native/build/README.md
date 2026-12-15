@@ -50,7 +50,27 @@ record how the build disabled GL support.
 
 ## Checking an installed SDK
 
-From the repository root, run the read-only audit on one package directory.
+From the repository root, check the original install against its recipe.
+
+```sh
+native/build/build-all.sh --verify-identity --only proj-gdal
+native/build/build-all.sh --verify-identity
+```
+
+The second command checks every recipe and returns nonzero if any check
+fails. Both commands read `BROADSWORD_SDK_PREFIX` (default
+`~/.local/share/broadsword-sdk`) without downloading, building or running
+installed binaries. The check compares the directory name, package, version,
+platform, primary archive and full source list with the recipe. It checks
+Linux manifest pins where present and compares installed file hashes, modes
+and symlink targets with the receipt. The shared `tools` receipt covers only
+`bin`, `include`, `lib` and `share`.
+
+This detects stale installs and accidental substitutions. The receipt is
+unsigned, so someone who can replace both the files and the receipt can
+rewrite the file hashes.
+
+For the separate read-only ELF audit, supply one package directory.
 
 ```sh
 python3 -I -B native/build/sdk_elf.py ~/.local/share/broadsword-sdk/proj-gdal-9.9.0-3.13.3-linux-x86_64
