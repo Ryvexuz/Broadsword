@@ -65,9 +65,7 @@ if bs_should_skip_existing; then
 fi
 
 STARTED_AT="$(bs_utc_now)"
-# Reconfigure the versioned Ninja tree so install-only changes reuse objects.
-rm -f "$INSTALL_PREFIX/build-receipt.json"
-mkdir -p "$BUILD_ROOT" "$INSTALL_PREFIX"
+bs_clean_package
 
 bs_log "Extracting ${EMBREE_ARCHIVE}..."
 tar -xzf "${BROADSWORD_SDK_CACHE}/${EMBREE_ARCHIVE}" -C "$BUILD_ROOT"

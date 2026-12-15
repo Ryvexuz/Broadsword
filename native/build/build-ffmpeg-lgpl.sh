@@ -77,8 +77,7 @@ if bs_should_skip_existing; then
 fi
 
 STARTED_AT="$(bs_utc_now)"
-rm -rf "$BUILD_ROOT"
-mkdir -p "$BUILD_ROOT" "$INSTALL_PREFIX"
+bs_clean_package
 
 bs_log "Extracting ${OPENH264_ARCHIVE}..."
 tar -xzf "${BROADSWORD_SDK_CACHE}/${OPENH264_ARCHIVE}" -C "$BUILD_ROOT"

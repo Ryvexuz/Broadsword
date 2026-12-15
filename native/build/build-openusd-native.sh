@@ -73,13 +73,7 @@ if bs_should_skip_existing; then
 fi
 
 STARTED_AT="$(bs_utc_now)"
-# Keep Ninja's completed objects across interrupted builds of this version.
-# An explicit --force still requests a clean rebuild.
-if (( BS_FORCE_BUILD )); then
-    rm -rf "$BUILD_ROOT"
-    rm -f "$INSTALL_PREFIX/build-receipt.json"
-fi
-mkdir -p "$BUILD_ROOT" "$INSTALL_PREFIX"
+bs_clean_package
 
 bs_log "Extracting ${USD_ARCHIVE}..."
 tar -xzf "${BROADSWORD_SDK_CACHE}/${USD_ARCHIVE}" -C "$BUILD_ROOT"

@@ -44,7 +44,7 @@ bs_require_header tbb/tbb.h libtbb-dev
 
 # OIDN 2.5.1 requires ISPC >= 1.30. Bootstrap the Linux x86 compiler in
 # private build storage when the host lacks it. No generator ships in the SDK.
-ISPC_ROOT="$BROADSWORD_SDK_BUILD/ispc-1.30.0"
+ISPC_ROOT="$BUILD_ROOT/ispc-1.30.0"
 LLVM_CONFIG="${LLVM_CONFIG:-llvm-config-21}"
 build_ispc=0
 if ! command -v ispc >/dev/null; then
@@ -83,11 +83,9 @@ bootstrap_ispc() (
     for archive in m4-1.4.20.tar.xz bison-3.8.2.tar.xz flex-2.6.4.tar.gz; do
         dir="${archive%.tar.*}"
         bs_check_memory
-        if [[ ! -f "$dir/Makefile" ]]; then
-            tar -xf "$BROADSWORD_SDK_CACHE/$archive"
-            # Avoid GCC 15-only gnulib declarations conflicting with glibc macros.
-            (cd "$dir" && CC=clang-21 CFLAGS="-O2 -std=gnu17" ./configure --prefix="$prefix")
-        fi
+        tar -xf "$BROADSWORD_SDK_CACHE/$archive"
+        # Avoid GCC 15-only gnulib declarations conflicting with glibc macros.
+        (cd "$dir" && CC=clang-21 CFLAGS="-O2 -std=gnu17" ./configure --prefix="$prefix")
         (
             cd "$dir"
             make -j"$JOBS"
@@ -165,8 +163,7 @@ if bs_should_skip_existing; then
 fi
 
 STARTED_AT="$(bs_utc_now)"
-rm -rf "$BUILD_ROOT"
-mkdir -p "$BUILD_ROOT" "$INSTALL_PREFIX"
+bs_clean_package
 
 if (( build_ispc )); then
     bootstrap_ispc

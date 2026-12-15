@@ -126,8 +126,7 @@ if bs_should_skip_existing; then
 fi
 
 STARTED_AT="$(bs_utc_now)"
-rm -f "$INSTALL_PREFIX/build-receipt.json"
-mkdir -p "$BUILD_ROOT" "$INSTALL_PREFIX"
+bs_clean_package
 
 # Build the GIS dependencies into this SDK only. The SQLite shell must not
 # link GNU readline. Keep GEOS unmodified and dynamically linked.

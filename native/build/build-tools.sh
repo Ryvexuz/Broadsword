@@ -45,7 +45,14 @@ if bs_should_skip_existing; then
 fi
 
 STARTED_AT="$(bs_utc_now)"
-mkdir -p "$BUILD_ROOT" "$INSTALL_PREFIX/share/licenses"
+rm -rf -- "$BUILD_ROOT"
+mkdir -p "$BUILD_ROOT" "$BS_TOOLS"
+# DESTDIR keeps the final prefix in pkg-config metadata. Only publish files
+# owned by these three packages, leaving unrelated tool installations alone.
+stage="$(mktemp -d "$BS_TOOLS.staging.XXXXXXXX")"
+trap 'rm -rf -- "$stage"' EXIT
+INSTALL_PREFIX="$stage$BS_TOOLS"
+mkdir -p "$INSTALL_PREFIX/share/licenses"
 cd "$BUILD_ROOT"
 tar -xf "$BROADSWORD_SDK_CACHE/nasm-2.16.03.tar.xz"
 tar -xf "$BROADSWORD_SDK_CACHE/ninja-1.13.1.tar.gz"
@@ -55,16 +62,17 @@ tar -xf "$BROADSWORD_SDK_CACHE/oneTBB-2022.3.0.tar.gz"
     ./configure "${nasm_flags[@]}"
     bs_check_memory
     make -j"$JOBS"
-    make install
+    make install DESTDIR="$stage"
 )
 bs_check_memory
 cmake -S ninja-1.13.1 -B ninja-build "${ninja_flags[@]}"
 cmake --build ninja-build --parallel "$JOBS"
-cmake --install ninja-build
+DESTDIR="$stage" cmake --install ninja-build
+export PATH="$INSTALL_PREFIX/bin:$PATH"
 bs_check_memory
 cmake -S oneTBB-2022.3.0 -B tbb-build "${tbb_flags[@]}"
 cmake --build tbb-build --parallel "$JOBS"
-cmake --install tbb-build
+DESTDIR="$stage" cmake --install tbb-build
 cp nasm-2.16.03/LICENSE "$INSTALL_PREFIX/share/licenses/nasm.txt"
 cp ninja-1.13.1/COPYING "$INSTALL_PREFIX/share/licenses/ninja.txt"
 cp oneTBB-2022.3.0/LICENSE.txt "$INSTALL_PREFIX/share/licenses/oneTBB.txt"
@@ -72,3 +80,13 @@ cp oneTBB-2022.3.0/LICENSE.txt "$INSTALL_PREFIX/share/licenses/oneTBB.txt"
 "$INSTALL_PREFIX/bin/ninja" --version
 test -f "$INSTALL_PREFIX/lib/libtbb.so"
 bs_write_receipt "$STARTED_AT" "$(bs_utc_now)" "${CONFIGURE_FLAGS[@]}"
+
+# Restrict replacement to named bootstrap components even if an older
+# receipt includes files owned by other tools.
+rm -f -- "$BS_TOOLS/build-receipt.json"
+rm -rf -- "$BS_TOOLS"/include/{tbb,oneapi/tbb} "$BS_TOOLS"/{lib/cmake,share/doc}/TBB
+rm -f -- "$BS_TOOLS"/lib/libtbb{,malloc,malloc_proxy}.so*
+for dir in bin include lib share; do
+    cp -a "$INSTALL_PREFIX/$dir" "$BS_TOOLS/"
+done
+mv "$INSTALL_PREFIX/build-receipt.json" "$BS_TOOLS/"

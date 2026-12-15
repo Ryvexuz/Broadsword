@@ -335,6 +335,15 @@ bs_acquire_build_lock() {
     bs_check_memory
 }
 
+# Only private versioned SDKs use this. The shared tools prefix is staged.
+bs_clean_package() {
+    [[ "$INSTALL_PREFIX" == "$BROADSWORD_SDK_PREFIX/$PKG_ID-$PKG_VERSION-linux-x86_64" &&
+       "$BUILD_ROOT" == "$BROADSWORD_SDK_BUILD/$PKG_ID-$PKG_VERSION" ]] ||
+        bs_die "Unexpected package directories"
+    rm -rf -- "$BUILD_ROOT" "$INSTALL_PREFIX"
+    mkdir -p "$BUILD_ROOT" "$INSTALL_PREFIX"
+}
+
 bs_utc_now() {
     date -u +"%Y-%m-%dT%H:%M:%SZ"
 }
