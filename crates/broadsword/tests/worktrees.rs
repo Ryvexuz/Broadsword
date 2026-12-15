@@ -502,6 +502,7 @@ fn prune_removes_only_clean_merged_finished_worktrees_and_never_a_running_one() 
     let running = r.started("a");
     let done_clean = r.started("b");
     assert_eq!(r.run(&["task", "done", &done_clean]).code, 0); // already removed by done
+    assert!(!r.wt(&done_clean).exists());
     let failed_clean = r.started("c"); // will fail, clean and merged (no commits)
     assert_eq!(
         r.run(&["task", "fail", &failed_clean, "--note", "x"]).code,
@@ -527,7 +528,8 @@ fn prune_removes_only_clean_merged_finished_worktrees_and_never_a_running_one() 
     let row = |id: &str| {
         o.stdout
             .lines()
-            .find(|l| l.starts_with(id))
+            // Tasks created in the same second can share a prefix (e.g. id and id-2).
+            .find(|l| l.split('\t').next() == Some(id))
             .map(|l| l.split('\t').map(String::from).collect::<Vec<_>>())
             .unwrap_or_default()
     };
