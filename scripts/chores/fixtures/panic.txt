@@ -1,0 +1,3 @@
+2026-12-15T12:11:42.2480633Z
+2026-12-15T12:11:42.2481693Z thread 'blocked_project_promotion_preserves_draft_and_last_good_session' (8876) panicked at host\desktop-studio\tests\material_continuity\fixture.rs:29:26:
+2026-12-15T12:11:42.2483465Z called `Result::unwrap()` on an `Err` value: Os { code: 183, kind: AlreadyExists, message: "Cannot create a file when that file already exists." }
