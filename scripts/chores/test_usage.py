@@ -41,6 +41,7 @@ class UsageTests(unittest.TestCase):
         end.write_text("0")
         os.utime(end, (1700000012, 1700000012))
         (logs / "text.log").write_bytes(b"tokens used\n1\n" + (FIXTURES / "AS-01.txt").read_bytes())
+        (logs / "receipt.json").write_text('{"usage":{"input_tokens":23}}')
         result = usage_scan(logs.parent, log_dir=self.tmp)
         self.assertEqual(result["counts"], {"runs": 2, "nested/job.log": 24466112,
                                            "nested/text.log": 187076})

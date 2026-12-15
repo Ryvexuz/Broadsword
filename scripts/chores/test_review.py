@@ -53,6 +53,8 @@ print(pathlib.Path(sys.argv[1]).read_text())
         self.assertIn("claude: review unavailable", result["key_lines"][0])
 
     def test_verdict(self):
-        self.assertEqual(_verdict(json.loads((FIXTURES / "OP-48.json").read_text())["result"]), "PASS")
+        for job, expected in [("OP-08", "CHANGES"), ("OP-37", "PASS"), ("OP-48", "PASS")]:
+            text = json.loads((FIXTURES / (job + ".json")).read_text())["result"]
+            self.assertEqual(_verdict(text), expected)
         self.assertEqual(_verdict("## Verdict: BLOCKED\nPASS when fixed"), "BLOCKED")
         self.assertEqual(_verdict("Tests PASS locally."), "UNKNOWN")

@@ -14,7 +14,8 @@ def model_counts(data: dict[str, Any]) -> dict[str, int]:
     """Keep provider field names. Cached and reasoning counts can overlap totals."""
     counts = {k: v for k, v in data["usage"].items()
               if k.endswith("_tokens") and type(v) is int}
-    if counts and "total_tokens" not in counts:
+    # An input-only cache receipt does not establish the tokens used by a run.
+    if "input_tokens" in counts and "output_tokens" in counts and "total_tokens" not in counts:
         counts["total_tokens"] = sum(counts.get(k, 0) for k in (
             "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"))
     if "duration_ms" in data:
