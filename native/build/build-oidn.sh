@@ -81,11 +81,13 @@ bootstrap_ispc() (
     for archive in m4-1.4.20.tar.xz bison-3.8.2.tar.xz flex-2.6.4.tar.gz; do
         dir="${archive%.tar.*}"
         bs_check_memory
-        tar -xf "$BROADSWORD_SDK_CACHE/$archive"
+        if [[ ! -f "$dir/Makefile" ]]; then
+            tar -xf "$BROADSWORD_SDK_CACHE/$archive"
+            # Avoid GCC 15-only gnulib declarations conflicting with glibc macros.
+            (cd "$dir" && CC=clang-21 CFLAGS="-O2 -std=gnu17" ./configure --prefix="$prefix")
+        fi
         (
             cd "$dir"
-            # Avoid GCC 15-only gnulib declarations conflicting with glibc macros.
-            CC=clang-21 CFLAGS="-O2 -std=gnu17" ./configure --prefix="$prefix"
             make -j"$JOBS"
             make install
         )
