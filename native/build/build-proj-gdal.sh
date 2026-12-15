@@ -70,8 +70,11 @@ SQLITE_FLAGS=("--prefix=$INSTALL_PREFIX" --disable-static --enable-shared --disa
 DEP_FLAGS=(-G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$INSTALL_PREFIX"
     -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF
     '-DCMAKE_INSTALL_RPATH=$ORIGIN:$ORIGIN/../lib')
-TIFF_FLAGS=(-Dtiff-static=OFF -Dtiff-tools=OFF -Dtiff-tests=OFF -Dtiff-contrib=OFF -Dtiff-docs=OFF)
-CURL_FLAGS=(-DCURL_USE_OPENSSL=ON -DCURL_USE_LIBPSL=OFF -DBUILD_CURL_EXE=OFF -DBUILD_STATIC_LIBS=OFF)
+TIFF_FLAGS=(-Dtiff-static=OFF -Dtiff-tools=OFF -Dtiff-tests=OFF -Dtiff-contrib=OFF -Dtiff-docs=OFF
+    -Djbig=OFF -Dwebp=OFF -Dzstd=OFF -Dlerc=OFF -Djpeg=OFF -Dlibdeflate=OFF -Dzlib=ON -Dlzma=ON)
+CURL_FLAGS=(-DCURL_USE_OPENSSL=ON -DCURL_USE_LIBPSL=OFF -DBUILD_CURL_EXE=OFF -DBUILD_STATIC_LIBS=OFF
+    -DCURL_USE_LIBSSH2=OFF -DCURL_USE_LIBSSH=OFF -DUSE_NGHTTP2=OFF -DUSE_LIBIDN2=OFF
+    -DCURL_BROTLI=OFF -DCURL_ZSTD=OFF -DCURL_ZLIB=ON -DCURL_DISABLE_LDAP=ON -DCURL_DISABLE_LDAPS=ON)
 CONFIGURE_FLAGS=(
     "--- SQLite ---" "${SQLITE_FLAGS[@]}"
     "--- TIFF, curl and GEOS ---" "${DEP_FLAGS[@]}"
@@ -95,6 +98,7 @@ bs_require_cmd curl curl
 bs_require_cmd python3 python3
 bs_require_pkg_config expat libexpat1-dev
 bs_require_pkg_config zlib zlib1g-dev
+bs_require_pkg_config liblzma liblzma-dev
 bs_require_pkg_config openssl libssl-dev
 
 preflight_ok=1
@@ -197,19 +201,13 @@ if [[ -f "${GDAL_SRC}/LICENSE.TXT" ]]; then
     cp "${GDAL_SRC}/LICENSE.TXT" "${INSTALL_PREFIX}/share/gdal/LICENSE.TXT"
 fi
 
-# Verify libgdal.so.39 and libproj.so.25 exist and do not link GPL libraries.
+# The shared receipt audit checks the full dependency graph for GPL libraries.
 if [[ ! -e "${INSTALL_PREFIX}/lib/libproj.so.25" ]]; then
     bs_die "Expected ${INSTALL_PREFIX}/lib/libproj.so.25 after PROJ 9.9.0 install"
 fi
 if [[ ! -e "${INSTALL_PREFIX}/lib/libgdal.so.39" ]]; then
     bs_die "Expected ${INSTALL_PREFIX}/lib/libgdal.so.39 after GDAL 3.13.3 install"
 fi
-if command -v ldd >/dev/null 2>&1; then
-    if ldd "${INSTALL_PREFIX}/lib/libgdal.so.39" | grep -qiE 'libpoppler|libmysqlclient|libgsl|libSFCGAL'; then
-        bs_die "Built libgdal.so.39 unexpectedly links a GPL library!"
-    fi
-fi
-
 FINISHED_AT="$(bs_utc_now)"
 bs_write_receipt "$STARTED_AT" "$FINISHED_AT" "${CONFIGURE_FLAGS[@]}"
 bs_log "PROJ 9.9.0 + GDAL 3.13.3 build complete: ${INSTALL_PREFIX}"

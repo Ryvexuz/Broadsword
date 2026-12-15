@@ -24,10 +24,24 @@ def dynamic(path):
     return tags
 
 
+# Backstop for both direct NEEDED entries and indirect host dependencies.
+GPL_LIBRARY = re.compile(
+    r"lib(?:jbig|poppler|mysqlclient|gsl|sfcgal|x264|x265|xvidcore|readline|postproc)",
+    re.IGNORECASE,
+)
+
+
+def reject_gpl(path, name):
+    if GPL_LIBRARY.match(name):
+        raise ValueError(f"{path}: disallowed GPL dependency {name}")
+
+
 def validate(path, prefix, tags):
     for name in tags["needed"] + tags["soname"]:
         if "/" in name:
             raise ValueError(f"{path}: path in dynamic library name {name}")
+    for name in tags["needed"]:
+        reject_gpl(path, name)
     for entry in tags["rpath"] + tags["runpath"]:
         origin, _, suffix = entry.partition("/")
         if origin != "$ORIGIN" or not (path.parent / suffix).resolve().is_relative_to(prefix):
@@ -40,6 +54,7 @@ def dependencies(path, prefix):
         raise ValueError(f"{path}: unresolved runtime dependency\n{output}")
     system = []
     for name, target in re.findall(r"^\s*(\S+) => (/.+?) \(0x", output, re.M):
+        reject_gpl(path, name)
         resolved = Path(target).resolve(strict=True)
         if resolved.is_relative_to(prefix):
             continue

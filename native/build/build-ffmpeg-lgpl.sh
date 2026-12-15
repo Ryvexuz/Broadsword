@@ -29,6 +29,9 @@ CONFIGURE_FLAGS=(
     "--prefix=${INSTALL_PREFIX}"
     "--enable-shared"
     "--disable-static"
+    "--disable-autodetect"
+    "--enable-zlib"
+    "--enable-lzma"
     "--disable-gpl"
     "--disable-nonfree"
     "--enable-version3"
@@ -53,6 +56,7 @@ bs_require_cmd xz xz-utils
 bs_require_cmd curl curl
 bs_require_cmd python3 python3
 bs_require_pkg_config zlib zlib1g-dev
+bs_require_pkg_config liblzma liblzma-dev
 
 preflight_ok=1
 bs_check_preflight_deps || preflight_ok=0

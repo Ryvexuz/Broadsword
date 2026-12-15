@@ -20,7 +20,12 @@ OCCT_SHA256="4b3ecaa559cd4f772a8a763668ca692bf79a36b05c41e8871139eb8d4625de9c"
 
 bs_parse_args "$@"
 
-CONFIGURE_FLAGS=(
+FT_FLAGS=(-G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$INSTALL_PREFIX"
+    -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=ON -DFT_REQUIRE_ZLIB=ON
+    -DFT_DISABLE_BZIP2=ON -DFT_DISABLE_PNG=ON -DFT_DISABLE_HARFBUZZ=ON -DFT_DISABLE_BROTLI=ON)
+FONTCONFIG_FLAGS=("--prefix=$INSTALL_PREFIX" --disable-static --enable-shared
+    --disable-docs --disable-cache-build --with-default-fonts=/usr/share/fonts)
+OCCT_FLAGS=(
     "-G" "Ninja"
     "-DCMAKE_BUILD_TYPE=Release"
     "-DCMAKE_INSTALL_PREFIX=${INSTALL_PREFIX}"
@@ -40,6 +45,9 @@ CONFIGURE_FLAGS=(
     "-DBUILD_MODULE_Draw=OFF"
     "-DCMAKE_INSTALL_RPATH=\$ORIGIN"
 )
+
+CONFIGURE_FLAGS=("${OCCT_FLAGS[@]}" "--- FreeType ---" "${FT_FLAGS[@]}"
+    "--- fontconfig ---" "${FONTCONFIG_FLAGS[@]}")
 
 bs_require_bootstrap
 bs_require_cmd cmake cmake
@@ -122,8 +130,7 @@ export PKG_CONFIG_PATH="$INSTALL_PREFIX/lib/pkgconfig:$PKG_CONFIG_PATH"
     tar -xf "$BROADSWORD_SDK_CACHE/gperf-3.1.tar.gz"
     tar -xf "$BROADSWORD_SDK_CACHE/fontconfig-2.16.0.tar.xz"
     bs_check_memory
-    cmake -G Ninja -S freetype-2.14.2 -B ft-build -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_INSTALL_PREFIX="$INSTALL_PREFIX" -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=ON
+    cmake -S freetype-2.14.2 -B ft-build "${FT_FLAGS[@]}"
     cmake --build ft-build --parallel "$JOBS"
     cmake --install ft-build
     bs_check_memory
@@ -138,8 +145,7 @@ export PKG_CONFIG_PATH="$INSTALL_PREFIX/lib/pkgconfig:$PKG_CONFIG_PATH"
         cd fontconfig-2.16.0
         export PATH="$BUILD_ROOT/host/bin:$PATH"
         export LD_RUN_PATH='$ORIGIN:$ORIGIN/../lib'
-        ./configure --prefix="$INSTALL_PREFIX" --disable-static --enable-shared \
-            --disable-docs --disable-cache-build --with-default-fonts=/usr/share/fonts
+        ./configure "${FONTCONFIG_FLAGS[@]}"
         make -j"$JOBS"
         make install
     )
@@ -150,7 +156,7 @@ export PKG_CONFIG_PATH="$INSTALL_PREFIX/lib/pkgconfig:$PKG_CONFIG_PATH"
 )
 bs_check_memory
 bs_log "Configuring OCCT 8.0.2 (no VTK, shared LGPL-2.1)..."
-cmake -S "$SRC_DIR" -B "$BUILD_DIR" "${CONFIGURE_FLAGS[@]}"
+cmake -S "$SRC_DIR" -B "$BUILD_DIR" "${OCCT_FLAGS[@]}"
 
 bs_log "Building OCCT 8.0.2 with -j${JOBS}..."
 bs_check_memory
