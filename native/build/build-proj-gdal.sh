@@ -45,6 +45,10 @@ GDAL_CONFIGURE_FLAGS=(
     "-DCMAKE_PREFIX_PATH=${INSTALL_PREFIX}"
     "-DCMAKE_INSTALL_LIBDIR=lib"
     "-DBUILD_SHARED_LIBS=ON"
+    # Only use compiled-in drivers. Do not scan the original SDK for
+    # plugins or a gdalrc when a copied binary starts.
+    "-DGDAL_AUTOLOAD_PLUGINS=OFF"
+    "-DCMAKE_INSTALL_SYSCONFDIR=/etc"
     "-DGDAL_USE_EXTERNAL_LIBS=OFF"
     "-DGDAL_USE_SQLITE3=ON"
     "-DGDAL_USE_GEOS=ON"
