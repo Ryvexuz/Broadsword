@@ -118,6 +118,9 @@ bootstrap_ispc() (
 
     bs_check_memory
     tar -xf "$BROADSWORD_SDK_CACHE/ispc-1.30.0.tar.gz"
+    # The ISPC dispatcher uses a bare x86_64-unknown-unknown triple, so Clang
+    # does not discover the Debian multiarch include directory automatically.
+    export C_INCLUDE_PATH="/usr/include/$(gcc -print-multiarch)${C_INCLUDE_PATH:+:$C_INCLUDE_PATH}"
     local flags=()
     for dir in clangFrontend clangBasic clangEdit clangLex clangSupport clangASTMatchers; do
         flags+=("-D${dir}Path=$llvm_lib/libclang-cpp.so.21.1")
