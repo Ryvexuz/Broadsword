@@ -3,7 +3,7 @@ from importlib import import_module
 from ._common import Chore, ChoreResult
 
 _MODULE = {"usage_log": "usage", "usage_scan": "usage",
-           "check_suite": "suite", "pre_push_report": "suite"}
+           "check_suite": "suite", "pre_push_report": "suite", "sdk_build": "sdk"}
 __all__ = ["ChoreResult", *_MODULE]
 
 
