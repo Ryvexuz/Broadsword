@@ -1,0 +1,122 @@
+"""Exercise installed SDK identity without a compiler, network or installed SDK."""
+
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import shutil
+import stat
+import tempfile
+import tomllib
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location("sdk_identity", ROOT / "native/build/sdk_identity.py")
+identity = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(identity)
+PACKAGES = tomllib.loads((ROOT / "native/manifest.toml").read_text(encoding="utf-8"))["packages"]
+
+
+def install(root, package):
+    target = next(p for p in PACKAGES if p["id"] == package)["targets"]["linux-x86_64"]
+    prefix = root / target["install_prefix"]
+    payload = prefix / "lib/sample"
+    payload.parent.mkdir(parents=True)
+    payload.write_bytes(package.encode())
+    sources = [{"name": Path(pin["url"]).name, "url": pin["url"], "sha256": pin["sha256"]}
+               for pin in target["sources"]]
+    receipt = {
+        "package": package, "version": target["version"], "platform": "linux-x86_64",
+        "source_url": sources[0]["url"], "sha256": sources[0]["sha256"], "sources": sources,
+        "file_count": 1, "files": [{
+            "path": "lib/sample", "kind": "file", "size": payload.stat().st_size,
+            "mode": f"{stat.S_IMODE(payload.stat().st_mode):04o}",
+            "sha256": hashlib.sha256(payload.read_bytes()).hexdigest(),
+        }],
+    }
+    (prefix / "build-receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
+    return prefix, ROOT / target["build_script"], package, target["version"], sources
+
+
+class SdkIdentityTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.args = install(self.root, "ffmpeg-lgpl")
+        self.prefix = self.args[0]
+        self.path = self.prefix / "build-receipt.json"
+        self.original = self.path.read_text(encoding="utf-8")
+
+    def reject(self, receipt, error):
+        self.path.write_text(json.dumps(receipt), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, error):
+            identity.verify(*self.args)
+
+    def test_matching(self):
+        identity.verify(*self.args)
+        self.assertEqual(self.path.read_text(encoding="utf-8"), self.original)
+
+    def test_wrong_identity(self):
+        for key, value in (("package", "occt"), ("version", "0.1"), ("platform", "linux-aarch64"),
+                           ("sha256", "0" * 64), ("source_url", "wrong")):
+            with self.subTest(key=key):
+                self.reject({**json.loads(self.original), key: value}, key + " mismatch")
+
+    def test_missing_fields(self):
+        for key in ("package", "version", "platform", "sha256", "source_url", "sources", "files"):
+            with self.subTest(key=key):
+                receipt = json.loads(self.original)
+                del receipt[key]
+                self.reject(receipt, key)
+
+    def test_each_archive_must_match(self):
+        for i in range(len(self.args[-1])):
+            with self.subTest(index=i):
+                receipt = json.loads(self.original)
+                receipt["sources"][i]["sha256"] = "0" * 64
+                self.reject(receipt, rf"sources\[{i}\]")
+        receipt = json.loads(self.original)
+        receipt["sources"].pop()
+        self.reject(receipt, "sources count")
+
+    def test_recipe_and_receipt_disagree_with_manifest(self):
+        receipt = json.loads(self.original)
+        receipt["sources"][1]["sha256"] = self.args[-1][1]["sha256"] = "0" * 64
+        self.reject(receipt, "manifest source/SHA-256 mismatch")
+
+    def test_recipe_and_directory_both_stale(self):
+        _, script, package, _, sources = self.args
+        stale = self.prefix.rename(self.root / "ffmpeg-lgpl-0.1-linux-x86_64")
+        receipt = json.loads(self.original)
+        receipt["version"] = "0.1"
+        (stale / self.path.name).write_text(json.dumps(receipt), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "manifest version mismatch"):
+            identity.verify(stale, script, package, "0.1", sources)
+
+    def test_duplicate_identity_field(self):
+        self.path.write_text('{"package": "other", ' + self.original[1:], encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "duplicate receipt key"):
+            identity.verify(*self.args)
+
+    def test_copied_receipt(self):
+        other = install(self.root, "proj-gdal")
+        identity.verify(*other)
+        shutil.copyfile(other[0] / self.path.name, self.path)
+        with self.assertRaisesRegex(ValueError, "package mismatch"):
+            identity.verify(*self.args)
+
+    def test_renamed_install(self):
+        renamed = self.prefix.rename(self.root / "ffmpeg-lgpl-0.1-linux-x86_64")
+        with self.assertRaisesRegex(ValueError, "install directory mismatch"):
+            identity.verify(renamed, *self.args[1:])
+
+    def test_changed_payload(self):
+        (self.prefix / "lib/sample").write_bytes(b"other-bytes")
+        with self.assertRaisesRegex(ValueError, "installed file lib/sample"):
+            identity.verify(*self.args)
+
+    def test_missing_receipt(self):
+        self.path.unlink()
+        with self.assertRaisesRegex(ValueError, "missing .*build-receipt.json"):
+            identity.verify(*self.args)
