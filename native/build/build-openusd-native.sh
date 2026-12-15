@@ -51,7 +51,6 @@ bs_require_cmd curl curl
 bs_require_cmd python3 python3
 bs_require_header tbb/tbb.h libtbb-dev
 bs_require_bootstrap
-bs_require_pkg_config zlib zlib1g-dev
 
 preflight_ok=1
 bs_check_preflight_deps || preflight_ok=0
