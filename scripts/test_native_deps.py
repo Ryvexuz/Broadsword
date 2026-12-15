@@ -15,15 +15,18 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-SCRIPT = HERE / "native_deps.py"
+_SCRIPT_OVERRIDE = os.environ.get("NATIVE_DEPS_SCRIPT", "").strip()
+SCRIPT = Path(_SCRIPT_OVERRIDE).resolve() if _SCRIPT_OVERRIDE else (HERE / "native_deps.py")
 
 SPEC = importlib.util.spec_from_file_location("native_deps", SCRIPT)
 MOD = importlib.util.module_from_spec(SPEC)
@@ -31,59 +34,136 @@ assert SPEC.loader is not None
 sys.modules["native_deps"] = MOD
 SPEC.loader.exec_module(MOD)
 
+_HAS_ZSTD_SUPPORT = (
+    MOD._stdlib_zstd is not None
+    or shutil.which("zstd") is not None
+    or (os.name == "nt" and "bsdtar" in MOD._tar_version_text(MOD._find_tar_bin()))
+)
+
 
 def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _make_zip_bytes(entries: dict[str, bytes]) -> bytes:
+def _make_zip_bytes(
+    entries: dict[str, bytes],
+    *,
+    modes: dict[str, int] | None = None,
+    symlinks: dict[str, str] | None = None,
+) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for name, data in entries.items():
-            zf.writestr(name, data)
+            if modes and name in modes:
+                zi = zipfile.ZipInfo(name)
+                zi.create_system = 3
+                zi.external_attr = (stat.S_IFREG | (modes[name] & 0o7777)) << 16
+                zf.writestr(zi, data)
+            else:
+                zf.writestr(name, data)
+        if symlinks:
+            for link_name, target in symlinks.items():
+                zi = zipfile.ZipInfo(link_name)
+                zi.create_system = 3
+                zi.external_attr = (stat.S_IFLNK | 0o777) << 16
+                zf.writestr(zi, target.encode("utf-8"))
     return buf.getvalue()
 
 
-def _make_tar_gz_bytes(entries: dict[str, bytes]) -> bytes:
+def _make_tar_raw_bytes(
+    entries: dict[str, bytes],
+    *,
+    modes: dict[str, int] | None = None,
+    symlinks: dict[str, str] | None = None,
+    hardlinks: dict[str, str] | None = None,
+) -> bytes:
     buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+    with tarfile.open(fileobj=buf, mode="w") as tf:
         for name, data in entries.items():
             info = tarfile.TarInfo(name=name)
             info.size = len(data)
+            info.mode = (modes[name] if modes and name in modes else 0o644)
             tf.addfile(info, io.BytesIO(data))
+        if symlinks:
+            for link_name, target in symlinks.items():
+                info = tarfile.TarInfo(name=link_name)
+                info.type = tarfile.SYMTYPE
+                info.linkname = target
+                tf.addfile(info)
+        if hardlinks:
+            for link_name, target in hardlinks.items():
+                info = tarfile.TarInfo(name=link_name)
+                info.type = tarfile.LNKTYPE
+                info.linkname = target
+                tf.addfile(info)
     return buf.getvalue()
 
 
-def _make_tar_zst_bytes(entries: dict[str, bytes], *, symlinks: dict[str, str] | None = None) -> bytes:
-    tar_bin = MOD._find_tar_bin()
+def _make_tar_gz_bytes(
+    entries: dict[str, bytes],
+    *,
+    modes: dict[str, int] | None = None,
+    symlinks: dict[str, str] | None = None,
+    hardlinks: dict[str, str] | None = None,
+    compression: str = "gz",
+) -> bytes:
+    buf = io.BytesIO()
+    mode_str = f"w:{compression}" if compression else "w"
+    with tarfile.open(fileobj=buf, mode=mode_str) as tf:
+        for name, data in entries.items():
+            info = tarfile.TarInfo(name=name)
+            info.size = len(data)
+            info.mode = (modes[name] if modes and name in modes else 0o644)
+            tf.addfile(info, io.BytesIO(data))
+        if symlinks:
+            for link_name, target in symlinks.items():
+                info = tarfile.TarInfo(name=link_name)
+                info.type = tarfile.SYMTYPE
+                info.linkname = target
+                tf.addfile(info)
+        if hardlinks:
+            for link_name, target in hardlinks.items():
+                info = tarfile.TarInfo(name=link_name)
+                info.type = tarfile.LNKTYPE
+                info.linkname = target
+                tf.addfile(info)
+    return buf.getvalue()
+
+
+def _compress_zstd_bytes(raw: bytes) -> bytes:
+    if MOD._stdlib_zstd is not None:
+        out = MOD._stdlib_zstd.compress(raw)
+        assert out.startswith(b"\x28\xb5\x2f\xfd")
+        return out
+    zstd_bin = MOD._find_zstd_bin()
     with tempfile.TemporaryDirectory() as td:
         td_path = Path(td)
-        raw_tar = td_path / "payload.tar"
-        zst_tar = td_path / "payload.tar.zst"
-        with tarfile.open(raw_tar, mode="w") as tf:
-            for name, data in entries.items():
-                info = tarfile.TarInfo(name=name)
-                info.size = len(data)
-                tf.addfile(info, io.BytesIO(data))
-            if symlinks:
-                for link_name, target in symlinks.items():
-                    info = tarfile.TarInfo(name=link_name)
-                    info.type = tarfile.SYMTYPE
-                    info.linkname = target
-                    tf.addfile(info)
-        # Compress the tar stream verbatim, including traversal and symlink fixtures.
-        # Windows bsdtar can import an archive with @file. GNU tar cannot.
-        cmd = (["zstd", "-q", str(raw_tar), "-o", str(zst_tar)] if shutil.which("zstd")
-               else [tar_bin, "--zstd", "-cf", str(zst_tar), f"@{raw_tar}"])
-        res2 = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if res2.returncode != 0:
-            raise RuntimeError(f"failed to create .tar.zst fixture: {res2.stderr}")
-        return zst_tar.read_bytes()
+        src = td_path / "payload.tar"
+        dst = td_path / "payload.tar.zst"
+        src.write_bytes(raw)
+        if zstd_bin:
+            cmd = [zstd_bin, "-q", str(src), "-o", str(dst)]
+        else:
+            tar_bin = MOD._find_tar_bin()
+            if "bsdtar" not in MOD._tar_version_text(tar_bin):
+                raise RuntimeError("zstd compression requires Python 3.14+, zstd CLI, or bsdtar")
+            cmd = [tar_bin, "--zstd", "-cf", str(dst), f"@{src}"]
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if res.returncode != 0:
+            raise RuntimeError(f"failed to create .tar.zst fixture: {res.stderr}")
+        out = dst.read_bytes()
+        assert out.startswith(b"\x28\xb5\x2f\xfd")
+        return out
+
+
+def _make_tar_zst_bytes(
+    entries: dict[str, bytes],
+    *,
+    modes: dict[str, int] | None = None,
+    symlinks: dict[str, str] | None = None,
+) -> bytes:
+    raw = _make_tar_raw_bytes(entries, modes=modes, symlinks=symlinks)
+    return _compress_zstd_bytes(raw)
 
 
 def _make_conda_bytes(
@@ -505,7 +585,7 @@ class NativeDepsTests(unittest.TestCase):
             with self.assertRaises(MOD.NativeDepsError):
                 MOD.extract_archive(tar_path, Path(dest), "clap-1.2.11")
 
-    @unittest.skipUnless(os.name == "nt" or shutil.which("zstd") is not None, "requires Windows bsdtar or zstd CLI")
+    @unittest.skipUnless(_HAS_ZSTD_SUPPORT, "requires Python 3.14+ compression.zstd, zstd CLI, or Windows bsdtar")
     def test_tar_zst_extraction_include_paths_and_slip_symlink_rejection(self):
         zst_bytes = _make_tar_zst_bytes({
             "clang64/bin/liblzma-5.dll": b"MZ-liblzma",
@@ -543,7 +623,7 @@ class NativeDepsTests(unittest.TestCase):
             with self.assertRaises(MOD.NativeDepsError):
                 MOD.extract_archive(sym_zst, Path(dest), "")
 
-    @unittest.skipUnless(os.name == "nt" or shutil.which("zstd") is not None, "requires Windows bsdtar or zstd CLI")
+    @unittest.skipUnless(_HAS_ZSTD_SUPPORT, "requires Python 3.14+ compression.zstd, zstd CLI, or Windows bsdtar")
     def test_conda_extraction_and_info_license_staging(self):
         conda_bytes = _make_conda_bytes(
             {
@@ -578,7 +658,7 @@ class NativeDepsTests(unittest.TestCase):
             with self.assertRaises(MOD.NativeDepsError):
                 MOD.extract_archive(bad_conda, Path(dest), "")
 
-    @unittest.skipUnless(os.name == "nt" or shutil.which("zstd") is not None, "requires Windows bsdtar or zstd CLI")
+    @unittest.skipUnless(_HAS_ZSTD_SUPPORT, "requires Python 3.14+ compression.zstd, zstd CLI, or Windows bsdtar")
     def test_bundle_staging_receipt_and_stale_detection(self):
         c1 = _make_conda_bytes(
             {"Library/bin/proj_9.dll": b"MZ-proj"},
@@ -878,6 +958,690 @@ class NativeDepsTests(unittest.TestCase):
         (empty_root / "scripts" / "native_deps.py").write_text("# stub\n", encoding="utf-8")
         with self.assertRaises(AssertionError):
             self.test_forge_mirror_in_sync(root_override=empty_root)
+
+    def test_per_platform_target_selection_and_wrong_platform_rejection(self):
+        win_sha = "1" * 64
+        lin_sha = "2" * 64
+        any_sha = "3" * 64
+        manifest_body = (
+            "schema_version = 1\n\n"
+            "[[packages]]\n"
+            'id = "lldb-dap"\n'
+            'version = "23.1.7-win"\n'
+            'license = "Apache-2.0-with-LLVM-exception"\n'
+            'linkage = "tool-process"\n'
+            'broadsword_key = "native_lldb_dap_dir"\n'
+            'rel_dir = "shared/native/lldb-dap-23.1.7"\n'
+            'url = "https://example.invalid/lldb-win.zip"\n'
+            f'sha256 = "{win_sha}"\n'
+            'license_files = ["LICENSE.TXT"]\n'
+            'required_paths = ["bin/lldb-dap.exe"]\n\n'
+            "[packages.targets.linux-x86_64]\n"
+            'kind = "archive"\n'
+            'version = "23.1.7"\n'
+            'url = "https://example.invalid/LLVM-23.1.7-Linux-X64.tar.xz"\n'
+            f'sha256 = "{lin_sha}"\n'
+            'strip_prefix = "LLVM-23.1.7-Linux-X64"\n'
+            'license_files = ["LICENSE.TXT"]\n'
+            'required_paths = ["bin/lldb-dap"]\n\n'
+            "[[packages]]\n"
+            'id = "clap"\n'
+            'version = "1.2.11"\n'
+            'platform = "any"\n'
+            'license = "MIT"\n'
+            'linkage = "header-only"\n'
+            'broadsword_key = "native_clap_dir"\n'
+            'rel_dir = "shared/native/clap-1.2.11"\n'
+            'url = "https://example.invalid/clap.zip"\n'
+            f'sha256 = "{any_sha}"\n'
+            'strip_prefix = "clap-1.2.11"\n'
+            'license_files = ["LICENSE"]\n'
+            'required_paths = ["include/clap/clap.h"]\n'
+        )
+        self._write_manifest(manifest_body)
+
+        mf_lin = MOD.verify_manifest(root=self.root, target_platform="linux-x86_64")
+        self.assertEqual(mf_lin.platform, "linux-x86_64")
+        self.assertEqual(mf_lin.packages[0].platform, "linux-x86_64")
+        self.assertEqual(mf_lin.packages[0].version, "23.1.7")
+        self.assertEqual(mf_lin.packages[0].sha256, lin_sha)
+        self.assertEqual(mf_lin.packages[0].required_paths, ("bin/lldb-dap",))
+        self.assertEqual(mf_lin.packages[1].platform, "any")
+
+        mf_win = MOD.verify_manifest(root=self.root, target_platform="windows-x86_64")
+        self.assertEqual(mf_win.packages[0].platform, "windows-x86_64")
+        self.assertEqual(mf_win.packages[0].version, "23.1.7-win")
+        self.assertEqual(mf_win.packages[0].sha256, win_sha)
+        self.assertEqual(mf_win.packages[0].required_paths, ("bin/lldb-dap.exe",))
+        self.assertEqual(mf_win.packages[1].platform, "any")
+
+        # Missing target for macos-aarch64 fails closed
+        with self.assertRaisesRegex(MOD.NativeDepsError, "no target defined for platform 'macos-aarch64'"):
+            MOD.verify_manifest(root=self.root, target_platform="macos-aarch64")
+
+        # Explicit top-level platform mismatch fails closed
+        self._write_manifest(
+            self._valid_pkg_toml() + 'platform = "windows-x86_64"\n'
+        )
+        with self.assertRaisesRegex(MOD.NativeDepsError, "does not match host platform 'linux-x86_64'"):
+            MOD.verify_manifest(root=self.root, target_platform="linux-x86_64")
+
+        # Unknown platform key rejected
+        self._write_manifest(
+            manifest_body.replace("[packages.targets.linux-x86_64]", "[packages.targets.dos-i386]")
+        )
+        with self.assertRaisesRegex(MOD.NativeDepsError, "invalid platform"):
+            MOD.verify_manifest(root=self.root, target_platform="linux-x86_64")
+
+        # Staged receipt stamped with wrong platform fails status --strict
+        manifest, pkg, target = self._stage_local_clap()
+        receipt_path = target / MOD.RECEIPT_NAME
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        self.assertEqual(receipt["platform"], MOD.host_platform())
+        receipt["platform"] = "windows-x86_64" if MOD.host_platform() != "windows-x86_64" else "linux-x86_64"
+        receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+        state = MOD.package_status(manifest)[0]["state"]
+        self.assertIn("wrong platform", state)
+        self.assertFalse(MOD._receipt_matches(target, pkg))
+
+    def test_source_build_staging_verifies_build_receipt_and_stages_prefix(self):
+        src_sha = "a" * 64
+        proj_sha = "b" * 64
+        gdal_sha = "c" * 64
+        prefix_root = self.root / "sdk-prefix"
+        prefix_root.mkdir(parents=True)
+
+        manifest_body = (
+            "schema_version = 1\n\n"
+            "[[packages]]\n"
+            'id = "ffmpeg-lgpl"\n'
+            'version = "9.1-win"\n'
+            'license = "LGPL-3.0-or-later"\n'
+            'linkage = "dynamic-lgpl"\n'
+            'broadsword_key = "native_ffmpeg_dir"\n'
+            'rel_dir = "shared/native/ffmpeg-lgpl-9.1"\n'
+            'url = "https://example.invalid/ffmpeg-win.zip"\n'
+            f'sha256 = "{"d" * 64}"\n'
+            'license_files = ["LICENSE.txt"]\n'
+            'required_paths = ["bin/avcodec-63.dll"]\n\n'
+            "[packages.targets.linux-x86_64]\n"
+            'kind = "source-build"\n'
+            'version = "9.1"\n'
+            'source_url = "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz"\n'
+            f'sha256 = "{src_sha}"\n'
+            'build_script = "native/build/build-ffmpeg-lgpl.sh"\n'
+            'install_prefix = "ffmpeg-lgpl-9.1-linux-x86_64"\n'
+            'license_files = ["LICENSE.txt"]\n'
+            'required_paths = ["bin/ffmpeg", "lib/libavcodec.so.63", "include/libavcodec/avcodec.h"]\n\n'
+            "[[packages]]\n"
+            'id = "proj-gdal"\n'
+            'version = "9.9.0-3.13.3"\n'
+            'license = "LGPL-2.1-only"\n'
+            'linkage = "dynamic-lgpl"\n'
+            'broadsword_key = "native_proj_gdal_dir"\n'
+            'rel_dir = "shared/native/proj-gdal-3.13.3"\n'
+            'license_files = ["share/doc/proj/COPYING"]\n'
+            'required_paths = ["lib/libproj.so.25", "lib/libgdal.so.39"]\n\n'
+            "[packages.targets.linux-x86_64]\n"
+            'kind = "source-build"\n'
+            'build_script = "native/build/build-proj-gdal.sh"\n'
+            'install_prefix = "proj-gdal-9.9.0-3.13.3-linux-x86_64"\n'
+            "sources = [\n"
+            f'  {{ id = "proj", version = "9.9.0", license = "MIT", linkage = "dynamic-permissive", url = "https://download.osgeo.org/proj/proj-9.9.0.tar.gz", sha256 = "{proj_sha}" }},\n'
+            f'  {{ id = "gdal", version = "3.13.3", license = "MIT", linkage = "dynamic-permissive", url = "https://download.osgeo.org/gdal/3.13.3/gdal-3.13.3.tar.xz", sha256 = "{gdal_sha}" }},\n'
+            "]\n"
+        )
+        self._write_manifest(manifest_body)
+        mf = MOD.verify_manifest(root=self.root, target_platform="linux-x86_64")
+        ff_pkg, pg_pkg = mf.packages
+
+        with mock.patch.dict(os.environ, {"BROADSWORD_SDK_PREFIX": str(prefix_root)}):
+            # Missing install prefix fails with build script hint
+            with self.assertRaisesRegex(MOD.NativeDepsError, "build-ffmpeg-lgpl.sh"):
+                MOD.fetch_package(mf, ff_pkg)
+
+            # Populate install prefix for ffmpeg-lgpl
+            ff_install = prefix_root / "ffmpeg-lgpl-9.1-linux-x86_64"
+            (ff_install / "bin").mkdir(parents=True)
+            (ff_install / "lib").mkdir(parents=True)
+            (ff_install / "include" / "libavcodec").mkdir(parents=True)
+            (ff_install / "LICENSE.txt").write_text("LGPL-3.0-or-later\n", encoding="utf-8")
+            ff_bin = ff_install / "bin" / "ffmpeg"
+            ff_bin.write_text("#!/bin/sh\necho ffmpeg 9.1\n", encoding="utf-8")
+            if os.name != "nt":
+                os.chmod(ff_bin, 0o755)
+            (ff_install / "lib" / "libavcodec.so.63.0.0").write_bytes(b"ELF-avcodec")
+            if os.name != "nt":
+                os.symlink("libavcodec.so.63.0.0", ff_install / "lib" / "libavcodec.so.63")
+            else:
+                (ff_install / "lib" / "libavcodec.so.63").write_bytes(b"ELF-avcodec")
+            (ff_install / "include" / "libavcodec" / "avcodec.h").write_text("// header\n", encoding="utf-8")
+
+            # Missing build-receipt.json fails closed
+            with self.assertRaisesRegex(MOD.NativeDepsError, "missing build-receipt.json"):
+                MOD.fetch_package(mf, ff_pkg)
+
+            # Wrong SHA-256 in build-receipt.json fails closed
+            (ff_install / MOD.BUILD_RECEIPT_NAME).write_text(
+                json.dumps({
+                    "package": "ffmpeg-lgpl",
+                    "platform": "linux-x86_64",
+                    "source_url": "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz",
+                    "sha256": "0" * 64,
+                }),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(MOD.NativeDepsError, "SHA-256 mismatch"):
+                MOD.fetch_package(mf, ff_pkg)
+
+            # Wrong platform in build-receipt.json fails closed
+            (ff_install / MOD.BUILD_RECEIPT_NAME).write_text(
+                json.dumps({
+                    "package": "ffmpeg-lgpl",
+                    "platform": "windows-x86_64",
+                    "source_url": "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz",
+                    "sha256": src_sha,
+                }),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(MOD.NativeDepsError, "platform mismatch"):
+                MOD.fetch_package(mf, ff_pkg)
+
+            # Valid build-receipt.json stages cleanly and caches
+            (ff_install / MOD.BUILD_RECEIPT_NAME).write_text(
+                json.dumps({
+                    "package": "ffmpeg-lgpl",
+                    "platform": "linux-x86_64",
+                    "source_url": "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz",
+                    "sha256": src_sha,
+                    "configure_flags": ["--disable-gpl", "--enable-shared"],
+                }),
+                encoding="utf-8",
+            )
+            msg = MOD.fetch_package(mf, ff_pkg)
+            self.assertIn("source-build", msg)
+            staged_ff = self.root / ff_pkg.rel_dir
+            self.assertFalse((staged_ff / MOD.BUILD_RECEIPT_NAME).exists())
+            self.assertTrue((staged_ff / "bin" / "ffmpeg").is_file())
+            if os.name != "nt":
+                self.assertEqual(stat.S_IMODE((staged_ff / "bin" / "ffmpeg").lstat().st_mode), 0o755)
+                self.assertTrue((staged_ff / "lib" / "libavcodec.so.63").is_symlink())
+            receipt = json.loads((staged_ff / MOD.RECEIPT_NAME).read_text(encoding="utf-8"))
+            self.assertEqual(receipt["kind"], "source-build")
+            self.assertEqual(receipt["platform"], "linux-x86_64")
+            self.assertEqual(receipt["build_script"], "native/build/build-ffmpeg-lgpl.sh")
+            self.assertEqual(receipt["install_prefix"], "ffmpeg-lgpl-9.1-linux-x86_64")
+            self.assertIn("cached", MOD.fetch_package(mf, ff_pkg))
+
+            # Multi-source source-build (proj-gdal) verifies both pinned sources
+            pg_install = prefix_root / "proj-gdal-9.9.0-3.13.3-linux-x86_64"
+            (pg_install / "lib").mkdir(parents=True)
+            (pg_install / "share" / "doc" / "proj").mkdir(parents=True)
+            (pg_install / "share" / "doc" / "proj" / "COPYING").write_text("MIT\n", encoding="utf-8")
+            (pg_install / "lib" / "libproj.so.25").write_bytes(b"ELF-proj")
+            (pg_install / "lib" / "libgdal.so.39").write_bytes(b"ELF-gdal")
+            (pg_install / MOD.BUILD_RECEIPT_NAME).write_text(
+                json.dumps({
+                    "package": "proj-gdal",
+                    "platform": "linux-x86_64",
+                    "sources": [
+                        {"url": "https://download.osgeo.org/proj/proj-9.9.0.tar.gz", "sha256": proj_sha},
+                        {"url": "https://download.osgeo.org/gdal/3.13.3/gdal-3.13.3.tar.xz", "sha256": gdal_sha},
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            self.assertIn("source-build", MOD.fetch_package(mf, pg_pkg))
+            self.assertEqual(
+                MOD.main(["--root", str(self.root), "--platform", "linux-x86_64", "status", "--strict"]),
+                0,
+            )
+
+        # Traversal in build_script or install_prefix rejected by verify_manifest
+        self._write_manifest(manifest_body.replace("native/build/build-ffmpeg-lgpl.sh", "../evil.sh"))
+        with self.assertRaises(MOD.NativeDepsError):
+            MOD.verify_manifest(root=self.root, target_platform="linux-x86_64")
+        self._write_manifest(manifest_body.replace("ffmpeg-lgpl-9.1-linux-x86_64", "../escape"))
+        with self.assertRaises(MOD.NativeDepsError):
+            MOD.verify_manifest(root=self.root, target_platform="linux-x86_64")
+
+    @unittest.skipIf(os.name == "nt", "POSIX execute-bit preservation test")
+    def test_zip_and_tar_preserve_execute_bits_and_strict_status_catches_mode_drift(self):
+        script_bytes = b"#!/bin/sh\necho ok\n"
+        entries = {
+            "pkg-1.0/LICENSE": b"MIT\n",
+            "pkg-1.0/bin/tool": script_bytes,
+            "pkg-1.0/bin/setuid_tool": script_bytes,
+        }
+        modes = {
+            "pkg-1.0/LICENSE": 0o644,
+            "pkg-1.0/bin/tool": 0o755,
+            "pkg-1.0/bin/setuid_tool": 0o4755,
+        }
+        archives = [
+            ("pkg.zip", _make_zip_bytes(entries, modes=modes)),
+            ("pkg.tar.gz", _make_tar_gz_bytes(entries, modes=modes, compression="gz")),
+            ("pkg.tar.xz", _make_tar_gz_bytes(entries, modes=modes, compression="xz")),
+        ]
+        if _HAS_ZSTD_SUPPORT:
+            archives.append(("pkg.tar.zst", _make_tar_zst_bytes(entries, modes=modes)))
+
+        for fname, payload in archives:
+            with self.subTest(archive=fname):
+                arc_path = self.root / "scratch" / fname
+                arc_path.write_bytes(payload)
+                sha = _sha256_bytes(payload)
+                self._write_manifest(
+                    "schema_version = 1\n\n"
+                    "[[packages]]\n"
+                    'id = "clap"\n'
+                    'version = "1.2.11"\n'
+                    'license = "MIT"\n'
+                    'linkage = "tool-process"\n'
+                    'broadsword_key = "native_clap_dir"\n'
+                    f'url = {json.dumps(arc_path.as_uri())}\n'
+                    f'sha256 = {json.dumps(sha)}\n'
+                    'rel_dir = "shared/native/clap-1.2.11"\n'
+                    'strip_prefix = "pkg-1.0"\n'
+                    'license_files = ["LICENSE"]\n'
+                    'required_paths = ["bin/tool"]\n'
+                    'health_checks = [["bin/tool"]]\n'
+                )
+                mf = MOD.verify_manifest(root=self.root, allow_local_urls=True)
+                MOD.fetch_package(mf, mf.packages[0], force=True)
+                staged = self.root / "shared" / "native" / "clap-1.2.11"
+                tool_path = staged / "bin" / "tool"
+                setuid_path = staged / "bin" / "setuid_tool"
+                self.assertEqual(stat.S_IMODE(tool_path.lstat().st_mode), 0o755)
+                # Setuid bit must be stripped while execute bits are preserved
+                self.assertEqual(stat.S_IMODE(setuid_path.lstat().st_mode), 0o755)
+                receipt = json.loads((staged / MOD.RECEIPT_NAME).read_text(encoding="utf-8"))
+                self.assertEqual(receipt["files_mode"]["bin/tool"], "0755")
+                self.assertEqual(receipt["files_mode"]["LICENSE"], "0644")
+                self.assertEqual(MOD.package_status(mf)[0]["state"], "staged")
+
+                # Stripping +x after staging MUST fail status --strict
+                os.chmod(tool_path, 0o644)
+                state = MOD.package_status(mf)[0]["state"]
+                self.assertIn("staged file mode mismatch: bin/tool", state)
+                self.assertFalse(MOD._receipt_matches(staged, mf.packages[0]))
+
+                # Restoring 0755 restores green state
+                os.chmod(tool_path, 0o755)
+                self.assertEqual(MOD.package_status(mf)[0]["state"], "staged")
+
+    @unittest.skipIf(os.name == "nt", "POSIX symlink staging and mutation controls")
+    def test_relative_in_tree_symlinks_allowed_and_escaping_or_absolute_rejected(self):
+        entries = {
+            "sdk-1.0/LICENSE": b"Apache-2.0\n",
+            "sdk-1.0/lib/libfoo.so.1.2.3": b"ELF-libfoo",
+        }
+        good_links = {
+            "sdk-1.0/lib/libfoo.so.1": "libfoo.so.1.2.3",
+            "sdk-1.0/lib/libfoo.so": "libfoo.so.1",
+            "sdk-1.0/bin/libfoo_alias": "../lib/libfoo.so.1.2.3",
+        }
+        good_archives = [
+            ("good.tar.gz", _make_tar_gz_bytes(entries, symlinks=good_links, compression="gz")),
+            ("good.zip", _make_zip_bytes(entries, symlinks=good_links)),
+        ]
+        if _HAS_ZSTD_SUPPORT:
+            good_archives.append(("good.tar.zst", _make_tar_zst_bytes(entries, symlinks=good_links)))
+
+        for fname, payload in good_archives:
+            with self.subTest(good_archive=fname):
+                arc_path = self.root / "scratch" / fname
+                arc_path.write_bytes(payload)
+                self._write_manifest(
+                    self._valid_pkg_toml(
+                        url=arc_path.as_uri(),
+                        sha256=_sha256_bytes(payload),
+                        strip_prefix="sdk-1.0",
+                        required_paths=["lib/libfoo.so", "lib/libfoo.so.1", "bin/libfoo_alias"],
+                    )
+                )
+                mf = MOD.verify_manifest(root=self.root, allow_local_urls=True)
+                MOD.fetch_package(mf, mf.packages[0], force=True)
+                staged = self.root / mf.packages[0].rel_dir
+                self.assertTrue((staged / "lib" / "libfoo.so").is_symlink())
+                self.assertEqual(os.readlink(staged / "lib" / "libfoo.so"), "libfoo.so.1")
+                self.assertEqual((staged / "lib" / "libfoo.so").read_bytes(), b"ELF-libfoo")
+                receipt = json.loads((staged / MOD.RECEIPT_NAME).read_text(encoding="utf-8"))
+                self.assertEqual(
+                    receipt["symlinks"],
+                    {
+                        "lib/libfoo.so.1": "libfoo.so.1.2.3",
+                        "lib/libfoo.so": "libfoo.so.1",
+                        "bin/libfoo_alias": "../lib/libfoo.so.1.2.3",
+                    },
+                )
+                self.assertEqual(MOD.package_status(mf)[0]["state"], "staged")
+
+                # Post-staging symlink tampering controls (including an actual outside file target)
+                outside_file = staged.parent / "outside"
+                outside_file.write_bytes(b"secret-outside")
+                sym = staged / "lib" / "libfoo.so"
+                for bad_target, expected_err in (
+                    ("/etc/passwd", "absolute symlink"),
+                    ("../../outside", "escapes staged tree"),
+                    ("libfoo.so.1.2.3", "symlink target mismatch"),
+                ):
+                    sym.unlink()
+                    os.symlink(bad_target, sym)
+                    state = MOD.package_status(mf)[0]["state"]
+                    self.assertIn(expected_err, state)
+                    self.assertIn(expected_err, MOD._receipt_state(staged, mf.packages[0]))
+                outside_file.unlink(missing_ok=True)
+                # Restore good symlink, then test unexpected added symlink
+                sym.unlink()
+                os.symlink("libfoo.so.1", sym)
+                self.assertEqual(MOD.package_status(mf)[0]["state"], "staged")
+                extra_sym = staged / "lib" / "libextra.so"
+                os.symlink("libfoo.so.1.2.3", extra_sym)
+                self.assertIn("unexpected staged symlink", MOD.package_status(mf)[0]["state"])
+                extra_sym.unlink()
+
+        # Archive-level rejection of escaping, absolute, cyclic, dir-escape, and hardlink entries
+        bad_cases = [
+            ("esc.tar.gz", _make_tar_gz_bytes({"a.txt": b"x"}, symlinks={"lib/bad": "../../outside"})),
+            ("abs.tar.gz", _make_tar_gz_bytes({"a.txt": b"x"}, symlinks={"lib/abs": "/etc/passwd"})),
+            ("cyc.tar.gz", _make_tar_gz_bytes({"a.txt": b"x"}, symlinks={"a": "b", "b": "a"})),
+            ("lnk.tar.gz", _make_tar_gz_bytes({"a.txt": b"x"}, hardlinks={"b.txt": "a.txt"})),
+            ("esc.zip", _make_zip_bytes({"a.txt": b"x"}, symlinks={"lib/bad": "../../outside"})),
+            ("abs.zip", _make_zip_bytes({"a.txt": b"x"}, symlinks={"lib/abs": "/etc/passwd"})),
+        ]
+        # Directory symlink escape: create `sub -> ..` then write `sub/pwn.txt`
+        dir_esc_buf = io.BytesIO()
+        with tarfile.open(fileobj=dir_esc_buf, mode="w:gz") as tf:
+            s_info = tarfile.TarInfo(name="sub")
+            s_info.type = tarfile.SYMTYPE
+            s_info.linkname = ".."
+            tf.addfile(s_info)
+            f_info = tarfile.TarInfo(name="sub/pwn.txt")
+            f_info.size = 3
+            tf.addfile(f_info, io.BytesIO(b"bad"))
+        bad_cases.append(("dir_esc.tar.gz", dir_esc_buf.getvalue()))
+
+        for fname, payload in bad_cases:
+            with self.subTest(bad_archive=fname):
+                p = self.root / "scratch" / fname
+                p.write_bytes(payload)
+                with tempfile.TemporaryDirectory() as dest:
+                    with self.assertRaises(MOD.NativeDepsError):
+                        MOD.extract_archive(p, Path(dest), "")
+
+    def test_7z_handling_cli_and_missing_extractor_fail_clearly(self):
+        dummy_7z = self.root / "scratch" / "sample.7z"
+        dummy_7z.write_bytes(b"7z\xbc\xaf\x27\x1c" + b"\x00" * 32)
+
+        # When neither 7z/7za/7zz nor py7zr is installed, fail clearly
+        with (
+            mock.patch.object(MOD, "_find_7z_bin", return_value=None),
+            mock.patch.object(MOD.importlib.util, "find_spec", return_value=None),
+            mock.patch.object(MOD.os, "name", "posix"),
+        ):
+            with tempfile.TemporaryDirectory() as dest:
+                with self.assertRaisesRegex(MOD.NativeDepsError, "no 7z extractor found"):
+                    MOD.extract_archive(dummy_7z, Path(dest), "")
+
+        if os.name == "nt":
+            return
+
+        # Exercise real 7zz CLI subprocess path (`l -slt` inspection + `x -y -o<dir>` extraction)
+        # using a real executable helper script backed by a zip payload.
+        fake_bin = self.root / "scratch" / "bin7z"
+        fake_bin.mkdir(parents=True)
+        helper_7zz = fake_bin / "7zz"
+        helper_7zz.write_text(
+            f"#!{sys.executable}\n"
+            "import os, stat, sys, zipfile\n"
+            "from pathlib import Path\n"
+            "cmd = sys.argv[1]\n"
+            "arc = Path(sys.argv[-1])\n"
+            "try:\n"
+            "    zf = zipfile.ZipFile(arc, 'r')\n"
+            "except Exception as e:\n"
+            "    print(f'ERROR: {e}', file=sys.stderr)\n"
+            "    sys.exit(2)\n"
+            "if cmd == 'l':\n"
+            "    print('----------')\n"
+            "    for info in zf.infolist():\n"
+            "        print(f'Path = {info.filename}')\n"
+            "        mode = (info.external_attr >> 16) & 0o177777\n"
+            "        if stat.S_IFMT(mode) == stat.S_IFLNK:\n"
+            "            print(f'Symbolic Link = {zf.read(info).decode()}')\n"
+            "        print()\n"
+            "elif cmd == 'x':\n"
+            "    out = Path([a[2:] for a in sys.argv if a.startswith('-o')][0])\n"
+            "    for info in zf.infolist():\n"
+            "        dst = out / info.filename\n"
+            "        dst.parent.mkdir(parents=True, exist_ok=True)\n"
+            "        mode = (info.external_attr >> 16) & 0o177777\n"
+            "        if stat.S_IFMT(mode) == stat.S_IFLNK:\n"
+            "            os.symlink(zf.read(info).decode(), dst)\n"
+            "        else:\n"
+            "            dst.write_bytes(zf.read(info))\n"
+            "            if mode & 0o777:\n"
+            "                os.chmod(dst, mode & 0o777)\n",
+            encoding="utf-8",
+        )
+        os.chmod(helper_7zz, 0o755)
+
+        good_7z = self.root / "scratch" / "good.7z"
+        good_7z.write_bytes(
+            _make_zip_bytes(
+                {"pkg/bin/run": b"#!/bin/sh\necho hi\n", "pkg/lib/libx.so.1": b"ELF"},
+                modes={"pkg/bin/run": 0o755, "pkg/lib/libx.so.1": 0o644},
+                symlinks={"pkg/lib/libx.so": "libx.so.1"},
+            )
+        )
+        bad_link_7z = self.root / "scratch" / "badlink.7z"
+        bad_link_7z.write_bytes(_make_zip_bytes({"pkg/a.txt": b"ok"}, symlinks={"pkg/esc": "../../etc/passwd"}))
+        corrupt_7z = self.root / "scratch" / "corrupt.7z"
+        corrupt_7z.write_bytes(b"not a valid archive")
+
+        with mock.patch.object(MOD, "_find_7z_bin", return_value=str(helper_7zz)):
+            with tempfile.TemporaryDirectory() as dest:
+                dest_p = Path(dest)
+                MOD.extract_archive(good_7z, dest_p, "pkg")
+                self.assertEqual(stat.S_IMODE((dest_p / "bin" / "run").lstat().st_mode), 0o755)
+                self.assertTrue((dest_p / "lib" / "libx.so").is_symlink())
+                self.assertEqual(os.readlink(dest_p / "lib" / "libx.so"), "libx.so.1")
+            with tempfile.TemporaryDirectory() as dest:
+                dest_p = Path(dest)
+                with self.assertRaisesRegex(MOD.NativeDepsError, "escapes staged tree"):
+                    MOD.extract_archive(bad_link_7z, dest_p, "pkg")
+                self.assertEqual(list(dest_p.iterdir()), [])
+            with tempfile.TemporaryDirectory() as dest:
+                with self.assertRaisesRegex(MOD.NativeDepsError, "failed to inspect 7z archive"):
+                    MOD.extract_archive(corrupt_7z, Path(dest), "pkg")
+
+    def test_separate_bridge_output_layer_keeps_strict_status_green_and_catches_tampering(self):
+        archive = self.root / "scratch" / "ocio.zip"
+        payload_v1 = _make_zip_bytes({
+            "ocio-2.6.0/LICENSE": b"BSD-3-Clause\n",
+            "ocio-2.6.0/include/OpenColorIO/OpenColorIO.h": b"// ocio v1\n",
+        })
+        archive.write_bytes(payload_v1)
+        sha_v1 = _sha256_bytes(payload_v1)
+        manifest_tmpl = (
+            "schema_version = 1\n\n"
+            "[[packages]]\n"
+            'id = "opencolorio"\n'
+            'version = "2.6.0"\n'
+            'license = "BSD-3-Clause"\n'
+            'linkage = "dynamic-permissive"\n'
+            'broadsword_key = "native_ocio_dir"\n'
+            'url = "https://example.invalid/ocio.zip"\n'
+            'sha256 = "{sha}"\n'
+            'rel_dir = "shared/native/opencolorio-2.6.0"\n'
+            'strip_prefix = "ocio-2.6.0"\n'
+            'license_files = ["LICENSE"]\n'
+            'required_paths = ["include/OpenColorIO/OpenColorIO.h"]\n'
+        )
+        self._write_manifest(manifest_tmpl.format(sha=sha_v1))
+        with mock.patch.object(MOD, "urlopen", side_effect=lambda req, timeout=180: io.BytesIO(payload_v1)):
+            self.assertEqual(MOD.main(["--root", str(self.root), "fetch", "opencolorio"]), 0)
+        self.assertEqual(MOD.main(["--root", str(self.root), "status", "--strict"]), 0)
+
+        # Dropping a bridge inside the staged SDK tree MUST fail status --strict
+        sdk_dir = self.root / "shared" / "native" / "opencolorio-2.6.0"
+        intruder = sdk_dir / "libocio_c_bridge.so"
+        intruder.write_bytes(b"ELF-bridge")
+        self.assertEqual(MOD.main(["--root", str(self.root), "status", "--strict"]), 1)
+        intruder.unlink()
+        self.assertEqual(MOD.main(["--root", str(self.root), "status", "--strict"]), 0)
+
+        # Build/seal bridge into separate hashed output layer outside SDK tree
+        compiled_bridge = self.root / "scratch" / "libocio_c_bridge.so"
+        compiled_bridge.write_bytes(b"ELF-bridge-v1")
+        if os.name != "nt":
+            os.chmod(compiled_bridge, 0o755)
+        self.assertEqual(
+            MOD.main([
+                "--root", str(self.root), "seal-bridge", "opencolorio",
+                "--artifact", str(compiled_bridge),
+            ]),
+            0,
+        )
+        mf = MOD.verify_manifest(root=self.root)
+        bdir = MOD.bridge_output_dir(mf, "opencolorio")
+        self.assertFalse(bdir.is_relative_to(sdk_dir))
+        self.assertTrue((bdir / "libocio_c_bridge.so").is_file())
+        self.assertTrue((bdir / MOD.BRIDGE_RECEIPT_NAME).is_file())
+        self.assertEqual(MOD.main(["--root", str(self.root), "status", "--strict"]), 0)
+
+        # Tampering with bridge bytes fails status --strict
+        (bdir / "libocio_c_bridge.so").write_bytes(b"ELF-bridge-XX")
+        self.assertEqual(MOD.main(["--root", str(self.root), "status", "--strict"]), 1)
+        (bdir / "libocio_c_bridge.so").write_bytes(b"ELF-bridge-v1")
+        self.assertEqual(MOD.main(["--root", str(self.root), "status", "--strict"]), 0)
+
+        # Tampering with bridge Unix mode fails status --strict on POSIX
+        if os.name != "nt":
+            os.chmod(bdir / "libocio_c_bridge.so", 0o644)
+            self.assertEqual(MOD.main(["--root", str(self.root), "status", "--strict"]), 1)
+            os.chmod(bdir / "libocio_c_bridge.so", 0o755)
+            self.assertEqual(MOD.main(["--root", str(self.root), "status", "--strict"]), 0)
+
+        # Updating underlying SDK marks bridge layer stale until re-sealed
+        payload_v2 = _make_zip_bytes({
+            "ocio-2.6.0/LICENSE": b"BSD-3-Clause\n",
+            "ocio-2.6.0/include/OpenColorIO/OpenColorIO.h": b"// ocio v2\n",
+        })
+        sha_v2 = _sha256_bytes(payload_v2)
+        self._write_manifest(manifest_tmpl.format(sha=sha_v2))
+        with mock.patch.object(MOD, "urlopen", side_effect=lambda req, timeout=180: io.BytesIO(payload_v2)):
+            self.assertEqual(MOD.main(["--root", str(self.root), "fetch", "opencolorio"]), 0)
+        mf2 = MOD.verify_manifest(root=self.root)
+        self.assertEqual(MOD.verify_bridge_layer(mf2, mf2.packages[0]), "stale bridge")
+        self.assertEqual(MOD.main(["--root", str(self.root), "status", "--strict"]), 1)
+        # Re-sealing against updated SDK makes status --strict green again
+        self.assertEqual(MOD.main(["--root", str(self.root), "seal-bridge", "opencolorio"]), 0)
+        self.assertEqual(MOD.main(["--root", str(self.root), "status", "--strict"]), 0)
+
+    def test_corrupted_and_truncated_archives_fail_closed_and_preserve_rollback(self):
+        # 1. Truncated archives across zip, tar.gz, tar.xz, and tar.zst
+        sample = {"clap-1.2.11/LICENSE": b"MIT License " * 64, "clap-1.2.11/include/clap/clap.h": b"#pragma once\n" * 64}
+        good_zip = _make_zip_bytes(sample)
+        good_tgz = _make_tar_gz_bytes(sample, compression="gz")
+        good_txz = _make_tar_gz_bytes(sample, compression="xz")
+        trunc_cases = [
+            ("trunc.zip", good_zip[: len(good_zip) // 2]),
+            ("trunc.tar.gz", good_tgz[: len(good_tgz) // 2]),
+            ("trunc.tar.xz", good_txz[: len(good_txz) // 2]),
+        ]
+        if _HAS_ZSTD_SUPPORT:
+            good_zst = _make_tar_zst_bytes(sample)
+            trunc_cases.append(("trunc.tar.zst", good_zst[: len(good_zst) // 2]))
+            # Valid zstd wrapper around corrupted inner tar header checksum
+            raw_tar = bytearray(_make_tar_raw_bytes(sample))
+            raw_tar[10] ^= 0xFF
+            trunc_cases.append(("bad_inner_hdr.tar.zst", _compress_zstd_bytes(bytes(raw_tar))))
+            # Corrupted zstd frame payload
+            bad_zst = bytearray(good_zst)
+            bad_zst[-4] ^= 0xFF
+            bad_zst[-5] ^= 0xFF
+            trunc_cases.append(("bad_frame.tar.zst", bytes(bad_zst)))
+            # Corrupted inner pkg-*.tar.zst inside .conda
+            trunc_cases.append(("bad_inner.conda", _make_zip_bytes({"pkg-fixture-1.0-0.tar.zst": bytes(bad_zst)})))
+
+        # Corrupted zip CRC (flip compressed payload byte)
+        corrupt_zip = bytearray(good_zip)
+        corrupt_zip[len(good_zip) // 3] ^= 0xFF
+        trunc_cases.append(("bad_crc.zip", bytes(corrupt_zip)))
+
+        for fname, bad_bytes in trunc_cases:
+            with self.subTest(corrupt_archive=fname):
+                p = self.root / "scratch" / fname
+                p.write_bytes(bad_bytes)
+                with tempfile.TemporaryDirectory() as dest:
+                    with self.assertRaises(MOD.NativeDepsError):
+                        MOD.extract_archive(p, Path(dest), "clap-1.2.11")
+
+        # 2. Rollback preservation: force-fetch a corrupt archive (whose SHA-256 matches manifest)
+        # over a valid staged install -> fails closed and keeps prior valid install intact!
+        manifest, pkg, target = self._stage_local_clap()
+        orig_license = (target / "LICENSE").read_bytes()
+        orig_receipt = (target / MOD.RECEIPT_NAME).read_bytes()
+        bad_arc = self.root / "scratch" / "corrupt_clap.zip"
+        bad_payload = good_zip[: len(good_zip) // 2]
+        bad_arc.write_bytes(bad_payload)
+        self._write_manifest(
+            self._valid_pkg_toml(url=bad_arc.as_uri(), sha256=_sha256_bytes(bad_payload))
+        )
+        mf_bad = MOD.verify_manifest(root=self.root, allow_local_urls=True)
+        with self.assertRaises(MOD.NativeDepsError):
+            MOD.fetch_package(mf_bad, mf_bad.packages[0], force=True)
+        self.assertEqual((target / "LICENSE").read_bytes(), orig_license)
+        self.assertEqual((target / MOD.RECEIPT_NAME).read_bytes(), orig_receipt)
+        self.assertEqual(MOD.package_status(manifest)[0]["state"], "staged")
+
+    def test_manifest_patch_applies_and_validates_on_linux_and_windows(self):
+        patch_path = ROOT / "review" / "linux-native" / "NE-02-manifest.patch"
+        self.assertTrue(patch_path.is_file(), f"missing proposed manifest patch at {patch_path}")
+        if shutil.which("patch") is None:
+            self.fail("`patch` CLI is required to verify NE-02-manifest.patch")
+
+        patched_root = self.root / "patched-repo"
+        (patched_root / "native").mkdir(parents=True)
+        shutil.copy2(ROOT / "broadsword.toml", patched_root / "broadsword.toml")
+        shutil.copy2(ROOT / "native" / "manifest.toml", patched_root / "native" / "manifest.toml")
+        res = subprocess.run(
+            ["patch", "-p1", "-i", str(patch_path)],
+            cwd=patched_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, f"patch failed: {res.stdout}\n{res.stderr}")
+
+        mf_linux = MOD.verify_manifest(root=patched_root, target_platform="linux-x86_64")
+        self.assertEqual(len(mf_linux.packages), 10)
+        by_id = {p.id: p for p in mf_linux.packages}
+        for src_id in ("ffmpeg-lgpl", "opencolorio", "occt", "proj-gdal", "openusd-native", "oidn", "embree"):
+            p = by_id[src_id]
+            self.assertEqual(p.kind, "source-build")
+            self.assertEqual(p.platform, "linux-x86_64")
+            self.assertEqual(p.build_script, f"native/build/build-{src_id}.sh")
+            self.assertEqual(p.install_prefix, f"{src_id}-{p.version}-linux-x86_64")
+        self.assertEqual(len(by_id["proj-gdal"].sources), 2)
+        self.assertEqual(by_id["lldb-dap"].kind, "archive")
+        self.assertIn("LLVM-23.1.7-Linux-X64.tar.xz", by_id["lldb-dap"].url)
+        self.assertEqual(by_id["clap"].platform, "any")
+        self.assertEqual(by_id["openusd-fixtures"].platform, "any")
+
+        # Existing Windows targets remain valid and intact
+        mf_win = MOD.verify_manifest(root=patched_root, target_platform="windows-x86_64")
+        self.assertEqual(len(mf_win.packages), 10)
+        win_by_id = {p.id: p for p in mf_win.packages}
+        self.assertEqual(win_by_id["ffmpeg-lgpl"].platform, "windows-x86_64")
+        self.assertEqual(win_by_id["ffmpeg-lgpl"].kind, "archive")
+        self.assertEqual(win_by_id["clap"].platform, "any")
+
+        # Unsupported platform fails closed
+        with self.assertRaisesRegex(MOD.NativeDepsError, "no target defined for platform 'macos-aarch64'"):
+            MOD.verify_manifest(root=patched_root, target_platform="macos-aarch64")
 
 
 if __name__ == "__main__":
