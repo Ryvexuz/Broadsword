@@ -31,6 +31,10 @@ GPL_LIBRARY = re.compile(
     re.IGNORECASE,
 )
 
+# The loader falls back to /usr/lib when a SONAME is missing from a copy.
+# Check these even when the local file or its symlink is gone.
+PINNED_RUNTIMES = {"libz.so.1", "liblzma.so.5", "libexpat.so.1"}
+
 
 def reject_gpl(path, name):
     if GPL_LIBRARY.match(name):
@@ -60,7 +64,7 @@ def dependencies(path, prefix):
         resolved = Path(target).resolve(strict=True)
         if resolved.is_relative_to(prefix):
             continue
-        if (prefix / "lib" / name).exists() or (path.parent / name).exists():
+        if name in PINNED_RUNTIMES or (prefix / "lib" / name).exists() or (path.parent / name).exists():
             raise ValueError(f"{path}: bundled {name} resolved to {target}")
         if resolved.is_relative_to(sdk_root) and sdk_root != Path("/"):
             raise ValueError(f"{path}: dependency outside package: {target}")

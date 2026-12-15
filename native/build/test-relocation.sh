@@ -4,7 +4,14 @@ set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 original="$(realpath "${1:?Expected installed SDK prefix}")"
-tmp="$(mktemp -d)"
+# The full LLVM distribution can exceed the size of a tmpfs /tmp.
+if [[ "${original##*/}" == lldb-dap-* && -z "${TMPDIR:-}" ]]; then
+    cache="${XDG_CACHE_HOME:-$HOME/.cache}"
+    mkdir -p "$cache"
+    tmp="$(mktemp -d "$cache/lldb-relocation.XXXXXXXX")"
+else
+    tmp="$(mktemp -d)"
+fi
 trap 'rm -rf -- "$tmp"' EXIT
 unset LD_LIBRARY_PATH LD_PRELOAD PROJ_LIB PROJ_DATA GDAL_DATA
 if [[ "${original##*/}" == tools ]]; then
@@ -32,6 +39,56 @@ case "$pkg" in
     tools)
         "$bin/nasm" -v
         "$bin/ninja" --version
+        ;;
+    zlib|xz|expat)
+        python3 -I -B - "$pkg" <<'PYRUNTIME'
+import ctypes as c
+import json
+from pathlib import Path
+import sys
+
+library, symbol = {
+    "zlib": ("libz.so", "zlibVersion"),
+    "xz": ("liblzma.so", "lzma_version_string"),
+    "expat": ("libexpat.so", "XML_ExpatVersion"),
+}[sys.argv[1]]
+version = getattr(c.CDLL("./sdk/lib/" + library), symbol)
+version.restype = c.c_char_p
+actual = version().decode().removeprefix("expat_")
+if actual != json.loads(Path("sdk/build-receipt.json").read_text())["version"]:
+    raise SystemExit(f"Unexpected {library} version {actual!r}")
+PYRUNTIME
+        ;;
+    sdl3)
+        libdir="$(PKG_CONFIG_PATH="$tmp/sdk/lib/pkgconfig" pkg-config --variable=libdir sdl3)"
+        [[ "$(realpath "$libdir")" == "$tmp/sdk/lib" ]]
+        SDL_VIDEO_DRIVER=dummy python3 -I -B - <<'PYSDL'
+import ctypes as c
+import json
+from pathlib import Path
+
+sdl = c.CDLL("./sdk/lib/libSDL3.so")
+version = json.loads(Path("sdk/build-receipt.json").read_text())["version"]
+major, minor, patch = map(int, version.split("."))
+if sdl.SDL_GetVersion() != major * 1000000 + minor * 1000 + patch:
+    raise SystemExit("SDL version differs from receipt")
+sdl.SDL_GetVideoDriver.restype = c.c_char_p
+drivers = [sdl.SDL_GetVideoDriver(i) for i in range(sdl.SDL_GetNumVideoDrivers())]
+print("SDL", version, drivers)
+if not {b"x11", b"wayland"}.issubset(drivers):
+    raise SystemExit("Missing SDL desktop video backend")
+sdl.SDL_Init.restype = c.c_bool
+sdl.SDL_CreateWindow.restype = c.c_void_p
+sdl.SDL_CreateWindow.argtypes = [c.c_char_p, c.c_int, c.c_int, c.c_uint64]
+sdl.SDL_DestroyWindow.argtypes = [c.c_void_p]
+if not sdl.SDL_Init(0x20):  # SDL_INIT_VIDEO
+    raise SystemExit("SDL video init failed")
+window = sdl.SDL_CreateWindow(b"relocation", 64, 64, 0)
+if not window:
+    raise SystemExit("SDL window creation failed")
+sdl.SDL_DestroyWindow(window)
+sdl.SDL_Quit()
+PYSDL
         ;;
     ffmpeg-lgpl)
         "$bin/ffmpeg" -v error -f lavfi -i testsrc2=size=128x96:rate=5 -frames:v 5 \
@@ -99,8 +156,16 @@ PY
         grep -F 'def Xform "World"' roundtrip.usda
         ;;
     lldb-dap)
+        unset PYTHONHOME PYTHONPATH
+        export PYTHONDONTWRITEBYTECODE=1
         "$bin/lldb" --version
         "$bin/lldb-dap" --version
+        # Check actual script execution. LLDB can exit successfully after a
+        # Python exception, so require an exact result from the copied SDK.
+        "$bin/lldb" -b -o 'script import os, sys, lzma, zlib, pyexpat, lldb' \
+            -o 'script print(os.path.realpath(sys.prefix), lzma.decompress(lzma.compress(b"ok")), zlib.ZLIB_RUNTIME_VERSION, pyexpat.EXPAT_VERSION)' \
+            -o quit > lldb.out
+        grep -Fx "$tmp/sdk b'ok' 1.4 expat_2.11.0" lldb.out
         ;;
     *) echo "Unknown SDK $pkg" >&2; exit 1 ;;
 esac

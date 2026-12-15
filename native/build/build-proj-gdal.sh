@@ -8,10 +8,13 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
 source "${SCRIPT_DIR}/common.sh"
+source "$BS_SCRIPT_DIR/build-zlib.sh"
+source "$BS_SCRIPT_DIR/build-xz.sh"
+source "$BS_SCRIPT_DIR/build-expat.sh"
 
 PKG_ID="proj-gdal"
 PKG_VERSION="9.9.0-3.13.3"
-PKG_LICENSE="MIT AND LGPL-2.1-only AND curl AND libtiff AND LicenseRef-SQLite-Public-Domain"
+PKG_LICENSE="MIT AND LGPL-2.1-only AND curl AND libtiff AND LicenseRef-SQLite-Public-Domain AND Zlib AND 0BSD AND BSD-3-Clause"
 PKG_LINKAGE="dynamic-lgpl"
 DEFAULT_JOBS=2
 
@@ -76,13 +79,17 @@ DEP_FLAGS=(-G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$INSTALL_
     '-DCMAKE_INSTALL_RPATH=$ORIGIN:$ORIGIN/../lib')
 TIFF_FLAGS=(-Dtiff-static=OFF -Dtiff-tools=OFF -Dtiff-tests=OFF -Dtiff-contrib=OFF -Dtiff-docs=OFF
     -Djbig=OFF -Dwebp=OFF -Dzstd=OFF -Dlerc=OFF -Djpeg=OFF -Dlibdeflate=OFF -Dzlib=ON -Dlzma=ON)
+# The system libcrypto also needs zstd. Link curl to our copy directly
+# so it is loaded via curl's RUNPATH before libcrypto resolves its imports.
+ZSTD_FLAGS=(-DZSTD_BUILD_PROGRAMS=OFF -DZSTD_BUILD_STATIC=OFF -DZSTD_BUILD_SHARED=ON)
 CURL_FLAGS=(-DCURL_USE_OPENSSL=ON -DCURL_USE_LIBPSL=OFF -DBUILD_CURL_EXE=OFF -DBUILD_STATIC_LIBS=OFF
     -DCURL_USE_LIBSSH2=OFF -DCURL_USE_LIBSSH=OFF -DUSE_NGHTTP2=OFF -DUSE_LIBIDN2=OFF
-    -DCURL_BROTLI=OFF -DCURL_ZSTD=OFF -DCURL_ZLIB=ON -DCURL_DISABLE_LDAP=ON -DCURL_DISABLE_LDAPS=ON)
+    -DCURL_BROTLI=OFF -DCURL_ZSTD=ON -DCURL_ZLIB=ON -DCURL_DISABLE_LDAP=ON -DCURL_DISABLE_LDAPS=ON)
 CONFIGURE_FLAGS=(
     "--- SQLite ---" "${SQLITE_FLAGS[@]}"
     "--- TIFF, curl and GEOS ---" "${DEP_FLAGS[@]}"
     "--- TIFF ---" "${TIFF_FLAGS[@]}"
+    "--- zstd ---" "${ZSTD_FLAGS[@]}"
     "--- curl ---" "${CURL_FLAGS[@]}"
     "--- PROJ 9.9.0 ---"
     "${PROJ_CONFIGURE_FLAGS[@]}"
@@ -100,9 +107,6 @@ bs_require_cmd tar tar
 bs_require_cmd xz xz-utils
 bs_require_cmd curl curl
 bs_require_cmd python3 python3
-bs_require_pkg_config expat libexpat1-dev
-bs_require_pkg_config zlib zlib1g-dev
-bs_require_pkg_config liblzma liblzma-dev
 bs_require_pkg_config openssl libssl-dev
 
 preflight_ok=1
@@ -118,6 +122,14 @@ bs_fetch_source curl-8.18.0.tar.xz https://curl.se/download/curl-8.18.0.tar.xz \
     40df79166e74aa20149365e11ee4c798a46ad57c34e4f68fd13100e2c9a91946
 bs_fetch_source geos-3.14.1.tar.bz2 https://download.osgeo.org/geos/geos-3.14.1.tar.bz2 \
     3c20919cda9a505db07b5216baa980bacdaa0702da715b43f176fb07eff7e716
+bs_fetch_source zstd-1.5.7.tar.gz https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz \
+    eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3
+bs_fetch_zlib
+CONFIGURE_FLAGS+=("--- zlib ---" "${ZLIB_FLAGS[@]}")
+bs_fetch_xz
+CONFIGURE_FLAGS+=("--- xz ---" "${XZ_FLAGS[@]}")
+bs_fetch_expat
+CONFIGURE_FLAGS+=("--- expat ---" "${EXPAT_FLAGS[@]}")
 bs_print_plan
 
 if [[ "$BS_CHECK_ONLY" -eq 1 ]]; then
@@ -136,6 +148,9 @@ fi
 
 STARTED_AT="$(bs_utc_now)"
 bs_clean_package
+bs_build_zlib "$INSTALL_PREFIX"
+bs_build_xz "$INSTALL_PREFIX"
+bs_build_expat "$INSTALL_PREFIX"
 
 # Build the GIS dependencies into this SDK only. The SQLite shell must not
 # link GNU readline. Keep GEOS unmodified and dynamically linked.
@@ -148,7 +163,7 @@ mkdir -p "$INSTALL_PREFIX/share/licenses"
     tar -xf "$BROADSWORD_SDK_CACHE/sqlite-autoconf-3500400.tar.gz"
     cd sqlite-autoconf-3500400
     bs_check_memory
-    ./configure "${SQLITE_FLAGS[@]}"
+    CPPFLAGS="-I$INSTALL_PREFIX/include" LDFLAGS="-L$INSTALL_PREFIX/lib" ./configure "${SQLITE_FLAGS[@]}"
     # Override autosetup's absolute libdir. A real SONAME also prevents
     # CMake consumers from embedding the full path to libsqlite3.so.
     export LD_RUN_PATH='$ORIGIN:$ORIGIN/../lib'
@@ -156,19 +171,20 @@ mkdir -p "$INSTALL_PREFIX/share/licenses"
     make install LDFLAGS.rpath=
 )
 build_gis_dep() {
-    local archive=$1 license=$2
-    shift 2
+    local archive=$1 license=$2 subdir=$3
+    shift 3
     local name="${archive%.tar.*}"
     bs_check_memory
     tar -xf "$BROADSWORD_SDK_CACHE/$archive" -C "$BUILD_ROOT"
-    cmake -S "$BUILD_ROOT/$name" -B "$BUILD_ROOT/$name-build" "${DEP_FLAGS[@]}" "$@"
+    cmake -S "$BUILD_ROOT/$name/$subdir" -B "$BUILD_ROOT/$name-build" "${DEP_FLAGS[@]}" "$@"
     cmake --build "$BUILD_ROOT/$name-build" --parallel "$JOBS"
     cmake --install "$BUILD_ROOT/$name-build"
     cp "$BUILD_ROOT/$name/$license" "$INSTALL_PREFIX/share/licenses/$name.txt"
 }
-build_gis_dep tiff-4.7.1.tar.xz LICENSE.md "${TIFF_FLAGS[@]}"
-build_gis_dep curl-8.18.0.tar.xz COPYING "${CURL_FLAGS[@]}"
-build_gis_dep geos-3.14.1.tar.bz2 COPYING
+build_gis_dep tiff-4.7.1.tar.xz LICENSE.md . "${TIFF_FLAGS[@]}"
+build_gis_dep zstd-1.5.7.tar.gz LICENSE build/cmake "${ZSTD_FLAGS[@]}"
+build_gis_dep curl-8.18.0.tar.xz COPYING . "${CURL_FLAGS[@]}"
+build_gis_dep geos-3.14.1.tar.bz2 COPYING .
 bs_check_memory
 
 bs_log "Extracting ${PROJ_ARCHIVE}..."

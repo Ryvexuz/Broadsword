@@ -578,3 +578,51 @@ bs_should_skip_existing() {
     fi
     return 1
 }
+
+# These recipes run under the consumer's lock, in its clean build tree.
+# Keep even transitive dependencies private to that SDK, including notices.
+bs_build_runtime() (
+    local source=$1 license=$2 name=$3 prefix=$4
+    shift 4
+    bs_check_memory
+    cd "$BUILD_ROOT"
+    tar -xf "$BROADSWORD_SDK_CACHE/$source.tar.xz"
+    cmake -G Ninja -S "$source" -B "$name-build" -DCMAKE_BUILD_TYPE=Release \
+        "-DCMAKE_INSTALL_PREFIX=$prefix" -DCMAKE_INSTALL_LIBDIR=lib '-DCMAKE_INSTALL_RPATH=$ORIGIN' "$@"
+    cmake --build "$name-build" --parallel "$JOBS"
+    CMAKE_BUILD_PARALLEL_LEVEL="$JOBS" ctest --test-dir "$name-build" --output-on-failure
+    if [[ $name == liblzma ]]; then
+        cmake --install "$name-build" --component liblzma_Runtime
+        cmake --install "$name-build" --component liblzma_Development
+    else
+        cmake --install "$name-build"
+    fi
+    install -Dm644 "$source/$license" "$prefix/share/licenses/$name.txt"
+)
+
+# Standalone entry point. SDKs also source the same recipes to build into
+# their own clean prefixes without relying on a previous package install.
+bs_runtime_main() {
+    PKG_ID=$1 PKG_VERSION=$2 PKG_LICENSE=$3 PKG_LINKAGE=dynamic-permissive
+    shift 3
+    bs_parse_args "$@"
+    local -n flags="${PKG_ID^^}_FLAGS"
+    CONFIGURE_FLAGS=("${flags[@]}")
+    bs_require_cmd gcc build-essential
+    bs_require_cmd cmake cmake
+    bs_require_cmd ninja ninja-build
+    bs_require_cmd tar tar
+    bs_require_cmd xz xz-utils
+    bs_require_cmd python3 python3
+    bs_check_preflight_deps
+    "bs_fetch_$PKG_ID"
+    bs_print_plan
+    if (( BS_CHECK_ONLY )); then return 0; fi
+    bs_acquire_build_lock
+    if bs_should_skip_existing; then return 0; fi
+    local started
+    started="$(bs_utc_now)"
+    bs_clean_package
+    "bs_build_$PKG_ID" "$INSTALL_PREFIX"
+    bs_write_receipt "$started" "$(bs_utc_now)" "${CONFIGURE_FLAGS[@]}"
+}

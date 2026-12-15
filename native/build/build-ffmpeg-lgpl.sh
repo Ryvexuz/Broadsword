@@ -7,10 +7,12 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
 source "${SCRIPT_DIR}/common.sh"
+source "$BS_SCRIPT_DIR/build-zlib.sh"
+source "$BS_SCRIPT_DIR/build-xz.sh"
 
 PKG_ID="ffmpeg-lgpl"
 PKG_VERSION="9.1"
-PKG_LICENSE="LGPL-3.0-or-later AND BSD-2-Clause"
+PKG_LICENSE="LGPL-3.0-or-later AND BSD-2-Clause AND Zlib AND 0BSD"
 PKG_LINKAGE="dynamic-lgpl"
 DEFAULT_JOBS=4
 
@@ -25,7 +27,7 @@ OPENH264_SHA256="558544ad358283a7ab2930d69a9ceddf913f4a51ee9bf1bfb9e377322af81a6
 
 bs_parse_args "$@"
 
-CONFIGURE_FLAGS=(
+FFMPEG_FLAGS=(
     "--prefix=${INSTALL_PREFIX}"
     "--enable-shared"
     "--disable-static"
@@ -46,6 +48,9 @@ CONFIGURE_FLAGS=(
     "--extra-ldflags=-L${INSTALL_PREFIX}/lib"
 )
 
+CONFIGURE_FLAGS=("${FFMPEG_FLAGS[@]}")
+bs_require_cmd cmake cmake
+bs_require_cmd ninja ninja-build
 bs_require_cmd gcc build-essential
 bs_require_cmd g++ build-essential
 bs_require_cmd make build-essential
@@ -55,14 +60,16 @@ bs_require_cmd tar tar
 bs_require_cmd xz xz-utils
 bs_require_cmd curl curl
 bs_require_cmd python3 python3
-bs_require_pkg_config zlib zlib1g-dev
-bs_require_pkg_config liblzma liblzma-dev
 
 preflight_ok=1
 bs_check_preflight_deps || preflight_ok=0
 bs_check_memory
 bs_fetch_source "$FFMPEG_ARCHIVE" "$FFMPEG_URL" "$FFMPEG_SHA256" "$FFMPEG_MIRROR_REL"
 bs_fetch_source "$OPENH264_ARCHIVE" "$OPENH264_URL" "$OPENH264_SHA256"
+bs_fetch_zlib
+CONFIGURE_FLAGS+=("--- zlib ---" "${ZLIB_FLAGS[@]}")
+bs_fetch_xz
+CONFIGURE_FLAGS+=("--- xz ---" "${XZ_FLAGS[@]}")
 bs_print_plan
 
 if [[ "$BS_CHECK_ONLY" -eq 1 ]]; then
@@ -81,6 +88,8 @@ fi
 
 STARTED_AT="$(bs_utc_now)"
 bs_clean_package
+bs_build_zlib "$INSTALL_PREFIX"
+bs_build_xz "$INSTALL_PREFIX"
 
 bs_log "Extracting ${OPENH264_ARCHIVE}..."
 tar -xzf "${BROADSWORD_SDK_CACHE}/${OPENH264_ARCHIVE}" -C "$BUILD_ROOT"
@@ -103,12 +112,12 @@ bs_log "Configuring FFmpeg 9.1 (LGPL-only)..."
 (
     cd "$FFMPEG_BUILD"
     PKG_CONFIG_PATH="${INSTALL_PREFIX}/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
-        "${FFMPEG_SRC}/configure" "${CONFIGURE_FLAGS[@]}"
+        "${FFMPEG_SRC}/configure" "${FFMPEG_FLAGS[@]}"
 )
 
 bs_log "Compiling FFmpeg 9.1 with -j${JOBS}..."
 bs_check_memory
-# The linker reads LD_RUN_PATH directly. FFmpeg's --enable-rpath embeds libdir.
+# The linker reads LD_RUN_PATH directly.
 export LD_RUN_PATH='$ORIGIN:$ORIGIN/../lib'
 make -C "$FFMPEG_BUILD" -j"$JOBS"
 make -C "$FFMPEG_BUILD" install

@@ -6,6 +6,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
 source "${SCRIPT_DIR}/common.sh"
+source "$BS_SCRIPT_DIR/build-zlib.sh"
+source "$BS_SCRIPT_DIR/build-expat.sh"
 
 PKG_ID="opencolorio"
 PKG_VERSION="2.6.0"
@@ -21,7 +23,7 @@ bs_parse_args "$@"
 
 DEPS_PREFIX="$BUILD_ROOT/deps"
 OCIO_FLAGS=(
-    "-DCMAKE_PREFIX_PATH=$DEPS_PREFIX"
+    "-DCMAKE_PREFIX_PATH=$DEPS_PREFIX;$INSTALL_PREFIX"
     "-G" "Ninja"
     "-DCMAKE_BUILD_TYPE=Release"
     "-DCMAKE_INSTALL_PREFIX=${INSTALL_PREFIX}"
@@ -45,10 +47,9 @@ bs_require_cmd ninja ninja-build
 bs_require_cmd g++ build-essential
 bs_require_cmd pkg-config pkg-config
 bs_require_cmd tar tar
+bs_require_cmd xz xz-utils
 bs_require_cmd curl curl
 bs_require_cmd python3 python3
-bs_require_pkg_config expat libexpat1-dev 2.6.0
-bs_require_pkg_config zlib zlib1g-dev 1.2.13
 
 preflight_ok=1
 bs_check_preflight_deps || preflight_ok=0
@@ -57,7 +58,7 @@ bs_fetch_source "$OCIO_ARCHIVE" "$OCIO_URL" "$OCIO_SHA256"
 # Use explicit archives instead of network clones in CMake ExternalProject.
 # Keep the permissive dependencies private and include their pins in the receipt.
 deps_flags=(-G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$DEPS_PREFIX"
-    "-DCMAKE_PREFIX_PATH=$DEPS_PREFIX" -DCMAKE_INSTALL_LIBDIR=lib
+    "-DCMAKE_PREFIX_PATH=$DEPS_PREFIX;$INSTALL_PREFIX" -DCMAKE_INSTALL_LIBDIR=lib
     -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DBUILD_TESTING=OFF)
 CONFIGURE_FLAGS=("${OCIO_FLAGS[@]}" "--- dependencies ---" "${deps_flags[@]}")
 ocio_dep() {
@@ -93,7 +94,7 @@ ocio_dependencies() {
         e10c12b3f21f45bf08e09d4215d9c7691368d747beebd840de0b6fefed2df9f8 LICENSE.md
     ocio_dep minizip-ng zlib-ng/minizip-ng 4.2.2 \
         71af7b9799856d8b03619df3949e9c1be9703f8de0795af71399ba283cb27aac LICENSE \
-        -DMZ_COMPAT=OFF -DMZ_ZLIB=ON -DMZ_FETCH_LIBS=OFF -DMZ_BZIP2=OFF -DMZ_LZMA=OFF \
+        -DMZ_COMPAT=OFF -DMZ_ZLIB=ON -DMZ_ZLIB_FLAVOR=zlib -DMZ_FETCH_LIBS=OFF -DMZ_BZIP2=OFF -DMZ_LZMA=OFF \
         -DMZ_PPMD=OFF -DMZ_PKCRYPT=OFF -DMZ_WZAES=OFF \
         -DMZ_ZSTD=OFF -DMZ_OPENSSL=OFF -DMZ_LIBBSD=OFF -DMZ_ICONV=OFF
     ocio_dep Little-CMS mm2/Little-CMS lcms2.17 \
@@ -106,6 +107,10 @@ ocio_dependencies() {
         -DOPENEXR_BUILD_TOOLS=OFF -DOPENEXR_BUILD_EXAMPLES=OFF -DFETCHCONTENT_FULLY_DISCONNECTED=ON
 }
 ocio_dependencies fetch
+bs_fetch_zlib
+CONFIGURE_FLAGS+=("--- zlib ---" "${ZLIB_FLAGS[@]}")
+bs_fetch_expat
+CONFIGURE_FLAGS+=("--- expat ---" "${EXPAT_FLAGS[@]}")
 bs_print_plan
 
 if [[ "$BS_CHECK_ONLY" -eq 1 ]]; then
@@ -124,6 +129,9 @@ fi
 
 STARTED_AT="$(bs_utc_now)"
 bs_clean_package
+bs_build_zlib "$INSTALL_PREFIX"
+bs_build_expat "$INSTALL_PREFIX"
+export PKG_CONFIG_PATH="$INSTALL_PREFIX/lib/pkgconfig:$PKG_CONFIG_PATH"
 
 bs_log "Extracting ${OCIO_ARCHIVE}..."
 tar -xzf "${BROADSWORD_SDK_CACHE}/${OCIO_ARCHIVE}" -C "$BUILD_ROOT"

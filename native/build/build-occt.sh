@@ -7,10 +7,12 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
 source "${SCRIPT_DIR}/common.sh"
+source "$BS_SCRIPT_DIR/build-zlib.sh"
+source "$BS_SCRIPT_DIR/build-expat.sh"
 
 PKG_ID="occt"
 PKG_VERSION="8.0.2"
-PKG_LICENSE="LGPL-2.1-only WITH OCCT-exception-1.0 AND FTL AND LicenseRef-fontconfig"
+PKG_LICENSE="LGPL-2.1-only WITH OCCT-exception-1.0 AND FTL AND LicenseRef-fontconfig AND Zlib AND MIT"
 PKG_LINKAGE="dynamic-lgpl"
 DEFAULT_JOBS=2
 
@@ -21,10 +23,10 @@ OCCT_SHA256="4b3ecaa559cd4f772a8a763668ca692bf79a36b05c41e8871139eb8d4625de9c"
 bs_parse_args "$@"
 
 FT_FLAGS=(-G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$INSTALL_PREFIX"
-    -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=ON -DFT_REQUIRE_ZLIB=ON
+    -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=ON -DFT_REQUIRE_ZLIB=ON "-DZLIB_ROOT=$INSTALL_PREFIX"
     -DFT_DISABLE_BZIP2=ON -DFT_DISABLE_PNG=ON -DFT_DISABLE_HARFBUZZ=ON -DFT_DISABLE_BROTLI=ON)
 FONTCONFIG_FLAGS=("--prefix=$INSTALL_PREFIX" --disable-static --enable-shared
-    --disable-docs --disable-cache-build --with-default-fonts=/usr/share/fonts)
+    "--with-expat=$INSTALL_PREFIX" --disable-docs --disable-cache-build --with-default-fonts=/usr/share/fonts)
 OCCT_FLAGS=(
     "-G" "Ninja"
     "-DCMAKE_BUILD_TYPE=Release"
@@ -60,8 +62,6 @@ bs_require_cmd python3 python3
 bs_require_cmd gcc build-essential
 bs_require_cmd make build-essential
 bs_require_cmd xz xz-utils
-bs_require_pkg_config expat libexpat1-dev
-bs_require_pkg_config zlib zlib1g-dev
 for pair in libX11.so.6:libx11-6 libGL.so.1:libgl1 libEGL.so.1:libegl1; do
     soname="${pair%:*}"
     if [[ ! -f "$(gcc -print-file-name="$soname")" ]]; then
@@ -85,6 +85,10 @@ bs_fetch_source libX11-1.8.13.tar.xz https://www.x.org/releases/individual/lib/l
     69606f485c2c07c14ef64f75b7bb326d48587af33795d9ab3e607c0b5f94f11c
 bs_fetch_source libglvnd-1.7.0.tar.gz https://github.com/NVIDIA/libglvnd/archive/refs/tags/v1.7.0.tar.gz \
     073e7292788d4d3eeb45ea6c7bdcce9bfdb3b3eef8d7dbd47f2f30dce046ef98
+bs_fetch_zlib
+CONFIGURE_FLAGS+=("--- zlib ---" "${ZLIB_FLAGS[@]}")
+bs_fetch_expat
+CONFIGURE_FLAGS+=("--- expat ---" "${EXPAT_FLAGS[@]}")
 bs_print_plan
 
 if [[ "$BS_CHECK_ONLY" -eq 1 ]]; then
@@ -103,6 +107,8 @@ fi
 
 STARTED_AT="$(bs_utc_now)"
 bs_clean_package
+bs_build_zlib "$INSTALL_PREFIX"
+bs_build_expat "$INSTALL_PREFIX"
 
 bs_log "Extracting ${OCCT_ARCHIVE}..."
 tar -xzf "${BROADSWORD_SDK_CACHE}/${OCCT_ARCHIVE}" -C "$BUILD_ROOT"

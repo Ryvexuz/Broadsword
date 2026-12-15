@@ -54,6 +54,31 @@ class SdkElfTests(unittest.TestCase):
                 ldd="\tlibjbig.so.0 => /usr/lib/libjbig.so.0 (0x00007f00)\n",
             )
 
+    def test_missing_runtime_cannot_fall_back_to_host(self):
+        # Exercise the indirect case too. ldd can succeed even if a copy
+        # lost its bundled dependency, and readelf alone won't show it.
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
+            root = Path(tmp).resolve()
+            prefix = root / "package"
+            (prefix / "lib").mkdir(parents=True)
+
+            def dependencies(target):
+                # Format the loader's POSIX path even on a Windows CI host.
+                path = target.as_posix().removeprefix(target.drive)
+                output = f"\t{target.name} => {path} (0x00007f00)\n"
+                with patch.object(sdk_elf, "command", return_value=output):
+                    return sdk_elf.dependencies(prefix / "tool", prefix)
+
+            for name in ("libz.so.1", "liblzma.so.5", "libexpat.so.1"):
+                with self.subTest(name=name):
+                    host = root / name
+                    host.touch()
+                    with self.assertRaisesRegex(ValueError, "bundled .* resolved to"):
+                        dependencies(host)
+                    local = prefix / "lib" / name
+                    local.touch()
+                    self.assertEqual(dependencies(local), [])
+
     def test_package_relative_runpath(self):
         result = self.audit("(RUNPATH) Library runpath: [$ORIGIN/../lib]")
         tags = result["elf"][str(Path("lib") / "libsample.so")]

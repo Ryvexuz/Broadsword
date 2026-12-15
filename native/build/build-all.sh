@@ -8,6 +8,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 ALL_TARGETS=(
     "tools:build-tools.sh"
+    "sdl3:build-sdl3.sh"
+    "zlib:build-zlib.sh"
+    "xz:build-xz.sh"
+    "expat:build-expat.sh"
     "ffmpeg-lgpl:build-ffmpeg-lgpl.sh"
     "opencolorio:build-opencolorio.sh"
     "embree:build-embree.sh"
@@ -41,7 +45,7 @@ Options:
   -h, --help          Show this help message.
 
 Package IDs:
-  tools, ffmpeg-lgpl, opencolorio, embree, oidn, occt, proj-gdal, openusd-native, lldb-dap
+  tools, sdl3, zlib, xz, expat, ffmpeg-lgpl, opencolorio, embree, oidn, occt, proj-gdal, openusd-native, lldb-dap
 EOF
 }
 
