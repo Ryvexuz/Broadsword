@@ -65,7 +65,7 @@ GDAL_CONFIGURE_FLAGS=(
     "-DCMAKE_INSTALL_RPATH=\$ORIGIN:\$ORIGIN/../lib"
 )
 
-SQLITE_FLAGS=("--prefix=$INSTALL_PREFIX" --disable-static --enable-shared --disable-readline)
+SQLITE_FLAGS=("--prefix=$INSTALL_PREFIX" --disable-static --enable-shared --disable-readline --enable-rtree)
 DEP_FLAGS=(-G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$INSTALL_PREFIX"
     -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF
     '-DCMAKE_INSTALL_RPATH=$ORIGIN:$ORIGIN/../lib')
@@ -141,6 +141,7 @@ mkdir -p "$INSTALL_PREFIX/share/licenses"
     cd sqlite-autoconf-3500400
     bs_check_memory
     LDFLAGS="-Wl,-rpath,$INSTALL_PREFIX/lib" ./configure "${SQLITE_FLAGS[@]}"
+    make clean
     make -j"$JOBS"
     make install
 )
