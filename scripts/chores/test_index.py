@@ -1,0 +1,41 @@
+import ast
+import inspect
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from . import NAMES, api
+from .gen_index import render
+
+
+class IndexTests(unittest.TestCase):
+    def test_render_real_headers_in_memory(self):
+        output = render()
+        functions = {f.name: f for f in ast.parse(output["api.pyi"]).body if isinstance(f, ast.FunctionDef)}
+        self.assertEqual(set(functions), set(NAMES))
+        for name in NAMES:
+            fn = getattr(api, name)
+            header = json.loads(json.dumps(fn.CHORE))
+            self.assertEqual(header["name"], name)
+            self.assertIn(header["description"], output["INDEX.md"])
+            self.assertIn(header["output"], output["INDEX.md"])
+            args = functions[name].args
+            self.assertEqual([a.arg for a in args.args + args.kwonlyargs], list(inspect.signature(fn).parameters))
+            for param in header["parameters"]:
+                self.assertIn(param["meaning"], output["INDEX.md"])
+                self.assertTrue(param["type"])
+                self.assertIn("default", param)
+
+    def test_json_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run(
+                [sys.executable, "-B", "-m", "scripts.chores.usage", "usage_log",
+                 "scripts/chores/fixtures/AS-01.txt", "--log-dir", tmp],
+                cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True, check=True)
+            self.assertEqual(result.stderr, "")
+            obj = json.loads(result.stdout)
+            self.assertEqual(set(obj), {"ok", "summary", "counts", "key_lines", "wall_s", "log_path"})
+            self.assertEqual(obj["counts"]["total_tokens"], 187076)
