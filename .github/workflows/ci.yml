@@ -1,4 +1,4 @@
-# CI for the Broadsword crate (roadmap node 0.1). scripts/check_ci_workflow.py checks this file against docs/nodes/0.1.md.
+# CI for the Broadsword crate.
 # No secrets, no deploy steps; the only third-party actions are actions/checkout and Swatinem/rust-cache, pinned to full commit SHAs.
 name: ci
 

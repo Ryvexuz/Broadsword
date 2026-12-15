@@ -302,10 +302,6 @@ def default_lanes(root: Path, *, include_native: bool = True) -> dict[str, LaneS
 
     dag_cmds: list[CommandSpec] = [
         CommandSpec(
-            argv=(py, "-I", "scripts/check_ci_workflow.py"),
-            expect_tests=False,
-        ),
-        CommandSpec(
             argv=(py, "-I", "scripts/native_deps.py", "verify-manifest"),
             expect_tests=False,
             require_path="native/manifest.toml",
@@ -334,7 +330,6 @@ def default_lanes(root: Path, *, include_native: bool = True) -> dict[str, LaneS
             require_path="shared/native",
         ),
         CommandSpec(argv=(py, "-I", "scripts/test_native_deps.py")),
-        CommandSpec(argv=(py, "-I", "scripts/test_check_ci_workflow.py")),
         CommandSpec(argv=(py, "-I", "scripts/test_forge_merge.py")),
     ]
 

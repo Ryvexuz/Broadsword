@@ -9,7 +9,7 @@ Concise architectural reference for the Broadsword harness and the `projects/for
 | Component | Location | Language / Edition | Responsibility |
 |---|---|---|---|
 | **Broadsword Harness** | `crates/broadsword/` | Pure-`std` Rust 2021 (`lib.rs` + thin `main.rs`) | CLI & stdio MCP server, task board, worktrees, checkpoints, disk guard |
-| **Python Sidecar** | `scripts/`, `clients/`, `bench/` | Python 3.11+ (stdlib only) | `forge_merge.py` (ADR 0005 DAG & duplication lint), `native_deps.py`, `verify_swarm.py`, `roadmap_status.py`, `housekeeping.py`, `check_ci_workflow.py`, `dinnerbell.py`, `tech_acq.py`, OpenAI/Codex wrappers |
+| **Python Sidecar** | `scripts/`, `clients/`, `bench/` | Python 3.11+ (stdlib only) | `forge_merge.py` (ADR 0005 DAG & duplication lint), `native_deps.py`, `verify_swarm.py`, `roadmap_status.py`, `housekeeping.py`, `dinnerbell.py`, `tech_acq.py`, OpenAI/Codex wrappers |
 | **Native `[wrap first]` SDKs** | `shared/native/`, `native/manifest.toml` | Prebuilt C/C++ DLLs & tools | 10 SHA-256-pinned, zero-GPL packages (`ffmpeg-lgpl`, `clap`, `lldb-dap`, `opencolorio`, `occt`, `proj-gdal`, `openusd-fixtures`, `openusd`, `oidn`, `embree`) |
 | **Forge Workspace** | `projects/forge/` | Rust (`63` workspace crates) | Standalone 4-layer acyclic DAG product suite (`core/*` -> `platform/*` -> `domains/*/*` -> `host/*`) |
 | **Archival Provenance** | `projects/{foundation,render,crash-sim}/` | Separate read-only Git repos | Pre-consolidation commit history retained for `ROADMAP.md` `commit:<repo>@<sha>` verification |

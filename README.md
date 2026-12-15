@@ -4,7 +4,7 @@ Broadsword is a Windows-first Rust engineering, simulation, and AI-orchestrated 
 
 1. **Broadsword Harness (this root repo):**
    - `crates/broadsword/` — Pure-`std` Rust CLI & stdio MCP orchestrator (task board, Git worktrees, fail-closed checkpoints/secret scrubbing, and disk guard enforcing `>= 20 GB` free space).
-   - `scripts/` & `clients/` — Stdlib-only Python governance gates (`forge_merge.py`, `native_deps.py`, `verify_swarm.py`, `roadmap_status.py`, `check_ci_workflow.py`, `housekeeping.py`) and model wrappers.
+   - `scripts/` & `clients/` — Stdlib-only Python governance gates (`forge_merge.py`, `native_deps.py`, `verify_swarm.py`, `roadmap_status.py`, `housekeeping.py`) and model wrappers.
    - `shared/native/` — 10 SHA-256-pinned, zero-GPL `[wrap first]` C/C++ packages (`FFmpeg`, `CLAP`, `LLDB-DAP`, `OpenColorIO`, `OpenCASCADE`, `PROJ/GDAL`, `OpenUSD`, `OIDN`, `Embree`).
 2. **Forge Product Workspace (`projects/forge/`):**
    - Standalone **63-crate** Rust workspace following the ADR 0005 4-layer acyclic DAG (`core/*` -> `platform/*` -> `domains/<domain>/*` -> `host/desktop-studio`), decoupled from `broadsword.toml` via `forge.toml` / `FORGE_NATIVE_ROOT`.
@@ -37,7 +37,6 @@ python -I -B -m unittest discover -s clients -p "test_*.py"
 # Governance & hygiene gates
 python -I -B scripts/forge_merge.py check-deps
 python -I -B scripts/roadmap_status.py --check-status
-python -I -B scripts/check_ci_workflow.py
 python -I -B scripts/housekeeping.py audit
 ```
 

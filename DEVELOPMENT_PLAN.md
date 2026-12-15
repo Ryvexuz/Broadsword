@@ -10,7 +10,7 @@ Broadsword is organized into two local Git repositories:
 
 1. **Broadsword Harness & Sidecar (Root Repository):**
    - `crates/broadsword/` — Windows-first Rust orchestrator (`lib.rs` + thin `main.rs`, stdio MCP server, task board, Git worktrees, fail-closed checkpoints/scrubbing, and shared `build/` target discipline).
-   - `scripts/` & `clients/` — Stdlib-only Python governance, verification, benchmarking, and OpenAI/Codex adapters (`forge_merge.py`, `native_deps.py`, `verify_swarm.py`, `roadmap_status.py`, `housekeeping.py`, `check_ci_workflow.py`, `dinnerbell.py`, `tech_acq.py`).
+   - `scripts/` & `clients/` — Stdlib-only Python governance, verification, benchmarking, and OpenAI/Codex adapters (`forge_merge.py`, `native_deps.py`, `verify_swarm.py`, `roadmap_status.py`, `housekeeping.py`, `dinnerbell.py`, `tech_acq.py`).
    - [Native manifest](native/manifest.toml) — ten bundles with pinned archive digests. Nine have runtime or ABI tests. The tenth supplies the OpenUSD Kitchen_set fixture. The [N01 replay](PROGRESS.md) found legacy receipts on all ten installed bundles. Strict status and offline bootstrap require a verified extraction recipe and staged file digests. Runtime success alone cannot establish provenance.
 2. **Forge Product Workspace (`projects/forge/`, 63 crates):**
    - Enforces the strict **ADR 0005 4-Layer Acyclic DAG** (`python -I scripts/forge_merge.py check-deps`):
