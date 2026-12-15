@@ -103,13 +103,19 @@ class SystemLibraryTests(unittest.TestCase):
         self.enterContext(patch.object(sdk_elf, "SYSTEM_DIRS", {self.host}))
         self.enterContext(patch.object(sdk_elf, "command", side_effect=lambda *args: self.outputs[args]))
 
-    def resolve(self, name, *, directory=None, soname=None, bare=False):
+    def resolve(self, name, *, directory=None, soname=None, bare=False, link_to=None):
         target = (directory or self.host) / name
-        target.touch()
+        if link_to is None:
+            target.touch()
+        else:
+            link_to.touch()
+            target.symlink_to(link_to)
+        # ldd reports the link, but the audit reads the underlying ELF.
         path = target.as_posix().removeprefix(target.drive)
         mapping = "" if bare else f"{name} => "
         self.lines.append(f"\t{mapping}{path} (0x00007f00)")
-        self.outputs["readelf", "-dW", target] = f"(SONAME) Library soname: [{soname or name}]"
+        resolved = target.resolve(strict=True)
+        self.outputs["readelf", "-dW", resolved] = f"(SONAME) Library soname: [{soname or name}]"
 
     def audit(self, *needed, package=None):
         self.outputs["readelf", "-dW", self.tool] = "\n".join(
@@ -160,6 +166,22 @@ class SystemLibraryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "outside system directories"):
             self.audit("libc.so.6")
 
+    def test_symlink_out_of_system_directory(self):
+        self.resolve("libc.so.6", link_to=self.host.parent / "libc.so.6")
+        with self.assertRaisesRegex(ValueError, "outside system directories"):
+            self.audit("libc.so.6")
+
+    def test_symlink_into_system_directory(self):
+        self.resolve("libc.so.6", directory=self.host.parent, link_to=self.host / "libc.so.6")
+        self.assertEqual(self.audit("libc.so.6")["system_libraries"], ["libc.so.6"])
+
+    def test_library_in_system_subdirectory(self):
+        sub = self.host / "sub"
+        sub.mkdir()
+        self.resolve("libc.so.6", directory=sub)
+        with self.assertRaisesRegex(ValueError, "outside system directories"):
+            self.audit("libc.so.6")
+
     def test_bare_loader_outside_system_directories(self):
         self.resolve("libc.so.6")
         self.resolve("ld-linux-x86-64.so.2", directory=self.host.parent, bare=True)
@@ -170,6 +192,14 @@ class SystemLibraryTests(unittest.TestCase):
         self.resolve("libm.so.6", soname="libother.so.1")
         with self.assertRaisesRegex(ValueError, "expected SONAME"):
             self.audit("libm.so.6")
+
+    def test_missing_soname_in_system_directory(self):
+        self.resolve("libc.so.6")
+        self.outputs["readelf", "-dW", self.host / "libc.so.6"] = (
+            "(NEEDED) Shared library: [ld-linux-x86-64.so.2]"
+        )
+        with self.assertRaisesRegex(ValueError, r"expected SONAME libc\.so\.6 .*got \[\]"):
+            self.audit("libc.so.6")
 
     def test_missing_direct_mapping(self):
         self.resolve("libc.so.6")

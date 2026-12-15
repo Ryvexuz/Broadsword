@@ -31,9 +31,18 @@ outside this check.
 
 The common list covers glibc, the loader and the GNU C++ and GCC runtimes.
 Only PROJ/GDAL adds OpenSSL 3, OCCT adds OpenGL and X11, and the LLDB
-distribution adds GCC atomic and quad-precision support. Builds supply the
-package ID and record `allowed_system_libraries` in new receipts.
+distribution adds GCC atomic and quad-precision support.
+
+The allow-list was verified only on Ubuntu 26.04. Other Debian and Ubuntu
+releases may need list updates because system libraries can have different
+dependencies. The audit fails closed if `ldd` reports an unlisted host
+library, even indirectly.
+
+Builds supply the package ID and record `allowed_system_libraries` in new receipts.
 `system_libraries` records the named host mappings seen by `ldd`. The audit
-also checks the loader when printed as a bare path. For a relocated copy,
-the package ID comes from `build-receipt.json` and the allow-list comes from
-the audit code.
+also checks the loader when printed as a bare path.
+
+For a relocated copy, the audit trusts the package ID in `build-receipt.json`
+and looks up its exceptions in the audit code. The directory can have any
+name, so the audit cannot verify the ID from the path. A copied or edited
+receipt can grant another SDK's exceptions by claiming its package ID.
