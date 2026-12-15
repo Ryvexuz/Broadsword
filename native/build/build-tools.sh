@@ -13,7 +13,7 @@ INSTALL_PREFIX="$BS_TOOLS"
 
 nasm_flags=("--prefix=$INSTALL_PREFIX")
 cmake_flags=(-DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$INSTALL_PREFIX" -DCMAKE_INSTALL_LIBDIR=lib)
-ninja_flags=(-G "Unix Makefiles" "${cmake_flags[@]}" -DBUILD_TESTING=OFF)
+ninja_flags=(-G "Unix Makefiles" '-DCMAKE_INSTALL_RPATH=$ORIGIN/../lib' "${cmake_flags[@]}" -DBUILD_TESTING=OFF)
 tbb_flags=(-G Ninja "${cmake_flags[@]}" -DTBB_TEST=OFF -DTBB_STRICT=OFF '-DCMAKE_INSTALL_RPATH=$ORIGIN')
 CONFIGURE_FLAGS=(nasm "${nasm_flags[@]}" ninja "${ninja_flags[@]}" oneTBB "${tbb_flags[@]}")
 
@@ -25,6 +25,7 @@ bs_require_cmd perl perl
 bs_require_cmd python3 python3
 bs_require_cmd tar tar
 bs_require_cmd xz xz-utils
+bs_require_cmd bzip2 bzip2
 bs_require_cmd curl curl
 bs_check_preflight_deps
 bs_check_memory
@@ -34,13 +35,14 @@ bs_fetch_source ninja-1.13.1.tar.gz https://github.com/ninja-build/ninja/archive
     f0055ad0369bf2e372955ba55128d000cfcc21777057806015b45e4accbebf23
 bs_fetch_source oneTBB-2022.3.0.tar.gz https://github.com/uxlfoundation/oneTBB/archive/refs/tags/v2022.3.0.tar.gz \
     01598a46c1162c27253a0de0236f520fd8ee8166e9ebb84a4243574f88e6e50a
+bs_fetch_patchelf
 bs_print_plan
 if (( BS_CHECK_ONLY )); then
     bs_log "Preflight check PASSED."
     exit 0
 fi
 bs_acquire_build_lock
-if bs_should_skip_existing; then
+if [[ -x "$BS_PATCHELF" ]] && bs_should_skip_existing; then
     exit 0
 fi
 
@@ -54,6 +56,7 @@ trap 'rm -rf -- "$stage"' EXIT
 INSTALL_PREFIX="$stage$BS_TOOLS"
 mkdir -p "$INSTALL_PREFIX/share/licenses"
 cd "$BUILD_ROOT"
+bs_build_patchelf
 tar -xf "$BROADSWORD_SDK_CACHE/nasm-2.16.03.tar.xz"
 tar -xf "$BROADSWORD_SDK_CACHE/ninja-1.13.1.tar.gz"
 tar -xf "$BROADSWORD_SDK_CACHE/oneTBB-2022.3.0.tar.gz"
@@ -61,7 +64,7 @@ tar -xf "$BROADSWORD_SDK_CACHE/oneTBB-2022.3.0.tar.gz"
     cd nasm-2.16.03
     ./configure "${nasm_flags[@]}"
     bs_check_memory
-    make -j"$JOBS"
+    LD_RUN_PATH='$ORIGIN/../lib' make -j"$JOBS
     make install DESTDIR="$stage"
 )
 bs_check_memory

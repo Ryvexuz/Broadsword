@@ -185,6 +185,8 @@ bs_require_cmake_or_header() {
 }
 
 bs_check_preflight_deps() {
+    bs_require_cmd readelf binutils
+    bs_require_cmd ldd libc-bin
     if [[ ${#BS_MISSING_ITEMS[@]} -eq 0 ]]; then
         bs_log "Preflight tools/libs: OK"
         return 0
@@ -310,6 +312,24 @@ bs_fetch_source() {
     bs_log "Source verified (downloaded): ${filename} (${expected_sha})"
     BS_SOURCES_JSON_ITEMS+=("${filename}|${url}|${expected_sha}")
 }
+
+# Private build tool only. Never install or link patchelf into an SDK.
+BS_PATCHELF="$BROADSWORD_SDK_BUILD/tools-1/patchelf-0.18.0/src/patchelf"
+bs_fetch_patchelf() {
+    bs_fetch_source patchelf-0.18.0.tar.bz2 \
+        https://github.com/NixOS/patchelf/releases/download/0.18.0/patchelf-0.18.0.tar.bz2 \
+        1952b2a782ba576279c211ee942e341748fdb44997f704dd53def46cd055470b
+}
+
+bs_build_patchelf() (
+    bs_check_memory
+    cd "$BUILD_ROOT"
+    tar -xf "$BROADSWORD_SDK_CACHE/patchelf-0.18.0.tar.bz2"
+    cd patchelf-0.18.0
+    ./configure
+    make -C src -j"$JOBS"
+    src/patchelf --version
+)
 
 bs_print_plan() {
     bs_log "Package:        ${PKG_ID} ${PKG_VERSION} (${PKG_LICENSE}, ${PKG_LINKAGE})"
