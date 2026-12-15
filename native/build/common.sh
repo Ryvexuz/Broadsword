@@ -1,0 +1,480 @@
+#!/usr/bin/env bash
+# Shared helper library for Broadsword Linux x86_64 native SDK source builds.
+# Sourced by native/build/build-*.sh and native/build/fetch-*.sh.
+
+set -euo pipefail
+
+BS_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BS_REPO_ROOT="$(cd "$BS_SCRIPT_DIR/../.." && pwd)"
+
+BROADSWORD_SDK_CACHE="${BROADSWORD_SDK_CACHE:-$HOME/.cache/bs-sdk-src}"
+BROADSWORD_SDK_BUILD="${BROADSWORD_SDK_BUILD:-$HOME/.cache/bs-sdk-build}"
+BROADSWORD_SDK_PREFIX="${BROADSWORD_SDK_PREFIX:-$HOME/.local/share/broadsword-sdk}"
+BROADSWORD_HEAVY_LOCK="${BROADSWORD_HEAVY_LOCK:-$HOME/.cache/bs-locks/heavy-build.lock}"
+BROADSWORD_MIN_MEM_MB="${BROADSWORD_MIN_MEM_MB:-3000}"
+
+BS_CHECK_ONLY=0
+BS_NO_DOWNLOAD=0
+BS_FORCE_BUILD=0
+BS_JOBS_OVERRIDE=""
+
+BS_MISSING_ITEMS=()
+BS_MISSING_APT=()
+BS_SOURCES_JSON_ITEMS=()
+
+bs_log() {
+    printf '[%s] %s\n' "${PKG_ID:-broadsword-sdk}" "$*"
+}
+
+bs_warn() {
+    printf '[%s] WARNING: %s\n' "${PKG_ID:-broadsword-sdk}" "$*" >&2
+}
+
+bs_die() {
+    printf '[%s] ERROR: %s\n' "${PKG_ID:-broadsword-sdk}" "$*" >&2
+    exit 1
+}
+
+bs_usage() {
+    cat <<EOF
+Usage: $(basename "$0") [OPTIONS]
+
+Build or preflight-check ${PKG_ID:-sdk} ${PKG_VERSION:-} for Linux x86_64.
+
+Options:
+  --check         Preflight only: verify tools/libs, verify pinned source SHA-256,
+                  print configure flags, and exit without compiling.
+  --no-download   Do not download missing sources (fail if not already in cache).
+  -j, --jobs N    Override parallel build jobs (default: ${DEFAULT_JOBS:-4}).
+  --force         Rebuild even if install prefix and build-receipt.json exist.
+  -h, --help      Show this help message.
+
+Environment overrides:
+  BROADSWORD_SDK_CACHE   Source archive cache   (default: \$HOME/.cache/bs-sdk-src)
+  BROADSWORD_SDK_BUILD   Out-of-tree build dir  (default: \$HOME/.cache/bs-sdk-build)
+  BROADSWORD_SDK_PREFIX  SDK install root       (default: \$HOME/.local/share/broadsword-sdk)
+  BROADSWORD_HEAVY_LOCK  Heavy-compile flock    (default: \$HOME/.cache/bs-locks/heavy-build.lock)
+  BROADSWORD_SDK_MIRROR  Optional local mirror directory for pinned archives
+  BROADSWORD_BUILD_JOBS  Override default parallel jobs
+  BROADSWORD_MIN_MEM_MB  Minimum available RAM in MB before compile (default: 3000)
+EOF
+}
+
+bs_parse_args() {
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --check)
+                BS_CHECK_ONLY=1
+                shift
+                ;;
+            --no-download)
+                BS_NO_DOWNLOAD=1
+                shift
+                ;;
+            --force)
+                BS_FORCE_BUILD=1
+                shift
+                ;;
+            -j|--jobs)
+                [[ $# -ge 2 ]] || bs_die "Missing value for $1"
+                BS_JOBS_OVERRIDE="$2"
+                shift 2
+                ;;
+            -h|--help)
+                bs_usage
+                exit 0
+                ;;
+            *)
+                bs_die "Unknown argument: $1 (try --help)"
+                ;;
+        esac
+    done
+
+    if [[ -n "$BS_JOBS_OVERRIDE" ]]; then
+        JOBS="$BS_JOBS_OVERRIDE"
+    elif [[ -n "${BROADSWORD_BUILD_JOBS:-}" ]]; then
+        JOBS="$BROADSWORD_BUILD_JOBS"
+    else
+        JOBS="${DEFAULT_JOBS:-4}"
+    fi
+    if ! [[ "$JOBS" =~ ^[1-9][0-9]*$ ]]; then
+        bs_die "Invalid job count: $JOBS"
+    fi
+
+    INSTALL_PREFIX="${BROADSWORD_SDK_PREFIX}/${PKG_ID}-${PKG_VERSION}-linux-x86_64"
+    BUILD_ROOT="${BROADSWORD_SDK_BUILD}/${PKG_ID}-${PKG_VERSION}"
+}
+
+bs_add_missing() {
+    local desc="$1"
+    local apt_pkg="$2"
+    BS_MISSING_ITEMS+=("$desc")
+    local existing
+    for existing in "${BS_MISSING_APT[@]:-}"; do
+        if [[ "$existing" == "$apt_pkg" ]]; then
+            return 0
+        fi
+    done
+    BS_MISSING_APT+=("$apt_pkg")
+}
+
+bs_require_cmd() {
+    local cmd="$1"
+    local apt_pkg="$2"
+    if ! command -v "$cmd" >/dev/null 2>&1; then
+        bs_add_missing "command '$cmd'" "$apt_pkg"
+    fi
+}
+
+bs_require_pkg_config() {
+    local pc_name="$1"
+    local apt_pkg="$2"
+    local min_ver="${3:-}"
+    if ! command -v pkg-config >/dev/null 2>&1; then
+        bs_add_missing "pkg-config module '$pc_name' (pkg-config missing)" "$apt_pkg"
+        return 0
+    fi
+    if ! pkg-config --exists "$pc_name" 2>/dev/null; then
+        bs_add_missing "pkg-config '$pc_name'" "$apt_pkg"
+        return 0
+    fi
+    if [[ -n "$min_ver" ]] && ! pkg-config --atleast-version="$min_ver" "$pc_name" 2>/dev/null; then
+        local found
+        found="$(pkg-config --modversion "$pc_name" 2>/dev/null || echo unknown)"
+        bs_add_missing "pkg-config '$pc_name' >= $min_ver (found $found)" "$apt_pkg"
+    fi
+}
+
+bs_require_header() {
+    local rel_header="$1"
+    local apt_pkg="$2"
+    local candidate
+    for candidate in \
+        "/usr/include/${rel_header}" \
+        "/usr/include/x86_64-linux-gnu/${rel_header}" \
+        "/usr/local/include/${rel_header}"; do
+        if [[ -f "$candidate" ]]; then
+            return 0
+        fi
+    done
+    bs_add_missing "header <${rel_header}>" "$apt_pkg"
+}
+
+bs_require_cmake_or_header() {
+    local cmake_name="$1"
+    local rel_header="$2"
+    local apt_pkg="$3"
+    local dir
+    for dir in \
+        "/usr/lib/x86_64-linux-gnu/cmake/${cmake_name}" \
+        "/usr/lib/cmake/${cmake_name}" \
+        "/usr/share/cmake/${cmake_name}" \
+        "/usr/local/lib/cmake/${cmake_name}"; do
+        if [[ -d "$dir" ]]; then
+            return 0
+        fi
+    done
+    bs_require_header "$rel_header" "$apt_pkg"
+}
+
+bs_check_preflight_deps() {
+    if [[ ${#BS_MISSING_ITEMS[@]} -eq 0 ]]; then
+        bs_log "Preflight tools/libs: OK"
+        return 0
+    fi
+    bs_warn "Missing required system tools/libraries:"
+    local item
+    for item in "${BS_MISSING_ITEMS[@]}"; do
+        printf '  - %s\n' "$item" >&2
+    done
+    printf '\nInstall required Ubuntu packages (script never installs automatically):\n' >&2
+    printf '  sudo apt-get update && sudo apt-get install -y %s\n\n' "${BS_MISSING_APT[*]}" >&2
+    return 1
+}
+
+bs_available_mem_mb() {
+    free -m | awk '/^Mem:/ {print $7}'
+}
+
+bs_check_memory() {
+    local avail
+    avail="$(bs_available_mem_mb)"
+    bs_log "Available memory: ${avail} MB (minimum for build: ${BROADSWORD_MIN_MEM_MB} MB)"
+    if [[ -z "$avail" ]] || ! [[ "$avail" =~ ^[0-9]+$ ]]; then
+        bs_warn "Could not determine available memory from free -m"
+        return 0
+    fi
+    if (( avail < BROADSWORD_MIN_MEM_MB )); then
+        if [[ "$BS_CHECK_ONLY" -eq 1 ]]; then
+            bs_warn "Available memory (${avail} MB) is below ${BROADSWORD_MIN_MEM_MB} MB threshold for building"
+            return 0
+        fi
+        bs_die "Refusing heavy build: available memory ${avail} MB < ${BROADSWORD_MIN_MEM_MB} MB"
+    fi
+}
+
+bs_find_mirror_file() {
+    local rel_path="$1"
+    if [[ -n "${BROADSWORD_SDK_MIRROR:-}" && -f "${BROADSWORD_SDK_MIRROR}/${rel_path}" ]]; then
+        printf '%s\n' "${BROADSWORD_SDK_MIRROR}/${rel_path}"
+        return 0
+    fi
+    if [[ -f "${BS_REPO_ROOT}/sdk-mirror/${rel_path}" ]]; then
+        printf '%s\n' "${BS_REPO_ROOT}/sdk-mirror/${rel_path}"
+        return 0
+    fi
+    if command -v git >/dev/null 2>&1; then
+        local common_git_dir
+        common_git_dir="$(git -C "$BS_REPO_ROOT" rev-parse --git-common-dir 2>/dev/null || true)"
+        if [[ -n "$common_git_dir" ]]; then
+            local main_root
+            main_root="$(cd "$BS_REPO_ROOT" && cd "$common_git_dir/.." && pwd)"
+            if [[ -f "${main_root}/sdk-mirror/${rel_path}" ]]; then
+                printf '%s\n' "${main_root}/sdk-mirror/${rel_path}"
+                return 0
+            fi
+        fi
+    fi
+    return 1
+}
+
+bs_verify_sha256() {
+    local file="$1"
+    local expected="$2"
+    local actual
+    actual="$(sha256sum "$file" | awk '{print $1}')"
+    if [[ "$actual" != "$expected" ]]; then
+        bs_warn "SHA-256 mismatch for $file"
+        bs_warn "  expected: $expected"
+        bs_warn "  actual:   $actual"
+        return 1
+    fi
+    return 0
+}
+
+bs_fetch_source() {
+    local filename="$1"
+    local url="$2"
+    local expected_sha="$3"
+    local mirror_rel="${4:-}"
+
+    mkdir -p "$BROADSWORD_SDK_CACHE"
+    local dest="${BROADSWORD_SDK_CACHE}/${filename}"
+
+    if [[ -f "$dest" ]]; then
+        if bs_verify_sha256 "$dest" "$expected_sha"; then
+            bs_log "Source verified (cached): ${filename} (${expected_sha})"
+            BS_SOURCES_JSON_ITEMS+=("${filename}|${url}|${expected_sha}")
+            return 0
+        fi
+        bs_warn "Removing corrupted cached archive: $dest"
+        rm -f "$dest"
+    fi
+
+    if [[ -n "$mirror_rel" ]]; then
+        local mirror_path
+        if mirror_path="$(bs_find_mirror_file "$mirror_rel")"; then
+            if bs_verify_sha256 "$mirror_path" "$expected_sha"; then
+                local tmp_copy="${dest}.part.$$"
+                cp "$mirror_path" "$tmp_copy"
+                mv -f "$tmp_copy" "$dest"
+                bs_log "Source verified (local mirror): ${filename} (${expected_sha})"
+                BS_SOURCES_JSON_ITEMS+=("${filename}|${url}|${expected_sha}")
+                return 0
+            fi
+            bs_warn "Local mirror file failed SHA-256 check, ignoring: $mirror_path"
+        fi
+    fi
+
+    if [[ "$BS_NO_DOWNLOAD" -eq 1 ]]; then
+        bs_die "Source not cached and --no-download set: ${filename} (expected ${expected_sha} from ${url})"
+    fi
+
+    command -v curl >/dev/null 2>&1 || bs_die "curl is required to download ${url}"
+    bs_log "Downloading ${filename} from ${url} ..."
+    local tmp_dl="${dest}.part.$$"
+    rm -f "$tmp_dl"
+    curl -fL --retry 3 --retry-delay 2 "$url" -o "$tmp_dl"
+    if ! bs_verify_sha256 "$tmp_dl" "$expected_sha"; then
+        rm -f "$tmp_dl"
+        bs_die "Downloaded file failed SHA-256 verification: ${url}"
+    fi
+    mv -f "$tmp_dl" "$dest"
+    bs_log "Source verified (downloaded): ${filename} (${expected_sha})"
+    BS_SOURCES_JSON_ITEMS+=("${filename}|${url}|${expected_sha}")
+}
+
+bs_print_plan() {
+    bs_log "Package:        ${PKG_ID} ${PKG_VERSION} (${PKG_LICENSE}, ${PKG_LINKAGE})"
+    bs_log "Install prefix: ${INSTALL_PREFIX}"
+    bs_log "Build root:     ${BUILD_ROOT}"
+    bs_log "Parallel jobs:  ${JOBS}"
+    bs_log "Heavy lock:     ${BROADSWORD_HEAVY_LOCK}"
+    if [[ ${#CONFIGURE_FLAGS[@]} -gt 0 ]]; then
+        bs_log "Configure flags:"
+        local flag
+        for flag in "${CONFIGURE_FLAGS[@]}"; do
+            printf '  %s\n' "$flag"
+        done
+    fi
+}
+
+bs_run_locked() {
+    bs_check_memory
+    mkdir -p "$(dirname "$BROADSWORD_HEAVY_LOCK")"
+    bs_log "Acquiring heavy build lock: $BROADSWORD_HEAVY_LOCK"
+    flock "$BROADSWORD_HEAVY_LOCK" "$@"
+}
+
+bs_utc_now() {
+    date -u +"%Y-%m-%dT%H:%M:%SZ"
+}
+
+bs_write_receipt() {
+    local started_at="$1"
+    local finished_at="$2"
+    shift 2
+    local flags=("$@")
+
+    local sources_serialized=""
+    local entry
+    for entry in "${BS_SOURCES_JSON_ITEMS[@]}"; do
+        sources_serialized+="${entry}"$'\n'
+    done
+
+    local flags_serialized=""
+    local flag
+    for flag in "${flags[@]}"; do
+        flags_serialized+="${flag}"$'\n'
+    done
+
+    BS_RCPT_PKG_ID="$PKG_ID" \
+    BS_RCPT_PKG_VERSION="$PKG_VERSION" \
+    BS_RCPT_PKG_LICENSE="$PKG_LICENSE" \
+    BS_RCPT_PKG_LINKAGE="$PKG_LINKAGE" \
+    BS_RCPT_INSTALL_PREFIX="$INSTALL_PREFIX" \
+    BS_RCPT_STARTED_AT="$started_at" \
+    BS_RCPT_FINISHED_AT="$finished_at" \
+    BS_RCPT_SOURCES="$sources_serialized" \
+    BS_RCPT_FLAGS="$flags_serialized" \
+    python3 -I - <<'PY'
+import hashlib
+import json
+import os
+import platform
+import shutil
+import stat
+import subprocess
+from pathlib import Path
+
+prefix = Path(os.environ["BS_RCPT_INSTALL_PREFIX"])
+receipt_path = prefix / "build-receipt.json"
+
+def tool_version(cmd):
+    exe = shutil.which(cmd[0])
+    if not exe:
+        return None
+    try:
+        out = subprocess.check_output(cmd, stderr=subprocess.STDOUT, text=True, timeout=10)
+        return out.splitlines()[0].strip() if out.splitlines() else ""
+    except Exception:
+        return None
+
+sources = []
+for line in os.environ.get("BS_RCPT_SOURCES", "").splitlines():
+    if not line.strip():
+        continue
+    name, url, sha256 = line.split("|", 2)
+    sources.append({"name": name, "url": url, "sha256": sha256})
+
+configure_flags = [
+    line for line in os.environ.get("BS_RCPT_FLAGS", "").splitlines() if line != ""
+]
+
+files = []
+for root, dirs, filenames in os.walk(prefix, followlinks=False):
+    dirs.sort()
+    filenames.sort()
+    root_path = Path(root)
+    for dname in list(dirs):
+        p = root_path / dname
+        if p.is_symlink():
+            rel = p.relative_to(prefix).as_posix()
+            files.append({
+                "path": rel,
+                "kind": "symlink",
+                "target": os.readlink(p),
+            })
+            dirs.remove(dname)
+    for fname in filenames:
+        p = root_path / fname
+        if p == receipt_path:
+            continue
+        rel = p.relative_to(prefix).as_posix()
+        st = p.lstat()
+        if stat.S_ISLNK(st.st_mode):
+            files.append({
+                "path": rel,
+                "kind": "symlink",
+                "target": os.readlink(p),
+            })
+        elif stat.S_ISREG(st.st_mode):
+            h = hashlib.sha256()
+            with p.open("rb") as f:
+                for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                    h.update(chunk)
+            files.append({
+                "path": rel,
+                "kind": "file",
+                "mode": f"{stat.S_IMODE(st.st_mode):04o}",
+                "size": st.st_size,
+                "sha256": h.hexdigest(),
+            })
+
+files.sort(key=lambda item: item["path"])
+
+primary = sources[0] if sources else {"url": "", "sha256": ""}
+receipt = {
+    "schema_version": 1,
+    "package": os.environ["BS_RCPT_PKG_ID"],
+    "version": os.environ["BS_RCPT_PKG_VERSION"],
+    "platform": "linux-x86_64",
+    "license": os.environ["BS_RCPT_PKG_LICENSE"],
+    "linkage": os.environ["BS_RCPT_PKG_LINKAGE"],
+    "source_url": primary["url"],
+    "sha256": primary["sha256"],
+    "sources": sources,
+    "configure_flags": configure_flags,
+    "toolchain": {
+        "cc": tool_version(["gcc", "--version"]),
+        "cxx": tool_version(["g++", "--version"]),
+        "clang": tool_version(["clang", "--version"]),
+        "cmake": tool_version(["cmake", "--version"]),
+        "ninja": tool_version(["ninja", "--version"]),
+        "make": tool_version(["make", "--version"]),
+        "nasm": tool_version(["nasm", "--version"]),
+        "ispc": tool_version(["ispc", "--version"]),
+        "python3": tool_version(["python3", "--version"]),
+        "kernel": platform.release(),
+        "machine": platform.machine(),
+    },
+    "started_at": os.environ["BS_RCPT_STARTED_AT"],
+    "finished_at": os.environ["BS_RCPT_FINISHED_AT"],
+    "file_count": len(files),
+    "files": files,
+}
+
+tmp_receipt = prefix / "build-receipt.json.tmp"
+tmp_receipt.write_text(json.dumps(receipt, indent=2, sort_keys=False) + "\n", encoding="utf-8")
+tmp_receipt.replace(receipt_path)
+PY
+    bs_log "Wrote receipt: ${INSTALL_PREFIX}/build-receipt.json"
+}
+
+bs_should_skip_existing() {
+    if [[ "$BS_FORCE_BUILD" -eq 0 && -f "${INSTALL_PREFIX}/build-receipt.json" ]]; then
+        bs_log "Already built (receipt exists at ${INSTALL_PREFIX}/build-receipt.json). Pass --force to rebuild."
+        return 0
+    fi
+    return 1
+}
