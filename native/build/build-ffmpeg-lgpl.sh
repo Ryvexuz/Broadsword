@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # Build LGPL-only FFmpeg 9.1 (+ pinned BSD-2-Clause OpenH264 2.6.0) from upstream source.
-# Zero GPL / nonfree components (--disable-gpl --disable-nonfree --enable-version3).
 
 set -euo pipefail
 
@@ -37,6 +36,8 @@ FFMPEG_FLAGS=(
     "--disable-gpl"
     "--disable-nonfree"
     "--enable-version3"
+    # In 9.1 these pull in GPL-marked perlin.c and qp_table.c even with --disable-gpl.
+    "--disable-filter=perlin,codecview"
     "--disable-libx264"
     "--disable-libx265"
     "--disable-libxvid"
