@@ -172,7 +172,15 @@ cmake --install "$BUILD_DIR"
 
 # OCCT makes FreeType relative to THIRDPARTY_DIR in custom_*.sh. Default
 # that root to the relocated SDK, preserving env.sh's caller override.
-sed -i 's|^  export THIRDPARTY_DIR=.*|  export THIRDPARTY_DIR="${CASROOT}"|' "$INSTALL_PREFIX/bin/env.sh"
+env_script="$INSTALL_PREFIX/bin/env.sh"
+grep -Fxq "  export THIRDPARTY_DIR=\"$INSTALL_PREFIX\"" "$env_script" ||
+    bs_die "Expected OCCT THIRDPARTY_DIR default not found in $env_script"
+sed -i 's|^  export THIRDPARTY_DIR=.*|  export THIRDPARTY_DIR="${CASROOT}"|' "$env_script"
+if grep -Fn -- "$INSTALL_PREFIX" "$INSTALL_PREFIX"/bin/*.sh; then
+    bs_die "OCCT shell scripts still contain the install prefix"
+else
+    [[ $? -eq 1 ]] || bs_die "Could not check OCCT shell scripts for the install prefix"
+fi
 
 mkdir -p "${INSTALL_PREFIX}/share/doc/opencascade"
 cp "${SRC_DIR}/LICENSE_LGPL_21.txt" "${INSTALL_PREFIX}/share/doc/opencascade/LICENSE_LGPL_21.txt"

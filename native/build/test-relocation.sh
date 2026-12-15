@@ -137,6 +137,17 @@ else:
 PY
         ;;
     occt)
+        (
+            # OCCT reads unset variables and changes the loader path.
+            unset CASROOT THIRDPARTY_DIR FREETYPE_DIR
+            set +u
+            source "$bin/env.sh" ""
+            set -u
+            if [[ "$THIRDPARTY_DIR" != "$tmp/sdk" || "$FREETYPE_DIR" != "$tmp/sdk/lib" ]]; then
+                echo "Unexpected OCCT paths for $tmp/sdk: THIRDPARTY_DIR=$THIRDPARTY_DIR FREETYPE_DIR=$FREETYPE_DIR" >&2
+                exit 1
+            fi
+        )
         export FONTCONFIG_FILE="$tmp/sdk/etc/fonts/fonts.conf" FONTCONFIG_PATH="$tmp/sdk/etc/fonts"
         "$bin/fc-match" sans
         python3 -I -B -c 'import ctypes; ctypes.CDLL("./sdk/lib/libTKOpenGl.so")'
