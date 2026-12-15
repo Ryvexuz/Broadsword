@@ -41,7 +41,6 @@ CONFIGURE_FLAGS=(
     "--disable-debug"
     "--extra-cflags=-I${INSTALL_PREFIX}/include"
     "--extra-ldflags=-L${INSTALL_PREFIX}/lib"
-    "--enable-rpath"
 )
 
 bs_require_cmd gcc build-essential
@@ -85,7 +84,7 @@ OPENH264_SRC="${BUILD_ROOT}/openh264-2.6.0"
 
 bs_log "Building pinned OpenH264 2.6.0 (BSD-2-Clause)..."
 bs_check_memory
-make -C "$OPENH264_SRC" -j"$JOBS" PREFIX="$INSTALL_PREFIX" LIBDIR_NAME=lib libraries
+LD_RUN_PATH='$ORIGIN' make -C "$OPENH264_SRC" -j"$JOBS" PREFIX="$INSTALL_PREFIX" LIBDIR_NAME=lib libraries
 make -C "$OPENH264_SRC" PREFIX="$INSTALL_PREFIX" LIBDIR_NAME=lib install-shared
 mkdir -p "${INSTALL_PREFIX}/share/licenses/openh264"
 cp "${OPENH264_SRC}/LICENSE" "${INSTALL_PREFIX}/share/licenses/openh264/LICENSE"
@@ -105,8 +104,11 @@ bs_log "Configuring FFmpeg 9.1 (LGPL-only)..."
 
 bs_log "Compiling FFmpeg 9.1 with -j${JOBS}..."
 bs_check_memory
+# The linker reads LD_RUN_PATH directly. FFmpeg's --enable-rpath embeds libdir.
+export LD_RUN_PATH='$ORIGIN:$ORIGIN/../lib'
 make -C "$FFMPEG_BUILD" -j"$JOBS"
 make -C "$FFMPEG_BUILD" install
+unset LD_RUN_PATH
 
 if [[ -f "${FFMPEG_SRC}/COPYING.LGPLv3" ]]; then
     cp "${FFMPEG_SRC}/COPYING.LGPLv3" "${INSTALL_PREFIX}/LICENSE.txt"

@@ -31,9 +31,6 @@ CONFIGURE_FLAGS=(
     "-DEMBREE_TASKING_SYSTEM=TBB"
     "-DEMBREE_MAX_ISA=AVX2"
     "-DEMBREE_ZIP_MODE=OFF"
-    # The embree target overrides INSTALL_RPATH with $ORIGIN. Append the
-    # external link directory so the loader can also find the shared TBB.
-    "-DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON"
 )
 
 bs_require_cmd cmake cmake
@@ -43,6 +40,7 @@ bs_require_cmd tar tar
 bs_require_cmd curl curl
 bs_require_cmd python3 python3
 bs_require_header tbb/tbb.h libtbb-dev
+bs_require_bootstrap
 
 preflight_ok=1
 bs_check_preflight_deps || preflight_ok=0
@@ -79,16 +77,13 @@ bs_log "Building Embree 4.5.0 with -j${JOBS}..."
 bs_check_memory
 cmake --build "$BUILD_DIR" --parallel "$JOBS"
 cmake --install "$BUILD_DIR"
+bs_bundle_tbb
+bs_fix_rpaths "$INSTALL_PREFIX"
 
 mkdir -p "${INSTALL_PREFIX}/share/doc/embree"
 cp "${SRC_DIR}/LICENSE.txt" "${INSTALL_PREFIX}/share/doc/embree/LICENSE.txt"
 if [[ -f "${SRC_DIR}/third-party-programs.txt" ]]; then
     cp "${SRC_DIR}/third-party-programs.txt" "${INSTALL_PREFIX}/share/doc/embree/third-party-programs.txt"
-fi
-
-deps="$(LD_LIBRARY_PATH= ldd "$INSTALL_PREFIX/lib/libembree4.so")"
-if [[ "$deps" == *"not found"* ]]; then
-    bs_die "Unresolved Embree runtime dependencies: $deps"
 fi
 
 FINISHED_AT="$(bs_utc_now)"

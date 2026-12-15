@@ -33,6 +33,7 @@ PROJ_CONFIGURE_FLAGS=(
     "-DBUILD_SHARED_LIBS=ON"
     "-DENABLE_CURL=ON"
     "-DENABLE_TIFF=ON"
+    "-DEMBED_PROJ_DATA_PATH=OFF"
     "-DBUILD_TESTING=OFF"
     "-DCMAKE_INSTALL_RPATH=\$ORIGIN:\$ORIGIN/../lib"
 )
@@ -65,7 +66,7 @@ GDAL_CONFIGURE_FLAGS=(
     "-DCMAKE_INSTALL_RPATH=\$ORIGIN:\$ORIGIN/../lib"
 )
 
-SQLITE_FLAGS=("--prefix=$INSTALL_PREFIX" --disable-static --enable-shared --disable-readline --enable-rtree)
+SQLITE_FLAGS=("--prefix=$INSTALL_PREFIX" --disable-static --enable-shared --disable-readline --enable-rtree --soname=legacy)
 DEP_FLAGS=(-G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$INSTALL_PREFIX"
     -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF
     '-DCMAKE_INSTALL_RPATH=$ORIGIN:$ORIGIN/../lib')
@@ -139,10 +140,12 @@ mkdir -p "$INSTALL_PREFIX/share/licenses"
     tar -xf "$BROADSWORD_SDK_CACHE/sqlite-autoconf-3500400.tar.gz"
     cd sqlite-autoconf-3500400
     bs_check_memory
-    LDFLAGS="-Wl,-rpath,$INSTALL_PREFIX/lib" ./configure "${SQLITE_FLAGS[@]}"
-    make clean
-    make -j"$JOBS"
-    make install
+    ./configure "${SQLITE_FLAGS[@]}"
+    # Override autosetup's absolute libdir. A real SONAME also prevents
+    # CMake consumers from embedding the full path to libsqlite3.so.
+    export LD_RUN_PATH='$ORIGIN:$ORIGIN/../lib'
+    make -j"$JOBS" LDFLAGS.rpath=
+    make install LDFLAGS.rpath=
 )
 build_gis_dep() {
     local archive=$1 license=$2

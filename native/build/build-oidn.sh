@@ -30,8 +30,7 @@ CONFIGURE_FLAGS=(
     "-DOIDN_DEVICE_HIP=OFF"
     "-DOIDN_DEVICE_METAL=OFF"
     "-DOIDN_APPS=OFF"
-    "-DCMAKE_INSTALL_RPATH=\$ORIGIN:\$ORIGIN/../../tools/lib"
-    "-DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON"
+    "-DOIDN_ZIP_MODE=ON"
 )
 
 bs_require_cmd cmake cmake
@@ -41,6 +40,7 @@ bs_require_cmd python3 python3
 bs_require_cmd tar tar
 bs_require_cmd curl curl
 bs_require_header tbb/tbb.h libtbb-dev
+bs_require_bootstrap
 
 # OIDN 2.5.1 requires ISPC >= 1.30. Bootstrap the Linux x86 compiler in
 # private build storage when the host lacks it. No generator ships in the SDK.
@@ -183,6 +183,8 @@ bs_log "Building OIDN 2.5.1 with -j${JOBS}..."
 bs_check_memory
 cmake --build "$BUILD_DIR" --parallel "$JOBS"
 cmake --install "$BUILD_DIR"
+bs_bundle_tbb
+bs_fix_rpaths "$INSTALL_PREFIX"
 
 mkdir -p "${INSTALL_PREFIX}/doc"
 cp "${SRC_DIR}/LICENSE.txt" "${INSTALL_PREFIX}/doc/LICENSE.txt"

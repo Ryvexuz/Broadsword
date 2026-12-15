@@ -40,7 +40,6 @@ CONFIGURE_FLAGS=(
     "-DPXR_ENABLE_OPENVDB_SUPPORT=OFF"
     "-DPXR_ENABLE_PTEX_SUPPORT=OFF"
     "-DPXR_ENABLE_PRECOMPILED_HEADERS=OFF"
-    "-DCMAKE_INSTALL_RPATH=\$ORIGIN:\$ORIGIN/../lib:\$ORIGIN/../../tools/lib"
 )
 
 bs_require_cmd cmake cmake
@@ -50,6 +49,7 @@ bs_require_cmd tar tar
 bs_require_cmd curl curl
 bs_require_cmd python3 python3
 bs_require_header tbb/tbb.h libtbb-dev
+bs_require_bootstrap
 bs_require_pkg_config zlib zlib1g-dev
 
 preflight_ok=1
@@ -87,6 +87,8 @@ bs_log "Building OpenUSD 26.08 with -j${JOBS}..."
 bs_check_memory
 cmake --build "$BUILD_DIR" --parallel "$JOBS"
 cmake --install "$BUILD_DIR"
+bs_bundle_tbb
+bs_fix_rpaths "$INSTALL_PREFIX"
 
 mkdir -p "${INSTALL_PREFIX}/share/licenses/openusd"
 cp "${SRC_DIR}/LICENSE.txt" "${SRC_DIR}/NOTICE.txt" "${INSTALL_PREFIX}/share/licenses/openusd/"

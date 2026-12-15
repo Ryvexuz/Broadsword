@@ -315,6 +315,10 @@ bs_fetch_source() {
 
 # Private build tool only. Never install or link patchelf into an SDK.
 BS_PATCHELF="$BROADSWORD_SDK_BUILD/tools-1/patchelf-0.18.0/src/patchelf"
+bs_require_bootstrap() {
+    [[ -x "$BS_PATCHELF" ]] || bs_die "Run build-tools.sh first to build private patchelf"
+}
+
 bs_fetch_patchelf() {
     bs_fetch_source patchelf-0.18.0.tar.bz2 \
         https://github.com/NixOS/patchelf/releases/download/0.18.0/patchelf-0.18.0.tar.bz2 \
@@ -366,6 +370,14 @@ bs_clean_package() {
 
 bs_utc_now() {
     date -u +"%Y-%m-%dT%H:%M:%SZ"
+}
+
+# Carry the runtime and its optional allocator with each consumer. Dereference
+# the SONAME symlinks so a copy works without the build-time tools directory.
+bs_bundle_tbb() {
+    mkdir -p "$INSTALL_PREFIX/share/licenses"
+    cp -L "$BS_TOOLS/lib/libtbb.so.12" "$BS_TOOLS/lib/libtbbmalloc.so.2" "$INSTALL_PREFIX/lib/"
+    cp "$BS_TOOLS/share/licenses/oneTBB.txt" "$INSTALL_PREFIX/share/licenses/"
 }
 
 bs_fix_rpaths() {

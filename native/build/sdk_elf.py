@@ -69,7 +69,7 @@ def inspect(prefix, patchelf=None):
             ):
                 relative = os.path.relpath(prefix / "lib", path.parent)
                 search = "$ORIGIN"
-                if relative != "." and path.parent == prefix / "bin":
+                if not path.parent.is_relative_to(prefix / "lib"):
                     search += "/" + relative
                 command(patchelf, "--set-rpath", search, path)
                 tags = dynamic(path)

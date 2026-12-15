@@ -41,6 +41,7 @@ CONFIGURE_FLAGS=(
     "-DCMAKE_INSTALL_RPATH=\$ORIGIN"
 )
 
+bs_require_bootstrap
 bs_require_cmd cmake cmake
 bs_require_cmd ninja ninja-build
 bs_require_cmd g++ build-essential
@@ -136,12 +137,13 @@ export PKG_CONFIG_PATH="$INSTALL_PREFIX/lib/pkgconfig:$PKG_CONFIG_PATH"
     (
         cd fontconfig-2.16.0
         export PATH="$BUILD_ROOT/host/bin:$PATH"
-        export LDFLAGS="-Wl,-rpath,$INSTALL_PREFIX/lib"
+        export LD_RUN_PATH='$ORIGIN:$ORIGIN/../lib'
         ./configure --prefix="$INSTALL_PREFIX" --disable-static --enable-shared \
             --disable-docs --disable-cache-build --with-default-fonts=/usr/share/fonts
         make -j"$JOBS"
         make install
     )
+    bs_fix_rpaths "$INSTALL_PREFIX"
     mkdir -p "$INSTALL_PREFIX/share/licenses"
     cp freetype-2.14.2/docs/FTL.TXT "$INSTALL_PREFIX/share/licenses/"
     cp fontconfig-2.16.0/COPYING "$INSTALL_PREFIX/share/licenses/fontconfig.txt"
