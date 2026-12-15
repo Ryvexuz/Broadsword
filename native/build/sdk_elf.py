@@ -53,6 +53,7 @@ def dependencies(path, prefix):
     if "not found" in output:
         raise ValueError(f"{path}: unresolved runtime dependency\n{output}")
     system = []
+    sdk_root = Path(os.environ.get("BROADSWORD_SDK_PREFIX", prefix.parent)).resolve()
     for name, target in re.findall(r"^\s*(\S+) => (/.+?) \(0x", output, re.M):
         reject_gpl(path, name)
         resolved = Path(target).resolve(strict=True)
@@ -60,7 +61,6 @@ def dependencies(path, prefix):
             continue
         if (prefix / "lib" / name).exists() or (path.parent / name).exists():
             raise ValueError(f"{path}: bundled {name} resolved to {target}")
-        sdk_root = Path(os.environ.get("BROADSWORD_SDK_PREFIX", prefix.parent)).resolve()
         if resolved.is_relative_to(sdk_root) and sdk_root != Path("/"):
             raise ValueError(f"{path}: dependency outside package: {target}")
         system.append(name)
@@ -90,9 +90,13 @@ def inspect(prefix, patchelf=None):
                 command(patchelf, "--set-rpath", search, path)
                 tags = dynamic(path)
         validate(path, prefix, tags)
-        if tags["needed"]:
-            system.update(dependencies(path, prefix))
         records[str(path.relative_to(prefix))] = tags
+
+    # Repair the entire tree before running ldd. An executable may need a
+    # library whose own dependencies are sorted later in the tree.
+    for relative, tags in records.items():
+        if tags["needed"]:
+            system.update(dependencies(prefix / relative, prefix))
     return {"elf": records, "system_libraries": sorted(system)}
 
 
