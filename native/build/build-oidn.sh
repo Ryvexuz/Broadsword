@@ -85,7 +85,8 @@ bootstrap_ispc() (
 
     # LLD needs libxml2.so.2. Keep its loader path local to the bootstrap.
     bs_build_zlib "$prefix"
-    bs_build_runtime libxml2-2.13.9 Copyright libxml2 "$prefix" -DLIBXML2_WITH_PYTHON=OFF
+    bs_build_runtime libxml2-2.13.9 Copyright libxml2 "$prefix" -DLIBXML2_WITH_PYTHON=OFF \
+        -DLIBXML2_WITH_LZMA=OFF -DLIBXML2_WITH_ZLIB=OFF -DLIBXML2_WITH_ICU=OFF
     export LD_LIBRARY_PATH="$prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     export PATH="$prefix/bin:$llvm_bin:$PATH"
     for archive in m4-1.4.20.tar.xz bison-3.8.2.tar.xz flex-2.6.4.tar.gz; do
@@ -134,6 +135,11 @@ bootstrap_ispc() (
     cmake -G Ninja -S ispc-1.30.0 -B ispc-build -DCMAKE_BUILD_TYPE=Release \
         -DLLVM_CONFIG_EXECUTABLE="$llvm_bin/llvm-config" \
         -DCMAKE_C_COMPILER="$llvm_bin/clang" -DCMAKE_CXX_COMPILER="$llvm_bin/clang++" \
+        -DCMAKE_AR="$llvm_bin/llvm-ar" -DCMAKE_RANLIB="$llvm_bin/llvm-ranlib" \
+        -DCMAKE_C_COMPILER_AR="$llvm_bin/llvm-ar" -DCMAKE_CXX_COMPILER_AR="$llvm_bin/llvm-ar" \
+        -DCMAKE_C_COMPILER_RANLIB="$llvm_bin/llvm-ranlib" -DCMAKE_CXX_COMPILER_RANLIB="$llvm_bin/llvm-ranlib" \
+        -DCMAKE_C_COMPILER_CLANG_SCAN_DEPS="$llvm_bin/clang-scan-deps" \
+        -DCMAKE_CXX_COMPILER_CLANG_SCAN_DEPS="$llvm_bin/clang-scan-deps" \
         -DCMAKE_EXE_LINKER_FLAGS="$ldflags" -DCMAKE_BUILD_RPATH="$prefix/lib" \
         "-DCMAKE_CXX_STANDARD_LIBRARIES=-L$prefix/lib -lzstd -lz" \
         -DISPC_INCLUDE_EXAMPLES=OFF -DISPC_INCLUDE_TESTS=OFF -DISPC_INCLUDE_RT=OFF \
