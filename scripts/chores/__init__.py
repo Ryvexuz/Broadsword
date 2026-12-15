@@ -4,7 +4,7 @@ from ._common import Chore, ChoreResult
 
 _MODULE = {"usage_log": "usage", "usage_scan": "usage",
            "check_suite": "suite", "pre_push_report": "suite", "sdk_build": "sdk",
-           "safe_commit_push": "publish"}
+           "safe_commit_push": "publish", "review_run": "review"}
 __all__ = ["ChoreResult", *_MODULE]
 
 
