@@ -100,7 +100,7 @@ bootstrap_ispc() (
     done
     cmake -G Ninja -S clang -B clang-build -DCMAKE_BUILD_TYPE=Release \
         -DLLVM_DIR="$llvm_lib/cmake/llvm" -DCLANG_TABLEGEN="$llvm_bin/clang-tblgen" \
-        -DCLANG_INCLUDE_TESTS=OFF -DCLANG_INCLUDE_DOCS=OFF
+        -DLLVM_INCLUDE_TESTS=OFF -DCLANG_INCLUDE_TESTS=OFF -DCLANG_INCLUDE_DOCS=OFF
     cmake --build clang-build --target clang-headers --parallel "$JOBS"
 
     bs_check_memory
