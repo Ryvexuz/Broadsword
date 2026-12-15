@@ -120,6 +120,13 @@ bootstrap_ispc() (
     # does not discover the Debian multiarch include directory automatically.
     export C_INCLUDE_PATH="/usr/include/$(gcc -print-multiarch)${C_INCLUDE_PATH:+:$C_INCLUDE_PATH}"
     # ISPC unconditionally requests an i686 sysroot too. OIDN is x86_64-only.
+    grep -Fq 'builtin_to_cpp(32 linux x86)' ispc-1.30.0/cmake/GenerateBuiltins.cmake ||
+        bs_die "ISPC x86 dispatcher rule not found"
+    grep -Fq '"x86,32"' ispc-1.30.0/cmake/GenericTargets.cmake ||
+        bs_die "ISPC x86 generic target not found"
+    local loops
+    loops="$(sed -n '/if (X86_ENABLED)/,/# XE targets/p' ispc-1.30.0/cmake/CommonStdlibBuiltins.cmake)"
+    [[ "$loops" == *'foreach (bit 32 64)'* ]] || bs_die "ISPC x86 builtins loop not found"
     sed -i '/builtin_to_cpp(32 linux x86)/d' ispc-1.30.0/cmake/GenerateBuiltins.cmake
     sed -i '/"x86,32"/d' ispc-1.30.0/cmake/GenericTargets.cmake
     sed -i '/if (X86_ENABLED)/,/# XE targets/s/foreach (bit 32 64)/foreach (bit 64)/' \
