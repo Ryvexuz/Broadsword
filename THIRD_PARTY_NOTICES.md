@@ -358,6 +358,15 @@ Key adopted libraries include `faer` (`0.24.4`, `MIT`), `libm` (`0.2.16`, `MIT`)
 
 All native C/C++ dependencies follow ADR 0003 Option B2 / ADR 0005 (**zero GPL linkage**: permissive static/header/dynamic or unmodified dynamic LGPL only; license files staged in `shared/native/`).
 
+### Linux host dependencies
+
+The [Linux x86-64 SDKs](native/build/README.md) target Debian and Ubuntu with
+system OpenSSL 3 (Apache-2.0). The distribution supplies and updates
+`libssl.so.3` and `libcrypto.so.3` for curl in PROJ/GDAL. The OpenSSL components
+listed in the staged bundle inventory below are separate from these Linux
+builds. curl uses the host CA bundle at `/etc/ssl/certs/ca-certificates.crt`
+and certificate directory `/etc/ssl/certs`. Stock RHEL 8 lacks OpenSSL 3.
+
 ### Top-Level Native Bundles (10 Packages)
 
 | Bundle ID | Version | SPDX License | Linkage | Staged Path | SHA-256 (or Component Bundle Digest) | License Files |

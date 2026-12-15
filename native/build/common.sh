@@ -387,7 +387,7 @@ bs_bundle_tbb() {
 }
 
 bs_fix_rpaths() {
-    python3 -I -B "$BS_SCRIPT_DIR/sdk_elf.py" "$1" --patchelf "$BS_PATCHELF" >/dev/null ||
+    python3 -I -B "$BS_SCRIPT_DIR/sdk_elf.py" "$1" --package "$PKG_ID" --patchelf "$BS_PATCHELF" >/dev/null ||
         bs_die "ELF relocation failed for $1"
 }
 
@@ -527,7 +527,8 @@ if os.environ["BS_RCPT_ACTION"] == "verify":
 
 # Read back the installed dynamic tables independently of any repair step.
 audit = json.loads(subprocess.check_output([
-    sys.executable, "-I", "-B", os.environ["BS_RCPT_ELF_SCRIPT"], prefix
+    sys.executable, "-I", "-B", os.environ["BS_RCPT_ELF_SCRIPT"], prefix,
+    "--package", os.environ["BS_RCPT_PKG_ID"],
 ]))
 
 primary = sources[0] if sources else {"url": "", "sha256": ""}

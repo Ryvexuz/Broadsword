@@ -1,6 +1,7 @@
 """Exercise the SDK ELF audit without installed SDKs or Linux tools."""
 
 import importlib.util
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -83,6 +84,103 @@ class SdkElfTests(unittest.TestCase):
         result = self.audit("(RUNPATH) Library runpath: [$ORIGIN/../lib]")
         tags = result["elf"][str(Path("lib") / "libsample.so")]
         self.assertEqual(tags["runpath"], ["$ORIGIN/../lib"])
+
+
+class SystemLibraryTests(unittest.TestCase):
+    def setUp(self):
+        # Use real paths and stand in for the two Linux tools on Windows CI.
+        tmp = tempfile.TemporaryDirectory(dir=Path.cwd())
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        self.prefix = root / "sdks" / "relocated"
+        self.prefix.mkdir(parents=True)
+        self.host = root / "system libs"
+        self.host.mkdir()
+        self.tool = self.prefix / "tool"
+        self.tool.write_bytes(b"\x7fELF")
+        self.outputs = {}
+        self.lines = []
+        self.enterContext(patch.object(sdk_elf, "SYSTEM_DIRS", {self.host}))
+        self.enterContext(patch.object(sdk_elf, "command", side_effect=lambda *args: self.outputs[args]))
+
+    def resolve(self, name, *, directory=None, soname=None, bare=False):
+        target = (directory or self.host) / name
+        target.touch()
+        path = target.as_posix().removeprefix(target.drive)
+        mapping = "" if bare else f"{name} => "
+        self.lines.append(f"\t{mapping}{path} (0x00007f00)")
+        self.outputs["readelf", "-dW", target] = f"(SONAME) Library soname: [{soname or name}]"
+
+    def audit(self, *needed, package=None):
+        self.outputs["readelf", "-dW", self.tool] = "\n".join(
+            f"(NEEDED) Shared library: [{name}]" for name in needed
+        )
+        self.outputs["ldd", self.tool] = "\n".join(self.lines)
+        return sdk_elf.inspect(self.prefix, package=package)
+
+    def test_relocated_curl_and_interpreter(self):
+        (self.prefix / "build-receipt.json").write_text(json.dumps({"package": "proj-gdal"}))
+        self.lines.append("\tlinux-vdso.so.1 (0x00007f00)")
+        self.resolve("libcurl.so.4", directory=self.prefix)
+        self.resolve("libssl.so.3")
+        self.resolve("libcrypto.so.3")
+        self.resolve("ld-linux-x86-64.so.2", bare=True)
+        result = self.audit("libcurl.so.4", "ld-linux-x86-64.so.2")
+        self.assertEqual(result["system_libraries"], ["libcrypto.so.3", "libssl.so.3"])
+
+    def test_unlisted_system_library_direct_and_indirect(self):
+        self.resolve("libc.so.6")
+        self.resolve("libsqlite3.so.0")
+        for direct in ("libc.so.6", "libsqlite3.so.0"):
+            with self.subTest(direct=direct), self.assertRaisesRegex(
+                ValueError, r"disallowed system library libsqlite3\.so\.0"
+            ):
+                self.audit(direct, package="proj-gdal")
+
+    def test_package_exceptions_do_not_leak(self):
+        for package, name in (
+            ("proj-gdal", "libssl.so.3"),
+            ("proj-gdal", "libcrypto.so.3"),
+            ("occt", "libGL.so.1"),
+            ("lldb-dap", "libatomic.so.1"),
+        ):
+            with self.subTest(name=name):
+                self.lines.clear()
+                self.resolve(name)
+                self.assertEqual(self.audit(name, package=package)["system_libraries"], [name])
+                # A copied or stale list in a receipt cannot authorize a library.
+                (self.prefix / "build-receipt.json").write_text(json.dumps({
+                    "package": "sdl3", "allowed_system_libraries": [name],
+                }))
+                with self.assertRaisesRegex(ValueError, "disallowed system library"):
+                    self.audit(name)
+
+    def test_allowed_name_outside_system_directories(self):
+        self.resolve("libc.so.6", directory=self.host.parent)
+        with self.assertRaisesRegex(ValueError, "outside system directories"):
+            self.audit("libc.so.6")
+
+    def test_bare_loader_outside_system_directories(self):
+        self.resolve("libc.so.6")
+        self.resolve("ld-linux-x86-64.so.2", directory=self.host.parent, bare=True)
+        with self.assertRaisesRegex(ValueError, "outside system directories"):
+            self.audit("libc.so.6")
+
+    def test_wrong_soname_in_system_directory(self):
+        self.resolve("libm.so.6", soname="libother.so.1")
+        with self.assertRaisesRegex(ValueError, "expected SONAME"):
+            self.audit("libm.so.6")
+
+    def test_missing_direct_mapping(self):
+        self.resolve("libc.so.6")
+        with self.assertRaisesRegex(ValueError, r"DT_NEEDED absent from ldd: .*libfoo"):
+            self.audit("libc.so.6", "libfoo.so.1")
+
+    def test_unparsed_indirect_mapping(self):
+        self.resolve("libc.so.6")
+        self.lines.append("libfoo.so.1 => relative/libfoo.so.1 (0x00007f00)")
+        with self.assertRaisesRegex(ValueError, "unrecognized ldd result"):
+            self.audit("libc.so.6")
 
 
 if __name__ == "__main__":
