@@ -27,7 +27,20 @@ jobs:
   python-scripts:
     runs-on: windows-latest
     steps:
+      # Roadmap evidence includes tags and ancestor commits in both histories.
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+      - name: Check out Forge for workspace integration tests
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: Ryvexuz/forge
+          ref: c0fa33e738d24f14669a0cd1a5cfeb88d5b76551
+          path: projects/forge
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch locked dependencies for offline license checks
+        run: cargo fetch --locked --manifest-path projects/forge/Cargo.toml
       - name: Test scripts
         run: python -I -B -m unittest discover -s scripts
 
