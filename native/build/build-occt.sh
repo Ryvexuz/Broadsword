@@ -25,6 +25,9 @@ CONFIGURE_FLAGS=(
     "-DCMAKE_BUILD_TYPE=Release"
     "-DCMAKE_INSTALL_PREFIX=${INSTALL_PREFIX}"
     "-DBUILD_LIBRARY_TYPE=Shared"
+    "-D3RDPARTY_FREETYPE_DIR=$INSTALL_PREFIX"
+    "-D3RDPARTY_GLX_DIR=$BUILD_ROOT/graphics"
+    "-DBUILD_USE_PCH=ON"
     "-DINSTALL_DIR_LIB=lib"
     "-DINSTALL_DIR_BIN=bin"
     "-DINSTALL_DIR_INCLUDE=include/opencascade"
@@ -46,16 +49,34 @@ bs_require_cmd pkg-config pkg-config
 bs_require_cmd tar tar
 bs_require_cmd curl curl
 bs_require_cmd python3 python3
-bs_require_pkg_config freetype2 libfreetype-dev
-bs_require_pkg_config fontconfig libfontconfig-dev
-bs_require_header X11/Xlib.h libx11-dev
-bs_require_header GL/gl.h libgl-dev
-bs_require_header EGL/egl.h libegl-dev
+bs_require_cmd gcc build-essential
+bs_require_cmd make build-essential
+bs_require_cmd xz xz-utils
+bs_require_pkg_config expat libexpat1-dev
+bs_require_pkg_config zlib zlib1g-dev
+for pair in libX11.so.6:libx11-6 libGL.so.1:libgl1 libEGL.so.1:libegl1; do
+    soname="${pair%:*}"
+    if [[ ! -f "$(gcc -print-file-name="$soname")" ]]; then
+        bs_add_missing "$soname runtime" "${pair#*:}"
+    fi
+done
 
 preflight_ok=1
 bs_check_preflight_deps || preflight_ok=0
 bs_check_memory
 bs_fetch_source "$OCCT_ARCHIVE" "$OCCT_URL" "$OCCT_SHA256"
+bs_fetch_source freetype-2.14.2.tar.xz https://download.savannah.gnu.org/releases/freetype/freetype-2.14.2.tar.xz \
+    4b62dcab4c920a1a860369933221814362e699e26f55792516d671e6ff55b5e1
+bs_fetch_source gperf-3.1.tar.gz https://mirrors.kernel.org/gnu/gperf/gperf-3.1.tar.gz \
+    588546b945bba4b70b6a3a616e80b4ab466e3f33024a352fc2198112cdbb3ae2
+bs_fetch_source fontconfig-2.16.0.tar.xz https://www.freedesktop.org/software/fontconfig/release/fontconfig-2.16.0.tar.xz \
+    6a33dc555cc9ba8b10caf7695878ef134eeb36d0af366041f639b1da9b6ed220
+bs_fetch_source xorgproto-2024.1.tar.xz https://www.x.org/releases/individual/proto/xorgproto-2024.1.tar.xz \
+    372225fd40815b8423547f5d890c5debc72e88b91088fbfb13158c20495ccb59
+bs_fetch_source libX11-1.8.13.tar.xz https://www.x.org/releases/individual/lib/libX11-1.8.13.tar.xz \
+    69606f485c2c07c14ef64f75b7bb326d48587af33795d9ab3e607c0b5f94f11c
+bs_fetch_source libglvnd-1.7.0.tar.gz https://github.com/NVIDIA/libglvnd/archive/refs/tags/v1.7.0.tar.gz \
+    073e7292788d4d3eeb45ea6c7bdcce9bfdb3b3eef8d7dbd47f2f30dce046ef98
 bs_print_plan
 
 if [[ "$BS_CHECK_ONLY" -eq 1 ]]; then
@@ -73,7 +94,7 @@ if bs_should_skip_existing; then
 fi
 
 STARTED_AT="$(bs_utc_now)"
-rm -rf "$BUILD_ROOT"
+rm -f "$INSTALL_PREFIX/build-receipt.json"
 mkdir -p "$BUILD_ROOT" "$INSTALL_PREFIX"
 
 bs_log "Extracting ${OCCT_ARCHIVE}..."
@@ -81,6 +102,53 @@ tar -xzf "${BROADSWORD_SDK_CACHE}/${OCCT_ARCHIVE}" -C "$BUILD_ROOT"
 SRC_DIR="${BUILD_ROOT}/OCCT-8_0_2"
 BUILD_DIR="${BUILD_ROOT}/build"
 
+# Pair upstream public headers with the host's actual X11 and GL dispatch
+# libraries. Keep linker names private to the build, outside the SDK.
+graphics="$BUILD_ROOT/graphics"
+mkdir -p "$graphics/include" "$graphics/lib"
+for archive in xorgproto-2024.1.tar.xz libX11-1.8.13.tar.xz libglvnd-1.7.0.tar.gz; do
+    tar -xf "$BROADSWORD_SDK_CACHE/$archive" -C "$graphics" --strip-components=1 \
+        --wildcards '*/include/*'
+done
+for soname in libX11.so.6 libGL.so.1 libEGL.so.1; do
+    ln -sfn "$(gcc -print-file-name="$soname")" "$graphics/lib/${soname%.*}"
+done
+export CMAKE_PREFIX_PATH="$graphics:$INSTALL_PREFIX:$CMAKE_PREFIX_PATH"
+export CPATH="$graphics/include:$INSTALL_PREFIX/include${CPATH:+:$CPATH}"
+export LIBRARY_PATH="$graphics/lib:$INSTALL_PREFIX/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
+export PKG_CONFIG_PATH="$INSTALL_PREFIX/lib/pkgconfig:$PKG_CONFIG_PATH"
+(
+    cd "$BUILD_ROOT"
+    tar -xf "$BROADSWORD_SDK_CACHE/freetype-2.14.2.tar.xz"
+    tar -xf "$BROADSWORD_SDK_CACHE/gperf-3.1.tar.gz"
+    tar -xf "$BROADSWORD_SDK_CACHE/fontconfig-2.16.0.tar.xz"
+    bs_check_memory
+    cmake -G Ninja -S freetype-2.14.2 -B ft-build -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$INSTALL_PREFIX" -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=ON
+    cmake --build ft-build --parallel "$JOBS"
+    cmake --install ft-build
+    bs_check_memory
+    (
+        cd gperf-3.1
+        ./configure --prefix="$BUILD_ROOT/host"
+        make -j"$JOBS"
+        make install
+    )
+    bs_check_memory
+    (
+        cd fontconfig-2.16.0
+        export PATH="$BUILD_ROOT/host/bin:$PATH"
+        export LDFLAGS="-Wl,-rpath,$INSTALL_PREFIX/lib"
+        ./configure --prefix="$INSTALL_PREFIX" --disable-static --enable-shared \
+            --disable-docs --disable-cache-build --with-default-fonts=/usr/share/fonts
+        make -j"$JOBS"
+        make install
+    )
+    mkdir -p "$INSTALL_PREFIX/share/licenses"
+    cp freetype-2.14.2/docs/FTL.TXT "$INSTALL_PREFIX/share/licenses/"
+    cp fontconfig-2.16.0/COPYING "$INSTALL_PREFIX/share/licenses/fontconfig.txt"
+)
+bs_check_memory
 bs_log "Configuring OCCT 8.0.2 (no VTK, shared LGPL-2.1)..."
 cmake -S "$SRC_DIR" -B "$BUILD_DIR" "${CONFIGURE_FLAGS[@]}"
 
