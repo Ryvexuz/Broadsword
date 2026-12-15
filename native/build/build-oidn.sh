@@ -62,6 +62,8 @@ fetch_ispc_sources() {
         9bba0214ccf7f1079c5d59210045227bcf619519840ebfa80cd3849cff5a5bf2
     bs_fetch_source flex-2.6.4.tar.gz https://github.com/westes/flex/releases/download/v2.6.4/flex-2.6.4.tar.gz \
         e87aae032bf07c26f85ac0ed3250998c37621d95f8bd748b31f15b33c45ee995
+    bs_fetch_source zstd-1.5.7.tar.gz https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz \
+        eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3
     local base=https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8
     bs_fetch_source cmake-21.1.8.src.tar.xz "$base/cmake-21.1.8.src.tar.xz" \
         85735f20fd8c81ecb0a09abb0c267018475420e93b65050cc5b7634eab744de9
@@ -92,6 +94,15 @@ bootstrap_ispc() (
             make install
         )
     done
+
+    # LLVM's exported LLVMSupport target requires shared zstd at configure time.
+    bs_check_memory
+    tar -xf "$BROADSWORD_SDK_CACHE/zstd-1.5.7.tar.gz"
+    cmake -G Ninja -S zstd-1.5.7/build/cmake -B zstd-build -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX="$prefix" -DZSTD_BUILD_PROGRAMS=OFF -DZSTD_BUILD_STATIC=OFF
+    cmake --build zstd-build --parallel "$JOBS"
+    cmake --install zstd-build
+    export CMAKE_PREFIX_PATH="$prefix:$CMAKE_PREFIX_PATH"
 
     # Generate Clang's development headers using the host's matching TableGen
     # and link to its real shared clang-cpp and LLVM libraries.
