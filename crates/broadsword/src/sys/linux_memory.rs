@@ -14,21 +14,30 @@ pub fn ram() -> Result<Ram, String> {
 
 pub(crate) fn ram_status() -> Result<RamStatus, String> {
     let host = posix_parse::proc_meminfo(&read("/proc/meminfo")?)?;
-    available_ram(host)
+    available_ram(host, Path::new("/proc/self"))
 }
 
-fn available_ram(host: Ram) -> Result<RamStatus, String> {
+fn available_ram(host: Ram, proc_self: &Path) -> Result<RamStatus, String> {
     let mut status = RamStatus::from(host);
-    let groups = read("/proc/self/cgroup")?;
-    if let Some(group) = groups.lines().find_map(|line| line.strip_prefix("0::")) {
-        let (mount, relative) = cgroup_mount(group, &read("/proc/self/mountinfo")?)?;
+    if let Some((mount, relative)) = visible_cgroup(proc_self) {
         status.include_cgroups(&mount, &relative)?;
     }
     Ok(status)
 }
 
+// A container can expose host meminfo without exposing its cgroup hierarchy.
+fn visible_cgroup(proc_self: &Path) -> Option<(PathBuf, PathBuf)> {
+    let groups = fs::read_to_string(proc_self.join("cgroup")).ok()?;
+    let group = groups.lines().find_map(|line| line.strip_prefix("0::"))?;
+    let mounts = fs::read_to_string(proc_self.join("mountinfo")).ok()?;
+    cgroup_mount(group, &mounts)
+}
+
 impl RamStatus {
     fn include_cgroups(&mut self, mount: &Path, relative: &Path) -> Result<(), String> {
+        if !mount.join(relative).is_dir() {
+            return Ok(());
+        }
         // An unlimited leaf can share a finite parent with busy siblings.
         // Include the mount itself, which may be the root of a delegated subtree.
         for ancestor in relative.ancestors() {
@@ -44,18 +53,26 @@ impl RamStatus {
 
 /// Use the widest visible v2 mount covering our membership. Both paths in
 /// mountinfo are escaped, whereas /proc/self/cgroup gives the literal path.
-fn cgroup_mount(group: &str, mounts: &str) -> Result<(PathBuf, PathBuf), String> {
+fn cgroup_mount(group: &str, mounts: &str) -> Option<(PathBuf, PathBuf)> {
     fn unescape(field: &str) -> PathBuf {
-        field
-            .replace("\\040", " ")
-            .replace("\\011", "\t")
-            .replace("\\012", "\n")
-            .replace("\\134", "\\")
-            .into()
+        use std::os::unix::ffi::OsStringExt;
+
+        let mut bytes = field.as_bytes();
+        let mut path = Vec::with_capacity(bytes.len());
+        while let Some((&byte, rest)) = bytes.split_first() {
+            if let [b'\\', a @ b'0'..=b'3', b @ b'0'..=b'7', c @ b'0'..=b'7', tail @ ..] = bytes {
+                path.push((a - b'0') * 64 + (b - b'0') * 8 + (c - b'0'));
+                bytes = tail;
+            } else {
+                path.push(byte);
+                bytes = rest;
+            }
+        }
+        std::ffi::OsString::from_vec(path).into()
     }
     let group = Path::new(group);
     if !group.is_absolute() || group.components().any(|c| c == Component::ParentDir) {
-        return Err("invalid or inaccessible path in /proc/self/cgroup".into());
+        return None;
     }
     mounts
         .lines()
@@ -69,7 +86,6 @@ fn cgroup_mount(group: &str, mounts: &str) -> Result<(PathBuf, PathBuf), String>
             Some((mount, relative.to_path_buf()))
         })
         .max_by_key(|(_, relative)| relative.components().count())
-        .ok_or_else(|| "no visible cgroup2 mount for /proc/self/cgroup".to_string())
 }
 
 fn cgroup_ram(dir: &Path) -> Result<Option<Ram>, String> {
@@ -78,7 +94,6 @@ fn cgroup_ram(dir: &Path) -> Result<Option<Ram>, String> {
         // The real root and groups without the memory controller have no pair.
         Err(e)
             if e.kind() == std::io::ErrorKind::NotFound
-                && dir.is_dir()
                 && matches!(dir.join("memory.current").try_exists(), Ok(false)) =>
         {
             return Ok(None)
@@ -99,10 +114,32 @@ fn cgroup_ram(dir: &Path) -> Result<Option<Ram>, String> {
         .trim()
         .parse::<u64>()
         .map_err(|_| format!("invalid {}", path.display()))?;
+    // memory.current includes reclaimable file cache. The counters can race.
+    let used = current.saturating_sub(inactive_file(dir)?);
     Ok(Some(Ram {
         total,
-        avail: total.saturating_sub(current),
+        avail: total.saturating_sub(used),
     }))
+}
+
+fn inactive_file(dir: &Path) -> Result<u64, String> {
+    let path = dir.join("memory.stat");
+    let stat = match fs::read_to_string(&path) {
+        Ok(stat) => stat,
+        // If the cache counter is absent, keep the hard limit and discount nothing.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+    };
+    for line in stat.lines() {
+        let mut fields = line.split_ascii_whitespace();
+        if fields.next() == Some("inactive_file") {
+            return fields
+                .next()
+                .and_then(|n| n.parse().ok())
+                .ok_or_else(|| format!("invalid inactive_file in {}", path.display()));
+        }
+    }
+    Ok(0)
 }
 
 /// CommitLimit already includes swap. In heuristic and always-overcommit
@@ -111,9 +148,10 @@ pub fn commit() -> Result<Commit, String> {
     let mode = read("/proc/sys/vm/overcommit_memory")?;
     match host_budget(&mode, &read("/proc/meminfo")?)? {
         Budget::Physical(host) => {
-            let Ram { avail, total } = available_ram(host)?.effective;
+            let Ram { avail, total } = available_ram(host, Path::new("/proc/self"))?.effective;
             Ok(Commit { avail, total })
         }
+        // Mode 2 enforces a system-wide commit budget independent of cgroup RAM limits.
         Budget::Strict(commit) => Ok(commit),
     }
 }
@@ -209,22 +247,136 @@ mod tests {
             cgroup_mount(group, &both).unwrap().0,
             Path::new("/sys/fs/cgroup")
         );
-        assert!(cgroup_mount("/other", subtree).is_err());
-        assert!(cgroup_mount("/../other", &both).is_err());
+        assert!(cgroup_mount("/other", subtree).is_none());
+        assert!(cgroup_mount("/../other", &both).is_none());
+        let escaped = r"13 2 0:30 / /mnt/\134040\011\012\043 ro - cgroup2 cgroup2 rw";
+        assert_eq!(
+            cgroup_mount("/", escaped).unwrap().0,
+            Path::new("/mnt/\\040\t\n#")
+        );
+    }
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new(name: &str) -> Self {
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../scratch")
+                .join(format!("memory-{name}-{}", std::process::id()));
+            fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let result = fs::remove_dir_all(&self.0);
+            if !std::thread::panicking() {
+                result.unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn inaccessible_cgroup_membership_or_mount_preserves_host_reading() {
+        let proc_self = Fixture::new("proc");
+        let membership = proc_self.0.join("cgroup");
+        let mounts = proc_self.0.join("mountinfo");
+        let host = Ram {
+            total: 16000,
+            avail: 8000,
+        };
+        let check_host = || {
+            let status = available_ram(host, &proc_self.0).unwrap();
+            assert_eq!(status.effective, host);
+            assert_eq!(status.max_used_percent, host.used_percent());
+        };
+        check_host();
+        fs::write(&membership, "0::/app\n").unwrap();
+        check_host();
+        fs::write(&mounts, "1 2 0:3 / /proc rw - proc proc rw\n").unwrap();
+        check_host();
+        fs::write(&membership, "0::/../app\n").unwrap();
+        let mount = proc_self
+            .0
+            .to_str()
+            .unwrap()
+            .replace('\\', "\\134")
+            .replace(' ', "\\040");
+        fs::write(
+            &mounts,
+            format!("1 2 0:3 / {mount} rw - cgroup2 cgroup2 rw\n"),
+        )
+        .unwrap();
+        check_host();
+
+        // Once discovery succeeds, an incomplete pair must still reach the caller.
+        fs::write(&membership, "0::/\n").unwrap();
+        fs::write(proc_self.0.join("memory.max"), "1000\n").unwrap();
+        assert!(available_ram(host, &proc_self.0)
+            .unwrap_err()
+            .contains("memory.current"));
+    }
+
+    #[test]
+    fn missing_cgroup_directory_preserves_host_reading() {
+        let mount = Fixture::new("missing");
+        fs::write(mount.0.join("memory.max"), "1000\n").unwrap();
+        fs::write(mount.0.join("memory.current"), "900\n").unwrap();
+        fs::write(mount.0.join("memory.stat"), "inactive_file 0\n").unwrap();
+        let host = Ram {
+            total: 16000,
+            avail: 8000,
+        };
+        let mut status = RamStatus::from(host);
+        status
+            .include_cgroups(&mount.0, Path::new("missing"))
+            .unwrap();
+        assert_eq!(status.effective, host);
+        assert_eq!(status.max_used_percent, host.used_percent());
+    }
+
+    #[test]
+    fn inactive_file_cache_is_reclaimable_within_a_cgroup() {
+        let mount = Fixture::new("cache");
+        fs::write(mount.0.join("memory.max"), "10000\n").unwrap();
+        fs::write(mount.0.join("memory.current"), "9900\n").unwrap();
+        fs::write(
+            mount.0.join("memory.stat"),
+            "anon 900\nfile 9000\ninactive_file 8900\nactive_file 100\n",
+        )
+        .unwrap();
+        let mut status = RamStatus::from(Ram {
+            total: 20000,
+            avail: 19000,
+        });
+        status.include_cgroups(&mount.0, Path::new("")).unwrap();
+        assert_eq!(
+            status.effective,
+            Ram {
+                total: 10000,
+                avail: 9000
+            }
+        );
+        assert_eq!(status.max_used_percent, 10.0);
+
+        // The files can be sampled on opposite sides of a cache eviction.
+        fs::write(mount.0.join("memory.current"), "8000\n").unwrap();
+        assert_eq!(cgroup_ram(&mount.0).unwrap().unwrap().avail, 10000);
+        fs::write(mount.0.join("memory.stat"), "inactive_file bad\n").unwrap();
+        assert!(cgroup_ram(&mount.0).unwrap_err().contains("inactive_file"));
     }
 
     #[test]
     fn finite_ancestor_includes_siblings_even_under_an_unlimited_leaf() {
-        let mount = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../scratch")
-            .join(format!("memory-{}", std::process::id()));
-        fs::create_dir(&mount).unwrap();
+        let fixture = Fixture::new("ancestors");
+        let mount = &fixture.0;
         let parent = mount.join("parent");
         let leaf = parent.join("leaf");
         fs::create_dir_all(&leaf).unwrap();
         let sample = |host: Ram| {
             let mut status = RamStatus::from(host);
-            status.include_cgroups(&mount, Path::new("parent/leaf"))?;
+            status.include_cgroups(mount, Path::new("parent/leaf"))?;
             Ok::<_, String>(status)
         };
         let host = Ram {
@@ -258,9 +410,10 @@ mod tests {
         assert_eq!(low.max_used_percent, 95.0);
         fs::write(parent.join("memory.current"), "bad\n").unwrap();
         assert!(sample(host).unwrap_err().contains("memory.current"));
+        fs::write(parent.join("memory.max"), "bad\n").unwrap();
+        assert!(sample(host).unwrap_err().contains("memory.max"));
         fs::remove_file(parent.join("memory.max")).unwrap();
         assert!(sample(host).unwrap_err().contains("memory.max"));
-        fs::remove_dir_all(mount).unwrap();
     }
 
     #[test]
