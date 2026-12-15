@@ -19,7 +19,9 @@ OCIO_SHA256="9271f4cb7751b465daf0e178323aef3f3fdf7595908ee4bb6442cceb73a24296"
 
 bs_parse_args "$@"
 
-CONFIGURE_FLAGS=(
+DEPS_PREFIX="$BUILD_ROOT/deps"
+OCIO_FLAGS=(
+    "-DCMAKE_PREFIX_PATH=$DEPS_PREFIX"
     "-G" "Ninja"
     "-DCMAKE_BUILD_TYPE=Release"
     "-DCMAKE_INSTALL_PREFIX=${INSTALL_PREFIX}"
@@ -46,18 +48,63 @@ bs_require_cmd tar tar
 bs_require_cmd curl curl
 bs_require_cmd python3 python3
 bs_require_pkg_config expat libexpat1-dev 2.6.0
-bs_require_cmake_or_header yaml-cpp yaml-cpp/yaml.h libyaml-cpp-dev
-bs_require_cmake_or_header Imath Imath/ImathConfig.h libimath-dev
 bs_require_pkg_config zlib zlib1g-dev 1.2.13
-bs_require_cmake_or_header minizip-ng minizip-ng/mz.h libminizip-ng-dev
-bs_require_header pystring/pystring.h libpystring-dev
-bs_require_header lcms2.h liblcms2-dev
-bs_require_cmake_or_header OpenEXR OpenEXR/OpenEXRConfig.h libopenexr-dev
 
 preflight_ok=1
 bs_check_preflight_deps || preflight_ok=0
 bs_check_memory
 bs_fetch_source "$OCIO_ARCHIVE" "$OCIO_URL" "$OCIO_SHA256"
+# Use explicit archives instead of network clones in CMake ExternalProject.
+# Keep the permissive dependencies private and include their pins in the receipt.
+deps_flags=(-G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$DEPS_PREFIX"
+    "-DCMAKE_PREFIX_PATH=$DEPS_PREFIX" -DCMAKE_INSTALL_LIBDIR=lib
+    -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DBUILD_TESTING=OFF)
+CONFIGURE_FLAGS=("${OCIO_FLAGS[@]}" "--- dependencies ---" "${deps_flags[@]}")
+ocio_dep() {
+    local name=$1 repo=$2 tag=$3 sha=$4 license=$5
+    shift 5
+    local archive="$name-$tag.tar.gz" src="$BUILD_ROOT/$name-src" build="$BUILD_ROOT/$name-build"
+    if [[ "$dep_phase" == fetch ]]; then
+        bs_fetch_source "$archive" "https://github.com/$repo/archive/refs/tags/$tag.tar.gz" "$sha"
+        CONFIGURE_FLAGS+=("$name" "$@")
+        return
+    fi
+    bs_check_memory
+    mkdir -p "$src" "$INSTALL_PREFIX/share/licenses/$name"
+    tar -xzf "$BROADSWORD_SDK_CACHE/$archive" -C "$src" --strip-components=1
+    cp "$src/$license" "$INSTALL_PREFIX/share/licenses/$name/"
+    # Use OCIO's own build descriptions for projects without native CMake support.
+    case "$name" in
+        pystring) cp "$SRC_DIR/share/cmake/projects/Buildpystring.cmake" "$src/CMakeLists.txt" ;;
+        Little-CMS) cp "$SRC_DIR/share/cmake/projects/Buildlcms2.cmake" "$src/CMakeLists.txt" ;;
+    esac
+    cmake -S "$src" -B "$build" "${deps_flags[@]}" "$@"
+    cmake --build "$build" --parallel "$JOBS"
+    cmake --install "$build"
+}
+ocio_dependencies() {
+    local dep_phase=$1
+    ocio_dep yaml-cpp jbeder/yaml-cpp yaml-cpp-0.9.0 \
+        25cb043240f828a8c51beb830569634bc7ac603978e0f69d6b63558dadefd49a LICENSE \
+        -DYAML_CPP_BUILD_TESTS=OFF -DYAML_CPP_BUILD_TOOLS=OFF
+    ocio_dep pystring imageworks/pystring v1.1.4 \
+        49da0fe2a049340d3c45cce530df63a2278af936003642330287b68cefd788fb LICENSE
+    ocio_dep Imath AcademySoftwareFoundation/Imath v3.2.3 \
+        e10c12b3f21f45bf08e09d4215d9c7691368d747beebd840de0b6fefed2df9f8 LICENSE.md
+    ocio_dep minizip-ng zlib-ng/minizip-ng 4.2.2 \
+        71af7b9799856d8b03619df3949e9c1be9703f8de0795af71399ba283cb27aac LICENSE \
+        -DMZ_COMPAT=OFF -DMZ_ZLIB=ON -DMZ_FETCH_LIBS=OFF -DMZ_BZIP2=OFF -DMZ_LZMA=OFF \
+        -DMZ_ZSTD=OFF -DMZ_OPENSSL=OFF -DMZ_LIBBSD=OFF -DMZ_ICONV=OFF
+    ocio_dep Little-CMS mm2/Little-CMS lcms2.17 \
+        6e6f6411db50e85ae8ff7777f01b2da0614aac13b7b9fcbea66dc56a1bc71418 LICENSE
+    ocio_dep libdeflate ebiggers/libdeflate v1.25 \
+        d11473c1ad4c57d874695e8026865e38b47116bbcb872bfc622ec8f37a86017d COPYING \
+        -DLIBDEFLATE_BUILD_SHARED_LIB=OFF -DLIBDEFLATE_BUILD_GZIP=OFF
+    ocio_dep openexr AcademySoftwareFoundation/openexr v3.3.5 \
+        cb0c88710c906c9bfc59027eb147e780d508c7be1a90b43af3ec9e3c2987b70d LICENSE.md \
+        -DOPENEXR_BUILD_TOOLS=OFF -DOPENEXR_BUILD_EXAMPLES=OFF -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+}
+ocio_dependencies fetch
 bs_print_plan
 
 if [[ "$BS_CHECK_ONLY" -eq 1 ]]; then
@@ -83,8 +130,10 @@ tar -xzf "${BROADSWORD_SDK_CACHE}/${OCIO_ARCHIVE}" -C "$BUILD_ROOT"
 SRC_DIR="${BUILD_ROOT}/OpenColorIO-2.6.0"
 BUILD_DIR="${BUILD_ROOT}/build"
 
+ocio_dependencies build
+bs_check_memory
 bs_log "Configuring OpenColorIO 2.6.0..."
-cmake -S "$SRC_DIR" -B "$BUILD_DIR" "${CONFIGURE_FLAGS[@]}"
+cmake -S "$SRC_DIR" -B "$BUILD_DIR" "${OCIO_FLAGS[@]}"
 
 bs_log "Building OpenColorIO 2.6.0 with -j${JOBS}..."
 bs_check_memory
