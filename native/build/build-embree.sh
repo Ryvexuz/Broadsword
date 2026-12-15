@@ -57,7 +57,9 @@ if [[ "$BS_CHECK_ONLY" -eq 1 ]]; then
 fi
 
 [[ "$preflight_ok" -eq 1 ]] || bs_die "Install missing system packages before building."
-bs_should_skip_existing && exit 0
+if bs_should_skip_existing; then
+    exit 0
+fi
 
 STARTED_AT="$(bs_utc_now)"
 rm -rf "$BUILD_ROOT"
