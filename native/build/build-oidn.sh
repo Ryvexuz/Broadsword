@@ -31,6 +31,7 @@ CONFIGURE_FLAGS=(
     "-DOIDN_DEVICE_METAL=OFF"
     "-DOIDN_APPS=OFF"
     "-DCMAKE_INSTALL_RPATH=\$ORIGIN:\$ORIGIN/../../tools/lib"
+    "-DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON"
 )
 
 bs_require_cmd cmake cmake
