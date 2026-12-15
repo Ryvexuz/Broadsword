@@ -12,7 +12,7 @@ import tempfile
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any, TypedDict, TypeVar
 
 Location = str | Path
 LOCK = "~/.cache/bs-locks/heavy-build.lock"
@@ -28,18 +28,20 @@ class ChoreResult(TypedDict):
 
 
 Chore = Callable[..., ChoreResult]
+_F = TypeVar("_F", bound=Chore)
 
 
-def header(output: str, **meanings: str) -> Callable[[Chore], Chore]:
+def header(output: str, **meanings: str) -> Callable[[_F], _F]:
     """Keep names, types and defaults in one place, the callable signature."""
-    def describe(fn: Chore) -> Chore:
+    def describe(fn: _F) -> _F:
         params = []
         for p in inspect.signature(fn).parameters.values():
             required = p.default is p.empty
             params.append(dict(name=p.name, type=p.annotation, required=required,
+                               keyword_only=p.kind is p.KEYWORD_ONLY,
                                default=None if required else p.default, meaning=meanings[p.name]))
-        fn.CHORE = dict(name=fn.__name__, description=inspect.getdoc(fn),
-                        parameters=params, output=output)
+        setattr(fn, "CHORE", dict(name=fn.__name__, description=inspect.getdoc(fn),
+                                  parameters=params, output=output))
         return fn
     return describe
 
@@ -56,7 +58,7 @@ def cli(*functions: Chore) -> None:
         p = sub.add_parser(fn.__name__) if sub else parser
         p.description = fn.__doc__
         p.set_defaults(function=fn)
-        for arg in fn.CHORE["parameters"]:
+        for arg in getattr(fn, "CHORE")["parameters"]:
             name, kind = arg["name"], arg["type"]
             options: dict[str, Any] = {"help": arg["meaning"]}
             if not arg["required"]:
@@ -64,7 +66,7 @@ def cli(*functions: Chore) -> None:
                 options["default"] = arg["default"]
             if kind == "bool":
                 options["action"] = argparse.BooleanOptionalAction
-            elif kind == "int":
+            elif kind in ("int", "int | None"):
                 options["type"] = int
             elif kind.startswith("Sequence"):
                 options["nargs"] = "+"
