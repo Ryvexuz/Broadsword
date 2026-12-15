@@ -1968,7 +1968,17 @@ class NativeDepsTests(unittest.TestCase):
             self.assertEqual(p.platform, "linux-x86_64")
             self.assertEqual(p.build_script, f"native/build/build-{src_id}.sh")
             self.assertEqual(p.install_prefix, f"{src_id}-{p.version}-linux-x86_64")
-        self.assertEqual(len(by_id["proj-gdal"].sources), 2)
+        self.assertCountEqual(
+            [(source.id, source.sha256) for source in by_id["proj-gdal"].sources],
+            [
+                ("proj", "791a0610547eeabb17006cfd49cdbd2034f3240f47ed5e88a1031811f4e2bcf3"),
+                ("gdal", "a3348c2102dd91962290007d7c293b467bb1b0cd89f086f24bb97b9b653a9804"),
+                ("sqlite", "a3db587a1b92ee5ddac2f66b3edb41b26f9c867275782d46c3a088977d6a5b18"),
+                ("tiff", "b92017489bdc1db3a4c97191aa4b75366673cb746de0dce5d7a749d5954681ba"),
+                ("curl", "40df79166e74aa20149365e11ee4c798a46ad57c34e4f68fd13100e2c9a91946"),
+                ("geos", "3c20919cda9a505db07b5216baa980bacdaa0702da715b43f176fb07eff7e716"),
+            ],
+        )
         self.assertEqual(by_id["lldb-dap"].kind, "archive")
         self.assertIn("LLVM-23.1.7-Linux-X64.tar.xz", by_id["lldb-dap"].url)
         self.assertEqual(by_id["clap"].platform, "any")
@@ -1993,11 +2003,10 @@ class NativeDepsTests(unittest.TestCase):
         repo_already_patched = "[packages.targets.linux-x86_64]" in repo_manifest.read_text(encoding="utf-8")
 
         # State 1: real repo manifest (applies patch before merge; skips patch once already applied)
-        with self.subTest(state="repo-manifest"):
-            result_manifest, applied = self._verify_linux_and_windows_manifest_copy(
-                "repo", repo_manifest, patch_path
-            )
-            self.assertEqual(applied, not repo_already_patched)
+        result_manifest, applied = self._verify_linux_and_windows_manifest_copy(
+            "repo", repo_manifest, patch_path
+        )
+        self.assertEqual(applied, not repo_already_patched)
 
         # State 2: already-applied manifest must skip `patch` and still pass all assertions
         with self.subTest(state="already-applied-manifest"):
