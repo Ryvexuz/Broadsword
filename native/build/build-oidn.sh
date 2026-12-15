@@ -84,8 +84,8 @@ bootstrap_ispc() (
         tar -xf "$BROADSWORD_SDK_CACHE/$archive"
         (
             cd "$dir"
-            # Older gnulib headers redeclare functions exposed as macros by C23.
-            CFLAGS="-O2 -std=gnu17" ./configure --prefix="$prefix"
+            # Avoid GCC 15-only gnulib declarations conflicting with glibc macros.
+            CC=clang-21 CFLAGS="-O2 -std=gnu17" ./configure --prefix="$prefix"
             make -j"$JOBS"
             make install
         )
