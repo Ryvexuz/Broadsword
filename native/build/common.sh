@@ -372,6 +372,12 @@ bs_utc_now() {
     date -u +"%Y-%m-%dT%H:%M:%SZ"
 }
 
+# Record the same pinned source in bootstrap and consumer receipts.
+bs_fetch_tbb() {
+    bs_fetch_source oneTBB-2022.3.0.tar.gz https://github.com/uxlfoundation/oneTBB/archive/refs/tags/v2022.3.0.tar.gz \
+        01598a46c1162c27253a0de0236f520fd8ee8166e9ebb84a4243574f88e6e50a
+}
+
 # Carry the runtime and its optional allocator with each consumer. Dereference
 # the SONAME symlinks so a copy works without the build-time tools directory.
 bs_bundle_tbb() {

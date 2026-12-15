@@ -33,8 +33,7 @@ bs_fetch_source nasm-2.16.03.tar.xz https://www.nasm.us/pub/nasm/releasebuilds/2
     1412a1c760bbd05db026b6c0d1657affd6631cd0a63cddb6f73cc6d4aa616148
 bs_fetch_source ninja-1.13.1.tar.gz https://github.com/ninja-build/ninja/archive/refs/tags/v1.13.1.tar.gz \
     f0055ad0369bf2e372955ba55128d000cfcc21777057806015b45e4accbebf23
-bs_fetch_source oneTBB-2022.3.0.tar.gz https://github.com/uxlfoundation/oneTBB/archive/refs/tags/v2022.3.0.tar.gz \
-    01598a46c1162c27253a0de0236f520fd8ee8166e9ebb84a4243574f88e6e50a
+bs_fetch_tbb
 bs_fetch_patchelf
 bs_print_plan
 if (( BS_CHECK_ONLY )); then

@@ -24,6 +24,7 @@ CONFIGURE_FLAGS=(
     "-DCMAKE_BUILD_TYPE=Release"
     "-DCMAKE_INSTALL_PREFIX=${INSTALL_PREFIX}"
     "-DCMAKE_INSTALL_LIBDIR=lib"
+    "-DTBB_DIR=$BS_TOOLS/lib/cmake/TBB"
     "-DEMBREE_STATIC_LIB=OFF"
     "-DEMBREE_TUTORIALS=OFF"
     "-DEMBREE_ISPC_SUPPORT=OFF"
@@ -46,6 +47,7 @@ preflight_ok=1
 bs_check_preflight_deps || preflight_ok=0
 bs_check_memory
 bs_fetch_source "$EMBREE_ARCHIVE" "$EMBREE_URL" "$EMBREE_SHA256"
+bs_fetch_tbb
 bs_print_plan
 
 if [[ "$BS_CHECK_ONLY" -eq 1 ]]; then

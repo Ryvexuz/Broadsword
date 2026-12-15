@@ -24,6 +24,7 @@ CONFIGURE_FLAGS=(
     "-DCMAKE_BUILD_TYPE=Release"
     "-DCMAKE_INSTALL_PREFIX=${INSTALL_PREFIX}"
     "-DCMAKE_INSTALL_LIBDIR=lib"
+    "-DTBB_DIR=$BS_TOOLS/lib/cmake/TBB"
     "-DOIDN_DEVICE_CPU=ON"
     "-DOIDN_DEVICE_SYCL=OFF"
     "-DOIDN_DEVICE_CUDA=OFF"
@@ -153,6 +154,7 @@ if (( build_ispc )); then
     fetch_ispc_sources
     CONFIGURE_FLAGS+=("-DISPC_EXECUTABLE=$ISPC_ROOT/ispc-build/bin/ispc")
 fi
+bs_fetch_tbb
 bs_print_plan
 
 if [[ "$BS_CHECK_ONLY" -eq 1 ]]; then
