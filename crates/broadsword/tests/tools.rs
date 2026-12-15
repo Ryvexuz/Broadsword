@@ -221,7 +221,7 @@ fn recover_and_abandon_exit_codes() {
     r.project("g", ONE_TEST, true);
     assert_eq!(code(&r.run(&["recover"])), 0); // nothing to do
     // a dead process id
-    let mut c = Command::new("cmd").args(["/C", "exit 0"]).spawn().unwrap();
+    let mut c = Command::new("git").arg("--version").stdout(std::process::Stdio::null()).spawn().unwrap();
     let dead = c.id().to_string();
     c.wait().unwrap();
     let jobs = r.dir.join("state/jobs");
@@ -267,7 +267,7 @@ fn an_mcp_option_like_id_is_refused_and_changes_nothing() {
     use std::io::Write;
     let r = Root::new("mcpinject", 1);
     r.project("g", ONE_TEST, true);
-    let mut c = Command::new("cmd").args(["/C", "exit 0"]).spawn().unwrap();
+    let mut c = Command::new("git").arg("--version").stdout(std::process::Stdio::null()).spawn().unwrap();
     let dead = c.id().to_string();
     c.wait().unwrap();
     let jobs = r.dir.join("state/jobs");

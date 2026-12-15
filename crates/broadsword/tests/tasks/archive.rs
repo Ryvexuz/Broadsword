@@ -86,11 +86,6 @@ fn archive_never_moves_open_running_or_young_tasks() {
         let path = archive_record(&r, &id, fields);
         paths.push((path.clone(), fs::read(&path).unwrap()));
     }
-    let queued = r.add("p", "queue protects task", &["src"]);
-    let path = archive_record(&r, &queued, &[("status", "done"), ("ended", "946684800")]);
-    paths.push((path.clone(), fs::read(&path).unwrap()));
-    fs::create_dir_all(r.dir.join("state/queue")).unwrap();
-    fs::write(r.dir.join("state/queue/q-test.entry"), format!("id = q-test\ntask = {queued}\nstatus = blocked\n")).unwrap();
     let o = r.run(&["task", "archive"]);
     assert_eq!(o.code, 0, "{}", o.stderr);
     assert!(o.stdout.contains("archive: moved 0, kept 2 ended task(s) younger than 30 days"), "{}", o.stdout);

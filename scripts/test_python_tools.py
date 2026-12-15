@@ -18,9 +18,6 @@ class LocalTools(unittest.TestCase):
         commands = config["project"]["scripts"]
         flags = {
             "broadsword-move-check": "--max-other",
-            "broadsword-shadow-report": "--open",
-            "broadsword-shadow-adjudicate": "add",
-            "broadsword-shadow-spotcheck": "--record",
         }
         self.assertEqual(commands.keys(), flags.keys())
         self.assertEqual(set(package["py-modules"]),

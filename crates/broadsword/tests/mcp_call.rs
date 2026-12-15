@@ -21,14 +21,13 @@ struct Root {
 }
 
 impl Root {
-    /// `floor_gb`/`reserve_gb`: disk guard; `timeout_s`/`out_kb`: the MCP call limits.
-    fn new(name: &str, timeout_s: u64, out_kb: u64) -> Root {
+    fn new(name: &str, out_kb: u64) -> Root {
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scratch").join(format!("mcpcall-{name}-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("scratch")).unwrap();
         fs::create_dir_all(dir.join("projects")).unwrap();
-        let toml = support::config(&[("mcp_call_timeout_seconds", &timeout_s.to_string()), ("mcp_output_max_kb", &out_kb.to_string())]);
+        let toml = support::config(&[("mcp_output_max_kb", &out_kb.to_string())]);
         fs::write(dir.join("broadsword.toml"), toml).unwrap();
         Root { dir }
     }
@@ -195,7 +194,7 @@ fn slow_command() -> &'static str {
 
 #[test]
 fn status_runs_through_mcp() {
-    let mut s = Server::start(Root::new("status", 600, 1024));
+    let mut s = Server::start(Root::new("status", 1024));
     s.init("2025-06-18");
     let r = s.tool(2, "status", "{}");
     assert!(!is_error(&r), "{}", r.to_json());
@@ -216,7 +215,7 @@ fn status_runs_through_mcp() {
 /// whitespace collapsed the way the board does it.
 #[test]
 fn task_add_through_a_real_server_keeps_a_dash_and_two_line_title_intact() {
-    let root = Root::new("freetext", 600, 1024);
+    let root = Root::new("freetext", 1024);
     root.project("alpha", PASSING, false);
     let tasks = root.dir.join("state/tasks");
     let mut s = Server::start(root);
@@ -233,7 +232,7 @@ fn task_add_through_a_real_server_keeps_a_dash_and_two_line_title_intact() {
 
 #[test]
 fn projects_runs_in_the_main_root() {
-    let root = Root::new("projects", 600, 1024);
+    let root = Root::new("projects", 1024);
     root.project("alpha", PASSING, false);
     let mut s = Server::start(root);
     s.init("2025-06-18");
@@ -246,7 +245,7 @@ fn projects_runs_in_the_main_root() {
 
 #[test]
 fn check_passes_and_fails_with_the_job_exit_codes() {
-    let root = Root::new("check", 600, 1024);
+    let root = Root::new("check", 1024);
     root.project("good", PASSING, false);
     root.project("bad", FAILING, false);
     let mut s = Server::start(root);
@@ -268,7 +267,7 @@ fn check_passes_and_fails_with_the_job_exit_codes() {
 
 #[test]
 fn unknown_tool_is_a_protocol_error_and_bad_arguments_are_tool_errors() {
-    let mut s = Server::start(Root::new("badargs", 600, 1024));
+    let mut s = Server::start(Root::new("badargs", 1024));
     s.init("2025-06-18");
     let r = s.tool(2, "nope", "{}");
     assert_eq!(err_code(&r), "-32602");
@@ -292,7 +291,7 @@ fn unknown_tool_is_a_protocol_error_and_bad_arguments_are_tool_errors() {
 
 #[test]
 fn watch_is_refused_and_nothing_runs() {
-    let root = Root::new("watch", 600, 1024);
+    let root = Root::new("watch", 1024);
     let dir = root.dir.clone();
     let mut s = Server::start(root);
     s.init("2025-06-18");
@@ -316,27 +315,8 @@ fn watch_is_refused_and_nothing_runs() {
 }
 
 #[test]
-fn a_call_that_outlives_the_timeout_is_killed() {
-    let root = Root::new("timeout", 2, 1024);
-    root.project("p", PASSING, true);
-    let mut s = Server::start(root);
-    s.init("2025-06-18");
-    let t0 = Instant::now();
-    let r = s.tool(2, "run", &format!(r#"{{"project":"p","command":{}}}"#, slow_command()));
-    let took = t0.elapsed();
-    assert!(took < Duration::from_secs(30), "the 40 s command must have been killed, took {took:?}");
-    assert!(is_error(&r));
-    let t = text(&r);
-    assert!(t.contains("timed out after 2 s") && t.contains("exit code: none (killed)"), "{t}");
-    assert_eq!(exit_code(&r), "-1");
-    // the server is still alive and serving
-    assert_eq!(s.rpc(3, "ping", "{}").get("result"), Some(&J::Obj(vec![])));
-    assert_eq!(s.finish(), 0);
-}
-
-#[test]
 fn long_output_is_cut_to_its_tail_and_says_so() {
-    let mut s = Server::start(Root::new("trunc", 600, 1));
+    let mut s = Server::start(Root::new("trunc", 1));
     s.init("2025-06-18");
     let r = s.tool(2, "tools", "{}");
     assert!(!is_error(&r));
@@ -347,7 +327,7 @@ fn long_output_is_cut_to_its_tail_and_says_so() {
     let t = text(&r);
     assert!(t.starts_with("[stdout truncated: only its last 1 KB are shown]\n") && t.ends_with("exit code: 0"), "{t}");
     // and it is complete when it fits
-    let mut s2 = Server::start(Root::new("trunc2", 600, 1024));
+    let mut s2 = Server::start(Root::new("trunc2", 1024));
     s2.init("2025-06-18");
     let full = s2.tool(2, "tools", "{}");
     assert_eq!(structured(&full).get("truncated"), Some(&J::Bool(false)));
@@ -357,7 +337,7 @@ fn long_output_is_cut_to_its_tail_and_says_so() {
 
 #[test]
 fn a_paused_root_refuses_check_with_exit_3_through_mcp() {
-    let root = Root::new("paused", 600, 1024);
+    let root = Root::new("paused", 1024);
     root.project("good", PASSING, false);
     fs::write(root.dir.join("broadsword.paused"), "time: now\nfree: 0.5 GB\nreason: test\n").unwrap();
     let dir = root.dir.clone();
@@ -378,7 +358,7 @@ fn a_paused_root_refuses_check_with_exit_3_through_mcp() {
 #[test]
 fn structured_content_and_output_schema_follow_the_protocol_version() {
     for v in ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"] {
-        let mut s = Server::start(Root::new("ver", 600, 1024));
+        let mut s = Server::start(Root::new("ver", 1024));
         let init = s.init(v);
         assert_eq!(result(&init).get("protocolVersion").and_then(J::str), Some(v));
         let newer = v >= "2025-06-18";
@@ -396,7 +376,7 @@ fn structured_content_and_output_schema_follow_the_protocol_version() {
 
 #[test]
 fn ping_is_answered_and_a_cancel_kills_the_running_call() {
-    let root = Root::new("cancel", 600, 1024);
+    let root = Root::new("cancel", 1024);
     root.project("p", PASSING, true);
     let mut s = Server::start(root);
     s.init("2025-06-18");
@@ -423,7 +403,7 @@ fn ping_is_answered_and_a_cancel_kills_the_running_call() {
 
 #[test]
 fn closing_stdin_during_a_call_still_delivers_its_response() {
-    let mut s = Server::start(Root::new("eof", 600, 1024));
+    let mut s = Server::start(Root::new("eof", 1024));
     s.send(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#);
     s.send(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"status","arguments":{}}}"#);
     s.send(r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#);
@@ -436,7 +416,7 @@ fn closing_stdin_during_a_call_still_delivers_its_response() {
 
 #[test]
 fn the_pause_hook_lets_read_only_mcp_tools_through() {
-    let root = Root::new("hook", 600, 1024);
+    let root = Root::new("hook", 1024);
     fs::write(root.dir.join("broadsword.paused"), "time: now\nfree: 0.5 GB\nreason: test\n").unwrap();
     let hook = |tool: &str| {
         let mut c = Command::new(bin()).args(["hook", "pre-tool"]).current_dir(&root.dir).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
@@ -462,7 +442,7 @@ fn print_env_args() -> &'static str {
 
 #[test]
 fn the_tool_child_gets_a_scrubbed_environment_and_its_output_is_redacted() {
-    let root = Root::new("scrub", 600, 1024);
+    let root = Root::new("scrub", 1024);
     root.project("p", PASSING, true);
     fs::write(root.dir.join(".env"), "FAKE_TOKEN=zzsecretvalue123\n").unwrap(); // a fake .env in the throwaway root
     let dir = root.dir.clone();
@@ -501,7 +481,7 @@ fn the_tool_child_gets_a_scrubbed_environment_and_its_output_is_redacted() {
 
 #[test]
 fn a_cancel_removes_a_queued_call_and_an_unknown_id_is_ignored() {
-    let root = Root::new("qcancel", 600, 1024);
+    let root = Root::new("qcancel", 1024);
     root.project("p", PASSING, true);
     let dir = root.dir.clone();
     let mut s = Server::start(root);
@@ -539,7 +519,7 @@ fn a_cancel_removes_a_queued_call_and_an_unknown_id_is_ignored() {
 
 #[test]
 fn read_only_tool_responds_while_mutating_call_runs() {
-    let root = Root::new("concurrent-ro", 600, 1024);
+    let root = Root::new("concurrent-ro", 1024);
     root.project("p", PASSING, true);
     let mut s = Server::start(root);
     s.init("2025-06-18");
@@ -570,7 +550,7 @@ fn read_only_tool_responds_while_mutating_call_runs() {
 // A native child captures argv as NUL-delimited UTF-8. No shell, console or
 // command display formatting participates in the measurement.
 fn argv_probe(mcp: bool) {
-    let root = Root::new("argv", 120, 1024);
+    let root = Root::new("argv", 1024);
     root.project("p", PASSING, true);
     let dir = root.dir.clone();
     let project = dir.join("projects/p");
@@ -727,7 +707,7 @@ fn run_argv_through_real_mcp() {
 
 #[test]
 fn run_argv_invalid_calls_create_no_job() {
-    let root = Root::new("argv-invalid", 120, 1024);
+    let root = Root::new("argv-invalid", 1024);
     root.project("p", PASSING, true);
     let dir = root.dir.clone();
     let mut s = Server::start(root);
@@ -768,7 +748,7 @@ fn run_argv_invalid_calls_create_no_job() {
 
 #[test]
 fn run_argv_preserves_shell_lines_and_the_manifest_guard() {
-    let root = Root::new("argv-shell", 120, 1024);
+    let root = Root::new("argv-shell", 1024);
     root.project("p", PASSING, true);
     let dir = root.dir.join("projects/p");
     let mut s = Server::start(root);
@@ -876,7 +856,7 @@ mod cancellation {
 
     // Use recorded process identities, not a guessed delay or a check for missing output alone.
     fn running() -> (Server, [(u32, u64); 2]) {
-        let root = Root::new("id-owner", 45, 1024);
+        let root = Root::new("id-owner", 1024);
         let p = root.dir.join("projects/p");
         fs::create_dir_all(&p).unwrap();
         fs::write(
@@ -992,7 +972,7 @@ pathlib.Path(sys.argv[1] + '-survived').write_text('finished')
 
     #[test]
     fn k02_read_only_active_and_queued_ids_block_mutating_collisions() {
-        let root = Root::new("ro-id", 60, 1024);
+        let root = Root::new("ro-id", 1024);
         root.project("p", PASSING, false);
         let mut s = Server::start(root);
         s.init("2025-06-18");
@@ -1075,7 +1055,7 @@ mod input_parity {
     use super::*;
 
     fn pair(cli: &[&str], tool: &str, arguments: &str, field: &str, code: i32) {
-        let root = Root::new("input-parity", 30, 128);
+        let root = Root::new("input-parity", 128);
         root.project("p", PASSING, false);
         let out = Command::new(bin())
             .args(cli)
@@ -1107,7 +1087,7 @@ mod input_parity {
         } else {
             assert_eq!(exit_code(&reply), code.to_string());
         }
-        for dir in ["state/tasks", "state/queue", "state/jobs"] {
+        for dir in ["state/tasks", "state/jobs"] {
             let path = s._root.dir.join(dir);
             assert!(
                 !path.exists() || fs::read_dir(&path).unwrap().next().is_none(),
@@ -1161,20 +1141,6 @@ mod input_parity {
         "owner"
     );
     invalid!(
-        k03_coder,
-        &["queue", "add", "t", "--risk", "low"],
-        "queue_add",
-        r#"{"task":"t","risk":"low"}"#,
-        "coder"
-    );
-    invalid!(
-        k03_risk,
-        &["queue", "add", "t", "--coder", "x"],
-        "queue_add",
-        r#"{"task":"t","coder":"x"}"#,
-        "risk"
-    );
-    invalid!(
         k03_command,
         &["run", "p", "--"],
         "run",
@@ -1195,13 +1161,6 @@ mod input_parity {
         "worktree_remove",
         r#"{"keep_branch":true}"#,
         "id"
-    );
-    invalid!(
-        k03_entry,
-        &["queue", "cancel"],
-        "queue_cancel",
-        "{}",
-        "entry"
     );
     invalid!(
         k03_abandon,

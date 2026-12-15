@@ -941,16 +941,15 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(Fake.seen, [])
         self.assertNotIn("notes", j, "both settings were given, so no legacy-default note")
 
-    def test_absent_settings_use_the_legacy_values_and_say_so(self):
-        p = self.run_script()  # no codex: fallback; neither variable set
-        j = json.loads(p.stdout)
-        self.assertEqual(p.returncode, 0, p.stdout)
-        notes = " ".join(j["notes"])
-        self.assertIn("OPENAI_REVIEW_TIMEOUT", notes)
-        self.assertIn("OPENAI_REVIEW_CODEX_SHARE", notes)
-        self.assertIn("OPENAI_REVIEW_TIMEOUT", j["codex_error"])
-        p = self.run_script(codex="ok")
-        self.assertIn("OPENAI_REVIEW_CODEX_SHARE", " ".join(json.loads(p.stdout)["notes"]))
+    def test_unset_deadline_does_not_inject_legacy_limits(self):
+        for mode in ("fail", "ok"):
+            with self.subTest(mode=mode):
+                p = self.run_script(codex=mode)
+                result = json.loads(p.stdout)
+                self.assertEqual(p.returncode, 0, p.stdout)
+                self.assertEqual(result["backend"], "codex" if mode == "ok" else "api")
+                self.assertNotIn("notes", result)
+                self.assertNotIn("OPENAI_REVIEW_TIMEOUT", result.get("codex_error", ""))
 
     def test_unreachable_server_is_an_error(self):
         p = self.run_script(base="http://127.0.0.1:1/v1")

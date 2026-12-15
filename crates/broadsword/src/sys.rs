@@ -337,7 +337,7 @@ mod posix_parse {
 mod imp {
     use super::{posix_parse, Commit, Disk, ProcState, Ram};
     use std::path::Path;
-    use std::process::{Command, Stdio};
+    use std::process::Command;
 
     pub fn process_state(pid: u32) -> ProcState {
         let proc_path = format!("/proc/{pid}/stat");

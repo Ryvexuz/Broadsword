@@ -5,23 +5,17 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "broadsword-local-tools"
 version = "0.1.0"
-description = "Local Git move checks and shadow review records for Broadsword"
+description = "Local Git move checks for Broadsword"
 requires-python = ">=3.11"
 dependencies = []
 license-files = []
 
 [project.scripts]
 broadsword-move-check = "broadsword_tools.move_check:main"
-broadsword-shadow-report = "broadsword_tools.shadow_report:main"
-broadsword-shadow-adjudicate = "broadsword_tools.shadow_adjudicate:main"
-broadsword-shadow-spotcheck = "broadsword_tools.shadow_spotcheck:main"
 
 [tool.setuptools]
 package-dir = {broadsword_tools = "scripts"}
 py-modules = [
     "broadsword_tools.move_check",
-    "broadsword_tools.shadow_report",
-    "broadsword_tools.shadow_adjudicate",
-    "broadsword_tools.shadow_spotcheck",
 ]
 include-package-data = false

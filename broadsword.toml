@@ -1,28 +1,19 @@
 # broadsword.toml
-# Authoritative harness configuration. Full policy notes live in docs/CONFIG.md.
+# Harness settings are described in docs/CONFIG.md.
 
 root = "."                      # base folder; all relative paths resolve from here
 disk_floor_gb = 20              # pause jobs and trigger cleanup below this free space (GB)
 cleanup_every_hours = 1         # minimum interval between automatic sweeps
 scratch_max_age_hours = 24      # scratch files older than this are swept
-max_agents = 2                  # max active coder tasks across all projects
-max_queued = 30                 # max open merge-queue entries before task start refuses
-queue_entry_read_wait_ms = 2000 # retry budget for reading newly written queue entries
 
-stall_restart_lines = 3         # consecutive ORCH STALL lines before restart trigger
-stall_restart_timeout_seconds = 60 # timeout for stall restart command
-ready_lint_args = "--max-lines 30 --max-bullets 8 --max-files 2 --max-done-lines 10 --min-hard-cases 2 --big-file-lines 1000"
 stale_claim_hours = 4           # hours without commit/change before stale-claim report
-auto_agent_timeout_minutes = 90 # max wall time per auto_agent job
-auto_agent_min_gap_minutes = 150 # cooldown between starts of the same auto_agent job
-auto_agent_max_starts_per_day = 6 # per-job UTC daily cap in scripts/auto_agent.py
 
 # Paths (relative to root)
 scratch_dir = "scratch"         # disposable temp/logs/copied test executables
 build_dir = "build"             # shared CARGO_TARGET_DIR
 projects_dir = "projects"       # workload repositories
-state_dir = "state"             # durable job, lock, task, and queue records
-native_dir = "shared/native"    # root of wrap-first native C/C++ packages
+state_dir = "state"             # durable job, lock, and task records
+native_dir = "shared/native"    # root of native C/C++ packages
 native_manifest = "native/manifest.toml" # pinned upstream native package manifest
 native_ffmpeg_dir = "shared/native/ffmpeg-lgpl-9.1"
 native_ocio_dir = "shared/native/opencolorio-2.6.0"
@@ -47,59 +38,23 @@ alert_command = ""              # optional alert command; empty disables
 job_disk_reserve_gb = 2         # required headroom above disk_floor_gb before job start
 job_disk_poll_seconds = 5       # free-space poll cadence inside running jobs
 checkpoint_ignored_max_mb = 50  # max git-ignored bytes saved when project opts in
-recover_lock_wait_seconds = 5   # wait budget for state/recover.lock
 max_resumes = 3                 # max consecutive resumes before marking job failed
 
 # Stable binary & MCP
 install_dir = "build/bin"       # `broadsword install` output folder (outside scratch/state)
-mcp_call_timeout_seconds = 1800 # process-tree kill timeout per MCP tool call
 mcp_output_max_kb = 1024        # max retained stdout/stderr tail KB per MCP call
 
 # Task board & worktrees
-task_lock_wait_seconds = 10     # wait budget for state/tasks/board.lock
 task_archive_days = 30          # archive ended board tasks older than this many days
 worktrees_dir = "worktrees"     # git worktree root: <worktrees_dir>/<project>/<task_id>
-build_lock_wait_seconds = 900   # wait budget for state/build.lock (outlasts a full check)
 
-# Reviewer & merge queue
-reviewer_backend = "claude"     # gating reviewer backend ("claude" only)
-reviewer_cli = "claude"         # reviewer binary on PATH (override via BROADSWORD_REVIEWER_CLI)
-reviewer_model_low = "haiku"    # model for `--risk low` reviews
-reviewer_model_low_advisory = "off" # optional recorded-only second Claude model for low risk
-reviewer_model_high = "opus"    # model for `--risk high` reviews
-reviewer_model_high_fallback = "sonnet" # fallback when coder matches reviewer_model_high
-reviewer_model_high_gpt = "gpt-6.1-sol" # OpenAI gate when coder matches high model ("off" disables)
-reviewer_effort_high = "high"   # `--effort` for high-risk gate (low/medium/high/xhigh/max)
-reviewer_timeout_seconds = 900  # timeout per reviewer call
-reviewer_diff_max_kb = 400      # diffs larger than this block review
-reviewer_brief_max_kb = 32      # max brief size accepted by `queue add`
-reviewer_check_tail_kb = 16     # max check output tail passed to reviewer
-queue_lock_wait_seconds = 5     # wait budget for queue locks
-reviewer_max_calls_per_entry = 3 # max review calls per entry before marking blocked
-merge_train_max = 4             # max claim-disjoint entries per merge train (1 = off)
-merge_train_wait_minutes = 20   # max wait before dispatching a short train
-merge_train_lanes = 2           # concurrent claim-disjoint train lanes (1 = serial)
-review_parallel = 3             # parallel gating reviews under merge train (1 = serial)
-perf_gate = "on"                # run perf bench gate when state/perf/<project>-baseline.json exists
-perf_runs = 5                   # bench runs per checked commit
-queue_per_project = "on"        # per-project queue run locks (off = global queue.lock)
-queue_auto_revert = "off"       # revert merged commits on failed main check ("on"/"off")
-queue_main_check_async = "on"   # run train main checks asynchronously ("on"/"off")
-main_full_check_every_minutes = 60 # cadence for forced full main check (0 = every merge)
-merge_fast_tests = ""           # optional pre-merge test subset (requires queue_auto_revert = "on")
-python_tests = "broadsword: scripts/test_move_check.py scripts/test_backup_status.py scripts/test_baseline.py scripts/test_baseline_extras.py scripts/test_brief_lint.py scripts/test_check_ci_workflow.py scripts/test_cold_move.py scripts/test_dev_metrics.py scripts/test_fresh_clone_check.py scripts/test_ledger_check.py scripts/test_main_provenance.py scripts/test_native_deps.py scripts/test_node_check.py scripts/test_roadmap_status.py scripts/test_session_end_check.py scripts/test_shadow_adjudicate.py scripts/test_shadow_canary.py scripts/test_shadow_report.py scripts/test_slot_check.py scripts/test_usage_sum.py clients/test_openai_mcp.py clients/test_openai_review.py bench/coder/test_openai_provider.py bench/coder/test_provider_errors.py bench/coder/test_run_attempts.py bench/coder/test_run_regrade.py bench/coder/test_run_timeout.py bench/drift/test_drift.py bench/instruct/test_instruct.py bench/reviewer/test_replay.py bench/reviewer/test_run_codex.py bench/reviewer/test_run_openai.py bench/reviewer/test_score_hard.py scripts/test_review_dispute.py scripts/test_hotspots.py scripts/test_wake_on_event.py scripts/test_stall_restart.py scripts/test_stale_claims.py scripts/test_readiness.py scripts/test_reapply.py scripts/test_housekeeping.py scripts/test_verify_swarm.py scripts/test_dinnerbell.py scripts/test_tech_acq.py scripts/test_check_licenses.py scripts/test_forge_merge.py" # per-project Python tests after Cargo tests
+# Tests, redaction and reports
+python_tests = "broadsword: scripts/test_move_check.py scripts/test_backup_status.py scripts/test_baseline.py scripts/test_baseline_extras.py scripts/test_check_ci_workflow.py scripts/test_cold_move.py scripts/test_dev_metrics.py scripts/test_fresh_clone_check.py scripts/test_native_deps.py scripts/test_node_check.py scripts/test_roadmap_status.py scripts/test_shadow_canary.py scripts/test_usage_sum.py clients/test_openai_mcp.py clients/test_openai_review.py bench/coder/test_openai_provider.py bench/coder/test_provider_errors.py bench/coder/test_run_attempts.py bench/coder/test_run_regrade.py bench/coder/test_run_timeout.py bench/drift/test_drift.py bench/instruct/test_instruct.py bench/reviewer/test_replay.py bench/reviewer/test_run_codex.py bench/reviewer/test_run_openai.py bench/reviewer/test_score_hard.py scripts/test_hotspots.py scripts/test_stale_claims.py scripts/test_housekeeping.py scripts/test_verify_swarm.py scripts/test_dinnerbell.py scripts/test_tech_acq.py scripts/test_check_licenses.py scripts/test_forge_merge.py" # per-project Python tests after Cargo tests
 flaky_tests_file = ""           # root-relative flaky-test allow-list path ("" = off)
-bash_projects = "broadsword"    # space-separated projects requiring bash on PATH
-done_check_timeout_seconds = 1200 # process-tree timeout per brief done-check command
-done_check_tail_lines = 60      # tail lines retained per done-check command
 test_parallel_binaries = 1      # max concurrent copied Rust test binaries (1 = serial)
 test_output_wait_seconds = 10   # output pipe wait after test child exit
 python_parallel = 4             # concurrent Python test scripts when test_parallel_binaries = 1
 redact_min_chars = 6            # minimum secret length redacted from text output
-shadow_reviewer = "openai"      # non-gating shadow reviewer ("openai" or "off")
-shadow_reviewer_model = "gpt-6.2-sol" # OpenAI model for shadow review
-shadow_reviewer_timeout_seconds = 300 # shadow review timeout
-codex_coder_timeout_seconds = 1800 # timeout for clients/codex_coder.py runs
 hotspot_lines = 1500            # file line threshold for scripts/hotspots.py
 hotspot_window_hours = 48       # look-back window for scripts/hotspots.py
 hotspot_wait_hours = 1          # held-claim wait threshold for scripts/hotspots.py

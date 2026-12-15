@@ -23,10 +23,14 @@ The solution becomes src/lib.rs of a small crate (package `solution`) under <wor
 and tests.rs becomes tests/acceptance.rs. Set BENCH_BROADSWORD_TASK=<task id> to run the job under that
 task's worktree (optional).
 """
-import json, os, pathlib, re, subprocess, sys, time, tomllib
+import json, os, pathlib, re, signal, subprocess, sys, time, tomllib
 
 HERE = pathlib.Path(__file__).resolve().parent
 CFG = tomllib.loads((HERE / "config.toml").read_text(encoding="utf-8"))
+
+
+if os.name != "nt":
+    CFG["broadsword_exe"] = CFG["broadsword_exe"].removesuffix(".exe")
 
 
 def find_root():
@@ -59,7 +63,13 @@ def resolve_task(name):
 
 
 def kill_tree(p):
-    subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True)
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True)
+    else:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass  # The group ended while handling the timeout.
 
 
 class Lock:
@@ -119,7 +129,7 @@ def grade_inner(solution_path, task_dir):
     # 1. build the test binary (once). Diagnostics are rendered on stderr, artifacts are JSON on stdout.
     cmd = ["cargo", "test", "--offline", "--manifest-path", str(crate / "Cargo.toml"), "--test", "acceptance",
            "--color", "never", "--no-run", "--message-format=json-render-diagnostics"]
-    p = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    p = subprocess.Popen(cmd, start_new_session=os.name != "nt", env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
         out, err = p.communicate(timeout=CFG["harness_timeout_seconds"])
     except subprocess.TimeoutExpired:
@@ -167,6 +177,7 @@ def grade_inner(solution_path, task_dir):
             failed_tests.append(name)
             continue
         tp = subprocess.Popen([exe, "--exact", name, "--test-threads=1", "--color", "never"], env=env, cwd=crate,
+                              start_new_session=os.name != "nt",
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         try:
             tout, _ = tp.communicate(timeout=proc_timeout)
@@ -208,7 +219,7 @@ def grade_batch(items):
             cmd += ["--task", bt]
         cmd += ["--", sys.executable, "-I", "-B", str(HERE / "harness.py"), "--inner", str(spec), str(result)]
         limit = CFG["lock_wait_seconds"] + len(items) * (CFG["harness_timeout_seconds"] + 60)
-        p = subprocess.Popen(cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        p = subprocess.Popen(cmd, start_new_session=os.name != "nt", cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         try:
             out, _ = p.communicate(timeout=limit)
         except subprocess.TimeoutExpired:

@@ -13,17 +13,11 @@
 //! milliseconds, never while a task "runs": tasks are long-lived agent work, not processes.
 //!
 //! Claims are paths relative to the project root, never patterns. See `normalize_claim` and `overlaps`.
-//!
-//! Caps checked by `start`: `max_agents` counts running tasks with a working coder, i.e. running tasks WITHOUT an open
-//! merge-queue entry that waits (`queued`, `running` or `approved`, see `WAITING_QUEUE_STATUSES`; a `blocked` or `stale` entry needs
-//! its coder, so it counts); `max_queued` counts every open merge-queue entry (see `OPEN_QUEUE_STATUSES`). The queue folder is read
-//! without the queue locks, and an unusable entry file fails the start.
 
 use crate::config::Config;
 use crate::job;
 use crate::lock;
 use crate::pause;
-use crate::queue;
 use crate::record::{self, Record};
 use crate::worktree;
 use std::path::{Path, PathBuf};
@@ -238,11 +232,6 @@ pub fn load_task(cfg: &Config, id: &str) -> Result<Record, String> {
     }
 }
 
-pub mod queue_view;
-use queue_view::{open_queue_entries, WAITING_QUEUE_STATUSES};
-#[cfg(test)]
-use queue_view::{ENDED_QUEUE_STATUSES, OPEN_QUEUE_STATUSES};
-
 pub fn save(r: &Record) -> Result<(), String> {
     r.save()
         .map_err(|e| format!("cannot write task record {}: {e}", r.path.display()))
@@ -251,8 +240,8 @@ pub fn save(r: &Record) -> Result<(), String> {
 /// The board lock. `Err` is already an exit code plus message.
 pub fn board_lock(cfg: &Config) -> Result<lock::Lock, ExitCode> {
     let path = tasks_dir(cfg).join("board.lock");
-    let wait = cfg.task_lock_wait_seconds;
-    lock::acquire(&path, Duration::from_secs(wait), &move |owner| {
+    let wait = cfg.task_lock_wait.as_secs();
+    lock::acquire(&path, cfg.task_lock_wait, &move |owner| {
         let who = owner.map(|p| format!(" (pid {p})")).unwrap_or_default();
         format!("board busy: another task command{who} held the board for {wait} s; nothing was changed, try again in a moment (the lock frees itself when its holder ends)")
     })
@@ -386,7 +375,7 @@ fn canon_inside(cfg: &Config, canon_root: &Path, dir: &Path) -> PathBuf {
 /// Read and verify a brief file strictly from an orchestrator-owned directory on `main`
 /// (`state/briefs/` or `docs/briefs/`). Rejects `worktrees_dir`, `scratch_dir`, `build_dir`,
 /// the rest of `state_dir`, paths outside root, junctions/links escaping these dirs, secrets,
-/// non-UTF-8, empty files, and files exceeding `reviewer_brief_max_kb`.
+/// non-UTF-8 and empty files.
 pub fn read_main_brief(cfg: &Config, path: &str) -> Result<MainBrief, String> {
     if path.trim().is_empty() {
         return Err("the brief file path must not be empty".into());
@@ -428,10 +417,10 @@ pub fn read_main_brief(cfg: &Config, path: &str) -> Result<MainBrief, String> {
         ));
     }
     if real.starts_with(&canon_build) {
-        return Err(format!("the brief `{path}` is inside build_dir; queue records, job logs and build output are never briefs (they are sent to a model)"));
+        return Err(format!("the brief `{path}` is inside build_dir; job logs and build output are never briefs (they are sent to a model)"));
     }
     if real.starts_with(&canon_state) && !real.starts_with(&canon_state_briefs) {
-        return Err(format!("the brief `{path}` is inside state_dir outside `state/briefs/`; queue records, job logs and build output are never briefs (they are sent to a model)"));
+        return Err(format!("the brief `{path}` is inside state_dir outside `state/briefs/`; job logs and build output are never briefs (they are sent to a model)"));
     }
     let in_allowed_dir = (real.starts_with(&canon_state_briefs) && real != canon_state_briefs)
         || (real.starts_with(&canon_root_state_briefs) && real != canon_root_state_briefs)
@@ -444,9 +433,8 @@ pub fn read_main_brief(cfg: &Config, path: &str) -> Result<MainBrief, String> {
     }
     let meta = std::fs::metadata(&real)
         .map_err(|e| format!("cannot read the brief file `{path}`: {e}"))?;
-    let max = cfg.reviewer_brief_max_kb * 1024;
-    if !meta.is_file() || meta.len() > max {
-        return Err(format!("the brief `{path}` must be a file of at most {} KB (reviewer_brief_max_kb); it is {} bytes", cfg.reviewer_brief_max_kb, meta.len()));
+    if !meta.is_file() {
+        return Err(format!("the brief `{path}` must be a file"));
     }
     let text = std::fs::read_to_string(&real)
         .map_err(|e| format!("the brief file `{path}` must be UTF-8 text: {e}"))?;
@@ -569,90 +557,6 @@ pub fn cmd_finish(cfg: &Config, id: &str, action: Action, note: Option<&str>) ->
 mod tests {
     use super::*;
     use std::path::Path;
-
-    /// The queue statuses `start` knows must be exactly queue.rs's: every `pub const X: &str = "..."` status constant is in
-    /// OPEN_QUEUE_STATUSES or ENDED_QUEUE_STATUSES (once), and queue.rs's `is_open` names exactly the open ones. A status added
-    /// to queue.rs, or a change of what it treats as open, fails here until task.rs is updated.
-    #[test]
-    fn queue_status_lists_match_queue_rs() {
-        let src = crate::queue::SOURCE;
-        let mut consts: Vec<(String, String)> = Vec::new(); // (NAME, value)
-        for l in src.lines() {
-            let Some(rest) = l.strip_prefix("pub const ") else {
-                continue;
-            };
-            let Some((name, val)) = rest.split_once(": &str = \"") else {
-                continue;
-            };
-            consts.push((name.to_string(), val.trim_end_matches("\";").to_string()));
-        }
-        let mut known: Vec<&str> = OPEN_QUEUE_STATUSES
-            .iter()
-            .chain(ENDED_QUEUE_STATUSES.iter())
-            .copied()
-            .collect();
-        let mut theirs: Vec<&str> = consts.iter().map(|(_, v)| v.as_str()).collect();
-        known.sort_unstable();
-        theirs.sort_unstable();
-        assert_eq!(
-            known.len(),
-            OPEN_QUEUE_STATUSES.len() + ENDED_QUEUE_STATUSES.len()
-        );
-        known.dedup();
-        assert_eq!(
-            known.len(),
-            OPEN_QUEUE_STATUSES.len() + ENDED_QUEUE_STATUSES.len(),
-            "a status is both open and ended"
-        );
-        assert_eq!(known, theirs, "queue.rs's status constants changed: update OPEN_QUEUE_STATUSES / ENDED_QUEUE_STATUSES");
-        let body = src
-            .split("fn is_open(status: &str) -> bool {")
-            .nth(1)
-            .expect("queue.rs has fn is_open")
-            .split('}')
-            .next()
-            .unwrap();
-        let named: Vec<&str> = body
-            .split(|c: char| !(c.is_ascii_uppercase() || c == '_'))
-            .filter(|w| !w.is_empty())
-            .collect();
-        let mut open: Vec<&str> = named
-            .iter()
-            .map(|n| {
-                consts
-                    .iter()
-                    .find(|(c, _)| c == n)
-                    .map(|(_, v)| v.as_str())
-                    .unwrap_or_else(|| panic!("is_open names `{n}`"))
-            })
-            .collect();
-        let mut mine = OPEN_QUEUE_STATUSES.to_vec();
-        open.sort_unstable();
-        mine.sort_unstable();
-        assert_eq!(
-            open, mine,
-            "queue.rs's is_open changed: update OPEN_QUEUE_STATUSES"
-        );
-        assert!(
-            WAITING_QUEUE_STATUSES
-                .iter()
-                .all(|w| OPEN_QUEUE_STATUSES.contains(w)),
-            "every waiting status is open"
-        );
-        assert!(
-            !WAITING_QUEUE_STATUSES.contains(&queue::BLOCKED)
-                && !WAITING_QUEUE_STATUSES.contains(&queue::STALE),
-            "blocked and stale need their coder"
-        );
-        let mut waiting = WAITING_QUEUE_STATUSES.to_vec();
-        waiting.sort_unstable();
-        let mut expected = vec![queue::QUEUED, queue::RUNNING, queue::APPROVED];
-        expected.sort_unstable();
-        assert_eq!(
-            waiting, expected,
-            "the waiting set changed: an approved entry waits for a merge train, not for its coder"
-        );
-    }
 
     /// `start` decides the overlap check on this list: a tasks folder that cannot be listed is an error, never an empty board.
     /// Only a folder that does not exist yet (a board never used) is an empty board.

@@ -16,7 +16,7 @@ impl Root {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scratch").join(format!("mcp-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("scratch")).unwrap();
-        let toml = support::config(&[("mcp_call_timeout_seconds", "600")]);
+        let toml = support::config(&[]);
         std::fs::write(dir.join("broadsword.toml"), toml).unwrap();
         Root(dir)
     }

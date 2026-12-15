@@ -122,7 +122,7 @@ pub(super) fn guarded(
     }
 }
 
-/// The recovery step every job starts with (also used by the merge queue before its check jobs): `Some(exit code)` when the
+/// The recovery step every job starts with: `Some(exit code)` when the
 /// job must be refused, with the reason already printed. `task` is the job's `--task` (`None` = the project's main checkout):
 /// the automatic recovery touches only interrupted jobs of exactly this project and task (others are reported, one line
 /// each, and left alone), and an interrupted run blocks only jobs in its own source folder (see `recover::blocked_by_interrupted_run`).

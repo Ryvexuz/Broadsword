@@ -18,7 +18,7 @@ impl Root {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scratch").join(format!("install-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("scratch")).unwrap();
-        let toml = support::config(&[("install_dir", &format!("\"{install_dir}\"")), ("mcp_call_timeout_seconds", "600")]);
+        let toml = support::config(&[("install_dir", &format!("\"{install_dir}\""))]);
         fs::write(dir.join("broadsword.toml"), toml).unwrap();
         let r = Root { dir };
         r.set_note(".");
@@ -36,7 +36,11 @@ impl Root {
         let p = self.dir.join("build/debug").join(format!("broadsword{}", std::env::consts::EXE_SUFFIX));
         if !p.exists() {
             fs::create_dir_all(p.parent().unwrap()).unwrap();
-            fs::copy(bin(), &p).unwrap();
+            // Avoid opening the executable for writing while another test forks.
+            // An inherited writer can otherwise make exec fail with ETXTBSY on Linux.
+            if !cfg!(unix) || fs::hard_link(bin(), &p).is_err() {
+                fs::copy(bin(), &p).unwrap();
+            }
         }
         p.to_string_lossy().into_owned()
     }

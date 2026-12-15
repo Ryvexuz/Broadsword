@@ -24,8 +24,6 @@ impl Tool {
             "build" | "test" | "check" | "run" | "task_add" | "task_check" => Some("project"),
             "task_done" | "task_fail" | "task_abandon" | "task_show" | "task_start"
             | "worktree_create" | "worktree_remove" | "recover" | "abandon" => Some("id"),
-            "queue_add" => Some("task"),
-            "queue_show" | "queue_cancel" => Some("entry"),
             "tools" => Some("name"),
             _ => None,
         }
@@ -222,7 +220,7 @@ pub fn resolve_checked(args: &[&str]) -> Result<(&'static Tool, Inputs), InputEr
     let (name, rest) = match args {
         ["recover", "--abandon", rest @ ..] => ("abandon".to_string(), rest),
         ["recover", "--list", rest @ ..] => ("jobs".to_string(), rest),
-        [family @ ("task" | "queue" | "worktree"), sub, rest @ ..] => {
+        [family @ ("task" | "worktree"), sub, rest @ ..] => {
             (format!("{family}_{sub}"), rest)
         }
         [word, rest @ ..] if *word != "abandon" && !word.contains('_') => {
@@ -301,16 +299,12 @@ mod tests {
     fn flags_can_surround_the_positional_but_run_tail_is_literal() {
         for (given, expected) in [
             (
-                &["queue", "add", "--risk", "low", "t", "--coder", "local"][..],
-                &["queue", "add", "t", "--risk", "low", "--coder", "local"][..],
-            ),
-            (
                 &[
                     "task", "add", "--claim", "one", "p", "--claim", "two", "--title", "--claim",
-                ],
+                ][..],
                 &[
                     "task", "add", "p", "--title", "--claim", "--claim", "one", "--claim", "two",
-                ],
+                ][..],
             ),
             (
                 &["run", "p", "--task", "t", "--", "a", "", "--task", "--"],
@@ -327,9 +321,7 @@ mod tests {
     #[test]
     fn malformed_shapes_never_resolve_as_another_command() {
         for malformed in [
-            &["queue", "run", "--entry", "q", "--entry", "other"][..],
-            &["queue", "run", "--project"],
-            &["task", "start", "t", "--owner", "--worktree"],
+            &["task", "start", "t", "--owner", "--worktree"][..],
             &[
                 "task",
                 "start",

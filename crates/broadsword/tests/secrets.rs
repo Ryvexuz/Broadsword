@@ -40,9 +40,13 @@ fn wait_until(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
 }
 
 fn kill_hard(pid: u32) {
-    // No /T: only this process dies, like a crash. Its child is left running.
-    let st = Command::new("taskkill").args(["/PID", &pid.to_string(), "/F"]).output().expect("taskkill");
-    assert!(st.status.success(), "taskkill: {}", text(&st.stderr));
+    // Kill only the job controller to leave a real orphan for recovery.
+    let status = if cfg!(windows) {
+        Command::new("taskkill").args(["/PID", &pid.to_string(), "/F"]).status()
+    } else {
+        Command::new("kill").args(["-KILL", &pid.to_string()]).status()
+    }.unwrap();
+    assert!(status.success(), "failed to kill {pid}: {status}");
 }
 
 struct Root {
@@ -243,6 +247,7 @@ fn short_name(p: &Path) -> Option<String> {
 
 /// Say loudly that a test did not run its checks. Written straight to stderr, which the test harness does not capture, so
 /// the line shows in the job log of every run.
+#[cfg(windows)]
 fn say_skipped(test: &str, why: &str) {
     use std::io::Write;
     let _ = writeln!(std::io::stderr(), "SKIPPED {test}: {why}");

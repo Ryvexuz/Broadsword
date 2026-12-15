@@ -263,7 +263,7 @@ fn long_name(p: &Path) -> Option<String> {
 ///
 /// Every place that captures, deletes or lists files calls this function: checkpoint capture (`capture`), the stored index
 /// trees (`secret_free_tree`, and the index entries rollback keeps), rollback's deletes (`changes`, `Guard::remove`) and,
-/// through `is_secret_path`, the queue's `--brief` reader (`queue.rs`). Rollback's RESTORES use
+/// through `is_secret_path`, the optional task brief reader. Rollback's RESTORES use
 /// `is_secret_to_restore`: the same rule except the missing-alias clause.
 pub fn is_secret_in(base: &Path, path: &str) -> bool {
     secret_check(base, path, Missing::Strict)

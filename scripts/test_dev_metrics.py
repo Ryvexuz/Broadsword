@@ -26,10 +26,10 @@ HEAD = "date_utc\trole\tmodel\ttask\ttokens\tseconds\toutcome\tnote\n"
 
 
 def scratch_tmp():
-    m = re.search(r'^scratch_dir\s*=\s*"([^"]+)"', (dm.ROOT / "broadsword.toml").read_text(encoding="utf-8"), re.M)
+    m = re.search(r'^scratch_dir\s*=\s*"([^"]+)"', (HERE.parent / "broadsword.toml").read_text(encoding="utf-8"), re.M)
     if not m:
         raise RuntimeError("broadsword.toml has no scratch_dir")
-    base = dm.ROOT / m.group(1)
+    base = HERE.parent / m.group(1)
     base.mkdir(parents=True, exist_ok=True)
     return tempfile.TemporaryDirectory(dir=base, prefix="test-dev-metrics-", ignore_cleanup_errors=True)
 

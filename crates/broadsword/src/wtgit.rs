@@ -303,14 +303,8 @@ pub fn worktree_repair(dir: &Path, worktrees: &[&Path]) -> Result<String> {
     }
 }
 
-// ---- reviewer step and merge queue (queue.rs) -------------------------------------------------------------------------
-//
-// Same hard rules as above: no `--force`, no `-D`, no `reset --hard`, no `push`. The two commands that move a branch are
-// `rebase` (only ever inside a task's own worktree, and always aborted on any failure) and `merge --ff-only` (only ever in
-// the main checkout, and it can only move HEAD forward along a line it already contains). Neither can drop a commit
-// without it staying reachable: queue.rs saves the pre-rebase tip under refs/broadsword/queue/ first. Every call here that reads
-// or writes working-tree files (status, rebase and its abort, the unmerged-file list, checkout, merge --ff-only) goes through
-// `files_run`/`files_ok`, which switch off every configured filter driver and merge driver (see `no_filter_args`, `no_merge_driver_args`).
+// Git operations for working trees and commit ranges. Calls that read or write
+// working-tree files use files_run/files_ok to disable configured filters and merge drivers.
 
 /// `git status --porcelain` (NO `--ignored`): one line per modified, staged or untracked path; empty = clean. Why: the MAIN
 /// checkout must be clean before a merge; unlike a worktree about to be deleted, ignored files there (build folders,
@@ -319,7 +313,7 @@ pub fn status_porcelain_plain(dir: &Path) -> Result<String> {
     files_ok(dir, &["status", "--porcelain"])
 }
 
-/// POLICY: no queue-owned git call that reads or writes working-tree files runs a filter driver. Which driver a file goes through
+/// No Git call in this module that reads or writes working-tree files runs a filter driver. Which driver a file goes through
 /// is chosen by `.gitattributes` (`filter=<name>`), which comes from the untrusted branch being merged, and the machine's config ties
 /// that name to a program (`filter.<name>.clean`, `.smudge`, `.process`; git-lfs is one). So before every such call this lists every
 /// filter driver configured where the call runs (`git config -z --name-only --get-regexp ^filter\.`: all scopes, includes, and
@@ -329,7 +323,7 @@ pub fn status_porcelain_plain(dir: &Path) -> Result<String> {
 /// `.gitattributes` uses, covers every attribute source (any `.gitattributes` in any commit a rebase replays, `info/attributes`,
 /// `core.attributesFile`, macros): a filter that is not configured runs nothing anyway. A name that cannot be written as a `-c` key
 /// (it holds `=` or a line break) is refused, so the call fails closed. Known limitation: in a project that really uses git-lfs, the
-/// queue's rebases and merges leave LFS pointer files, not their content, in the task worktree and the main checkout.
+/// rebases and merges leave LFS pointer files, not their content, in the task worktree and the main checkout.
 /// Why: merging a branch must never run a program the branch chose. `review_args` holds the same rule for diffs.
 fn no_filter_args(dir: &Path) -> Result<Vec<String>> {
     let mut args = Vec::new();
@@ -347,14 +341,14 @@ fn no_filter_args(dir: &Path) -> Result<Vec<String>> {
     Ok(args)
 }
 
-/// POLICY: no queue-owned git call runs a configured merge driver. During a rebase Git picks a file's merge driver from its
+/// No Git call in this module runs a configured merge driver. During a rebase Git picks a file's merge driver from its
 /// `merge=<name>` attribute (from the untrusted branch: the `.gitattributes` of the commits already replayed) or from
 /// `merge.default`, and the machine's config ties that name to a program (`merge.<name>.driver`). So before every `files_run` call
 /// this lists every merge driver configured where the call runs (`git config -z --name-only --get-regexp ^merge\.`, the same
 /// scopes as for filters) and passes `-c merge.<name>.driver=` for each one. PROVEN FALLBACK (Git 2.56, the version this was tested
 /// on; tests/wtgit.rs `a_queue_rebase_never_runs_a_tip_chosen_merge_driver`): an empty driver command is not run through a shell
 /// (it holds no shell metacharacter), so Git tries to start a program whose name is empty, which cannot exist; it prints `cannot
-/// spawn`, starts nothing, and treats the file as conflicted. The queue's rebase then reports `Rebase::Conflict` naming the file
+/// spawn`, starts nothing, and treats the file as conflicted. A rebase then reports `Rebase::Conflict` naming the file
 /// and aborts, so the branch is back at its tip; no crash, no silent "ours". A path that two sides changed cleanly therefore also
 /// stops as a conflict: fail closed. A configured name that would shadow a built-in (`merge.union.driver`) is emptied the same
 /// way, because Git looks up configured drivers before built-ins. A name that cannot be written as a `-c` key (it holds `=` or a
@@ -409,7 +403,7 @@ fn configured_driver_names(dir: &Path, section: &str) -> Result<Vec<String>> {
     Ok(names)
 }
 
-/// The ONE runner for queue-owned git calls that read or write working-tree files: `git <no_filter_args> <no_merge_driver_args>
+/// The ONE runner for Git calls that read or write working-tree files: `git <no_filter_args> <no_merge_driver_args>
 /// <args>`.
 fn files_run(dir: &Path, args: &[&str]) -> Result<Out> {
     let mut pre = no_filter_args(dir)?;
@@ -751,7 +745,7 @@ pub fn diff_since_mode(dir: &Path, base: &str, tip: &str, mode: AttrMode) -> Res
 }
 
 /// `git rev-parse --path-format=absolute --git-path rebase-merge` (and `rebase-apply`), then does that folder exist? Git
-/// keeps the state of a rebase that is stopped or was killed there. Why: a crashed `queue run` may have left a worktree
+/// keeps the state of a rebase that is stopped or was killed there. An interruption can leave the worktree
 /// in the middle of a rebase, which must be aborted before anything else touches it.
 pub fn rebase_in_progress(worktree: &Path) -> Result<bool> {
     for name in ["rebase-merge", "rebase-apply"] {

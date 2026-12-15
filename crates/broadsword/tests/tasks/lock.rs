@@ -54,8 +54,7 @@ fn a_killed_lock_holder_frees_the_board_at_once() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(r.start(&a, "x").code, 4, "a live holder blocks");
-    let k = Command::new("taskkill").args(["/F", "/PID", &holder.id().to_string()]).output().unwrap();
-    assert!(k.status.success(), "taskkill: {}", String::from_utf8_lossy(&k.stderr));
+    holder.kill().unwrap();
     let _ = holder.wait();
     let f = fs::OpenOptions::new().read(true).write(true).open(lock_path(&r)).unwrap();
     if let Err(err) = f.try_lock() {

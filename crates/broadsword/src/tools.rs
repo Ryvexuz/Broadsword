@@ -14,7 +14,7 @@ use crate::config::Config;
 use crate::error::{Error, InputError};
 mod cli;
 pub use cli::resolve_checked;
-use crate::{cleanup, install, job, json, pause, queue, recover, sys, task, worktree};
+use crate::{cleanup, install, job, json, pause, recover, sys, task, worktree};
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -153,9 +153,6 @@ enum Text {
     Brief,
     Note,
     Status,
-    Entry,
-    Risk,
-    Coder,
     Name,
 }
 
@@ -170,9 +167,6 @@ impl Text {
             Self::Brief => "brief",
             Self::Note => "note",
             Self::Status => "status",
-            Self::Entry => "entry",
-            Self::Risk => "risk",
-            Self::Coder => "coder",
             Self::Name => "name",
         }
     }
@@ -269,7 +263,7 @@ const TASK: Param = Param {
 /// The paragraph about `task` and the shared build folder that `build`, `test` and `check` all end with.
 macro_rules! TASK_AND_CLEAN {
     () => {
-        " WITH `task` (the id of a `running` task that has a worktree, see `task_start`) the job runs in that task's worktree folder instead of the project's main checkout, so an agent working in a worktree builds and tests its own code; `project` must be the task's project. Everything else is the same: disk guard, recovery (resume; there is no checkpoint, see above), log, job record and the one shared build folder; the `source:` output line and the job record name the folder that was built. SHARED BUILD FOLDER, DELETES ITS OWN OLD ARTIFACTS: checkouts of one package share one build folder, and cargo cannot tell their binaries apart (it can print `Finished` and leave another checkout's binary in place), so Broadsword notes in state/build-sources/<package> which folder last built each package. When the folder about to be built differs from the note, or there is no note, it first runs `cargo clean -p <package> --offline` for each such package, which DELETES that package's own artifacts in the shared build folder (its binary included; never its dependencies, never source files, never anything outside the build folder) so they are rebuilt from the right source; a package with no note yet is cleaned and rebuilt once. The clean, the note and all the job's cargo steps (tests included) happen under the build lock (state/build.lock), held for the whole job: seconds to many minutes. A second build, test or check job waits up to the build_lock_wait_seconds setting (900 s as shipped) and is then refused with exit code 3 `build folder busy`, having built, cleaned and recorded nothing; repeat it later. That exit 3 comes after the wait even when the holder is a long but legitimate job (a big test run can hold the lock for many minutes), so a waiter may need to repeat the call. WORKSPACE MEMBERS ONLY: the packages cleaned are those of the folder's own workspace (`cargo metadata --no-deps`); a path dependency outside the workspace is neither noted nor cleaned, so a stale copy of it is not covered. The clean only removes regenerable build artifacts, which is why these tools are not marked destructive. On Windows a running binary cannot be deleted: if the clean fails the job stops with exit code 1 before building, and says so (run the installed copy under install_dir, not the one in the build folder)."
+        " WITH `task` (the id of a `running` task that has a worktree, see `task_start`) the job runs in that task's worktree folder instead of the project's main checkout, so an agent working in a worktree builds and tests its own code; `project` must be the task's project. Everything else is the same: disk guard, recovery (resume; there is no checkpoint, see above), log, job record and the one shared build folder; the `source:` output line and the job record name the folder that was built. SHARED BUILD FOLDER, DELETES ITS OWN OLD ARTIFACTS: checkouts of one package share one build folder, and cargo cannot tell their binaries apart (it can print `Finished` and leave another checkout's binary in place), so Broadsword notes in state/build-sources/<package> which folder last built each package. When the folder about to be built differs from the note, or there is no note, it first runs `cargo clean -p <package> --offline` for each such package, which DELETES that package's own artifacts in the shared build folder (its binary included; never its dependencies, never source files, never anything outside the build folder) so they are rebuilt from the right source; a package with no note yet is cleaned and rebuilt once. The clean, the note and all the job's cargo steps (tests included) happen under the build lock (state/build.lock), held for the whole job: seconds to many minutes. Other jobs wait for the lock. If an optional build_lock_wait_seconds expires, the caller gets exit code 3 `build folder busy` and can retry. WORKSPACE MEMBERS ONLY: the packages cleaned are those of the folder's own workspace (`cargo metadata --no-deps`); a path dependency outside the workspace is neither noted nor cleaned, so a stale copy of it is not covered. The clean only removes regenerable build artifacts, which is why these tools are not marked destructive. On Windows a running binary cannot be deleted: if the clean fails the job stops with exit code 1 before building, and says so (run the installed copy under install_dir, not the one in the build folder)."
     };
 }
 
@@ -301,7 +295,6 @@ use handlers::{
     cmd_resume, cmd_status, cmd_tools, cmd_watch, guarded, job_tool, run_cleanup,
 };
 mod job_tools;
-mod queue_tools;
 
 pub static TOOLS: &[Tool] = &[
     job_tools::STATUS,
@@ -332,11 +325,6 @@ pub static TOOLS: &[Tool] = &[
     board_tools::WORKTREE_PRUNE,
     board_tools::WORKTREE_LIST,
     board_tools::WORKTREE_REPAIR,
-    queue_tools::QUEUE_ADD,
-    queue_tools::QUEUE_LIST,
-    queue_tools::QUEUE_SHOW,
-    queue_tools::QUEUE_RUN,
-    queue_tools::QUEUE_CANCEL,
 ];
 
 /// The exit codes shared by build, test and check.
@@ -579,9 +567,9 @@ pub fn tool_json(t: &Tool, ind: &str) -> String {
 
 /// The `outputSchema` of every tool: what an MCP `tools/call` returns as `structuredContent` (MCP 2025-06-18 and
 /// later; the server leaves it out of tools/list for older protocol versions). `exit_code` is -1 when the call
-/// was killed on timeout and so has no exit code.
+/// ends without an exit code.
 pub const OUTPUT_SCHEMA: &str = "{\"type\": \"object\", \"properties\": {\
-\"exit_code\": {\"type\": \"integer\", \"description\": \"The tool's exit code, as documented under exit codes; -1 if the call was killed on timeout and so has none.\"}, \
+\"exit_code\": {\"type\": \"integer\", \"description\": \"The tool's exit code, as documented under exit codes; -1 if the process ended without an exit code.\"}, \
 \"stdout\": {\"type\": \"string\", \"description\": \"The tool's standard output (the last mcp_output_max_kb KB if it was cut).\"}, \
 \"stderr\": {\"type\": \"string\", \"description\": \"The tool's standard error (the last mcp_output_max_kb KB if it was cut).\"}, \
 \"truncated\": {\"type\": \"boolean\", \"description\": \"True if stdout or stderr was cut to its last mcp_output_max_kb KB.\"}}, \
@@ -589,7 +577,7 @@ pub const OUTPUT_SCHEMA: &str = "{\"type\": \"object\", \"properties\": {\
 
 pub const READ_ONLY_MEANS: &str =
     "read_only: makes no change anywhere (writes no files, deletes nothing).";
-pub const LONG_RUNNING_MEANS: &str = "long_running: can run for minutes or indefinitely. Over MCP a call blocks until it ends (one call at a time) and is killed at the mcp_call_timeout_seconds limit; elsewhere give it a long timeout or run it in the background.";
+pub const LONG_RUNNING_MEANS: &str = "long_running: can run for minutes or indefinitely. Over MCP the call runs until completion or cancellation.";
 pub const CHANGES_FILES_MEANS: &str = "changes_files: modifies the project's working tree (its source files). Build output, logs, job records and Git refs do not count.";
 
 fn flag_meanings_json() -> String {
@@ -657,110 +645,12 @@ mod tests {
                 "the old prefix rule is still described: {old}"
             );
         }
-        for name in ["run", "recover", "queue_add"] {
+        for name in ["run", "recover"] {
             assert!(
                 tool_full(find(name).unwrap()).contains(".envrc"),
                 "{name} names the secret-file set"
             );
         }
-    }
-
-    /// `task_start` must state what max_agents counts (tasks waiting in the merge queue are not counted) and show both cap
-    /// refusals as task/start.rs prints them. The refusal fragments are also required to occur in task/start.rs, so the two cannot drift.
-    #[test]
-    fn task_start_description_states_the_cap_rules_and_refusal_texts() {
-        let full = tool_full(find("task_start").unwrap());
-        let task_rs = include_str!("task/start.rs");
-        for must in [
-            "tasks are running with a working coder, the max_agents cap in broadsword.toml is",
-            "running tasks whose merge-queue entry is queued, running or approved are not counted",
-            "start it after one of them is queued, done, failed or abandoned",
-            "merge-queue entries are open, the max_queued cap in broadsword.toml is",
-            "start it after the queue has merged or ended some of them",
-        ] {
-            assert!(task_rs.contains(must), "task.rs no longer prints: {must}");
-            assert!(
-                full.contains(must),
-                "the task_start description must show the refusal text: {must}"
-            );
-        }
-        assert!(
-            full.contains("NOT counted"),
-            "task_start must say tasks waiting in the merge queue are not counted"
-        );
-    }
-
-    /// `queue_run` and `queue_list` must describe the merge train as queue.rs does. Every (queue.rs text, description text) pair
-    /// below must hold on BOTH sides: the first part occurs in queue.rs (its messages and comments), the second in the description.
-    /// The pairs differ only where queue.rs writes `{id}` and the description writes `<id>`. A description sentence that is not in
-    /// this list has no quote behind it, so it must not be added.
-    #[test]
-    fn queue_run_description_states_the_train_rules_as_queue_rs_does() {
-        let full = tool_full(find("queue_run").unwrap());
-        let queue_rs = crate::queue::SOURCE;
-        let pairs: &[(&str, &str)] = &[
-            ("only in `queue run --all`; 1 = off, every entry as before", "TRAINS FORM ONLY UNDER `--all`"),
-            ("form a train of up to merge_train_max entries", "`merge_train_max` sets the most entries one train takes"),
-            ("(a lone one at the end of the drain too; and a SHORT train, even of 1, as soon as no entry of that project is left for the drain to run, or its oldest approved entry has waited merge_train_wait_minutes, so one project's approved entries never wait behind another project's stream", "(a lone one at the end of the drain too; and a SHORT train, even of 1, as soon as no entry of that project is left for the drain to run, or its oldest approved entry has waited merge_train_wait_minutes, so one project's approved entries never wait behind another project's stream"),
-            ("(`short_train_why`: none of its entries left to run, or its oldest approved entry waited merge_train_wait_minutes)", "project with no entry left to run, or whose oldest approved entry has waited merge_train_wait_minutes, gets a train now"),
-            ("is a half-finished merge", "is a half-finished merge"),
-            ("Not cancelled; finish it with `broadsword queue run --all` or `broadsword queue run --entry {id}`", "Not cancelled; finish it with `broadsword queue run --all` or `broadsword queue run --entry <id>`"),
-            ("`queue run` and `queue run --all` take it before anything else", "RESUMED FIRST, by `queue_run` with or without `all`"),
-            ("it never joins a new train", "it never joins a new train"),
-            ("`--all` starts no train while one is being finished.", "`all` starts no train while one is being finished"),
-            ("every entry's commits as they are, in order, no squash", "every entry's commits kept in order, no squash"),
-            ("the entries after it start a new round on the new main", "the entries after it start a new round on the new main"),
-            ("the culprit AND every entry before it in the chain", "the failing entry and every entry before it in the chain"),
-            ("e1 `conflict`, e2 `blocked`, main unchanged", "the first of them is `conflict`, the ones chained on it are `blocked`"),
-            ("A check that cannot run to a verdict leaves all its entries `approved` and stops the drain", "A check that cannot run to a verdict leaves the train's entries `approved` (the next call takes them again) and stops the drain"),
-            ("unless the reason is one entry's own worktree", "unless the reason is one entry's own worktree"),
-            ("left a train: rebase your own commits onto main and queue again.", "left a train: rebase your own commits onto main and queue again."),
-            ("git rebase --onto {main} {base} {branch}", "git rebase --onto <main> <base> <branch>"),
-            ("every entry of the merge is `merged_check_failed` (exit 6), main is NOT reset, the", "If the main check fails after a train merge the exit is 6, every entry of that merge is `merged_check_failed`, main is NOT reset"),
-            ("stops at `approved` when its review PASSes", "stops as `approved` when its review PASSes"),
-        ];
-        let flat = queue_rs
-            .lines()
-            .map(|l| {
-                l.trim_start()
-                    .trim_start_matches("//!")
-                    .trim_start_matches("///")
-                    .trim()
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        for (q, d) in pairs {
-            // queue.rs comments wrap lines: compare against its text with every line's indent and `//!` / `///` marker folded away
-            assert!(flat.contains(q), "queue.rs no longer says: {q}");
-            assert!(full.contains(d), "the queue_run description must say: {d}");
-        }
-        // a sentence that states the opposite of queue.rs must stay out
-        for never in [
-            "are all `conflict`",
-            "(each passes alone)",
-            "the ones after it form a new train",
-            "or its worktree cannot be checked exactly, it ends",
-        ] {
-            assert!(
-                !full.contains(never),
-                "the queue_run description must not say: {never}"
-            );
-        }
-        for (field, hint) in [
-            ("pub const APPROVED: &str = \"approved\";", "approved"),
-            ("pub const BLOCKED: &str = \"blocked\";", "blocked"),
-        ] {
-            assert!(
-                queue_rs.contains(field),
-                "queue.rs no longer defines the status {hint}"
-            );
-        }
-        let list = tool_full(find("queue_list").unwrap());
-        assert!(
-            list.contains("approved ("),
-            "queue_list must list the `approved` status"
-        );
-        assert!(!list.contains("nothing is merged yet"), "queue_list: an approved entry may be a half-finished merge, so it must not say nothing is merged");
     }
 
     /// The trunk rule and the recovery scope as the tool descriptions state them. Each (source file, code text, tool, description text)
@@ -780,10 +670,9 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(" ")
         };
-        let (wtgit, worktree, queue, recover) = (
+        let (wtgit, worktree, recover) = (
             flat(include_str!("wtgit.rs")),
             flat(include_str!("worktree.rs")),
-            flat(crate::queue::SOURCE),
             flat(include_str!("recover.rs")),
         );
         let rows: &[(&str, &str, &str, &str)] = &[
@@ -793,12 +682,6 @@ mod tests {
             (&wtgit, "has both `main` and `master`, so its trunk cannot be told", "worktree_create", "when the trunk cannot be told, because the project has both `main` and `master` or neither"),
             (&worktree, "merged = reachable from the trunk (not from the checked-out branch)", "worktree_remove", "an ancestor of the project's trunk"),
             (&worktree, "merged = reachable from the trunk (not from the checked-out branch)", "worktree_list", "`merged` into the project's trunk"),
-            (&queue, "a feature branch or a detached HEAD there ends the entry `blocked` naming both, and that branch and the checkout are never moved, merged into or switched", "queue_run", "a feature branch or a detached HEAD there ends the entry `blocked`, and the checkout is not touched, moved or merged into"),
-            (&queue, "`git rebase <trunk tip>` in the task's worktree", "queue_run", "`git rebase <trunk tip>`"),
-            (&queue, "`git merge --ff-only <reviewed commit>` in the main checkout while it has the trunk checked out", "queue_run", "in the main checkout, and only while that checkout has the trunk checked out"),
-            (&queue, "the check was refused before it started", "queue_run", "it is REFUSED (the entry is `merged_check_failed`"),
-            (&queue, "does not hold commit", "queue_run", "the trunk holds the merged commit"),
-            (&queue, "The review diff is `<base>...<checked_tip>`", "queue_run", "<trunk tip at the rebase>...the checked commit"),
             (&recover, "The automatic recovery acts only on jobs of the CALLER's own project and task", "build", "recovers the interrupted earlier jobs of this call's own project and task only"),
             (&recover, "is reported on one line and left exactly as it is, for an explicit `broadsword recover` or a call of that same task", "build", "reported on one line and left as it is, for `broadsword recover` or a call for that task"),
             (&recover, "r.get(\"project\") == canon && r.get(\"task\") == task.unwrap_or(\"\")", "recover", "only for the interrupted jobs of its own project and task"),
@@ -822,93 +705,6 @@ mod tests {
         ] {
             assert!(!all.contains(stale), "a description still says: {stale}");
         }
-    }
-
-    /// The per-project run lock (SCALING F2) as the queue tools describe it, each sentence paired with the queue.rs text it restates.
-    #[test]
-    fn queue_tools_state_the_per_project_lock_as_queue_rs_does() {
-        let run = tool_full(find("queue_run").unwrap());
-        let cancel = tool_full(find("queue_cancel").unwrap());
-        let queue_rs = crate::queue::SOURCE
-            .lines()
-            .map(|l| {
-                l.trim_start()
-                    .trim_start_matches("//!")
-                    .trim_start_matches("///")
-                    .trim()
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        let pairs: &[(&str, &str, &str)] = &[
-            (&run, "format!(\"{}.queue.lock\"", "state/queue/<project>.queue.lock"),
-            (&run, "another `queue run` of project `{k}`", "another `queue run` of project `<p>`"),
-            (&run, "queue_per_project is on: every project has its own run lock, so name the project with `--project <p>` (or one entry with `--entry <id>`); nothing was run", "`project` (or `entry`, whose own project is then used) is REQUIRED, without either the call exits 2 and runs nothing"),
-            (&run, "`queue_per_project = \"off\"`: the one global queue.lock, exactly as before (a `key` then only narrows which entries the run takes)", "the one global state/queue/queue.lock above, exactly as before, and `project` then only narrows which entries a run takes"),
-            (&run, "--project: {m}; nothing was run", "It must be a project (see the `projects` tool), else exit code 2 and nothing runs"),
-            (&run, "is of project `{ek}`, not `{k}`; nothing was run", "with `entry`, that entry must be of this project (else exit code 2)"),
-            (&run, "same `queue_lock_wait_seconds`, exit 4 naming the project", "a second run of the SAME project exits 4"),
-            (&cancel, "with queue_per_project its project's own) proves that", "the run lock that guards the entry"),
-        ];
-        for (desc, q, d) in pairs {
-            assert!(queue_rs.contains(q), "queue.rs no longer says: {q}");
-            assert!(desc.contains(d), "the description must say: {d}");
-        }
-        assert!(
-            run.contains("[--project <p>]") && run.contains("project (string, optional)"),
-            "queue_run must show the --project flag and input"
-        );
-        // the setting the descriptions name exists (its shipped value is a trial choice, "on" or "off")
-        assert!(include_str!("../../../broadsword.toml")
-            .lines()
-            .any(|l| l.starts_with("queue_per_project = \"on\"")
-                || l.starts_with("queue_per_project = \"off\"")));
-    }
-
-    /// The perf gate as the queue tools describe it, each sentence paired with the queue.rs / perfgate.rs text it restates.
-    #[test]
-    fn queue_tools_state_the_perf_gate_as_the_code_does() {
-        let run = tool_full(find("queue_run").unwrap());
-        let flat = |src: &str| {
-            src.lines()
-                .map(|l| {
-                    l.trim_start()
-                        .trim_start_matches("//!")
-                        .trim_start_matches("///")
-                        .trim()
-                })
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
-        let (queue_rs, perf_rs) = (
-            flat(crate::queue::SOURCE),
-            flat(include_str!("perfgate.rs")),
-        );
-        let pairs: &[(&str, &str, &str)] = &[
-            (&queue_rs, "a project without one is skipped (printed and logged", "a project without one is skipped and the skip is logged"),
-            (&queue_rs, "no other project is ever benched", "no other project is ever benched"),
-            (&queue_rs, "Merge train: ONCE on the chain tip", "With a merge train the gate runs ONCE on the chain tip"),
-            (&queue_rs, "a perf failure is bisected exactly like a failed check", "a perf failure is bisected exactly like a failed check"),
-            (&perf_rs, "cargo run --release --offline --example bench -- --runs", "`cargo run --release --offline --example bench -- --runs <runs_per_case from the baseline>`"),
-            (&perf_rs, "case's own `threshold_pct` from the baseline file", "that case's own threshold_pct (from the baseline file)"),
-            (&perf_rs, "is a FAILURE (`perf_failed`), never a pass and never a skip", "are `perf_failed` too, never a pass"),
-            (&perf_rs, "gives NO verdict: the entry is `blocked`", "gives no verdict: `blocked`"),
-            (&perf_rs, "whether the baseline is LOADED", "the output says whether the baseline is LOADED"),
-        ];
-        for (src, q, d) in pairs {
-            assert!(src.contains(q), "the code no longer says: {q}");
-            assert!(run.contains(d), "the queue_run description must say: {d}");
-        }
-        assert!(crate::queue::SOURCE.contains("pub const PERF_FAILED: &str = \"perf_failed\";"));
-        for t in ["queue_list", "queue_add", "queue_cancel"] {
-            assert!(
-                tool_full(find(t).unwrap()).contains("perf_failed"),
-                "{t} must name the perf_failed status"
-            );
-        }
-        assert!(
-            run.contains("`perf_failed` (the perf gate failed)"),
-            "queue_run exit 5 must name perf_failed"
-        );
     }
 
     #[test]
@@ -973,7 +769,7 @@ mod tests {
             .filter(|t| t.changes_files)
             .map(|t| t.name)
             .collect();
-        assert_eq!(changing, ["run", "recover", "queue_run"]);
+        assert_eq!(changing, ["run", "recover"]);
         assert!(find("tools").unwrap().read_only);
     }
 
@@ -1216,10 +1012,6 @@ mod tests {
                 r#"{"name":"task_start","arguments":{"id":"t-1","owner":"o\np"}}"#,
                 "owner",
             ),
-            (
-                r#"{"name":"queue_add","arguments":{"task":"t-1","risk":"low","coder":"-c"}}"#,
-                "coder",
-            ),
         ] {
             match prepare_call(Some(&parse(call).unwrap())) {
                 Err(crate::mcp::Reject::Tool(m)) => {
@@ -1380,33 +1172,6 @@ mod tests {
                     .with("project", s("p"))
                     .with("claims", Val::List(vec!["*".into()])),
             ),
-            (
-                "queue_add",
-                Inputs::default()
-                    .with("task", s("t-1"))
-                    .with("risk", s("low"))
-                    .with("coder", s("sonnet")),
-            ),
-            (
-                "queue_add",
-                Inputs::default()
-                    .with("task", s("t-1"))
-                    .with("risk", s("high"))
-                    .with("coder", s("sonnet"))
-                    .with("brief", s("b.md")),
-            ),
-            ("queue_list", Inputs::default()),
-            ("queue_show", Inputs::default().with("entry", s("q-1"))),
-            ("queue_run", Inputs::default()),
-            ("queue_run", Inputs::default().with("entry", s("q-1"))),
-            ("queue_run", Inputs::default().with("all", Val::Bool(true))),
-            (
-                "queue_run",
-                Inputs::default()
-                    .with("entry", s("q-1"))
-                    .with("all", Val::Bool(true)),
-            ),
-            ("queue_cancel", Inputs::default().with("entry", s("q-1"))),
             ("tools", Inputs::default()),
             ("tools", Inputs::default().with("name", s("check"))),
             ("tools", Inputs::default().with("json", Val::Bool(true))),

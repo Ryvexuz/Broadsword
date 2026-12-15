@@ -21,7 +21,7 @@ def run(args, env_extra):
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp) / "project"
         for name in ("scripts/shadow_canary.py", "clients/openai_review.py", "clients/openai_mcp.py",
-                     "crates/broadsword/src/reviewer.rs", "bench/cli_result.py",
+                     "bench/reviewer/replay-prompt.txt", "bench/cli_result.py",
                      "bench/reviewer/replay.py", "bench/reviewer/replay-rules-2026-11-20.txt"):
             dest = root / name
             dest.parent.mkdir(parents=True, exist_ok=True)

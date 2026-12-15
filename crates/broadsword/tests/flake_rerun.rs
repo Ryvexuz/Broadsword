@@ -124,12 +124,8 @@ impl Root {
             ("test_parallel_binaries", parallel),
             ("python_tests", python),
         ]);
-        let timeout_secs = config
-            .lines()
-            .find_map(|line| line.strip_prefix("done_check_timeout_seconds = "))
-            .expect("fixture config gives a deadline")
-            .parse()
-            .expect("numeric fixture deadline");
+        // Watchdog for a hung test fixture, independent of the harness settings.
+        let timeout_secs = 600;
         fs::write(dir.join("broadsword.toml"), config).unwrap();
         fs::write(
             dir.join("projects/p/Cargo.toml"),

@@ -20,7 +20,7 @@ fn sandbox_gate() -> &'static SandboxGate {
     })
 }
 
-/// Bounded concurrency permit held while an isolated sandbox root runs Cargo/queue workloads.
+/// Bounded concurrency permit held while an isolated sandbox root runs Cargo workloads.
 #[allow(dead_code)]
 pub struct SandboxPermit;
 
@@ -47,7 +47,7 @@ impl Drop for SandboxPermit {
 }
 
 /// The number of tools in `tools::TOOLS`; change it here when a tool is added or removed.
-pub const MCP_TOOL_COUNT: usize = 33;
+pub const MCP_TOOL_COUNT: usize = 28;
 const _: () = assert!(MCP_TOOL_COUNT > 0);
 
 /// The path of a bin under test. A Broadsword job runs the tests from COPIED executables and points `CARGO_BIN_EXE_<bin>` at
@@ -83,17 +83,6 @@ pub fn config_without(missing: &str) -> String {
 #[allow(dead_code)]
 pub fn config(overrides: &[(&str, &str)]) -> String {
     broadsword::config::Config::test_toml_with(overrides)
-}
-
-/// The `fake_claude` stand-in reviewer.
-#[allow(dead_code)]
-pub fn fake_claude() -> &'static str {
-    static F: OnceLock<String> = OnceLock::new();
-    runtime_or(
-        "CARGO_BIN_EXE_fake_claude",
-        env!("CARGO_BIN_EXE_fake_claude"),
-        &F,
-    )
 }
 
 /// Configurable ceiling multiplier for integration tests (`BROADSWORD_TEST_WAIT_CEILING_FACTOR`, default 5).

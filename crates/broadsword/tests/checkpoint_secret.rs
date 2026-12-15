@@ -129,12 +129,14 @@ fn force_staged_secrets_never_reach_the_index_tree() {
     fs::write(p.join(".env"), "API_KEY=sk-fake-ckpt-env\n").unwrap();
     fs::write(p.join(".env.local"), "API_KEY=sk-fake-ckpt-local\n").unwrap();
     git(&p, &["add", "-f", ".env", ".env.local"]);
-    let mut secret_paths: Vec<String> = vec![".env".into(), ".env.local".into()];
-    let mut blobs: Vec<String> = vec![
+    let secret_paths: Vec<String> = vec![".env".into(), ".env.local".into()];
+    let blobs: Vec<String> = vec![
         git(&p, &["rev-parse", ":.env"]),
         git(&p, &["rev-parse", ":.env.local"]),
     ];
 
+    #[cfg(windows)]
+    let (mut secret_paths, mut blobs) = (secret_paths, blobs);
     #[cfg(windows)]
     {
         match (
@@ -279,7 +281,6 @@ fn checkpoint_capture_and_rollback_never_store_ssh_keys_credentials_or_npmrc_obj
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let bs_pid = child.id();
         let read_recs = || -> Vec<String> {
             fs::read_dir(r.dir.join("state/jobs"))
                 .ok()
@@ -319,8 +320,7 @@ fn checkpoint_capture_and_rollback_never_store_ssh_keys_credentials_or_npmrc_obj
             assert!(ign_ref.is_empty(), "default-off ignored capture must not create checkpoints-ignored: {rec}");
         }
 
-        let taskkill = Command::new("taskkill").args(["/PID", &bs_pid.to_string(), "/F"]).output().unwrap();
-        assert!(taskkill.status.success());
+        child.kill().unwrap();
         let _ = child.wait();
         let rec_out = r.run(&["recover", &id]);
         assert_eq!(rec_out.status.code(), Some(0), "{}{}", text(&rec_out.stdout), text(&rec_out.stderr));

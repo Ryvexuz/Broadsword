@@ -68,7 +68,7 @@ impl Root {
         git(&p, &["init", "-q", "-b", trunk]);
         git(&p, &["add", "."]);
         git(&p, &["commit", "-q", "-m", "first"]);
-        let toml = support::config(&[("mcp_call_timeout_seconds", "600")]);
+        let toml = support::config(&[]);
         fs::write(dir.join("broadsword.toml"), toml).unwrap();
         Root { dir }
     }
@@ -970,7 +970,7 @@ fn the_worktree_tools_work_over_mcp() {
 
 /// A pid that belonged to a process that has already exited.
 fn dead_pid() -> u32 {
-    let mut c = Command::new("cmd").args(["/C", "exit 0"]).spawn().unwrap();
+    let mut c = Command::new("git").arg("--version").stdout(std::process::Stdio::null()).spawn().unwrap();
     let pid = c.id();
     c.wait().unwrap();
     pid
@@ -1071,7 +1071,7 @@ fn a_run_job_that_panics_stays_running_and_blocks_only_its_own_folder() {
     let (a, b) = (r.started("a"), r.started("b"));
     let gate = r.dir.join("scratch/panic.gate");
     fs::write(&gate, "").unwrap();
-    let line = "echo changed> a.txt & ping -n 30 127.0.0.1 >nul";
+    let line = if cfg!(windows) { "echo changed> a.txt & ping -n 30 127.0.0.1 >nul" } else { "echo changed > a.txt; sleep 30" };
     let o = Command::new(bin())
         .args(["run", "p", "--task", &a, "--", line])
         .env("BROADSWORD_INTERNAL_TEST_PANIC_IN_JOB", &gate)
@@ -1114,7 +1114,7 @@ impl Root {
         let gate = self.dir.join("scratch/panic.gate");
         fs::write(&gate, "").unwrap();
         let o = Command::new(bin())
-            .args(["run", "p", "--task", task, "--", "echo changed> a.txt & ping -n 30 127.0.0.1 >nul"])
+            .args(["run", "p", "--task", task, "--", if cfg!(windows) { "echo changed> a.txt & ping -n 30 127.0.0.1 >nul" } else { "echo changed > a.txt; sleep 30" }])
             .env("BROADSWORD_INTERNAL_TEST_PANIC_IN_JOB", &gate)
             .current_dir(&self.dir)
             .stdin(Stdio::null())
@@ -1174,7 +1174,7 @@ fn recover_with_an_id_rolls_back_only_that_run_and_plain_recover_changes_no_file
     // B is still listed, A no longer is
     let o = r.run(&["recover"]);
     assert_eq!(o.code, 1, "{}{}", o.stdout, o.stderr);
-    assert!(o.stdout.contains(&format!("broadsword recover {id_b}")) && !o.stdout.contains(&id_a), "{}", o.stdout);
+    assert!(o.stdout.contains(&format!("broadsword recover {id_b}")) && !o.stdout.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').any(|word| word == id_a), "{}", o.stdout);
     assert_eq!(r.a_txt(&b), "changed");
     let o = r.run(&["recover", &id_b]);
     assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
@@ -1234,7 +1234,7 @@ fn recover_with_an_id_refuses_anything_but_an_interrupted_run() {
 fn a_run_job_in_a_worktree_uses_the_shared_build_folder() {
     let r = Root::new("runtarget");
     let a = r.started("a");
-    let o = r.run(&["run", "p", "--task", &a, "--", "echo", "TD=%CARGO_TARGET_DIR%"]);
+    let o = r.run(&["run", "p", "--task", &a, "--", if cfg!(windows) { "echo TD=%CARGO_TARGET_DIR%" } else { "echo TD=$CARGO_TARGET_DIR" }]);
     assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
     let td = o.stdout.lines().find_map(|l| l.trim().strip_prefix("TD=")).unwrap_or_else(|| panic!("no TD= line: {}", o.stdout)).trim().to_string();
     let want = r.dir.join("build");
@@ -1247,7 +1247,13 @@ fn a_run_job_in_a_worktree_uses_the_shared_build_folder() {
 fn set_hook(r: &Root, body: &str) {
     let hooks = r.p().join(".git/hooks");
     fs::create_dir_all(&hooks).unwrap();
-    fs::write(hooks.join("post-checkout"), format!("#!/bin/sh\n{body}\n")).unwrap();
+    let hook = hooks.join("post-checkout");
+    fs::write(&hook, format!("#!/bin/sh\n{body}\n")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(hook, fs::Permissions::from_mode(0o700)).unwrap();
+    }
 }
 
 /// `git worktree add` runs post-checkout AFTER it made the branch and the populated folder; a hook that exits 1 makes the
@@ -1285,7 +1291,7 @@ fn a_failing_hook_that_dirties_the_worktree_keeps_it_and_the_branch_and_names_th
     let o = r.run(&["task", "start", &id, "--owner", "coder", "--worktree"]);
     assert_eq!(o.code, 1, "{}{}", o.stdout, o.stderr);
     assert!(o.stderr.contains("LEFT BEHIND") && o.stderr.contains("nothing was deleted"), "{}", o.stderr);
-    assert!(o.stderr.contains(&format!("task/{id}")) && o.stderr.contains(&r.wt(&id).display().to_string().replace('/', "\\")), "names the branch and the path: {}", o.stderr);
+    assert!(o.stderr.contains(&format!("task/{id}")) && o.stderr.contains(&r.wt(&id).display().to_string()), "names the branch and the path: {}", o.stderr);
     assert!(o.stderr.contains("rolled back to `open`") && !o.stderr.contains("nothing half-made"), "{}", o.stderr);
     assert_eq!(r.status_of(&id), "open");
     assert_eq!(fs::read_to_string(r.wt(&id).join("hook-made.txt")).unwrap().trim(), "mine", "nothing was deleted");
@@ -1332,7 +1338,7 @@ fn an_undo_after_a_failed_record_save_keeps_an_ignored_file_a_hook_wrote() {
     assert!(o.stderr.contains("cannot write task record"), "the save failed: {}", o.stderr);
     assert!(!o.stdout.contains("is running"), "{}", o.stdout);
     assert_eq!(fs::read_to_string(r.wt(&id).join("notes.secret")).unwrap().trim(), "keep", "the ignored file survives the undo");
-    let shown = r.wt(&id).display().to_string().replace('/', "\\");
+    let shown = r.wt(&id).display().to_string();
     assert!(o.stderr.contains("LEFT BEHIND") && o.stderr.contains("nothing was deleted"), "{}", o.stderr);
     assert!(o.stderr.contains(&shown) && o.stderr.contains("notes.secret"), "names the worktree and the ignored file: {}", o.stderr);
     assert!(o.stderr.contains(&format!("task/{id}")), "names the kept branch: {}", o.stderr);

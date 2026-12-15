@@ -297,7 +297,7 @@ fn acquire_record(cfg: &Config, id: &str) -> Result<Lock, String> {
         .join(format!("{id}.lock"));
     lock::acquire(
         &path,
-        Duration::from_secs(cfg.recover_lock_wait_seconds),
+        cfg.recover_lock_wait,
         &|owner| {
             match owner {
         Some(pid) => format!("job {id} is being recovered by another process (pid {pid}); try again when it has finished"),
@@ -323,7 +323,7 @@ fn reread_interrupted(cfg: &Config, id: &str) -> Result<Record, String> {
 
 /// Recover every dead running job. Returns non-zero if any job needs attention or a resumed job failed.
 pub fn recover(cfg: &Config, mode: Mode) -> ExitCode {
-    let _lock = match acquire(cfg, Duration::from_secs(cfg.recover_lock_wait_seconds)) {
+    let _lock = match acquire(cfg, cfg.recover_lock_wait) {
         Ok(l) => l,
         Err(e) => {
             if matches!(mode, Mode::Auto { .. }) {
@@ -514,7 +514,7 @@ pub fn recover_one(cfg: &Config, id: &str) -> ExitCode {
     if id.is_empty() || record::sanitize(id) != id {
         return refuse("not a job id (see `broadsword jobs`)".into());
     }
-    let _lock = match acquire(cfg, Duration::from_secs(cfg.recover_lock_wait_seconds)) {
+    let _lock = match acquire(cfg, cfg.recover_lock_wait) {
         Ok(l) => l,
         Err(e) => {
             eprintln!("broadsword: {e}");

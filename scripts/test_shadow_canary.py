@@ -1,4 +1,4 @@
-"""Tests for scripts/shadow_canary.py: the last-pass.json record it writes, and how it reads the queue's SYSTEM_PROMPT from reviewer.rs.
+"""Tests for scripts/shadow_canary.py: the last-pass.json record it writes, and the archived benchmark prompt.
 No codex, no model: leg A / leg B and `codex --version` are replaced, and the checkout is a temporary folder with its own broadsword.toml.
 
 Run:  python -I -B scripts/test_shadow_canary.py
@@ -24,8 +24,8 @@ _spec = importlib.util.spec_from_file_location("shadow_canary_under_test", HERE 
 canary = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(canary)
 
-TOML = 'scratch_dir = "scratch"\nstate_dir = "state"\nshadow_reviewer_model = "gpt-test"\nshadow_reviewer_timeout_seconds = 30\n'
-REVIEWER_RS = 'pub const SYSTEM_PROMPT: &str = "be a reviewer";\n'
+TOML = 'scratch_dir = "scratch"\nstate_dir = "state"\n'
+REPLAY_FIXTURE = 'pub const SYSTEM_PROMPT: &str = "be a reviewer";\n'
 
 
 class LastPassTests(unittest.TestCase):
@@ -33,14 +33,14 @@ class LastPassTests(unittest.TestCase):
         self.root = Path(tempfile.mkdtemp(prefix="canary-test-"))
         self.addCleanup(shutil.rmtree, self.root, True)
         (self.root / "broadsword.toml").write_text(TOML, encoding="utf-8")
-        (self.root / "reviewer.rs").write_text(REVIEWER_RS, encoding="utf-8")
+        (self.root / "reviewer.rs").write_text(REPLAY_FIXTURE, encoding="utf-8")
         self.last = self.root / "state" / "canary" / "last-pass.json"
 
     def main(self, argv, a=0, b=0, version="codex-cli 9.9.9"):
-        with mock.patch.object(canary, "CHECKOUT", self.root), mock.patch.object(canary, "REVIEWER_RS", self.root / "reviewer.rs"), \
+        with mock.patch.object(canary, "CHECKOUT", self.root), mock.patch.object(canary, "REPLAY_FIXTURE", self.root / "reviewer.rs"), \
                 mock.patch.object(canary, "leg_offline", return_value=a), mock.patch.object(canary, "leg_real", return_value=b), \
                 mock.patch.object(canary, "codex_version", return_value=version), redirect_stdout(io.StringIO()):
-            return canary.main(argv)
+            return canary.main([*argv, "--model", "gpt-test"])
 
     def test_offline_pass_writes_the_version_atomically(self):
         self.assertEqual(self.main(["--offline-only"]), canary.REFUSED)
@@ -84,15 +84,15 @@ class LastPassTests(unittest.TestCase):
         return wt
 
     def test_from_a_worktree_a_pass_is_printed_but_recorded_nowhere(self):
-        """Unreviewed worktree code must never set the record the live queue honours: exit 0, the message, and no file written,
+        """Unreviewed worktree code must never set the record the standalone client reads: exit 0, the message, and no file written,
         neither at the root nor in the worktree's own state/."""
         wt = self.make_worktree()
         for argv in (["--offline-only"], []):
             with self.subTest(argv=argv):
-                with mock.patch.object(canary, "CHECKOUT", wt), mock.patch.object(canary, "REVIEWER_RS", self.root / "reviewer.rs"), \
+                with mock.patch.object(canary, "CHECKOUT", wt), mock.patch.object(canary, "REPLAY_FIXTURE", self.root / "reviewer.rs"), \
                         mock.patch.object(canary, "leg_offline", return_value=0), mock.patch.object(canary, "leg_real", return_value=0), \
                         mock.patch.object(canary, "codex_version", return_value="codex-cli 9.9.9"), redirect_stdout(io.StringIO()) as out:
-                    self.assertEqual(canary.main(argv), canary.REFUSED)
+                    self.assertEqual(canary.main([*argv, "--model", "gpt-test"]), canary.REFUSED)
                 self.assertIn("PASS (not recorded: run from a task worktree; only the main checkout's canary records)", out.getvalue())
                 self.assertFalse((self.root / "state").exists(), "nothing at the root")
                 self.assertFalse((wt / "state").exists(), "nothing in the worktree")
@@ -213,10 +213,10 @@ class PromptParseTests(unittest.TestCase):
     def parse(self, text: str) -> str:
         path = self.dir / "reviewer.rs"
         path.write_bytes(text.encode("utf-8"))
-        return canary.queue_system_prompt(path)
+        return canary.replay_system_prompt(path)
 
-    def test_the_real_reviewer_rs_gives_the_benchmarked_prompt(self):
-        prompt = canary.queue_system_prompt(REPO / "crates" / "broadsword" / "src" / "reviewer.rs")
+    def test_the_archived_fixture_gives_the_benchmarked_prompt(self):
+        prompt = canary.replay_system_prompt(REPO / "bench" / "reviewer" / "replay-prompt.txt")
         self.assertEqual(prompt, bench_system_prompt(), "reviewer.rs SYSTEM_PROMPT (concat! of prompt_head! and prompt_tail!), as parsed")
         self.assertTrue(prompt.startswith("You are an independent code reviewer."))
         self.assertIn('write "BLOCKING: none"', prompt, "escaped quotes are unescaped")
@@ -231,7 +231,7 @@ class PromptParseTests(unittest.TestCase):
         self.assertEqual(self.parse(NOISY_BUT_FINE), "head\n// not a comment, /* not a block */")
 
     def test_the_plain_literal_form_still_parses(self):
-        self.assertEqual(self.parse(REVIEWER_RS), "be a reviewer")
+        self.assertEqual(self.parse(REPLAY_FIXTURE), "be a reviewer")
 
     def test_unknown_forms_are_refused_not_read_as_empty(self):
         for label, text in UNKNOWN_FORMS.items():
@@ -245,12 +245,12 @@ class PromptParseTests(unittest.TestCase):
         (root / "broadsword.toml").write_text(TOML, encoding="utf-8")
         (root / "reviewer.rs").write_text(UNKNOWN_FORMS["undefined macro"], encoding="utf-8")
         legs = mock.Mock(return_value=canary.REFUSED)
-        with mock.patch.object(canary, "CHECKOUT", root), mock.patch.object(canary, "REVIEWER_RS", root / "reviewer.rs"), \
+        with mock.patch.object(canary, "CHECKOUT", root), mock.patch.object(canary, "REPLAY_FIXTURE", root / "reviewer.rs"), \
                 mock.patch.object(canary, "leg_offline", legs), mock.patch.object(canary, "leg_real", legs), \
                 mock.patch.object(canary, "codex_version", return_value="codex-cli 9.9.9"), redirect_stdout(io.StringIO()) as out:
             for argv in (["--offline-only"], [], ["--show-prompt"]):
                 with self.subTest(argv=argv):
-                    self.assertEqual(canary.main(argv), canary.INCONCLUSIVE)
+                    self.assertEqual(canary.main([*argv, "--model", "gpt-test"]), canary.INCONCLUSIVE)
         self.assertIn("PromptParseError", out.getvalue())
         legs.assert_not_called()
         self.assertFalse((root / "state").exists(), "nothing recorded")

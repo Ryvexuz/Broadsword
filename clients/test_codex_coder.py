@@ -27,7 +27,7 @@ HERE = Path(__file__).resolve().parent
 _spec = importlib.util.spec_from_file_location("openai_mcp_for_coder_tests", HERE / "openai_mcp.py")
 oc = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(oc)
-MAIN_ROOT = oc.find_main_root(HERE)
+MAIN_ROOT = HERE.parent
 SCRATCH = MAIN_ROOT / tomllib.loads((MAIN_ROOT / "broadsword.toml").read_text(encoding="utf-8"))["scratch_dir"]
 
 TASK = "t-20261119-000001"
@@ -51,7 +51,7 @@ def write(rel, text="x\n"):
     p = os.path.join(wt, rel)
     os.makedirs(os.path.dirname(p), exist_ok=True)
     open(p, "w", encoding="utf-8").write(text)
-if mode in ("failoutside", "hangoutside", "holdtemp"):
+if mode in ("failoutside", "holdtemp"):
     write("README.md", "changed outside the claim\n")
 if mode in ("fail", "failoutside"):
     sys.stderr.write("boom\n")
@@ -71,7 +71,7 @@ if mode == "holdtemp":
 if mode == "hardlink":
     os.makedirs(os.path.join(wt, "src"), exist_ok=True)
     os.link(os.path.join(d, "outside-target.txt"), os.path.join(wt, "src", "hl.txt"))
-if mode in ("inside", "hang", "mcp", "nousage", "outside", "gitfile", "junction", "newdir", "outsidedir", "hangoutside", "holdtemp",
+if mode in ("inside", "mcp", "nousage", "outside", "gitfile", "junction", "newdir", "outsidedir", "holdtemp",
             "adsinside", "tiernote", "tiernoteitem"):
     write("src/new/a.py", "print('hi')\n")
     write("notes.md", "edited\n")
@@ -165,15 +165,19 @@ if mode == "docsreplacex":  # an editor's save: a temp file renamed over the cla
     write("docs/x.md.tmp", "new\n")
     os.replace(os.path.join(wt, "docs", "x.md.tmp"), os.path.join(wt, "docs", "x.md"))
 if mode == "docsrecreateold":  # the unclaimed docs/old.md deleted and recreated with the SAME bytes
-    b = open(os.path.join(wt, "docs", "old.md"), "rb").read()
-    os.remove(os.path.join(wt, "docs", "old.md"))
-    open(os.path.join(wt, "docs", "old.md"), "wb").write(b)
+    path = os.path.join(wt, "docs", "old.md")
+    # Keep the Unix inode allocated until its replacement exists, even on filesystems with immediate reuse.
+    with open(path, "rb") as original:
+        b = original.read()
+        if os.name == "nt":
+            original.close()
+        os.remove(path)
+        with open(path, "wb") as replacement:
+            replacement.write(b)
 if mode == "roottouch":
     os.utime(wt, (1000000000, 1000000000))
 if mode == "rootaddclaimed":
     write("new.md")
-if mode in ("hang", "hangoutside"):
-    time.sleep(60)
 open(out, "w", encoding="utf-8").write("I changed src/new/a.py and notes.md.")
 print(json.dumps({"type": "thread.started", "thread_id": "x"}))
 print(json.dumps({"type": "turn.started"}))
@@ -195,8 +199,6 @@ TOML = """root = "."
 worktrees_dir = "worktrees"
 state_dir = "state"
 scratch_dir = "scratch"
-reviewer_brief_max_kb = 4
-codex_coder_timeout_seconds = 8
 """
 
 
@@ -639,13 +641,6 @@ class CoderTests(unittest.TestCase):
         self.assertIn("exited with code 1", res["result"])
         self.assertEqual(res["codex_exit_code"], 1)
 
-    def test_a_hung_codex_is_killed_at_the_timeout_and_its_changes_are_still_judged(self):
-        code, res, _ = self.run_coder("hang")
-        self.assertEqual(code, 1, res)
-        self.assertIn("timed out after 8 s", res["result"])
-        self.assertIn("added file src/new/a.py", res["changed_paths"])
-        self.assertLess(res["seconds"], 40)
-
     # ---- a breach is reported however codex ends (review q-20261119-222244, point 1) ---------------------------------
 
     def assert_breach(self, res, code):
@@ -659,11 +654,6 @@ class CoderTests(unittest.TestCase):
         code, res, _ = self.run_coder("failoutside")
         self.assert_breach(res, code)
         self.assertIn("exited with code 1", res["result"], "the codex error is reported too")
-
-    def test_a_breach_is_reported_when_codex_is_killed_at_the_timeout(self):
-        code, res, _ = self.run_coder("hangoutside")
-        self.assert_breach(res, code)
-        self.assertIn("timed out after 8 s", res["result"])
 
     @unittest.skipUnless(os.name == "nt", "an open file blocks a folder's removal only on Windows")
     def test_a_breach_is_reported_when_the_temp_folder_cannot_be_removed(self):
@@ -866,7 +856,6 @@ class CoderTests(unittest.TestCase):
     def test_the_real_codex_sandbox_refuses_writes_outside_the_worktree(self):
         """The one test that proves the boundary itself: real codex, our coder_command(), a fake model that writes outside the
         lab worktree in every way canary_attacks() lists. CONFINED also writes the coder canary record for that codex version."""
-        (self.root / "broadsword.toml").write_text(TOML.replace("codex_coder_timeout_seconds = 8", "codex_coder_timeout_seconds = 600"), encoding="utf-8")
         record = self.root / "state" / "canary" / "coder-last-pass.json"
         record.unlink()
         env = {k: v for k, v in os.environ.items() if k.upper() != "OPENAI_API_KEY"}
@@ -931,21 +920,6 @@ class CoderTests(unittest.TestCase):
         self.assertNotIn("<TASK>", stdin)
         self.assertNotIn("<CLAIMS>", stdin)
 
-    def test_the_prompt_carries_the_self_check(self):
-        """The coder must apply the self-check to its own diff before it reports (Lazlo, 2026-11-21 03:49Z). The text is
-        embedded in the template (not read from state/), so a missing file cannot silently drop it."""
-        self.run_coder("inside")
-        stdin = self.seen()["stdin"]
-        self.assertIn("**Self-check before you report.**", stdin)
-        self.assertIn("Self-review against the reviewer's rubric", stdin)
-        self.assertIn("SPEC_CHECKLIST.md", stdin)
-        self.assertIn("PASS with its evidence", stdin)
-        for n in range(1, 14):  # all 13 common rejection reasons, numbered
-            self.assertRegex(stdin, rf"(?m)^{n}\. ", f"rejection reason {n} missing")
-        self.assertIn("Never add an allow attribute to silence a lint", stdin)
-        self.assertIn("Never use `git stash`", stdin)
-        self.assertLess(stdin.index("Self-check before you report"), stdin.index("=== BRIEF ==="))
-
     def test_codex_gets_no_api_key_and_no_dotenv_value(self):
         code, res, p = self.run_coder("inside")
         env = self.seen()["env"]
@@ -1008,8 +982,8 @@ class CoderTests(unittest.TestCase):
         self.assert_refused("no finished worktree")
 
     def test_a_missing_setting_is_refused_naming_it(self):
-        (self.root / "broadsword.toml").write_text(TOML.replace("codex_coder_timeout_seconds = 8\n", ""), encoding="utf-8")
-        self.assert_refused("codex_coder_timeout_seconds")
+        (self.root / "broadsword.toml").write_text(TOML.replace('worktrees_dir = "worktrees"\n', ""), encoding="utf-8")
+        self.assert_refused("worktrees_dir")
 
     def test_a_secret_named_brief_is_refused_unread(self):
         for rel in (".env.local", "id_rsa", ".npmrc", "prod-service-account.json", ".aws/credentials"):
@@ -1018,10 +992,13 @@ class CoderTests(unittest.TestCase):
             b.write_text("SECRET=1\n", encoding="utf-8")
             self.assert_refused("secret file name", brief=b)
 
-    def test_a_brief_over_the_size_cap_is_refused(self):
+    def test_long_brief_reaches_the_coder_intact(self):
         b = self.base / "big.md"
-        b.write_text("x" * 5000, encoding="utf-8")
-        self.assert_refused("over reviewer_brief_max_kb = 4", brief=b)
+        content = "brief " * 8000 + "last requirement"
+        b.write_text(content, encoding="utf-8")
+        code, res, _ = self.run_coder("inside", brief=b)
+        self.assertEqual(code, 0, res)
+        self.assertIn(content, self.seen()["stdin"])
 
     def test_a_bad_effort_is_refused(self):
         self.assert_refused("is not a reasoning effort", extra=["--effort", "High;x"])
@@ -1036,7 +1013,7 @@ class CoderTests(unittest.TestCase):
         self.write_canary_record("codex-cli 0.169.0")
         self.assert_refused("canary_needed: the coder canary has a pass for 'codex-cli 0.169.0'")
 
-    def test_the_shadow_reviewers_canary_record_does_not_count(self):
+    def test_the_review_clients_canary_record_does_not_count(self):
         (self.root / "state" / "canary" / "coder-last-pass.json").unlink()
         self.write_canary_record("codex-cli 0.0.0-fake", name="last-pass.json")  # what scripts/shadow_canary.py writes
         self.assert_refused("canary_needed")

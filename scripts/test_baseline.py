@@ -34,8 +34,8 @@ bl = load_baseline()
 
 
 def scratch_tmp():
-    """A temp folder under the project's scratch folder (resolved the way baseline.py finds the root), removed by cleanup()."""
-    root = bl.main_root()
+    """A temp folder under the project's scratch folder, removed by cleanup()."""
+    root = HERE.parent
     m = re.search(r'^scratch_dir\s*=\s*"([^"]+)"', (root / "broadsword.toml").read_text(encoding="utf-8"), re.M)
     if not m:
         raise RuntimeError("broadsword.toml has no scratch_dir")
@@ -67,7 +67,7 @@ class Root:
             shutil.copy(HERE / name, self.root / "scripts" / name)
         for d in ("tasks", "queue", "jobs"):
             (self.root / "state" / d).mkdir(parents=True)
-        (self.root / "broadsword.toml").write_text("max_agents = 6\n", encoding="utf-8")
+        (self.root / "broadsword.toml").write_text("root = \".\"\n", encoding="utf-8")
         (self.root / "state" / "agent-runs.tsv").write_text("date_utc\trole\tmodel\ttask\ttokens\tseconds\toutcome\tnote\n", encoding="utf-8")
         git(self.root, "init", "-q", "-b", "main")
         git(self.root, "add", "broadsword.toml")

@@ -40,7 +40,7 @@ impl Root {
             fs::create_dir_all(dir.join("projects").join(p)).unwrap();
             fs::write(dir.join("projects").join(p).join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
         }
-        let toml = support::config(&[("mcp_call_timeout_seconds", "600"), ("task_lock_wait_seconds", &wait.unwrap_or(10).to_string())]);
+        let toml = support::config(&[("task_lock_wait_seconds", &wait.unwrap_or(10).to_string())]);
         fs::write(dir.join("broadsword.toml"), toml).unwrap();
         Root { dir }
     }
@@ -315,8 +315,55 @@ fn hold_is_free(r: &Root) -> bool {
 
 #[path = "tasks/archive.rs"]
 mod archive;
-#[path = "tasks/caps.rs"]
-mod caps;
+#[test]
+fn concurrent_disjoint_tasks_can_all_start() {
+    let r = Root::new("capr");
+    for round in 0..3 {
+        let ids: Vec<String> = (0..8).map(|i| r.add(if i % 2 == 0 { "p" } else { "q" }, "t", &[&format!("r{round}/f{i}.rs")])).collect();
+        let who: Vec<(&str, String)> = ids.iter().enumerate().map(|(i, id)| (id.as_str(), format!("coder-{i}"))).collect();
+        let res = start_together(&r, &who, round);
+        assert!(res.iter().all(|(code, _)| *code == 0), "round {round}: {res:?}");
+        assert_eq!(r.list(&["--status", "running"]).len(), (round + 1) * ids.len());
+        for id in &ids {
+            assert_eq!(r.status_of(id), "running");
+        }
+    }
+}
+
+#[test]
+fn an_unreadable_tasks_folder_is_an_error_never_an_empty_board() {
+    let r = Root::new("unreadable-board");
+    // a REAL task, then the tasks folder replaced by a FILE: read_dir fails with something other than NotFound
+    let id = r.add("p", "real task", &["src"]);
+    let tasks = r.dir.join("state").join("tasks");
+    fs::remove_dir_all(&tasks).unwrap();
+    fs::write(&tasks, "not a folder").unwrap();
+    let o = r.run(&["task", "list"]);
+    assert_ne!(o.code, 0, "list must not succeed on an unreadable board: {}", o.stdout);
+    assert!(o.stderr.contains("cannot read"), "stderr: {}", o.stderr);
+    // `start` is refused at the board LOCK step (its lock file lives inside the tasks folder), before load_tasks is reached, so the
+    // message is the lock's folder error: `cannot create <root>/state/tasks: Cannot create a file when that file already exists.`
+    let o = r.start(&id, "someone");
+    assert_ne!(o.code, 0, "start must not succeed on an unreadable board: {}", o.stdout);
+    let norm = o.stderr.replace('\\', "/");
+    assert!(o.stderr.contains("cannot create") && norm.contains("state/tasks"), "stderr must give the folder error and path: {}", o.stderr);
+    assert!(!o.stderr.contains("no task with the exact id"), "must not be the missing-id error: {}", o.stderr);
+    // control: on a READABLE board the same start of an id that does not exist gives the missing-id message instead, so the
+    // assertions above can only pass because of the unreadable board.
+    fs::remove_file(&tasks).unwrap();
+    fs::create_dir_all(&tasks).unwrap();
+    let c = r.start("t-nonexistent", "someone");
+    assert_ne!(c.code, 0);
+    assert!(c.stderr.contains("no task with the exact id") && !c.stderr.contains("cannot create"), "control stderr: {}", c.stderr);
+    assert!(!o.stdout.contains("running"), "nothing may be marked running: {}", o.stdout);
+}
+
+#[test]
+fn a_missing_tasks_folder_is_an_empty_board() {
+    let r = Root::new("missing-board");
+    let o = r.run(&["task", "list"]);
+    assert_eq!(o.code, 0, "{}", o.stderr);
+}
 #[path = "tasks/claims.rs"]
 mod claims;
 #[path = "tasks/lock.rs"]

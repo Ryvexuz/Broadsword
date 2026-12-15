@@ -3,6 +3,7 @@
 use crate::error::{Error, Result};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub const CONFIG_FILE: &str = "broadsword.toml";
 pub const GB: u64 = 1024 * 1024 * 1024;
@@ -214,7 +215,6 @@ pub struct Config {
     pub native_dir: PathBuf,
     /// Where `broadsword install` puts the stable copy of the binary.
     pub install_dir: PathBuf,
-    pub mcp_call_timeout_seconds: u64,
     pub mcp_output_max_kb: u64,
     pub checkpoint_ignored_max_mb: u64,
     /// Number of newest completed `refs/broadsword/*` checkpoint families kept per repo during cleanup.
@@ -223,112 +223,26 @@ pub struct Config {
     pub job_disk_reserve_gb: u64,
     pub job_disk_poll_seconds: u64,
     /// How long a `task` command waits for the board lock before exiting "board busy".
-    pub task_lock_wait_seconds: u64,
+    pub task_lock_wait: Duration,
     pub task_archive_days: u64,
     /// How long a build, test or check job waits for the build lock (state/build.lock) before it is refused.
-    pub build_lock_wait_seconds: u64,
+    pub build_lock_wait: Duration,
     /// Where each task's Git worktree lives: `<worktrees_dir>/<project>/<task id>` (broadsword worktree ...).
     pub worktrees_dir: PathBuf,
-    /// Which reviewer backend `queue run` calls. Only `claude` (the Claude Code CLI, headless) exists today.
-    pub reviewer_backend: String,
-    /// The reviewer CLI program (resolved on PATH). The env var BROADSWORD_REVIEWER_CLI overrides it with a machine-specific path
-    /// that must lie OUTSIDE the root or inside scratch_dir (a test hook); any other path inside the root is refused.
-    pub reviewer_cli: String,
-    /// The reviewer model for a `--risk low` / `--risk high` queue entry.
-    pub reviewer_model_low: String,
-    /// Optional recorded-only Claude review of low-risk entries; `off` disables it.
-    pub reviewer_model_low_advisory: String,
-    pub reviewer_model_high: String,
-    /// The `--risk high` reviewer when `reviewer_model_high` is the coder's own family.
-    pub reviewer_model_high_fallback: String,
-    /// The gating reviewer of a `--risk high` entry whose --coder is the `reviewer_model_high` family: an OpenAI model asked through
-    /// clients/openai_review.py (same cap and ledger as the shadow review), or `off` for no GPT gate. A skipped call falls back to
-    /// `reviewer_model_high_fallback` in the same run.
-    pub reviewer_model_high_gpt: String,
-    /// The `--effort` of a `--risk high` gating call: low, medium, high, xhigh or max. A low-risk call passes no flag.
-    pub reviewer_effort_high: String,
-    /// A reviewer call that runs longer than this is killed (no verdict, the entry is `blocked`).
-    pub reviewer_timeout_seconds: u64,
-    /// A diff bigger than this is never sent to a reviewer (the entry is `blocked`: split the task).
-    pub reviewer_diff_max_kb: u64,
-    /// A brief file bigger than this is refused by `queue add`.
-    pub reviewer_brief_max_kb: u64,
-    /// How much of the end of the check output goes into the review prompt.
-    pub reviewer_check_tail_kb: u64,
-    /// How long a `queue` command waits for a queue lock before it exits 4 "queue busy".
-    pub queue_lock_wait_seconds: u64,
-    /// The most reviewer calls (real model calls, resumes and re-runs included) one queue entry may make; at the cap it is `blocked`.
-    pub reviewer_max_calls_per_entry: u64,
-    /// `queue run --all` merge train: the most review-PASSed entries (one project, claims that do not overlap) merged by one check, one
-    /// fast-forward and one main check. 1 = off: every entry is checked, merged and main-checked on its own.
-    pub merge_train_max: u64,
-    /// Concurrent stacked, claim-disjoint merge trains; 1 keeps the serial train.
-    pub merge_train_lanes: u64,
-    /// `queue run --all` merge train: a project whose oldest approved entry has waited this many minutes gets a train of what it has
-    /// (even 1 entry) at the next entry boundary, although entries of that project are still queued. Without it, approved entries of
-    /// one project could wait behind another project's stream of entries until the drain ends (the 2026-11-20 starvation).
-    pub merge_train_wait_minutes: u64,
-    /// `queue run --all` with the merge train on (merge_train_max > 1): the most entries brought to their review verdict at the same
-    /// time (PARALLEL REVIEW in queue.rs). Everything after the review stays serial and in queue order. 1 = one at a time, as before.
-    pub review_parallel: u64,
-    /// The merge queue's perf gate (perfgate.rs): `"on"` runs a project's bench on every checked commit of a project that has a baseline
-    /// in `<state_dir>/perf/`, and fails an entry that got slower than a case's `threshold_pct` allows; `"off"` runs no bench.
-    pub perf_gate: bool,
-    /// How many times the perf gate runs the bench per checked commit; each case is judged on the median of these runs.
-    pub perf_runs: u64,
-    /// `"on"`: every `queue run` holds its project's own lock, `<state_dir>/queue/<project>.queue.lock`, so drivers of different
-    /// projects run at once (and `queue run` needs `--project` or `--entry`); `"off"`: the one global `queue.lock`, as before.
-    pub queue_per_project: bool,
-    /// `"on"`: a main check that fails after the queue merged an entry or a train reverts exactly those commits on the trunk (`git
-    /// revert`, new commits, never a reset), checks main again, and holds the project's lane (`state/queue/hold-<project>`) when the
-    /// revert or that check fails. `"off"`: the failure is reported and nothing is reverted, as before.
-    pub queue_auto_revert: bool,
-    /// Background train main check; the next fast-forward and the drain's end wait for its result.
-    pub queue_main_check_async: bool,
-    pub main_full_check_every_minutes: u64,
-    /// The merge queue's PRE-merge check for the projects named here is a fast safety subset, ONE `run` job: `cargo build --offline &&
-    /// cargo test --offline [--lib] [--bins] --test <name> ...` (queue.rs `pre_merge_check`); the main check after the merge stays the full
-    /// `check`. Parsed from the required key `merge_fast_tests` by `parse_merge_fast_tests` and checked by `check_merge_fast_tests`;
-    /// read it through `merge_fast_subset` (a project not named runs the full check). Its names are checked against cargo metadata
-    /// at each pre-merge check (queue.rs `fast_plan`), never trusted from here.
-    pub merge_fast_tests: Vec<(String, Vec<String>)>,
-    /// The shadow second reviewer: `openai` (clients/openai_review.py, recorded only, never gates a merge) or `off`.
-    pub shadow_reviewer: String,
-    /// The shadow reviewer's model (an OpenAI model name).
-    pub shadow_reviewer_model: String,
-    /// A shadow review that runs longer than this is killed and recorded as `ERROR`; the merge goes on.
-    pub shadow_reviewer_timeout_seconds: u64,
-    /// The most tasks with a working coder at once, across all projects (`task start` refuses at the cap): a `running` task
-    /// whose branch has a `queued` or `running` merge-queue entry waits for the queue and is not counted; one whose entry is
-    /// `blocked` or `stale` needs its coder, so it counts.
-    pub max_agents: u64,
-    /// The most open merge-queue entries (any project) at which `task start` still starts a task; at or above it, it refuses,
-    /// so finished-but-unmerged work cannot pile up without limit now that it no longer counts against max_agents.
-    pub max_queued: u64,
-    /// How long `task start` keeps re-reading a merge-queue entry file that cannot be read or is not yet a complete entry
-    /// (with backoff) before it fails the start loudly. Well above a queue write (milliseconds), so a concurrent `queue add`
-    /// or `queue run` save never fails a legitimate start; short next to task_lock_wait_seconds, since start holds the board.
-    pub queue_entry_read_wait_ms: u64,
     /// How long `recover` (and `recover <id>`, `recover --abandon`) waits for the recover lock before it says another recover is running.
-    pub recover_lock_wait_seconds: u64,
+    pub recover_lock_wait: Duration,
     /// `cargo sweep --time N`: build-folder files not used for N days are swept (by `cleanup`, and by the cleanup a low-disk kill runs).
     pub sweep_older_than_days: u64,
     /// A `.env` or secret-named value shorter than this many characters is not redacted from text (it would blank ordinary words);
     /// it is still kept out of every child's environment.
     pub redact_min_chars: u64,
-    /// SCALING F9: the Python test scripts each project's `test` and `check` run after cargo's tests, as `(project, scripts)`.
+    /// The Python test scripts each project's `test` and `check` run after cargo's tests, as `(project, scripts)`.
     /// Parsed from the required key `python_tests` by `parse_python_tests`; a project not named in it has no Python tests.
     pub python_tests: Vec<(String, Vec<String>)>,
     /// Root-relative flaky-test allow-list path; empty means off.
     pub flaky_tests_file: String,
-    /// Projects whose queue checks require a runnable bash on PATH.
-    pub bash_projects: Vec<String>,
     /// Scripts at once after cargo's tests and doc-tests, when test_parallel_binaries is 1.
     pub python_parallel: usize,
-    /// The merge queue's DONE CHECK (donecheck.rs): a done-check command the queue runs is killed (its whole tree) after this long.
-    pub done_check_timeout_seconds: u64,
-    /// The merge queue's DONE CHECK: the last N lines of each command's output go to the reviewer and the `.donecheck` file.
-    pub done_check_tail_lines: u64,
     /// The test step runs up to this many copied test executables (and Python test scripts) at once; 1 = one after another.
     pub test_parallel_binaries: u64,
     /// After any job child exits, wait at most this many seconds for its output pipes (a process it started may hold
@@ -365,7 +279,7 @@ pub fn parse_python_tests(v: &str) -> Result<Vec<(String, Vec<String>)>> {
         }
         for s in &scripts {
             let p = Path::new(s);
-            let relative = p
+            let relative = !has_drive_prefix(s) && p
                 .components()
                 .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
                 && p.components().any(|c| matches!(c, Component::Normal(_)));
@@ -376,63 +290,6 @@ pub fn parse_python_tests(v: &str) -> Result<Vec<(String, Vec<String>)>> {
         out.push((project.to_string(), scripts));
     }
     Ok(out)
-}
-
-/// Parse the `merge_fast_tests` setting: `"<project>: <test> <test> ...; <project>: ..."`, or `""` when every project runs the full
-/// check before a merge. Each `<test>` is the name of a cargo test binary (`tests/<name>.rs`): letters, digits, `_` and `-`, not
-/// starting with `-` (it goes on a command line). A project named twice (any case), a project with no test, or a bad name is an error.
-pub fn parse_merge_fast_tests(v: &str) -> Result<Vec<(String, Vec<String>)>> {
-    let bad = |why: String| {
-        Error::config(
-            "merge_fast_tests",
-            format!("merge_fast_tests = \"{v}\": {why}"),
-        )
-    };
-    let mut out: Vec<(String, Vec<String>)> = Vec::new();
-    for entry in v.split(';').map(str::trim).filter(|e| !e.is_empty()) {
-        let (project, tests) = entry
-            .split_once(':')
-            .ok_or_else(|| bad(format!("`{entry}` is not `<project>: <test> ...`")))?;
-        let project = project.trim();
-        if project.is_empty()
-            || !project
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        {
-            return Err(bad(format!("`{project}` is not a project name")));
-        }
-        if out.iter().any(|(p, _)| p.eq_ignore_ascii_case(project)) {
-            return Err(bad(format!("project `{project}` is named twice")));
-        }
-        let tests: Vec<String> = tests.split_whitespace().map(String::from).collect();
-        if tests.is_empty() {
-            return Err(bad(format!("project `{project}` names no test binary (leave a project that runs the full check out of the list)")));
-        }
-        for t in &tests {
-            if t.starts_with('-')
-                || !t
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
-            {
-                return Err(bad(format!("`{t}` is not a test binary name (letters, digits, `_` and `-`, not starting with `-`)")));
-            }
-        }
-        out.push((project.to_string(), tests));
-    }
-    Ok(out)
-}
-
-/// `merge_fast_tests` checked at config load: a subset is only safe with queue_auto_revert on (a broken merge is reverted after the
-/// full main check). The NAMES are not checked here: config load runs no cargo. They are checked against cargo metadata of the very
-/// commit being checked, at every pre-merge check (queue.rs `fast_plan`): the one source of valid test target names.
-fn check_merge_fast_tests(
-    list: Vec<(String, Vec<String>)>,
-    auto_revert: bool,
-) -> Result<Vec<(String, Vec<String>)>> {
-    if !list.is_empty() && !auto_revert {
-        return Err(Error::config("merge_fast_tests", "merge_fast_tests needs queue_auto_revert = on: a fast subset before the merge is only safe when a merge whose full main check fails is reverted"));
-    }
-    Ok(list)
 }
 
 fn get_int(m: &HashMap<String, Value>, k: &str) -> Result<u64> {
@@ -454,18 +311,13 @@ fn get_str(m: &HashMap<String, Value>, k: &str) -> Result<String> {
     }
 }
 
-/// A model name goes onto a command line: letters, digits and `.` `_` `-` `:` `[` `]` only, never starting with `-`
-/// (it could otherwise be read as a flag).
-pub fn valid_model_name(m: &str) -> bool {
-    !m.is_empty()
-        && !m.starts_with('-')
-        && m.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':' | '[' | ']'))
-}
-
 /// Drop `.` parts and unify separators without touching the disk (no canonicalize: no verbatim-prefix paths).
 pub fn normalize(p: &Path) -> PathBuf {
     p.components().collect()
+}
+
+fn has_drive_prefix(value: &str) -> bool {
+    matches!(value.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic())
 }
 
 /// A path setting must be relative and stay inside root: no absolute paths, no `..`.
@@ -476,7 +328,7 @@ fn inside_root(m: &HashMap<String, Value>, k: &str, required: bool) -> Result<Pa
     }
     let v = get_str(m, k)?;
     let p = Path::new(&v);
-    let ok = p
+    let ok = !has_drive_prefix(&v) && p
         .components()
         .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
         && p.components().any(|c| matches!(c, Component::Normal(_)));
@@ -566,12 +418,14 @@ impl Config {
                 }
             })
         };
-        let (mcp_call_timeout_seconds, mcp_output_max_kb) = (
-            positive("mcp_call_timeout_seconds")?,
-            positive("mcp_output_max_kb")?,
-        );
-        // read only by clients/codex_coder.py, which loads this key itself: validated here so a missing or 0 value is refused at load, and not stored (no field nothing reads)
-        positive("codex_coder_timeout_seconds")?;
+        let lock_wait = |key: &str| {
+            if m.contains_key(key) {
+                positive(key).map(Duration::from_secs)
+            } else {
+                Ok(Duration::MAX)
+            }
+        };
+        let mcp_output_max_kb = positive("mcp_output_max_kb")?;
         // read only by scripts/hotspots.py, which loads these keys itself: validated here (missing or 0 refused at load), not stored
         for k in [
             "hotspot_lines",
@@ -582,21 +436,7 @@ impl Config {
         ] {
             positive(k)?;
         }
-        // read only by scripts/stall_restart.py, which loads these keys itself: validated here (missing or 0 refused at load), not stored
-        // stale_claim_hours: read only by scripts/stale_claims.py
-        // auto_agent_*: read only by scripts/auto_agent.py
-        for k in [
-            "stall_restart_lines",
-            "stall_restart_timeout_seconds",
-            "stale_claim_hours",
-            "auto_agent_timeout_minutes",
-            "auto_agent_min_gap_minutes",
-            "auto_agent_max_starts_per_day",
-        ] {
-            positive(k)?;
-        }
-        // read only by scripts/readiness.py: validate here, without storing an unused field
-        get_str(&m, "ready_lint_args")?;
+        positive("stale_claim_hours")?;
         // native_dir, native_manifest, and native_*_dir default from native/manifest.toml when omitted,
         // and any explicit value is validated strictly here.
         let native_dir_rel = if m.contains_key("native_dir") {
@@ -629,150 +469,22 @@ impl Config {
             };
             Self::check_relative_path(k, &val, true)?;
         }
-        let reviewer_backend = get_str(&m, "reviewer_backend")?;
-        if reviewer_backend != "claude" {
-            return Err(Error::config(
-                "reviewer_backend",
-                format!("reviewer_backend = \"{reviewer_backend}\": only \"claude\" is supported"),
-            ));
-        }
-        let reviewer_cli = get_str(&m, "reviewer_cli")?;
-        if reviewer_cli.trim().is_empty() || reviewer_cli.contains(['\n', '\r']) {
-            return Err(Error::config(
-                "reviewer_cli",
-                "reviewer_cli: must be a non-empty program name (resolved on PATH)",
-            ));
-        }
-        let model = |k: &str| {
-            let v = get_str(&m, k)?;
-            if valid_model_name(&v) {
-                Ok(v)
-            } else {
-                Err(Error::config(k, format!("{k} = \"{v}\": a model name uses letters, digits and . _ - : [ ] only, and does not start with `-`")))
-            }
-        };
-        let reviewer_effort_high = get_str(&m, "reviewer_effort_high")?;
-        if !["low", "medium", "high", "xhigh", "max"].contains(&reviewer_effort_high.as_str()) {
-            return Err(Error::config("reviewer_effort_high", format!("reviewer_effort_high = \"{reviewer_effort_high}\": must be low, medium, high, xhigh or max")));
-        }
-        let perf_gate = match get_str(&m, "perf_gate")?.as_str() {
-            "on" => true,
-            "off" => false,
-            other => {
-                return Err(Error::config(
-                    "perf_gate",
-                    format!("perf_gate = \"{other}\": must be \"on\" or \"off\""),
-                ))
-            }
-        };
-        let queue_per_project = match get_str(&m, "queue_per_project")?.as_str() {
-            "on" => true,
-            "off" => false,
-            other => {
-                return Err(Error::config(
-                    "queue_per_project",
-                    format!("queue_per_project = \"{other}\": must be \"on\" or \"off\""),
-                ))
-            }
-        };
-        let queue_auto_revert = match get_str(&m, "queue_auto_revert")?.as_str() {
-            "on" => true,
-            "off" => false,
-            other => {
-                return Err(Error::config(
-                    "queue_auto_revert",
-                    format!("queue_auto_revert = \"{other}\": must be \"on\" or \"off\""),
-                ))
-            }
-        };
-        let queue_main_check_async = match get_str(&m, "queue_main_check_async")?.as_str() {
-            "on" => true,
-            "off" => false,
-            other => {
-                return Err(Error::config(
-                    "queue_main_check_async",
-                    format!("queue_main_check_async = \"{other}\": must be \"on\" or \"off\""),
-                ))
-            }
-        };
-        let shadow_reviewer = get_str(&m, "shadow_reviewer")?;
-        if shadow_reviewer != "openai" && shadow_reviewer != "off" {
-            return Err(Error::config(
-                "shadow_reviewer",
-                format!("shadow_reviewer = \"{shadow_reviewer}\": must be \"openai\" or \"off\""),
-            ));
-        }
         let python_tests = parse_python_tests(&get_str(&m, "python_tests")?)?;
         let flaky_tests_file = get_str(&m, "flaky_tests_file")?;
         Self::check_flaky_path(&flaky_tests_file)?;
-        let bash_projects = get_str(&m, "bash_projects")?
-            .split_whitespace()
-            .map(|name| {
-                if !name
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-                {
-                    return Err(Error::config(
-                        "bash_projects",
-                        format!(
-                            "bash_projects: `{name}` is not a project name (use only A-Za-z0-9._-)"
-                        ),
-                    ));
-                }
-                Ok(name.to_string())
-            })
-            .collect::<Result<Vec<_>>>()?;
         let projects_dir = root.join(inside_root(&m, "projects_dir", true)?);
-        let merge_fast_tests = check_merge_fast_tests(
-            parse_merge_fast_tests(&get_str(&m, "merge_fast_tests")?)?,
-            queue_auto_revert,
-        )?;
         Ok(Config {
-            merge_fast_tests,
             python_tests,
             flaky_tests_file,
-            bash_projects,
             python_parallel: usize::try_from(positive("python_parallel")?).map_err(|_| {
                 Error::config(
                     "python_parallel",
                     "python_parallel: does not fit this platform's pool width",
                 )
             })?,
-            done_check_timeout_seconds: positive("done_check_timeout_seconds")?,
-            done_check_tail_lines: positive("done_check_tail_lines")?,
-            shadow_reviewer,
-            shadow_reviewer_model: model("shadow_reviewer_model")?,
-            shadow_reviewer_timeout_seconds: positive("shadow_reviewer_timeout_seconds")?,
-            reviewer_backend,
-            reviewer_cli,
-            reviewer_model_low: model("reviewer_model_low")?,
-            reviewer_model_low_advisory: model("reviewer_model_low_advisory")?,
-            reviewer_model_high: model("reviewer_model_high")?,
-            reviewer_model_high_fallback: model("reviewer_model_high_fallback")?,
-            reviewer_model_high_gpt: model("reviewer_model_high_gpt")?,
-            reviewer_effort_high,
-            reviewer_timeout_seconds: positive("reviewer_timeout_seconds")?,
-            reviewer_diff_max_kb: positive("reviewer_diff_max_kb")?,
-            reviewer_brief_max_kb: positive("reviewer_brief_max_kb")?,
-            reviewer_check_tail_kb: positive("reviewer_check_tail_kb")?,
-            queue_lock_wait_seconds: positive("queue_lock_wait_seconds")?,
-            reviewer_max_calls_per_entry: positive("reviewer_max_calls_per_entry")?,
-            merge_train_max: positive("merge_train_max")?,
-            merge_train_lanes: positive("merge_train_lanes")?,
-            merge_train_wait_minutes: positive("merge_train_wait_minutes")?,
-            review_parallel: positive("review_parallel")?,
-            perf_gate,
-            perf_runs: positive("perf_runs")?,
-            queue_per_project,
-            queue_auto_revert,
-            queue_main_check_async,
-            main_full_check_every_minutes: get_int(&m, "main_full_check_every_minutes")?,
-            max_agents: positive("max_agents")?,
-            max_queued: positive("max_queued")?,
-            queue_entry_read_wait_ms: positive("queue_entry_read_wait_ms")?,
             test_parallel_binaries: positive("test_parallel_binaries")?,
             test_output_wait_seconds: positive("test_output_wait_seconds")?,
-            recover_lock_wait_seconds: positive("recover_lock_wait_seconds")?,
+            recover_lock_wait: lock_wait("recover_lock_wait_seconds")?,
             sweep_older_than_days: positive("sweep_older_than_days")?,
             redact_min_chars: positive("redact_min_chars")?,
             disk_floor_gb: get_int(&m, "disk_floor_gb")?,
@@ -789,7 +501,6 @@ impl Config {
             state_dir,
             native_dir,
             install_dir,
-            mcp_call_timeout_seconds,
             mcp_output_max_kb,
             checkpoint_ignored_max_mb: get_int(&m, "checkpoint_ignored_max_mb")?,
             checkpoint_keep_last: if m.contains_key("checkpoint_keep_last") {
@@ -802,9 +513,9 @@ impl Config {
             max_resumes: get_int(&m, "max_resumes")?,
             job_disk_reserve_gb: get_int(&m, "job_disk_reserve_gb")?,
             job_disk_poll_seconds: positive("job_disk_poll_seconds")?,
-            task_lock_wait_seconds: positive("task_lock_wait_seconds")?,
+            task_lock_wait: lock_wait("task_lock_wait_seconds")?,
             task_archive_days: positive("task_archive_days")?,
-            build_lock_wait_seconds: positive("build_lock_wait_seconds")?,
+            build_lock_wait: lock_wait("build_lock_wait_seconds")?,
             worktrees_dir,
             root,
         })
@@ -812,14 +523,12 @@ impl Config {
 
     // Check relative path syntax (using `/`, no `..`, no drive prefix, no `\`, no control chars).
     fn check_relative_path(key: &str, value: &str, allow_empty: bool) -> Result<()> {
-        let has_drive_prefix =
-            matches!(value.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic());
         let no_normal = !value.is_empty() && value.split('/').all(|p| p.is_empty() || p == ".");
         if (!allow_empty && value.is_empty())
             || no_normal
             || value.starts_with('/')
             || value.contains('\\')
-            || has_drive_prefix
+            || has_drive_prefix(value)
             || value.split('/').any(|part| part == "..")
             || value
                 .chars()
@@ -838,15 +547,6 @@ impl Config {
     // Check only the path syntax; the empty string (off) needs no special case.
     fn check_flaky_path(value: &str) -> Result<()> {
         Self::check_relative_path("flaky_tests_file", value, true)
-    }
-
-    /// THE ONE place the queue reads `merge_fast_tests`: the test names listed for `project` (any case), or None (the full check).
-    /// The names are unverified here; queue.rs `fast_plan` checks them against cargo metadata before any subset runs.
-    pub fn merge_fast_subset(&self, project: &str) -> Option<&[String]> {
-        self.merge_fast_tests
-            .iter()
-            .find(|(p, _)| p.eq_ignore_ascii_case(project))
-            .map(|(_, t)| t.as_slice())
     }
 
     pub fn load_from(config_dir: &Path) -> Result<Config> {
@@ -871,9 +571,7 @@ impl Config {
         ("projects_dir", "\"projects\""),
         ("state_dir", "\"state\""),
         ("install_dir", "\"build/bin\""),
-        ("mcp_call_timeout_seconds", "1800"),
         ("mcp_output_max_kb", "1024"),
-        ("codex_coder_timeout_seconds", "1800"),
         ("checkpoint_ignored_max_mb", "50"),
         ("checkpoint_keep_last", "20"),
         ("max_resumes", "3"),
@@ -886,37 +584,9 @@ impl Config {
         ("recover_lock_wait_seconds", "5"),
         ("sweep_older_than_days", "7"),
         ("redact_min_chars", "6"),
-        ("reviewer_backend", "\"claude\""),
-        ("reviewer_cli", "\"claude\""),
-        ("reviewer_model_low", "\"haiku\""),
-        ("reviewer_model_low_advisory", "\"off\""),
-        ("reviewer_model_high", "\"opus\""),
-        ("reviewer_model_high_fallback", "\"sonnet\""),
-        ("reviewer_model_high_gpt", "\"off\""),
-        ("reviewer_effort_high", "\"high\""),
-        ("reviewer_timeout_seconds", "5"),
-        ("reviewer_diff_max_kb", "200"),
-        ("reviewer_brief_max_kb", "32"),
-        ("reviewer_check_tail_kb", "8"),
-        ("queue_lock_wait_seconds", "2"),
-        ("reviewer_max_calls_per_entry", "3"),
-        ("merge_train_max", "1"),
-        ("merge_train_lanes", "1"),
-        ("merge_train_wait_minutes", "20"),
-        ("review_parallel", "1"),
-        ("perf_gate", "\"on\""),
-        ("perf_runs", "2"),
-        ("queue_per_project", "\"off\""),
-        ("queue_auto_revert", "\"off\""),
-        ("queue_main_check_async", "\"off\""),
-        ("main_full_check_every_minutes", "60"),
-        ("merge_fast_tests", "\"\""),
         ("python_tests", "\"\""),
         ("flaky_tests_file", "\"\""),
-        ("bash_projects", "\"\""),
         ("python_parallel", "1"),
-        ("done_check_timeout_seconds", "600"),
-        ("done_check_tail_lines", "40"),
         ("test_parallel_binaries", "1"),
         ("test_output_wait_seconds", "2"),
         ("hotspot_lines", "1500"),
@@ -924,16 +594,7 @@ impl Config {
         ("hotspot_wait_hours", "1"),
         ("hotspot_claims", "5"),
         ("hotspot_commits", "5"),
-        ("stall_restart_lines", "3"),
-        ("stall_restart_timeout_seconds", "60"),
         ("stale_claim_hours", "4"),
-        ("auto_agent_timeout_minutes", "90"),
-        ("auto_agent_min_gap_minutes", "150"),
-        ("auto_agent_max_starts_per_day", "6"),
-        (
-            "ready_lint_args",
-            "\"--max-lines 30 --max-bullets 8 --max-files 2 --max-done-lines 10 --min-hard-cases 2 --big-file-lines 1000\"",
-        ),
         ("native_dir", "\"shared/native\""),
         ("native_manifest", "\"native/manifest.toml\""),
         ("native_ffmpeg_dir", "\"shared/native/ffmpeg-lgpl-9.1\""),
@@ -946,12 +607,6 @@ impl Config {
         ("native_openusd_dir", "\"shared/native/openusd-26.08\""),
         ("native_oidn_dir", "\"shared/native/oidn-2.5.1\""),
         ("native_embree_dir", "\"shared/native/embree-4.5.0\""),
-        ("shadow_reviewer", "\"off\""),
-        ("shadow_reviewer_model", "\"gpt-5.6-sol\""),
-        ("shadow_reviewer_timeout_seconds", "5"),
-        ("max_agents", "50"),
-        ("max_queued", "50"),
-        ("queue_entry_read_wait_ms", "2000"),
     ];
 
     pub fn default_test_toml() -> String {
@@ -1077,12 +732,12 @@ mod tests {
         assert_eq!(c.state_dir, Path::new("proj").join(".").join("state"));
         assert!(c.checkpoint_ignored_max_mb > 0 && c.max_resumes > 0);
         assert_eq!(c.install_dir, Path::new("proj").join(".").join("build/bin"));
-        assert!(c.mcp_call_timeout_seconds > 0 && c.mcp_output_max_kb > 0);
+        assert!(c.mcp_output_max_kb > 0);
         assert_eq!(
             c.worktrees_dir,
             Path::new("proj").join(".").join("worktrees")
         );
-        assert!(c.build_lock_wait_seconds > 0);
+        assert_eq!(c.build_lock_wait, Duration::MAX);
     }
 
     /// The shipped broadsword.toml with some `key = "value"` lines replaced.
@@ -1249,415 +904,24 @@ mod tests {
     }
 
     #[test]
-    fn build_lock_wait_seconds_is_required_and_positive() {
+    fn lock_waits_are_unlimited_unless_explicitly_configured() {
         let text = include_str!("../../../broadsword.toml");
-        assert!(Config::from_text(text, Path::new("p")).is_ok());
-        let without: String = text
-            .lines()
-            .filter(|l| !l.trim_start().starts_with("build_lock_wait_seconds"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let e = Config::from_text(&without, Path::new("p"))
-            .unwrap_err()
-            .to_string();
-        assert!(e.contains("build_lock_wait_seconds"), "{e}");
-        let zero: String = text
-            .lines()
-            .map(|l| {
-                if l.trim_start().starts_with("build_lock_wait_seconds") {
-                    "build_lock_wait_seconds = 0"
-                } else {
-                    l
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(
-            Config::from_text(&zero, Path::new("p")).is_err(),
-            "0 would never wait"
-        );
-    }
-
-    #[test]
-    fn reviewer_and_queue_settings_are_required_and_validated() {
-        let text = include_str!("../../../broadsword.toml");
-        let c = Config::from_text(text, Path::new("p")).unwrap();
+        let config = Config::from_text(text, Path::new("p")).unwrap();
         assert_eq!(
-            (
-                c.reviewer_backend.as_str(),
-                c.reviewer_model_low.as_str(),
-                c.reviewer_model_high.as_str()
-            ),
-            ("claude", "haiku", "opus")
+            [config.build_lock_wait, config.task_lock_wait, config.recover_lock_wait],
+            [Duration::MAX; 3]
         );
-        for key in [
-            "reviewer_backend",
-            "reviewer_cli",
-            "reviewer_model_low",
-            "reviewer_model_high",
-            "reviewer_model_high_fallback",
-            "reviewer_model_high_gpt",
-            "reviewer_effort_high",
-            "reviewer_timeout_seconds",
-            "reviewer_diff_max_kb",
-            "reviewer_brief_max_kb",
-            "reviewer_check_tail_kb",
-            "queue_lock_wait_seconds",
-            "reviewer_max_calls_per_entry",
-            "max_agents",
-            "max_queued",
-            "queue_entry_read_wait_ms",
-            "merge_train_max",
-            "merge_train_wait_minutes",
-            "review_parallel",
-        ] {
-            let without: String = text
-                .lines()
-                .filter(|l| !l.trim_start().starts_with(key))
-                .collect::<Vec<_>>()
-                .join("\n");
-            let e = Config::from_text(&without, Path::new("p"))
-                .unwrap_err()
-                .to_string();
-            assert!(e.contains(key), "{key}: {e}");
-        }
-        let with = |from: &str, to: &str| {
-            text.lines()
-                .map(|l| {
-                    if l.trim_start().starts_with(from) {
-                        to.to_string()
-                    } else {
-                        l.to_string()
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(
-                    "
-",
-                )
-        };
-        assert!(Config::from_text(
-            &with("reviewer_backend", "reviewer_backend = \"openai\""),
-            Path::new("p")
-        )
-        .is_err());
-        assert!(Config::from_text(
-            &with("reviewer_model_low", "reviewer_model_low = \"--evil\""),
-            Path::new("p")
-        )
-        .is_err());
-        assert!(Config::from_text(
-            &with("reviewer_model_high", "reviewer_model_high = \"a b\""),
-            Path::new("p")
-        )
-        .is_err());
-        assert!(Config::from_text(
-            &with(
-                "reviewer_model_high_fallback",
-                "reviewer_model_high_fallback = \"a b\""
-            ),
-            Path::new("p")
-        )
-        .is_err());
-        assert!(Config::from_text(
-            &with(
-                "reviewer_model_high_gpt",
-                "reviewer_model_high_gpt = \"--evil\""
-            ),
-            Path::new("p")
-        )
-        .is_err());
-        assert!(Config::from_text(
-            &with("reviewer_effort_high", "reviewer_effort_high = \"huge\""),
-            Path::new("p")
-        )
-        .is_err());
-        assert!(Config::from_text(
-            &with("reviewer_timeout_seconds", "reviewer_timeout_seconds = 0"),
-            Path::new("p")
-        )
-        .is_err());
-        assert!(
-            Config::from_text(&with("reviewer_cli", "reviewer_cli = \"\""), Path::new("p"))
-                .is_err()
+        let finite = format!(
+            "{text}\nbuild_lock_wait_seconds = 4\ntask_lock_wait_seconds = 3\nrecover_lock_wait_seconds = 2"
         );
-        assert!(
-            Config::from_text(&with("max_agents", "max_agents = 0"), Path::new("p")).is_err(),
-            "max_agents = 0 would start nothing"
-        );
-        assert!(
-            Config::from_text(&with("max_queued", "max_queued = 0"), Path::new("p")).is_err(),
-            "max_queued = 0 would start nothing"
-        );
-        assert!(c.max_agents >= 1);
-        assert_eq!(c.max_queued, 30, "the shipped max_queued");
-        assert!(
-            Config::from_text(
-                &with("queue_entry_read_wait_ms", "queue_entry_read_wait_ms = 0"),
-                Path::new("p")
-            )
-            .is_err(),
-            "0 would never wait for an entry being written"
-        );
+        let config = Config::from_text(&finite, Path::new("p")).unwrap();
         assert_eq!(
-            c.queue_entry_read_wait_ms, 2000,
-            "the shipped queue_entry_read_wait_ms"
+            [config.build_lock_wait, config.task_lock_wait, config.recover_lock_wait],
+            [4, 3, 2].map(Duration::from_secs)
         );
-        assert!(
-            Config::from_text(
-                &with("merge_train_max", "merge_train_max = 0"),
-                Path::new("p")
-            )
-            .is_err(),
-            "0 would merge nothing: 1 means off"
-        );
-        assert_eq!(
-            c.merge_train_max, 4,
-            "shipped 4 for the trial (Lazlo 2026-11-19); 1 turns the train off"
-        );
-        assert!(
-            Config::from_text(
-                &with("merge_train_wait_minutes", "merge_train_wait_minutes = 0"),
-                Path::new("p")
-            )
-            .is_err(),
-            "0 would make every approved entry its own train"
-        );
-        assert!(
-            Config::from_text(
-                &with("review_parallel", "review_parallel = 0"),
-                Path::new("p")
-            )
-            .is_err(),
-            "0 would review nothing: 1 means one at a time"
-        );
-        assert_eq!(c.review_parallel, 3, "the shipped review_parallel");
-        assert_eq!(
-            c.merge_train_wait_minutes, 20,
-            "the shipped merge_train_wait_minutes"
-        );
-        assert!(
-            valid_model_name("claude-haiku-4-5")
-                && valid_model_name("opus[1m]")
-                && !valid_model_name("")
-                && !valid_model_name("-x")
-        );
-    }
-
-    #[test]
-    fn shadow_reviewer_settings_are_required_and_validated() {
-        let text = include_str!("../../../broadsword.toml");
-        let c = Config::from_text(text, Path::new("p")).unwrap();
-        // The shipped file may have the shadow switched off (safety stop cfadd9e); either valid value is fine here.
-        assert!(
-            matches!(c.shadow_reviewer.as_str(), "openai" | "off"),
-            "shipped shadow_reviewer: {}",
-            c.shadow_reviewer
-        );
-        assert_eq!(c.shadow_reviewer_model.as_str(), "gpt-6.2-sol");
-        for key in [
-            "shadow_reviewer",
-            "shadow_reviewer_model",
-            "shadow_reviewer_timeout_seconds",
-        ] {
-            let e = Config::from_text(&without_key(text, key), Path::new("p"))
-                .unwrap_err()
-                .to_string();
-            assert!(e.contains(key) && e.contains("missing"), "{key}: {e}");
-        }
-        let with = |key: &str, line: &str| {
-            text.lines()
-                .map(|l| {
-                    if l.split_once('=').is_some_and(|(k, _)| k.trim() == key) {
-                        line.to_string()
-                    } else {
-                        l.to_string()
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(
-                    "
-",
-                )
-        };
-        assert!(Config::from_text(
-            &with("shadow_reviewer", "shadow_reviewer = \"off\""),
-            Path::new("p")
-        )
-        .is_ok());
-        assert!(Config::from_text(
-            &with("shadow_reviewer", "shadow_reviewer = \"claude\""),
-            Path::new("p")
-        )
-        .is_err());
-        assert!(Config::from_text(
-            &with(
-                "shadow_reviewer_model",
-                "shadow_reviewer_model = \"--evil\""
-            ),
-            Path::new("p")
-        )
-        .is_err());
-        assert!(Config::from_text(
-            &with(
-                "shadow_reviewer_timeout_seconds",
-                "shadow_reviewer_timeout_seconds = 0"
-            ),
-            Path::new("p")
-        )
-        .is_err());
-    }
-
-    #[test]
-    fn perf_gate_settings_are_required_and_validated() {
-        let text = include_str!("../../../broadsword.toml");
-        let c = Config::from_text(text, Path::new("p")).unwrap();
-        assert!(c.perf_gate, "shipped on");
-        assert_eq!(c.perf_runs, 5, "the shipped perf_runs");
-        for key in ["perf_gate", "perf_runs"] {
-            let e = Config::from_text(&without_key(text, key), Path::new("p"))
-                .unwrap_err()
-                .to_string();
-            assert!(e.contains(key) && e.contains("missing"), "{key}: {e}");
-        }
-        let with = |key: &str, line: &str| {
-            text.lines()
-                .map(|l| {
-                    if l.split_once('=').is_some_and(|(k, _)| k.trim() == key) {
-                        line.to_string()
-                    } else {
-                        l.to_string()
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
-        assert!(
-            !Config::from_text(&with("perf_gate", "perf_gate = \"off\""), Path::new("p"))
-                .unwrap()
-                .perf_gate
-        );
-        for bad in [
-            "perf_gate = \"yes\"",
-            "perf_gate = true",
-            "perf_gate = \"\"",
-        ] {
-            assert!(
-                Config::from_text(&with("perf_gate", bad), Path::new("p")).is_err(),
-                "{bad}"
-            );
-        }
-        assert!(
-            Config::from_text(&with("perf_runs", "perf_runs = 0"), Path::new("p")).is_err(),
-            "0 runs would judge nothing"
-        );
-    }
-
-    #[test]
-    fn queue_per_project_is_required_shipped_off_and_validated() {
-        let text = include_str!("../../../broadsword.toml");
-        // the shipped value may be "on" or "off" (a trial setting, 2026-11-20); only that it loads is pinned here
-        Config::from_text(text, Path::new("p")).unwrap();
-        let e = Config::from_text(&without_key(text, "queue_per_project"), Path::new("p"))
-            .unwrap_err()
-            .to_string();
-        assert!(
-            e.contains("queue_per_project") && e.contains("missing"),
-            "{e}"
-        );
-        let with = |line: &str| {
-            text.lines()
-                .map(|l| {
-                    if l.split_once('=')
-                        .is_some_and(|(k, _)| k.trim() == "queue_per_project")
-                    {
-                        line.to_string()
-                    } else {
-                        l.to_string()
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
-        assert!(
-            Config::from_text(&with("queue_per_project = \"on\""), Path::new("p"))
-                .unwrap()
-                .queue_per_project
-        );
-        for bad in [
-            "queue_per_project = true",
-            "queue_per_project = \"yes\"",
-            "queue_per_project = \"\"",
-            "queue_per_project = 1",
-        ] {
-            assert!(
-                Config::from_text(&with(bad), Path::new("p")).is_err(),
-                "{bad}"
-            );
-        }
-    }
-
-    #[test]
-    fn queue_main_check_async_is_required_and_validated() {
-        let text = include_str!("../../../broadsword.toml");
-        let e = Config::from_text(&without_key(text, "queue_main_check_async"), Path::new("p"))
-            .unwrap_err()
-            .to_string();
-        assert!(
-            e.contains("queue_main_check_async") && e.contains("missing"),
-            "{e}"
-        );
-        for value in ["maybe", "", "ON", "on\\r", "off\\n"] {
-            let e = Config::from_text(
-                &real_toml_with(&[("queue_main_check_async", value)]),
-                Path::new("p"),
-            )
-            .unwrap_err()
-            .to_string();
-            assert!(e.contains("queue_main_check_async"), "{e}");
-        }
-        for (value, expected) in [("on", true), ("off", false)] {
-            assert_eq!(
-                Config::from_text(
-                    &real_toml_with(&[("queue_main_check_async", value)]),
-                    Path::new("p")
-                )
-                .unwrap()
-                .queue_main_check_async,
-                expected
-            );
-        }
-    }
-
-    #[test]
-    fn done_check_settings_are_required_and_positive() {
-        let text = include_str!("../../../broadsword.toml");
-        let c = Config::from_text(text, Path::new("p")).unwrap();
-        assert!(
-            c.done_check_timeout_seconds > c.build_lock_wait_seconds,
-            "a done check waiting for the build lock must not be killed first"
-        );
-        assert!(c.done_check_tail_lines >= 1);
-        for key in ["done_check_timeout_seconds", "done_check_tail_lines"] {
-            let e = Config::from_text(&without_key(text, key), Path::new("p"))
-                .unwrap_err()
-                .to_string();
-            assert!(e.contains(key), "{key}: {e}");
-            let zero: String = text
-                .lines()
-                .map(|l| {
-                    if l.split_once('=').is_some_and(|(k, _)| k.trim() == key) {
-                        format!("{key} = 0")
-                    } else {
-                        l.to_string()
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            assert!(
-                Config::from_text(&zero, Path::new("p")).is_err(),
-                "{key} = 0"
-            );
+        for key in ["build_lock_wait_seconds", "task_lock_wait_seconds", "recover_lock_wait_seconds"] {
+            let err = Config::from_text(&format!("{text}\n{key} = 0"), Path::new("p")).unwrap_err();
+            assert!(err.to_string().contains(key), "{err}");
         }
     }
 
@@ -1758,12 +1022,7 @@ mod tests {
             "hotspot_wait_hours",
             "hotspot_claims",
             "hotspot_commits",
-            "stall_restart_lines",
-            "stall_restart_timeout_seconds",
             "stale_claim_hours",
-            "auto_agent_timeout_minutes",
-            "auto_agent_min_gap_minutes",
-            "auto_agent_max_starts_per_day",
         ] {
             let e = Config::from_text(&without_key(text, key), Path::new("p"))
                 .unwrap_err()
@@ -1922,116 +1181,6 @@ mod tests {
     }
 
     #[test]
-    fn merge_train_lanes_is_required_and_positive() {
-        let text = include_str!("../../../broadsword.toml");
-        let load = |s: &str| Config::from_text(s, Path::new("p"));
-        assert_eq!(load(text).unwrap().merge_train_lanes, 2);
-        let e = load(&without_key(text, "merge_train_lanes"))
-            .unwrap_err()
-            .to_string();
-        assert!(
-            e.contains("merge_train_lanes") && e.contains("missing"),
-            "{e}"
-        );
-        for bad in ["0", "-1", "\"NaN\"", "\"inf\"", "\"\"", "\"1.5\""] {
-            let changed = text.replace(
-                "merge_train_lanes = 2",
-                &format!("merge_train_lanes = {bad}"),
-            );
-            let e = load(&changed).unwrap_err().to_string();
-            assert!(e.contains("merge_train_lanes"), "{bad}: {e}");
-        }
-    }
-
-    #[test]
-    fn merge_fast_tests_is_required_and_validated() {
-        let text = include_str!("../../../broadsword.toml");
-        let e = Config::from_text(&without_key(text, "merge_fast_tests"), Path::new("p"))
-            .unwrap_err()
-            .to_string();
-        assert!(
-            e.contains("merge_fast_tests") && e.contains("missing"),
-            "{e}"
-        );
-        assert_eq!(parse_merge_fast_tests("").unwrap(), vec![]);
-        assert_eq!(
-            parse_merge_fast_tests("broadsword: queue  wtgit; crash-sim: t_1").unwrap(),
-            vec![
-                (
-                    "broadsword".to_string(),
-                    vec!["queue".to_string(), "wtgit".to_string()]
-                ),
-                ("crash-sim".to_string(), vec!["t_1".to_string()])
-            ]
-        );
-        for bad in [
-            "broadsword",
-            "broadsword:",
-            "a: x; A: y",
-            "a: --lib",
-            "a: ../x",
-            "a: x.rs",
-            "a b: x",
-        ] {
-            assert!(parse_merge_fast_tests(bad).is_err(), "{bad}");
-        }
-        // The shipped value is "" (every project runs the full check before a merge,
-        // batch review 10, 2026-11-26).
-        let shipped = Config::from_text(text, Path::new("p")).unwrap();
-        assert_eq!(shipped.merge_fast_subset("broadsword"), None);
-        assert_eq!(shipped.merge_fast_subset("BroadSword"), None);
-        assert_eq!(shipped.merge_fast_subset("not-listed"), None);
-
-        // A non-empty subset must name test files of this crate and needs auto-revert on.
-        // The shipped file has queue_auto_revert off (2026-11-29), so the fixture turns it on
-        // itself. The case below then turns it off and must be refused.
-        let subset_text = text
-            .lines()
-            .map(|l| {
-                let key = l.split_once('=').map(|(k, _)| k.trim());
-                if key == Some("merge_fast_tests") {
-                    "merge_fast_tests = \"broadsword: queue tasks\""
-                } else if key == Some("queue_auto_revert") {
-                    "queue_auto_revert = \"on\""
-                } else {
-                    l
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        let subset = Config::from_text(&subset_text, Path::new("p")).unwrap();
-        let names = subset
-            .merge_fast_subset("broadsword")
-            .expect("the fixture lists broadsword");
-        let tests_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-        assert!(
-            !names.is_empty()
-                && names
-                    .iter()
-                    .all(|n| tests_dir.join(format!("{n}.rs")).is_file()),
-            "{names:?}"
-        );
-        assert_eq!(subset.merge_fast_subset("BroadSword"), Some(names));
-        let off = subset_text
-            .lines()
-            .map(|l| {
-                if l.split_once('=')
-                    .is_some_and(|(k, _)| k.trim() == "queue_auto_revert")
-                {
-                    "queue_auto_revert = \"off\""
-                } else {
-                    l
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(Config::from_text(&off, Path::new("p"))
-            .unwrap_err()
-            .to_string()
-            .contains("merge_fast_tests needs queue_auto_revert = on"));
-    }
-
-    #[test]
     fn install_dir_and_mcp_settings_are_validated() {
         let base = Config::test_toml_without("install_dir");
         assert!(Config::from_text(
@@ -2062,7 +1211,8 @@ mod tests {
             Config::from_text(&base, Path::new("p")).is_err(),
             "install_dir is required"
         );
-        for key in ["mcp_call_timeout_seconds", "mcp_output_max_kb"] {
+        {
+            let key = "mcp_output_max_kb";
             assert!(
                 Config::from_text(&Config::test_toml_with(&[(key, "0")]), Path::new("p")).is_err(),
                 "{key}=0"
@@ -2136,16 +1286,14 @@ mod tests {
         let c = Config::from_text(text, Path::new("p")).unwrap();
         assert_eq!(
             (
-                c.recover_lock_wait_seconds,
                 c.sweep_older_than_days,
                 c.redact_min_chars
             ),
-            (5, 7, 6),
+            (7, 6),
             "the shipped values are the old constants"
         );
         // every setting that used to be clamped silently with `.max(1)`, or fed a loop, is refused at 0 at load
         for key in [
-            "recover_lock_wait_seconds",
             "sweep_older_than_days",
             "redact_min_chars",
             "job_disk_poll_seconds",
@@ -2153,7 +1301,6 @@ mod tests {
             "cleanup_every_hours",
             "scratch_max_age_hours",
             "log_max_mb",
-            "codex_coder_timeout_seconds",
         ] {
             let e = Config::from_text(&without_key(text, key), Path::new("p"))
                 .unwrap_err()
@@ -2181,107 +1328,6 @@ mod tests {
                 "{key} = 0 is refused: {e}"
             );
         }
-    }
-
-    #[test]
-    fn every_key_in_the_real_toml_is_required_by_the_loader_and_used_by_code() {
-        let text = include_str!("../../../broadsword.toml");
-        let keys: Vec<String> = parse_flat(text).unwrap().into_keys().collect();
-        assert!(keys.len() > 35, "{keys:?}");
-        let is_optional_native =
-            |k: &str| k == "native_dir" || k == "native_manifest" || NATIVE_DIR_KEYS.contains(&k);
-        // 1. the loader reads every required key: with the key removed the config no longer loads
-        //    (optional native_* keys default from native/manifest.toml and are covered in native_keys_default_from_manifest_and_validate_relative).
-        let unread: Vec<&String> = keys
-            .iter()
-            .filter(|k| {
-                !is_optional_native(k)
-                    && Config::from_text(&without_key(text, k), Path::new("p")).is_ok()
-            })
-            .collect();
-        assert!(unread.is_empty(), "keys in broadsword.toml that the loader never reads (delete them, or read them): {unread:?}");
-        // 2. some code outside this file uses the field it fills (`cfg.<key>`), so a validated-but-unused key (shared_dir) fails too
-        // every .rs file under src/, subfolders included (src/queue/ holds the merge queue), except this file
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut code = String::new();
-        let mut dirs = vec![src.clone()];
-        while let Some(dir) = dirs.pop() {
-            for e in std::fs::read_dir(&dir).unwrap().flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    dirs.push(p);
-                } else if p != src.join("config.rs") && p.extension().is_some_and(|x| x == "rs") {
-                    code.push_str(&std::fs::read_to_string(&p).unwrap());
-                }
-            }
-        }
-        // a key may reach the code through an accessor method of Config instead of the field itself
-        fn accessor(k: &str) -> &str {
-            match k {
-                "job_disk_reserve_gb" => "reserve_bytes",
-                "merge_fast_tests" => "merge_fast_subset",
-                _ => k,
-            }
-        }
-        let used = |name: &str| {
-            code.match_indices(&format!(".{name}")).any(|(i, _)| {
-                !code[i + 1 + name.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_')
-            })
-        };
-        // a key the Rust code never reads may be read by a Python client under clients/, by its exact quoted name
-        let mut py = String::new();
-        for e in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../clients"))
-            .unwrap()
-            .flatten()
-        {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if name.ends_with(".py") && !name.starts_with("test_") {
-                py.push_str(&std::fs::read_to_string(e.path()).unwrap());
-            }
-        }
-        let hotspots_py = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/hotspots.py"),
-        )
-        .unwrap();
-        let stall_py = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/stall_restart.py"),
-        )
-        .unwrap();
-        let stale_py = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/stale_claims.py"),
-        )
-        .unwrap();
-        let auto_agent_py = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/auto_agent.py"),
-        )
-        .unwrap();
-        let readiness_py = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/readiness.py"),
-        )
-        .unwrap();
-        let native_deps_py = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/native_deps.py"),
-        )
-        .unwrap();
-        let used_by_python = |k: &str| {
-            py.contains(&format!("\"{k}\""))
-                || (k.starts_with("hotspot_") && hotspots_py.contains(&format!("\"{k}\"")))
-                || (k.starts_with("stall_restart_") && stall_py.contains(&format!("\"{k}\"")))
-                || (k == "stale_claim_hours" && stale_py.contains(&format!("\"{k}\"")))
-                || (k == "auto_agent_timeout_minutes"
-                    && auto_agent_py.contains("\"auto_agent_timeout_minutes\""))
-                || (k == "auto_agent_min_gap_minutes"
-                    && auto_agent_py.contains("\"auto_agent_min_gap_minutes\""))
-                || (k == "auto_agent_max_starts_per_day"
-                    && auto_agent_py.contains("\"auto_agent_max_starts_per_day\""))
-                || (k == "ready_lint_args" && readiness_py.contains("\"ready_lint_args\""))
-                || (k.starts_with("native_") && native_deps_py.contains(&format!("\"{k}\"")))
-        };
-        let unused: Vec<&String> = keys
-            .iter()
-            .filter(|k| !used(k) && !used(accessor(k)) && !used_by_python(k))
-            .collect();
-        assert!(unused.is_empty(), "keys in broadsword.toml that no Rust code outside config.rs uses as `.key` and no clients/*.py reads by its quoted name (hotspot_* keys: scripts/hotspots.py; stall_restart_* keys: scripts/stall_restart.py; auto_agent_timeout_minutes, auto_agent_min_gap_minutes, auto_agent_max_starts_per_day: scripts/auto_agent.py; ready_lint_args: scripts/readiness.py; native_* keys: scripts/native_deps.py): {unused:?}");
     }
 
     #[test]

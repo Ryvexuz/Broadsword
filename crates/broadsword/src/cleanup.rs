@@ -823,25 +823,33 @@ mod tests {
         ] {
             fs::write(proj.join("a.txt"), id).unwrap();
             let ck = git::checkpoint(&proj, &c.state_dir, id, &opts).unwrap();
-            let tree = git_ok(&["rev-parse", &format!("{}^{{tree}}", ck.ref_name)]);
-            let commit_out = crate::scrub::command_in(&proj, "git")
-                .unwrap()
-                .current_dir(&proj)
-                .args(["commit-tree", &tree, "-m", id])
-                .env("GIT_COMMITTER_DATE", ts)
-                .env("GIT_AUTHOR_DATE", ts)
-                .output()
-                .unwrap();
-            assert!(
-                commit_out.status.success(),
-                "commit-tree: {}",
-                String::from_utf8_lossy(&commit_out.stderr)
-            );
-            let sha = String::from_utf8(commit_out.stdout)
-                .unwrap()
-                .trim()
-                .to_string();
-            git_ok(&["update-ref", &ck.ref_name, &sha]);
+            // Pruning uses the newest timestamp in each family. Give every
+            // snapshot its fixture date, including raw and staged versions.
+            for prefix in [git::CHECKPOINT_REFS, git::CHECKPOINT_RAW_REFS, git::INDEX_REFS] {
+                let reference = format!("{prefix}/{id}");
+                if !git::ref_exists(&proj, &reference) {
+                    continue;
+                }
+                let tree = git_ok(&["rev-parse", &format!("{reference}^{{tree}}")]);
+                let commit_out = crate::scrub::command_in(&proj, "git")
+                    .unwrap()
+                    .current_dir(&proj)
+                    .args(["commit-tree", &tree, "-m", id])
+                    .env("GIT_COMMITTER_DATE", ts)
+                    .env("GIT_AUTHOR_DATE", ts)
+                    .output()
+                    .unwrap();
+                assert!(
+                    commit_out.status.success(),
+                    "commit-tree: {}",
+                    String::from_utf8_lossy(&commit_out.stderr)
+                );
+                let sha = String::from_utf8(commit_out.stdout)
+                    .unwrap()
+                    .trim()
+                    .to_string();
+                git_ok(&["update-ref", &reference, &sha]);
+            }
 
             let mut rec = record::create(&record::jobs_dir(&c), id).unwrap();
             rec.set("status", status);

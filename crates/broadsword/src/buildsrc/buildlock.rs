@@ -8,7 +8,7 @@ pub const EXIT_FAILED: u8 = 1;
 pub const EXIT_BUSY: u8 = 3;
 
 /// Take `state/build.lock`. A job holds it while cargo compiles (see the module comment): a build, test or check releases it
-/// once its test executables are copied and runs the tests from the copies; a `run` holds it until its command ends. A second job waits up to `build_lock_wait_seconds`, then is
+/// once its test executables are copied and runs the tests from the copies; a `run` holds it until its command ends. A second job waits indefinitely unless `build_lock_wait_seconds` is set. On expiry it is
 /// refused (exit 3, nothing built, cleaned or recorded) with a message that says how long it waited and who held it.
 /// Registered human waiters precede agents; each class is FIFO. Every acquisition, including the nested-run probe,
 /// goes through the same priority arbitration. Priority never changes the caller's configured wait budget.
@@ -21,7 +21,7 @@ pub const EXIT_BUSY: u8 = 3;
 /// a malformed marker or any doubt about the holder (a stale marker, a stale record), the call behaves as without it.
 pub fn lock(cfg: &Config, priority: lock::Priority) -> Result<Lock, (u8, String)> {
     let started = std::time::Instant::now();
-    let wait = cfg.build_lock_wait_seconds;
+    let wait = cfg.build_lock_wait.as_secs();
     let path = cfg.state_dir.join("build.lock");
     let marker = std::env::var(scrub::RUN_LOCK_MARKER).ok();
     if let Some((job, pid)) = marker.as_deref().and_then(scrub::parse_run_lock_marker) {
@@ -34,7 +34,7 @@ pub fn lock(cfg: &Config, priority: lock::Priority) -> Result<Lock, (u8, String)
     }
     lock::acquire_priority(
         &path,
-        Duration::from_secs(wait).saturating_sub(started.elapsed()),
+        cfg.build_lock_wait.saturating_sub(started.elapsed()),
         priority,
         &move |owner| {
             let who = owner.map(|p| format!(" (last recorded holder pid {p})")).unwrap_or_default();
@@ -74,7 +74,7 @@ pub fn run_proof(cfg: &Config, marker: &str) -> Result<Lock, String> {
     // a nested call may hold a shared lock on it for an instant while it checks it (`nested_in_holder`)
     lock::acquire(
         &proof,
-        Duration::from_secs(cfg.build_lock_wait_seconds),
+        cfg.build_lock_wait,
         &|_| format!("{} stayed busy", proof.display()),
     )
 }

@@ -28,6 +28,15 @@ def reply(text="done", finish="stop", **fields):
 
 
 class ClientContract(unittest.TestCase):
+    def test_elapsed_time_limits_are_opt_in(self):
+        cli = oc.build_parser()
+        self.assertIsNone(cli.get_default("mcp_timeout"))
+        self.assertIsNone(rv.settings_of({})[0])
+        self.assertEqual(rv.settings_of({"OPENAI_REVIEW_TIMEOUT": "9", "OPENAI_REVIEW_CODEX_SHARE": "0.5"}), (9.0, 0.5))
+        with self.assertRaisesRegex(rv.oc.Fail, "OPENAI_REVIEW_TIMEOUT"):
+            rv.settings_of({"OPENAI_REVIEW_TIMEOUT": "-1"})
+
+
     def setUp(self):
         scratch = HERE.parent / "scratch"
         scratch.mkdir(exist_ok=True)
@@ -52,8 +61,7 @@ class ClientContract(unittest.TestCase):
         (self.wt / ".git").write_text(f"gitdir: {metadata}", encoding="utf-8")
         (metadata / "gitdir").write_text(str(self.wt / ".git"), encoding="utf-8")
         (self.root / "broadsword.toml").write_text(
-            'worktrees_dir="trees"\nstate_dir="state"\nscratch_dir="scratch"\n'
-            'reviewer_brief_max_kb=4\ncodex_coder_timeout_seconds=15\n', encoding="utf-8")
+            'worktrees_dir="trees"\nstate_dir="state"\nscratch_dir="scratch"\n', encoding="utf-8")
         self.task = "t-20260101-000000"
         record = self.root / "state" / "tasks" / (self.task + ".task")
         record.parent.mkdir(parents=True)

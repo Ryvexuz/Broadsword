@@ -554,8 +554,6 @@ mod tests {
                 "cleanup",
                 "jobs",
                 "projects",
-                "queue_list",
-                "queue_show",
                 "resume",
                 "status",
                 "task_check",

@@ -19,9 +19,7 @@ use broadsword::sys;
 fn kill_recorded_if_same(rec: &str) {
     let Some(p) = Proc::recorded(rec) else { return };
     if p.alive() {
-        let _ = Command::new("taskkill")
-            .args(["/T", "/F", "/PID", &p.pid.to_string()])
-            .output();
+        sys::kill_tree(p.pid);
     }
 }
 
@@ -97,12 +95,13 @@ fn sleepy_change() -> &'static str {
 }
 
 fn kill_hard(pid: u32) {
-    // No /T: only this process dies, like a crash. Its child is left running.
-    let st = Command::new("taskkill")
-        .args(["/PID", &pid.to_string(), "/F"])
-        .output()
-        .expect("taskkill");
-    assert!(st.status.success(), "taskkill: {}", text(&st.stderr));
+    // Kill only the job controller to leave a real orphan for recovery.
+    let status = if cfg!(windows) {
+        Command::new("taskkill").args(["/PID", &pid.to_string(), "/F"]).status()
+    } else {
+        Command::new("kill").args(["-KILL", &pid.to_string()]).status()
+    }.unwrap();
+    assert!(status.success(), "failed to kill {pid}: {status}");
 }
 
 fn wait_until(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
@@ -544,8 +543,16 @@ impl Root {
     }
 
     fn sleeper(&mut self) -> u32 {
-        let c = Command::new("ping")
-            .args(["-n", "60", "127.0.0.1"])
+        let mut sleeper = if cfg!(windows) {
+            let mut c = Command::new("ping");
+            c.args(["-n", "60", "127.0.0.1"]);
+            c
+        } else {
+            let mut c = Command::new("sleep");
+            c.arg("60");
+            c
+        };
+        let c = sleeper
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
@@ -556,7 +563,7 @@ impl Root {
 }
 
 fn dead_pid() -> u32 {
-    let mut c = Command::new("cmd").args(["/C", "exit 0"]).spawn().unwrap();
+    let mut c = Command::new("git").arg("--version").stdout(Stdio::null()).spawn().unwrap();
     let pid = c.id();
     c.wait().unwrap();
     pid
@@ -1301,7 +1308,11 @@ fn closed_stdout_never_leaves_a_job_running() {
     let r = Root::new("pipe");
     r.project("pub fn f() {}\n", true);
     let mut child = r
-        .cmd(&["run", "p", "--", "ping", "-n", "4", "127.0.0.1"])
+        .cmd(&["run", "p", "--", if cfg!(windows) {
+            "ping -n 4 127.0.0.1"
+        } else {
+            "echo first; sleep 1; echo second; sleep 1; echo third"
+        }])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -1315,7 +1326,7 @@ fn closed_stdout_never_leaves_a_job_running() {
             "stdout ended before the job line"
         );
     }
-    drop(out); // the reader is gone, like `head` exiting; ping keeps printing for ~3 s
+    drop(out); // the reader is gone, like `head` exiting; the child keeps printing
     let status = child.wait().unwrap();
     let rec = r.only_record();
     assert_eq!(
@@ -1323,7 +1334,7 @@ fn closed_stdout_never_leaves_a_job_running() {
         "done",
         "exit {status:?}, record:\n{rec}"
     );
-    let again = r.run(&["run", "p", "--", "cmd", "/C", "echo", "ok"]);
+    let again = r.run(&["run", "p", "--", "echo ok"]);
     assert_eq!(
         again.status.code(),
         Some(0),
@@ -1887,7 +1898,7 @@ Path('tracked.txt').write_bytes((role + '-complete').encode())
         "run",
         "p",
         "--",
-        "python",
+        broadsword::job::PYTHON,
         "-I",
         "-B",
         "../../driver.py",
@@ -1900,7 +1911,7 @@ Path('tracked.txt').write_bytes((role + '-complete').encode())
         "run",
         "p",
         "--",
-        "python",
+        broadsword::job::PYTHON,
         "-I",
         "-B",
         "../../driver.py",

@@ -47,7 +47,7 @@ use crate::buildsrc;
 use crate::config::Config;
 use crate::pause;
 use crate::record::{self, Record};
-use crate::reviewer::Secrets;
+use crate::scrub::Secrets;
 use crate::scrub;
 use crate::sys;
 use crate::worktree::{self, JobDirError};
@@ -263,7 +263,7 @@ struct BuildHold {
     taken: Instant,
 }
 
-/// What a finished job tells its caller besides the exit code (the merge queue reads it; the command line ignores it).
+/// What a finished job tells its caller besides the exit code.
 #[derive(Default, Debug, Clone)]
 pub struct JobInfo {
     /// The job record's id, once the record exists (a job refused before that has none).
@@ -280,23 +280,15 @@ pub fn run_job(cfg: &Config, spec: JobSpec) -> ExitCode {
     ExitCode::from(run_job_recorded(cfg, spec, &mut JobInfo::default(), true, None))
 }
 
-/// Internal queue and performance jobs are agents even when the process has a terminal.
-/// Recovery can resume a terminal job, unless the current invocation is `queue run`.
+/// Return the job information to the caller.
 /// The code is the one documented for build, test and check.
 pub fn run_job_info(cfg: &Config, spec: JobSpec, info: &mut JobInfo) -> u8 {
     run_job_recorded(cfg, spec, info, false, None)
 }
 
-fn queue_invocation(args: impl IntoIterator<Item = std::ffi::OsString>) -> bool {
-    let mut args = args.into_iter().skip(1); // executable, then the command and subcommand
-    args.next().as_deref() == Some(std::ffi::OsStr::new("queue"))
-        && args.next().as_deref() == Some(std::ffi::OsStr::new("run"))
-}
-
 /// The only classification rule, from the job's own record. Missing provenance fails closed to agent.
 fn build_priority(rec: &Record) -> crate::lock::Priority {
     if rec.get("started_from_terminal") == "true"
-        && rec.get("started_by_queue") == "false"
         && rec.get("internal_job") == "false"
         && rec.get("task").is_empty()
     {
@@ -549,51 +541,26 @@ mod tests {
     #[test]
     fn build_priority_uses_only_the_jobs_recorded_provenance_and_task() {
         use crate::lock::Priority::{Agent, Human};
-        for (terminal, queue, internal, task, expected) in [
-            ("true", "false", "false", "", Human),
-            ("true", "false", "false", "t-agent", Agent),
-            ("true", "true", "true", "", Agent), // terminal queue main-check, no task
-            ("true", "true", "false", "", Agent), // recovery during queue run
-            ("true", "false", "true", "", Agent), // internal performance job
-            ("false", "false", "false", "", Agent),
-            ("", "false", "false", "", Agent),
-            ("TRUE", "false", "false", "", Agent),
-            ("true\r", "false", "false", "", Agent),
-            ("true", "", "false", "", Agent),
-            ("true", "false", "", "", Agent),
+        for (terminal, internal, task, expected) in [
+            ("true", "false", "", Human),
+            ("true", "false", "t-agent", Agent),
+            ("true", "true", "", Agent), // internal performance job
+            ("false", "false", "", Agent),
+            ("", "false", "", Agent),
+            ("TRUE", "false", "", Agent),
+            ("true\r", "false", "", Agent),
+            ("true", "", "", Agent),
         ] {
             let mut rec = Record::parse(Path::new("unused.rec"), "");
             rec.set("started_from_terminal", terminal);
-            rec.set("started_by_queue", queue);
             rec.set("internal_job", internal);
             rec.set("task", task);
             assert_eq!(
                 build_priority(&rec),
                 expected,
-                "terminal={terminal:?}, queue={queue:?}, internal={internal:?}, task={task:?}"
+                "terminal={terminal:?}, internal={internal:?}, task={task:?}"
             );
         }
     }
 
-    #[test]
-    fn queue_provenance_comes_from_the_invocations_command_not_argument_substrings() {
-        for (args, expected) in [
-            (vec!["broadsword", "queue", "run", "--all"], true),
-            (vec!["broadsword", "queue", "run", "q-1"], true),
-            (vec!["broadsword", "queue", "list"], false),
-            (
-                vec!["broadsword", "run", "proj", "--", "queue", "run"],
-                false,
-            ),
-            (vec!["broadsword", "recover", "queue"], false),
-            (vec!["broadsword"], false),
-            (vec![], false),
-        ] {
-            assert_eq!(
-                queue_invocation(args.iter().map(|s| std::ffi::OsString::from(*s))),
-                expected,
-                "{args:?}"
-            );
-        }
-    }
 }

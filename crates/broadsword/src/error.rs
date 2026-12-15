@@ -194,8 +194,8 @@ mod tests {
         let s = git_err.to_string();
         assert!(s.contains("git status --porcelain failed") && s.contains("not a git repository"));
 
-        let cfg_k = Error::config("max_agents", "must be at least 1");
-        assert_eq!(cfg_k.to_string(), "max_agents: must be at least 1");
+        let cfg_k = Error::config("log_max_mb", "must be at least 1");
+        assert_eq!(cfg_k.to_string(), "log_max_mb: must be at least 1");
         let cfg_eq = Error::config("flaky_tests_file", "flaky_tests_file = \"..\": bad");
         assert_eq!(cfg_eq.to_string(), "flaky_tests_file = \"..\": bad");
 

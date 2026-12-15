@@ -26,10 +26,9 @@ SCRIPT = pathlib.Path(os.environ.get("BACKUP_STATUS_UNDER_TEST", str(HERE / "bac
 def scratch_dir():
     toml = (HERE.parent / "broadsword.toml").read_text(encoding="utf-8")
     name = re.search(r'^scratch_dir\s*=\s*"([^"]+)"', toml, re.M).group(1)
-    for anc in HERE.parents:
-        if (anc / name).is_dir() and (anc / "worktrees").is_dir():   # the main checkout, not a worktree
-            return anc / name
-    raise RuntimeError("no %s folder found above %s" % (name, HERE))
+    path = HERE.parent / name
+    path.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 spec = importlib.util.spec_from_file_location("backup_status_under_test", SCRIPT)

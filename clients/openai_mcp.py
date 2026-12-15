@@ -284,8 +284,7 @@ def kill_tree(proc: subprocess.Popen) -> None:
         pass
 
 
-# The rule for "this variable name carries a secret". It MUST match `secret_name` in crates/broadsword/src/reviewer.rs (the one
-# Rust rule, also used by crates/broadsword/src/scrub.rs for every job and tool child). Change both together.
+# Same secret names as crates/broadsword/src/scrub.rs.
 SECRET_SUFFIXES = ("_KEY", "_TOKEN", "_SECRET", "_PAT", "_PASSWORD", "_PASS")
 SECRET_CONTAINS = ("_CREDENTIAL", "_AUTH")
 SECRET_BARE = ("API_KEY", "TOKEN", "SECRET", "PAT", "PASSWORD", "PASS")
@@ -310,7 +309,7 @@ def child_env(environ=None) -> dict:
 class McpServer:
     """The server process and its JSON-RPC line protocol. Always `close()` it (or use `with`)."""
 
-    def __init__(self, exe: Path, cwd: Path, call_timeout: float):
+    def __init__(self, exe: Path, cwd: Path, call_timeout: float | None):
         self.call_timeout = call_timeout
         self.next_id = 1
         self.lines: queue.Queue[str | None] = queue.Queue()
@@ -362,7 +361,7 @@ class McpServer:
             msg["params"] = params
         self._send(msg)
 
-    def request(self, method: str, params: dict | None = None, timeout: float = 30.0) -> dict:
+    def request(self, method: str, params: dict | None = None, timeout: float | None = 30.0) -> dict:
         """Send a request and wait for the response with the same id. Other lines are skipped. Returns `result`;
         a JSON-RPC error raises Fail."""
         rid = self.next_id
@@ -371,9 +370,9 @@ class McpServer:
         if params is not None:
             msg["params"] = params
         self._send(msg)
-        deadline = time.monotonic() + timeout
+        deadline = None if timeout is None else time.monotonic() + timeout
         while True:
-            left = deadline - time.monotonic()
+            left = 0.5 if deadline is None else deadline - time.monotonic()
             if left <= 0:
                 raise Fail(f"the Broadsword server did not answer `{method}` within {timeout:g} s")
             try:
@@ -861,7 +860,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-turns", type=int, default=8, help="most model calls before stopping (default 8)")
     p.add_argument("--max-tool-chars", type=int, default=20000, help="a tool result longer than this is cut to its tail before the model sees it (default 20000)")
     p.add_argument("--timeout", type=float, default=120.0, help="seconds to wait for one API response (default 120)")
-    p.add_argument("--mcp-timeout", type=float, default=1900.0, help="seconds to wait for one tool call (the server kills calls at 1800 by default)")
+    p.add_argument("--mcp-timeout", type=float, help="optional seconds to wait for a tool call (default unlimited)")
     p.add_argument("--backoff", type=float, default=1.0, help="base seconds before a retry of HTTP 429/5xx when there is no Retry-After (doubles each time; default 1)")
     p.add_argument("--json-log", help="write the full transcript here (only inside the root's scratch/ or evidence/ folder)")
     return p

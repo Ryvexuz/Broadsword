@@ -30,12 +30,8 @@ impl Root {
         let dir = PathBuf::from(dir.to_string_lossy().trim_start_matches(r"\\?\"));
         fs::create_dir_all(dir.join("scratch")).unwrap();
         let config = support::config(&[]);
-        let timeout = config
-            .lines()
-            .find_map(|line| line.strip_prefix("done_check_timeout_seconds = "))
-            .unwrap()
-            .parse()
-            .unwrap();
+        // Watchdog for a hung test fixture, independent of the harness settings.
+        let timeout = 600;
         fs::write(dir.join("broadsword.toml"), config).unwrap();
         let root = Self {
             dir,

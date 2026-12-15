@@ -156,15 +156,8 @@ pub(super) fn run_child_opts(
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let (mut child, group) = if crate::donecheck::in_verified_donecheck_group(cfg) {
-        // An enclosing `donecheck` Job Object already contains the whole tree and monitors detached descendants.
-        let child = cmd
-            .spawn()
-            .map_err(|e| format!("cannot start `{prog}`: {e}"))?;
-        (child, None)
-    } else {
-        sys::group::spawn_contained(&mut cmd, 0, &format!("cannot start `{prog}`"))?
-    };
+    let (mut child, group) =
+        sys::group::spawn_contained(&mut cmd, 0, &format!("cannot start `{prog}`"))?;
     if let (Some(ka), Some(g)) = (keep_alive, &group) {
         if let Ok(mut guard) = ka.lock() {
             guard.push(Arc::clone(g));
@@ -513,7 +506,7 @@ mod tests {
         if !writable {
             file = std::fs::File::open(&path).unwrap();
         }
-        let mut cmd = scrub::command(&cfg, "python");
+        let mut cmd = scrub::command(&cfg, PYTHON);
         cmd.args(["-I", "-B", "-c", code]).current_dir(&root);
         let run = run_child_opts(
             &cfg,

@@ -71,20 +71,12 @@ def _make_tar_zst_bytes(entries: dict[str, bytes], *, symlinks: dict[str, str] |
                     info.type = tarfile.SYMTYPE
                     info.linkname = target
                     tf.addfile(info)
-        res = subprocess.run(
-            [tar_bin, "--zstd", "-cf", str(zst_tar), "-C", str(td_path), raw_tar.name],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if res.returncode == 0:
-            pass
-        # Create proper zstd-compressed tar directly from a staging tree (or tar entries via @raw_tar)
-        tree = td_path / "tree"
-        tree.mkdir()
-        # Use bsdtar `@archive` syntax so slip paths like `../outside.txt` and symlinks are preserved verbatim
+        # Compress the tar stream verbatim, including traversal and symlink fixtures.
+        # Windows bsdtar can import an archive with @file. GNU tar cannot.
+        cmd = (["zstd", "-q", str(raw_tar), "-o", str(zst_tar)] if shutil.which("zstd")
+               else [tar_bin, "--zstd", "-cf", str(zst_tar), f"@{raw_tar}"])
         res2 = subprocess.run(
-            [tar_bin, "--zstd", "-cf", str(zst_tar), f"@{raw_tar}"],
+            cmd,
             capture_output=True,
             text=True,
             check=False,

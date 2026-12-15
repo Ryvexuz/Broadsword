@@ -99,7 +99,6 @@ fn plan(cfg: &Config, now: u64) -> Result<(Vec<(Record, String)>, usize), String
     plain_path(&dir, true)?;
     let entries =
         std::fs::read_dir(&dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
-    let queue = open_queue_entries(cfg)?;
     let mut moves = Vec::new();
     let mut kept = 0;
     for entry in entries {
@@ -153,8 +152,7 @@ fn plan(cfg: &Config, now: u64) -> Result<(Vec<(Record, String)>, usize), String
             kept += 1;
             continue;
         }
-        if queue.iter().any(|e| e.task == r.id())
-            || (!r.get("worktree").is_empty() && r.get("worktree_removed").is_empty())
+        if !r.get("worktree").is_empty() && r.get("worktree_removed").is_empty()
         {
             continue;
         }

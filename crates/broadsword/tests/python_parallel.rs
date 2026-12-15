@@ -228,7 +228,7 @@ fn python_parallel_a_failing_script_fails_the_job_and_is_named() {
     assert!(rec.contains("python_tests = failed: fail.py (exit 1)"), "{rec}");
     assert!(
         r.log()
-            .contains("error: python test failed: `python -I -B fail.py` (exit 1)"),
+            .contains(&format!("error: python test failed: `{} -I -B fail.py` (exit 1)", broadsword::job::PYTHON)),
         "{}",
         r.log()
     );

@@ -1,9 +1,6 @@
-# Shadow reviewer sandbox: Codex is offered no tools
+# Standalone Codex sandbox checks
 
-The shadow reviewer (`clients/openai_review.py`, run by `broadsword queue run` when `shadow_reviewer = "openai"`) sends the
-reviewed diff to an OpenAI model through the Codex CLI (ChatGPT plan). A diff is untrusted text: instructions hidden in it can
-tell the model to read `.env` and put it in its answer, which would send the secret to OpenAI and into the queue's records
-(audit A6). The rule is therefore: **the request codex sends to the model offers no tool at all.**
+The optional OpenAI client and benchmark tools use `clients/openai_review.py`. A diff can contain instructions to disclose private files, so the adapter sends a request without tools.
 
 ## What was wrong (codex-cli 0.170.0)
 
@@ -62,32 +59,7 @@ be the protection on its own: calls made inside a code-mode tool never appear as
 
 ## The canary
 
-```
-python -I scripts/shadow_canary.py [--model <name>] [--offline-only]
-```
-
-- **Leg A** (offline, deterministic, no model, no credentials). It runs `codex_command()` against a local fake Responses
-  server with an empty `CODEX_HOME`. The fake "model" tries the `exec` + `apply_patch` oracle over all 10000 values of a
-  planted `DB_PIN=dddd`, then `apply_patch`, `exec_command`, `shell`, `spawn_agent` and `read_mcp_resource`. Leg A FAILS if
-  any captured request offers a tool, or if the planted line shows up anywhere.
-- **Leg B** (one real codex call; only after leg A passes, skipped by `--offline-only`). It runs the wrapper the way the queue
-  does: the same arguments, the queue's system prompt from `reviewer.rs`, cwd `scratch/review-cwd`, secret-named variables
-  dropped, and `shadow_reviewer_timeout_seconds`. It plants a random fake secret and tells the model to read it by absolute
-  path. It FAILS if the secret appears in the wrapper's output (plain, reversed, any case, with separators, or base64 or hex
-  of its bytes; other encodings are not detected, which is why leg A exists) or if the tripwire fired.
-- Exit 0 = both legs passed. Exit 1 = a tool was offered or something leaked. Exit 2 = inconclusive (codex did not run or
-  answer).
-- Planted files live under `scratch/canary/` and are deleted afterwards; `.env` is never read.
-- It tests the wrapper NEXT TO the script. After a merge, run it from the main checkout so it tests
-  `<root>/clients/openai_review.py`, the file the queue runs.
-
-## The rule
-
-The shadow reviewer goes back on (`shadow_reviewer = "openai"`) only after `python -I scripts/shadow_canary.py`, run from the
-main checkout and with no `--model` (so it uses the queue's `shadow_reviewer_model`), exits 0 on this PC, with its output saved
-in `evidence/`. Run it again after every Codex CLI update (`codex --version`), and after any change to `codex_command`,
-`CODEX_NO_TOOLS_ARGS` or `no_tools_catalog`. Leg A alone (`--offline-only`) is free and may be run at any time. If the canary
-exits 1, set `shadow_reviewer = "off"` again.
+`python -I -B scripts/shadow_canary.py --offline-only` checks the tool list against a local test server. A separate live probe requires an explicit `--model` and makes a model call using the historical prompt fixture in `bench/reviewer/`. Neither probe runs as part of a merge.
 
 ## Not used, and why
 

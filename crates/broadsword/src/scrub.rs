@@ -3,7 +3,7 @@
 //! hand: git in `git.rs` and `wtgit.rs`); `tests/scrub.rs` fails on any `Command::new` under `src/` outside this file that is
 //! not on its allow-list (each entry says why it is safe).
 //!
-//! The rule (also used by the reviewer, `reviewer.rs` re-exports it):
+//! Secret handling for child processes:
 //! - a variable whose NAME looks like a secret (`secret_name`) is dropped;
 //! - a variable whose VALUE equals or contains a value of `<root>/.env` is dropped;
 //! - a `.env` value shorter than the `redact_min_chars` setting is not redacted from text (it would blank ordinary words), but a
@@ -341,7 +341,7 @@ fn env_file_values_lenient(path: &Path) -> Vec<String> {
 
 impl Secrets {
     /// `min_len` is the `redact_min_chars` setting: values shorter than this are not redacted from text (they would blank out
-    /// ordinary words); they are still kept out of the reviewer's environment (see `scrub_names`).
+    /// ordinary words); they are still kept out of the child's environment (see `scrub_names`).
     pub fn collect(root: &Path, env: &[(String, String)], min_len: usize) -> Secrets {
         let mut redact: Vec<String> = Vec::new();
         let mut short_env: Vec<String> = Vec::new();
@@ -536,7 +536,7 @@ impl Secrets {
         out
     }
 
-    /// Which variables of `env` the reviewer CLI must NOT inherit: secret-named ones; any whose value equals or contains a
+    /// Which variables of `env` the child process must NOT inherit: secret-named ones; any whose value equals or contains a
     /// secret value or embedded secret pattern; any whose value equals a short `.env` value.
     pub fn scrub_names(&self, env: &[(String, String)]) -> Vec<String> {
         env.iter()

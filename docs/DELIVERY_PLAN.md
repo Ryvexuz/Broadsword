@@ -2,7 +2,6 @@
 
 The original assignment numbers and dependencies below predate the 14 December reset. Scheduling, queue and review procedures in these estimates are historical. See [the working rules](../AGENTS.md).
 
-
 13 December 2026 · Planning snapshot · Root `ab7106628306d96bf08a75f0b87b109f7126997f` · Forge `546922f5403956c3b15a169b52ef534d0878d64f`
 
 **First objective.** Make it safe to run concurrent work, prove that a Studio document can be saved and read, and independently replay the recent fixes. Then deliver a material that survives a restart and reaches the live DCC and game views. Keep the other product teams moving as their inputs become available.
@@ -11,26 +10,17 @@ This is a proposed breakdown of the [71 capabilities](../ROADMAP.md), [root engi
 
 | Scope | Groups | Packages | Outcome |
 |---|---:|---:|---|
-| Root Broadsword | 10 | 37 | A reproducible development environment where agents can work, recover, review and merge safely |
+| Root Broadsword | 9 | 32 | A reproducible development environment where agents can work, recover, review and merge safely |
 | Forge | 16 | 63 | Shared foundations and real workflows in all eleven products |
 | Both repositories | 2 | 9 | Public automation, host integration and acceptance across tools |
 | External evidence and owner decisions | 1 | 12 | Device, independent application, deployment, licensing and approval records |
-| **Total** | **29** | **121** | **109 local work packages plus 12 external or decision items** |
+| **Total** | **28** | **116** | **104 local work packages plus 12 external or decision items** |
 
 [All parallel assignments](#suggested-parallel-assignments) · [Group directory](#work-packages-by-group) · [Capability index](#capability-index)
 
-## First dispatch
+## Original work packages
 
-This four-seat example is historical. The [current plan](PARALLEL_PLAN.md) uses two active tasks including any reviewer or lead holding a task.
-
-Start with one coordinating lead and up to three workers, subject to actual resource admission. These are logical seats. The lead can work on H01 while the other three are active. Vary concurrency after measuring it. The first assignments use separate write scopes. Of the 109 local packages, 37 have no package prerequisite. These include alternatives in the same group.
-
-| Seat | Start here | Deliver first | Follow-on work |
-|---|---|---|---|
-| Lead | H01 | Document who owns the material ID, revision, format and invalidation path. Reserve shared files and review the first integrations. | Land tested adapters individually. Rotate review of the lead’s own work to a different person or agent. |
-| Agent 1 · root | T01 | A disposable two-worker claim test and a colliding third task. Prove resume behavior before widening concurrency. | T02, then Q01 or K01. Pick another ready root job while waiting for integration. |
-| Agent 2 · Forge | A01 | A failing default-constructor round trip, the narrow correction and passing old/new store controls. | A02 then A03. Hand version and invalidation contracts to S and G. |
-| Agent 3 · independent review | V01 | Replay the earlier counterexamples on pinned commits. Begin with recovery and verification. Write only separate evidence. | Review A01 on the landed SHA, then V02. Rotate to S01 only after another reviewer takes over its verification. |
+The [parallel plan](PARALLEL_PLAN.md) groups related work without limiting the number of active tasks.
 
 ### First claims and test entry points
 
@@ -43,16 +33,12 @@ Start with one coordinating lead and up to three workers, subject to actual reso
 
 These commands start the investigation. Where available, run Cargo through the Broadsword runner in the relevant project directory and adjust manifest paths for that directory. Do not infer runtime correctness from evidence validation.
 
-**Next parallel combination.** Run one root assignment (B01, J01, K01 or I01), one session or storage assignment (S01 or A02), and G01. A reviewer can trade seats with any worker who has finished. A01 and S01 are independent. S02 needs A02, H01 and U01. Keep a root assignment active while products are landing. Schedule non-rendering work while the shared build or GPU is occupied.
-
-**When the team is larger.** Use the extra capacity for independent file sets such as R01, C01, F03, W01, E01, Y01 or DVE01. Split only after agreeing on interfaces. One worker writes a given group at a time unless the lead carves out and verifies separate file claims. Each group is a backlog for one specialist. Start only as many groups as the current resource budget allows. Each package can be split into smaller tested commits.
-
 ## Work that can overlap
 
 | Priority band | Root work | Forge and integration work | What to inspect before moving on |
 |---|---|---|---|
 | 1 · Establish facts | Restore and workload limits, board isolation, checkpoint safety, command fidelity, client and review controls | Store fault, session and runtime probes, platform and domain reference fixtures | Reproducers, positive controls and agreed interfaces |
-| 2 · Build components | Recovery, queue timing, typed errors, budgets, SDK checks and tool maintenance | Persistent material, runtime binding, editor and domain work, first host connections | Component contracts, rejected invalid inputs and old-file compatibility |
+| 2 · Build components | Recovery, build timing, typed errors, budgets, SDK checks and tool maintenance | Persistent material, runtime binding, editor and domain work, first host connections | Component contracts, rejected invalid inputs and old-file compatibility |
 | 3 · Connect systems | Mixed workloads, verifier coverage, lint and independent review | DCC and engine convergence, engineering identity, DAW, media, simulation and host delivery | Artifacts that another tool or person can open and check |
 | 4 · Demonstrate products | Measure scaling and keep release evidence current | Finished work in Studio, CAD through gameplay, level authoring by API | A real user task passes from input through export and reopen |
 | 5 · Qualify delivery | V05 and D04 | H06 | Pin both revisions and report supported workflows, losses, open gates and decisions |
@@ -84,7 +70,7 @@ Paths are relative to the named repository. The test line gives starting suites 
 | [T · Task board, agent scheduling and worktrees](#group-t) | Root | 3 | T01 |
 | [J · Execution, checkpoints and recovery](#group-j) | Root | 4 | J01, J02 |
 | [K · CLI and MCP interface](#group-k) | Root | 3 | K01, K02 |
-| [I · Model clients, prompts and review budgets](#group-i) | Root | 3 | I01 |
+| [I · Model clients, prompts and review budgets](#group-i) | Root | 2 | I01 |
 | [O · Benchmarks, developer performance and scoring](#group-o) | Root | 4 | O01 |
 | [V · Verification, evidence and CI](#group-v) | Root | 5 | V01, V02 |
 | [N · Native SDKs, dependency policy and supply chain](#group-n) | Root | 3 | N01 |
@@ -113,17 +99,15 @@ Paths are relative to the named repository. The test line gives starting suites 
 
 ## Suggested parallel assignments
 
-Each row shows one valid combination of separate owners. Read down for a suggested order and across for jobs that can overlap. The numbers are dispatch examples, not calendar estimates. Pull work forward as soon as its prerequisites and file claims clear. Never hold a free worker for the slowest job in a row. If one job is blocked, choose a ready package from another group.
-
-Lead duties include reviewing incoming changes, landing shared files, checking capacity and rotating reviewers even when the lead column is blank. H05 starts the ongoing adapter work. At H06, V05 and D04 use spare workers for independent reproduction, platform evidence and outstanding defects. Schedule the twelve [external items](#group-x) separately.
+The original scheduling examples below show work that can overlap. Dashes include retired queue and review assignments.
 
 | Order | Worker 1 | Worker 2 | Worker 3 | Lead |
 |---:|---|---|---|---|
 | 1 | [T01](#t01) Prove parallel claim isolation | [A01](#a01) Fix unreadable saved databases | [V01](#v01) Independently replay the deep review | [H01](#h01) Freeze shared interfaces for the first release slice |
 | 2 | [T02](#t02) Recover an interrupted agent | [S01](#s01) Preserve the material counterexamples | [G01](#g01) Trace runtime consumption | — |
 | 3 | [B02](#b02) Check the shared build budget | [A02](#a02) Commit a consistent asset revision | [U01](#u01) Expose a reusable graph document | — |
-| 4 | [Q01](#q01) Reconcile queue behavior with the plan | [A03](#a03) Make derived updates reliable | [R01](#r01) Establish a shared color reference | — |
-| 5 | [Q02](#q02) Keep advisory work off the merge path | [S02](#s02) Save the authored material | [G02](#g02) Consume live material revisions | — |
+| 4 | — | [A03](#a03) Make derived updates reliable | [R01](#r01) Establish a shared color reference | — |
+| 5 | — | [S02](#s02) Save the authored material | [G02](#g02) Consume live material revisions | — |
 | 6 | [K01](#k01) Trace argument boundaries | [S03](#s03) Refresh the DCC consumer | [U02](#u02) Provide graph authoring | — |
 | 7 | [B01](#b01) Prove two-repo bootstrap | [S04](#s04) Verify both consumers together | [U03](#u03) Qualify the shared UI at scale | — |
 | 8 | [V02](#v02) Check task-to-merge enforcement | [F01](#f01) Separate solved cases from open accuracy work | [C01](#c01) Recheck sketch and solid exchange | [H02](#h02) Preserve context in the live shell |
@@ -138,18 +122,18 @@ Lead duties include reviewing incoming changes, landing shared files, checking c
 | 17 | [I02](#i02) Close budget-accounting gaps | [P03](#p03) Qualify texture outputs | [E01](#e01) Validate the board workflow | — |
 | 18 | [J03](#j03) Contain subprocess failures | [Y01](#y01) Qualify real geographic data | [API02](#api02) Connect the public interface | — |
 | 19 | [N02](#n02) Test isolation and redistribution inputs | [DVE02](#dve02) Connect real debugging | [F05](#f05) Build editable block simulation | — |
-| 20 | [Q03](#q03) Reduce shared mutable queue state | [DVE03](#dve03) Make project changes semantic | [F06](#f06) Connect the numerical notebook | — |
+| 20 | — | [DVE03](#dve03) Make project changes semantic | [F06](#f06) Connect the numerical notebook | — |
 | 21 | [V03](#v03) Reconcile local and CI coverage | [M03](#m03) Bind rigging to the timeline | [W02](#w02) Integrate compositing | — |
 | 22 | [B03](#b03) Prove rebuilds are current | [W03](#w03) Produce a real nonlinear edit | [Z02](#z02) Requalify crash and deformable workloads | — |
 | 23 | [B04](#b04) Rehearse a machine move | [W04](#w04) Produce motion graphics | [C03](#c03) Drive assemblies and drawings | — |
 | 24 | [D02](#d02) Close Python maintenance findings | [F04](#f04) Couple thermal expansion | [L03](#l03) Integrate the DAW | — |
 | 25 | [O02](#o02) Evaluate long-task rule adherence | [R05](#r05) Prove the actual render path | [G05](#g05) Run the revised engineering part | — |
 | 26 | [O03](#o03) Replace unmatched speedup evidence | [S05](#s05) Deliver the hero texture workflow | [FND01](#fnd01) Recheck critical shared primitives | [H04](#h04) Qualify the engineering workflow |
-| 27 | [I03](#i03) Qualify review independence | [FND02](#fnd02) Test state history and diagnostics | [R03](#r03) Requalify renderer milestone 2.5 | — |
+| 27 | — | [FND02](#fnd02) Test state history and diagnostics | [R03](#r03) Requalify renderer milestone 2.5 | — |
 | 28 | [J04](#j04) Test recovery under contention | [FND03](#fnd03) Clarify safe extension boundaries | [M02](#m02) Qualify character import | — |
 | 29 | [N03](#n03) Refresh acquisition decisions | [C04](#c04) Finish the CAD to CAM workflow | [E02](#e02) Deliver the EDA project | — |
-| 30 | [Q04](#q04) Prove selective checks are safe | [G04](#g04) Produce a portable build | [Y02](#y02) Deliver map and game terrain | — |
-| 31 | [T03](#t03) Qualify a real mixed queue | [Z03](#z03) Constrain experimental solver claims | [API03](#api03) Build a level through the public API | — |
+| 30 | — | [G04](#g04) Produce a portable build | [Y02](#y02) Deliver map and game terrain | — |
+| 31 | [T03](#t03) Exercise concurrent worktrees | [Z03](#z03) Constrain experimental solver claims | [API03](#api03) Build a level through the public API | — |
 | 32 | [V04](#v04) Reduce verification debt | [DVE04](#dve04) Exercise self-hosting | [F07](#f07) Unify Sim and Analysis Studio | — |
 | 33 | [D03](#d03) Prepare reproducible handoffs | [L04](#l04) Finish a mixed track | [M04](#m04) Complete an original DCC project | — |
 | 34 | [O04](#o04) Measure useful agent throughput | [W05](#w05) Deliver finished video | — | — |
@@ -176,21 +160,21 @@ Lead duties include reviewing incoming changes, landing shared files, checking c
 <a id="group-t"></a>
 ### T · Task board, agent scheduling and worktrees
 
-**Root** · crates/broadsword/src/{task.rs,task/,worktree.rs,pause.rs}, scripts/{auto_agent,slot_check,stale_claims,stall_restart,wake_on_event,reapply,session_end_check}.py and driver scripts
+**Root** · crates/broadsword/src/{task.rs,task/,worktree.rs,pause.rs}, scripts/stale_claims.py and driver scripts
 
 
 | Package | Band | Needs | Deliverable | Acceptance evidence |
 |---|---|---|---|---|
 | <a id="t01"></a>**T01** | 1 | — | **Prove parallel claim isolation**<br>Stage two disjoint tasks and one overlapping claim in a disposable repository. Exercise stale ownership, pauses, cancellation and re-entry. | Disjoint work runs. A collision cannot write or silently take ownership. Pausing and resuming preserve the correct worktree. |
-| <a id="t02"></a>**T02** | 2 | [T01](#t01) | **Recover an interrupted agent**<br>Stop a local worker before and after it records a result. Inspect wake, restart, reapply, stale-claim expiry and archive behavior. | Exactly one task resumes. Existing edits survive. End-of-session reporting identifies stranded work without guessing that it succeeded. |
-| <a id="t03"></a>**T03** | 3 | [T02](#t02), [Q02](#q02), [B02](#b02) | **Qualify a real mixed queue**<br>Run a disposable local exercise with separate root and Forge claims, one shared-file request, a failed worker and a reviewer handoff. Record wait and retry time. | No duplicate launches, silent drops or overlapping owners. The report distinguishes work time, build wait, review wait and failures. |
+| <a id="t02"></a>**T02** | 2 | [T01](#t01) | **Recover an interrupted agent**<br>Stop a local worker before and after it records a result. Inspect the saved job, stale claims and task archive. | Exactly one task resumes. Existing edits survive. Interrupted work remains visible. |
+| <a id="t03"></a>**T03** | 3 | [T02](#t02), [B02](#b02) | **Exercise concurrent worktrees**<br>Run a disposable local exercise with separate root and Forge claims, one shared-file request, a failed worker and a reviewer handoff. Record wait and retry time. | No duplicate launches, silent drops or overlapping owners. The report distinguishes work time, build wait, review wait and failures. |
 
 <a id="group-j"></a>
 ### J · Execution, checkpoints and recovery
 
-**Root** · crates/broadsword/src/{job.rs,job/,record.rs,recover.rs,git.rs,scrub.rs,donecheck.rs,donecheck/}
+**Root** · crates/broadsword/src/{job.rs,job/,record.rs,recover.rs,git.rs,scrub.rs}
 
-**Verification** · jobs, recovery, secrets, scrub, checkpoint_secret, donecheck
+**Verification** · jobs, recovery, secrets, scrub, checkpoint_secret
 
 | Package | Band | Needs | Deliverable | Acceptance evidence |
 |---|---|---|---|---|
@@ -202,6 +186,7 @@ Lead duties include reviewing incoming changes, landing shared files, checking c
 <a id="group-q"></a>
 The merge queue work in group Q was retired on 14 December 2026.
 
+<a id="group-k"></a>
 ### K · CLI and MCP interface
 
 **Root** · crates/broadsword/src/{mcp.rs,tools.rs,tools/,error.rs,json.rs,main.rs} and tests/{mcp,mcp_call,tools,cli}.rs
@@ -217,7 +202,7 @@ The merge queue work in group Q was retired on 14 December 2026.
 <a id="group-i"></a>
 ### I · Model clients, prompts and review budgets
 
-**Root** · clients/, templates/, scripts/{review_costs,usage_sum,review_dispute,shadow_adjudicate,shadow_canary,shadow_report,shadow_spotcheck}.py
+**Root** · clients/, templates/, scripts/{review_costs,usage_sum,shadow_canary}.py
 
 **Verification** · test_codex_coder, test_openai_mcp, test_openai_review, test_usage_sum, test_shadow_canary
 
@@ -225,7 +210,6 @@ The merge queue work in group Q was retired on 14 December 2026.
 |---|---|---|---|---|
 | <a id="i01"></a>**I01** | 1 | — | **Verify the local coder and reviewer contract**<br>Check prompt presence, files in scope, tool schemas, malformed replies, refusal, cancellation and rate-limit handling with recorded, sanitized inputs. | A missing template, unsupported tool or incomplete response cannot be reported as successful work. |
 | <a id="i02"></a>**I02** | 2 | [I01](#i01) | **Close budget-accounting gaps**<br>Exercise simultaneous reservations, retry and restart accounting, failed calls, unknown pricing and usage reconciliation. Add missing review_costs coverage where needed. | The same attempt is charged at most once. Unpriced and failed requests are visible. No paid calls are made. |
-| <a id="i03"></a>**I03** | 3 | [I02](#i02), [Q02](#q02) | **Qualify review independence**<br>Reconcile reviewer identity, shadow verdicts, dispute handling, prompt boundaries and audit trails across the clients and queue. | Self-review cannot satisfy required independence. A dissent or missing verdict remains traceable to the exact submitted diff. |
 
 <a id="group-o"></a>
 ### O · Benchmarks, developer performance and scoring
@@ -252,7 +236,7 @@ The merge queue work in group Q was retired on 14 December 2026.
 | <a id="v02"></a>**V02** | 1 | — | **Check task-to-merge enforcement**<br>Trace claimed files, brief provenance, mechanical checks, dependency rules and evidence validation through local CI equivalents. Use a changed brief and a missing comparator as controls. | The check fails at the correct boundary and shows the actual command, exit, attempts and test counts. |
 | <a id="v03"></a>**V03** | 2 | [V02](#v02), [N01](#n01) | **Reconcile local and CI coverage**<br>Map tier presets to executed commands, native selectors, license checks and CI. Inject spawn failure, parallel fail-fast, skips, stale test provenance and an altered historical artifact. | No lane hangs or silently disappears. Both validators reject changed bytes. Record a full inventory including filtered and ignored tests. |
 | <a id="v04"></a>**V04** | 3 | [V03](#v03) | **Reduce verification debt**<br>Refresh Forge lint budgets and ignore inventory from a current run. Assign fixes to their source owners. Audit the Python governance suite and the Windows timing races. | No raised cap or hidden skip. Every surviving exception has an owner, reason and replay command. Reserve shared CI edits for integration. |
-| <a id="v05"></a>**V05** | 5 | [V01](#v01), [V04](#v04), [T03](#t03), [J04](#j04), [K03](#k03), [I03](#i03), [H06](#h06), [B03](#b03), [B04](#b04), [Q04](#q04), [O02](#o02) | **Rehearse full local qualification**<br>Run clean bootstrap, harness integration, script and client tests, Forge workspace, full Swarm, native and license checks, then release performance checks on pinned heads. | Publish a local support matrix with raw evidence and independent reproduction. Explicitly list platform or delivery gaps and every losing case. |
+| <a id="v05"></a>**V05** | 5 | [V01](#v01), [V04](#v04), [T03](#t03), [J04](#j04), [K03](#k03), [H06](#h06), [B03](#b03), [B04](#b04), [O02](#o02) | **Rehearse full local qualification**<br>Run clean bootstrap, harness integration, script and client tests, Forge workspace, full Swarm, native and license checks, then release performance checks on pinned heads. | Summarize which configurations work. Explicitly list platform or delivery gaps and every losing case. |
 
 <a id="group-n"></a>
 ### N · Native SDKs, dependency policy and supply chain
@@ -276,8 +260,8 @@ The merge queue work in group Q was retired on 14 December 2026.
 
 | Package | Band | Needs | Deliverable | Acceptance evidence |
 |---|---|---|---|---|
-| <a id="d01"></a>**D01** | 1 | — | **Reconcile current and historical plans**<br>Compare ROADMAP, node notes, repository evidence and the development backlog. Flag retired language targets, obsolete wrapper claims, queue features already present and stale package counts. | Propose precise corrections for 1.7, 1.10, 1.11, 2.10, 3.10–3.12, 3.24–3.26 and 5.1–5.4. Preserve historical evidence and milestones. |
-| <a id="d02"></a>**D02** | 2 | [D01](#d01) | **Close Python maintenance findings**<br>Address REV-PY-02 and REV-PY-03. Inventory package entry points, tests and actual callers of legacy ledger, sync, dispute and shadow scripts. Coordinate B04 and I02. | Every retained tool has a valid invocation and test. List retirement candidates separately for authorization. No unilateral source removals. |
+| <a id="d01"></a>**D01** | 1 | — | **Reconcile current and historical plans**<br>Compare ROADMAP, node notes, repository evidence and the development backlog. Flag retired language targets, obsolete wrapper claims, retired queue features and stale package counts. | Propose precise corrections for 1.7, 1.10, 1.11, 2.10, 3.10–3.12, 3.24–3.26 and 5.1–5.4. Preserve historical evidence and milestones. |
+| <a id="d02"></a>**D02** | 2 | [D01](#d01) | **Close Python maintenance findings**<br>Address REV-PY-02 and REV-PY-03. Inventory package entry points, tests and actual callers of remaining tools. Coordinate B04 and I02. | Every retained tool has a valid invocation and test. List retirement candidates separately for authorization. No unilateral source removals. |
 | <a id="d03"></a>**D03** | 3 | [D02](#d02), [N03](#n03) | **Prepare reproducible handoffs**<br>Reconcile install, moving, backups, configuration, review procedure and user-facing command examples with the verified code. Distinguish adopted rules from old scaling proposals. | A new operator can recover, build and inspect a local result from documented steps. Record unresolved decisions without implementing them. |
 | <a id="d04"></a>**D04** | 5 | [V05](#v05), [D03](#d03), [O04](#o04) | **Assemble the project closeout**<br>Link accepted workflows and exceptions to the root and Forge revisions, tests, raw artifacts and reviewer. Reconcile roadmap, progress, lab log and status. Include X01–X12 as decided, evidenced or still blocked. | Every promoted node meets its exact acceptance criterion. Failed and externally blocked items retain their real status. A release decision stays with the owner. |
 
@@ -561,7 +545,7 @@ Snapshot of [ROADMAP.md](../ROADMAP.md) at the source revision. Read the histori
 
 | Node and plan | Recorded status | Roadmap acceptance | Packages |
 |---|---|---|---|
-| [0.1 Build and repo discipline](nodes/0.1.md) | done | Fresh clone builds and tests in one command; CI runs on every commit; build and scratch folders auto-prune and never eat into the 20 GB reserve | [B01](#b01), [B02](#b02), [B03](#b03), [B04](#b04), [T01](#t01), [T02](#t02), [T03](#t03), [J01](#j01), [J02](#j02), [J03](#j03), [J04](#j04), [Q01](#q01), [Q02](#q02), [Q03](#q03), [Q04](#q04), [K01](#k01), [K02](#k02), [K03](#k03), [I01](#i01), [I02](#i02), [I03](#i03), [O03](#o03), [O04](#o04), [V01](#v01), [V02](#v02), [V03](#v03), [V04](#v04), [V05](#v05), [N01](#n01), [N02](#n02), [N03](#n03), [D01](#d01), [D02](#d02), [D03](#d03), [D04](#d04), [X01](#x01), [X08](#x08), [X10](#x10), [X12](#x12) |
+| [0.1 Build and repo discipline](nodes/0.1.md) | done | Fresh clone builds and tests in one command; CI runs on every commit; build and scratch folders auto-prune and never eat into the 20 GB reserve | [B01](#b01), [B02](#b02), [B03](#b03), [B04](#b04), [T01](#t01), [T02](#t02), [T03](#t03), [J01](#j01), [J02](#j02), [J03](#j03), [J04](#j04), [K01](#k01), [K02](#k02), [K03](#k03), [I01](#i01), [I02](#i02), [O03](#o03), [O04](#o04), [V01](#v01), [V02](#v02), [V03](#v03), [V04](#v04), [V05](#v05), [N01](#n01), [N02](#n02), [N03](#n03), [D01](#d01), [D02](#d02), [D03](#d03), [D04](#d04), [X01](#x01), [X08](#x08), [X10](#x10), [X12](#x12) |
 | [0.2 Math library](nodes/0.2.md) | done | Full unit tests against reference values; fuzz tests confirm inverse/compose identities | [FND01](#fnd01) |
 | [0.3 Data structures and memory](nodes/0.3.md) | done | Benchmarks beat the naive version; zero leaks under sanitizers | [FND01](#fnd01) |
 | [0.4 Job system](nodes/0.4.md) | done | Near-linear speedup to your core count on a synthetic workload | [FND01](#fnd01) |

@@ -148,15 +148,9 @@ pub(super) fn run_job_recorded(
     rec.set("kind", kind);
     rec.set("source", source.as_str());
     rec.set("task", spec.task.as_deref().unwrap_or(""));
-    // Observe our own invocation, never a child's environment. Internal queue/performance calls are agents even in
-    // a terminal; a resumed job can be human when recovery was itself invoked outside `queue run`.
     rec.set(
         "started_from_terminal",
         std::io::stdin().is_terminal().to_string(),
-    );
-    rec.set(
-        "started_by_queue",
-        queue_invocation(std::env::args_os()).to_string(),
     );
     rec.set(
         "internal_job",

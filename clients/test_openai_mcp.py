@@ -32,7 +32,7 @@ sys.modules["openai_mcp"] = oc
 _spec.loader.exec_module(oc)
 
 FAKE_KEY = "sk-test-SECRET123"
-MAIN_ROOT = oc.find_main_root(HERE)
+MAIN_ROOT = HERE.parent
 MAIN_EXE = oc.default_server_path(MAIN_ROOT)
 
 
@@ -219,7 +219,7 @@ class EndToEnd(RootCase):
         req = fake.requests[0]["json"]
         self.assertEqual(req["model"], "gpt-test-1")
         names = sorted(t["function"]["name"] for t in req["tools"])
-        self.assertEqual(names, ["build", "check", "jobs", "projects", "queue_list", "queue_show", "status", "task_check", "task_list", "task_show", "test", "tools", "worktree_list"])
+        self.assertEqual(names, ["build", "check", "jobs", "projects", "status", "task_check", "task_list", "task_show", "test", "tools", "worktree_list"])
         self.assertNotIn("watch", names)
         self.assertIn("model=gpt-test-1", r.stdout)
 
@@ -521,7 +521,7 @@ class ServerLifecycle(RootCase):
     def test_default_tools_come_from_read_only_hints_and_watch_is_never_offered(self):
         with oc.McpServer(self.exe, self.root, 30) as s:
             tools = s.start()
-        self.assertEqual(sorted(oc.default_allow(tools)), ["build", "check", "jobs", "projects", "queue_list", "queue_show", "status", "task_check", "task_list", "task_show", "test", "tools", "worktree_list"])
+        self.assertEqual(sorted(oc.default_allow(tools)), ["build", "check", "jobs", "projects", "status", "task_check", "task_list", "task_show", "test", "tools", "worktree_list"])
         for n in ("run", "recover", "abandon", "cleanup", "resume", "install", "watch"):
             self.assertNotIn(n, oc.default_allow(tools) if n != "watch" else [t["name"] for t in oc.select_tools(tools, None)[0]])
         offered, warnings = oc.select_tools(tools, ["watch", "status"])
@@ -624,7 +624,7 @@ class Units(unittest.TestCase):
         self.assertEqual(oc.child_env(env), {"PATH": "p", "HOME": "h", "KEYBOARD": "k"})
 
     def test_secret_name_rule_matches_the_rust_rule(self):
-        # the cases of `secret_name` in crates/broadsword/src/reviewer.rs
+        # the cases of `secret_name` in crates/broadsword/src/scrub.rs
         for yes in ("OPENAI_API_KEY", "x_key", "GH_TOKEN", "MY_SECRET", "GITHUB_PAT", "DB_PASSWORD", "DB_PASS", "AWS_CREDENTIALS", "X_AUTH_HEADER", "API_KEY", "token", "SECRET", "PAT", "PASSWORD", "PASS"):
             self.assertTrue(oc.secret_name(yes), yes)
         for no in ("PATH", "HOME", "KEYBOARD", "PASSENGER", "TOKENS", "AUTHOR", "PATHEXT", "SECRETARY"):

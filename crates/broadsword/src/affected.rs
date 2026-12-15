@@ -1,4 +1,4 @@
-//! Affected-package selection (docs/SCALING.md section 2): from `cargo metadata --format-version 1` output (WITH the
+//! Affected-package selection: from `cargo metadata --format-version 1` output (WITH the
 //! dependency graph, so not `--no-deps`) and the list of changed files, work out which workspace packages a check must
 //! build and test.
 //!

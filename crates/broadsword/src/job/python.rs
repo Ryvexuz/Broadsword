@@ -3,8 +3,8 @@ use super::*;
 // ---- the Python tests of the test step (SCALING F9) -----------------------------------------
 
 /// The Python interpreter the test step runs, resolved on the child's `PATH` (as `cargo` is). Not a setting: like `cargo`, it is
-/// a program name, and a machine without it fails the job loudly ("cannot start `python`").
-pub const PYTHON: &str = "python";
+/// a program name, and a machine without it fails the job loudly.
+pub const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
 
 /// What the Python tests of one test step did.
 #[derive(Debug, Clone, PartialEq)]

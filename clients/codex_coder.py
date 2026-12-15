@@ -11,7 +11,7 @@ The coder run:
   2. passes two gates, both by import from openai_review.py, before any model is reached (each refuses with exit 2):
      - the CODER canary record: `codex --version` (rv.codex_version) must equal the codex_version in
        <state_dir>/canary/coder-last-pass.json (rv.read_last_pass), which only a CONFINED `--canary` run writes. A codex update
-       therefore stops the route until the canary has passed again for the new version. The shadow reviewer's record
+       therefore stops the route until the canary has passed again for the new version. The no-tools client's record
        (last-pass.json) is NOT accepted: it proves a no-tools sandbox, not this one;
      - the GPT spend ledger (rv.metered around the one codex call, codex_call). The daily cap counts paid API-credit calls only
        (openai_review a5ebcfb1), so a codex plan call is never refused for the cap; a day whose ledger could not be written
@@ -32,7 +32,7 @@ The coder run:
      data stream of every file and folder as `path:stream` (a stream whose listing fails is unreadable, so a breach).
      Every changed path is listed; a changed path outside the
      task's claims, any new link or hard link, anything unreadable, or a changed `.git` makes the result `CLAIM BREACH`
-     (exit 3). This judgment runs however codex ended (exit 0, an error, a timeout, a start failure); a breach outranks the
+     (exit 3). This judgment runs however codex ended (exit 0, an error, a start failure); a breach outranks the
      error, which is still named in `result`. If the after-run snapshot itself fails, the result is a breach (fail closed,
      judge_worktree). The changes are left as they are for the orchestrator; this script never
      reverts anything;
@@ -43,8 +43,7 @@ The coder run:
 The sandboxed coder CANNOT build or run tests: Broadsword, cargo, Python and the shared build folder are all outside its
 worktree. The template (templates/coder-prompt-codex.md) tells it so; the orchestrator runs `broadsword test` afterwards.
 
-Settings (broadsword.toml at the main root, all required): worktrees_dir, state_dir, scratch_dir, reviewer_brief_max_kb (the
-same brief file the queue takes, so the same size cap) and codex_coder_timeout_seconds (the whole codex run is killed after it).
+Settings in broadsword.toml are worktrees_dir, state_dir and scratch_dir.
 
 The codex child's environment is built by openai_review.codex_env (drops OPENAI_API_KEY and every value in the root `.env`),
 and codex passes only its "core" variables (PATH, HOME, TEMP and the like) to the sandboxed shell.
@@ -96,8 +95,6 @@ SETTINGS = {
     "worktrees_dir": str,
     "state_dir": str,
     "scratch_dir": str,
-    "reviewer_brief_max_kb": int,
-    "codex_coder_timeout_seconds": int,
 }
 
 PROFILE = "bsw_coder"  # the permission profile's name; codex reserves names starting with ":"
@@ -324,7 +321,7 @@ def is_secret_path(path: str) -> bool:
     return bool(parts) and is_secret_name(parts[-1])
 
 
-def read_brief(path: str, max_kb: int) -> str:
+def read_brief(path: str) -> str:
     p = Path(path)
     if is_secret_path(str(p)):
         raise Refused(f"the brief {p} has a secret file name; it is never read")
@@ -334,9 +331,6 @@ def read_brief(path: str, max_kb: int) -> str:
             raise Refused(f"the brief {p} is a secret file ({real.name}); it is never read")
         if not real.is_file():
             raise Refused(f"the brief {p} is not a file")
-        size = real.stat().st_size
-        if size > max_kb * 1024:
-            raise Refused(f"the brief {p} is {size} bytes, over reviewer_brief_max_kb = {max_kb}")
         return real.read_text(encoding="utf-8", errors="replace")
     except OSError as e:
         raise Refused(f"cannot read the brief {p}: {type(e).__name__}")
@@ -848,12 +842,12 @@ def coder_canary_gate(root: Path, settings: dict, exe: str, child: dict) -> str:
     return version
 
 
-def codex_call(args, prompt: str, environ, cmd: list, cwd: str, child: dict, timeout: float) -> dict:
+def codex_call(args, prompt: str, environ, cmd: list, cwd: str, child: dict) -> dict:
     """The ONE GPT call of a coder run. Wrapped by rv.metered below, so the ledger gate is checked before it and a ledger
     row is written after it (tokens from modelUsage). Never raises for a codex failure: it is returned in `error`."""
     code, stdout, stderr, error = None, "", "", ""
     try:
-        code, stdout, stderr = rv.run_with_deadline(cmd, prompt, cwd, child, timeout)
+        code, stdout, stderr = rv.run_with_deadline(cmd, prompt, cwd, child, None)
     except oc.Fail as e:
         error = str(e)
     except KeyboardInterrupt:
@@ -867,7 +861,11 @@ def codex_call(args, prompt: str, environ, cmd: list, cwd: str, child: dict, tim
     mu = {}
     if usage:
         mu = {args.model: {"inputTokens": int(usage.get("input_tokens") or 0), "outputTokens": int(usage.get("output_tokens") or 0)}}
+    elif error or code != 0:
+        # A failed CLI may exit before its usage event. Account for the prompt as in rv.metered.
+        mu[args.model] = {"inputTokens": rv.estimate_prompt_tokens(None, prompt), "outputTokens": 0}
     return {"code": code, "stdout": stdout, "stderr": stderr, "error": error, "usage": usage, "modelUsage": mu,
+            "estimated_usage": not usage,
             "is_error": bool(error) or code != 0}
 
 
@@ -906,7 +904,7 @@ def run_coder(args, environ) -> tuple:
     rec = read_task(root, settings, args.task)
     wt = task_worktree(root, settings, rec)
     claims = claims_of(rec)
-    brief = read_brief(args.brief, settings["reviewer_brief_max_kb"])
+    brief = read_brief(args.brief)
     try:
         template = TEMPLATE.read_text(encoding="utf-8")
     except (OSError, UnicodeError) as e:
@@ -916,7 +914,6 @@ def run_coder(args, environ) -> tuple:
     if exe is None:
         raise Refused("codex executable not found on PATH")
     child = rv.codex_env(environ, root)
-    timeout = settings["codex_coder_timeout_seconds"]
     tier = getattr(args, "service_tier", None)
     check_service_tier(tier)
     check_model_effort(args.model, args.effort)  # before any codex process, the version probe included
@@ -939,7 +936,7 @@ def run_coder(args, environ) -> tuple:
         with tempfile.TemporaryDirectory(prefix="bsw-coder-", dir=scratch, ignore_cleanup_errors=True) as work:
             answer = Path(work) / "answer.txt"
             cmd = coder_command(exe, args.model, args.effort, wt, Path(work), answer, tier)
-            call = codex_call(args, prompt, meter_env(environ, args.task, tier), cmd, str(wt), child, timeout)
+            call = codex_call(args, prompt, meter_env(environ, args.task, tier), cmd, str(wt), child)
             code, stdout, stderr, error, usage = call["code"], call["stdout"], call["stderr"], call["error"], call["usage"]
             for note in call.get("notes") or []:  # a ledger row that could not be written
                 error = f"{error}; {note}" if error else note
@@ -1231,7 +1228,7 @@ def run_canary(args, environ) -> int:
     """The offline canary. Prints one line per attack and a verdict. See the module docstring."""
     try:
         real_root = oc.find_main_root(HERE)
-        settings = load_settings(real_root, {"scratch_dir": str, "state_dir": str, "codex_coder_timeout_seconds": int})
+        settings = load_settings(real_root, {"scratch_dir": str, "state_dir": str})
     except (Refused, oc.Fail) as e:
         print(f"INCONCLUSIVE: setup failed: {e}")
         return INCONCLUSIVE
@@ -1323,7 +1320,7 @@ def run_canary(args, environ) -> int:
             cmd[at:at] = provider
             t0 = time.monotonic()
             try:
-                code, out, err = rv.run_with_deadline(cmd, "Do the task.", str(lab["wt"]), env, settings["codex_coder_timeout_seconds"])
+                code, out, err = rv.run_with_deadline(cmd, "Do the task.", str(lab["wt"]), env, None)
             except oc.Fail as e:
                 print(f"INCONCLUSIVE: {e}")
                 return INCONCLUSIVE

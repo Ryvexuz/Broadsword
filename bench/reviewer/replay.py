@@ -6,8 +6,8 @@ Usage (from anywhere; paths are resolved from this file):
   python -I -B replay.py --show        print length and sha256 of each arm's system prompt, then exit (no model call)
 
 Arms:
-  A  the gate prompt the queue sends today for `--risk low` (SYSTEM_PROMPT_GATE in reviewer.rs): prompt_head!, gate_block!,
-     prompt_tail!, joined by blank lines as `concat!` does there. Read from reviewer.rs with the canary's allow-listed parser
+  A  the gate prompt the old queue sent for `--risk low` (SYSTEM_PROMPT_GATE in replay-prompt.txt): prompt_head!, gate_block!,
+     prompt_tail!, joined by blank lines as `concat!` does there. Read from replay-prompt.txt with the canary's allow-listed parser
      (scripts/shadow_canary.py prompt_macro), never with a regex of our own.
   B  arm A with the lines of replay-rules-2026-11-20.txt appended to the end of the gate block (one newline between).
 
@@ -25,25 +25,25 @@ ROOT = HERE.parent.parent
 _spec = importlib.util.spec_from_file_location("bench_cli_result", HERE.parent / "cli_result.py")
 cli_result = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(cli_result)
-REVIEWER_RS = ROOT / "crates" / "broadsword" / "src" / "reviewer.rs"
+REPLAY_FIXTURE = ROOT / "bench" / "reviewer" / "replay-prompt.txt"
 RULES = HERE / "replay-rules-2026-11-20.txt"
 MODEL = "haiku"
 SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASS|PAT|CREDENTIAL|AUTH", re.I)
 
 sys.path.insert(0, str(ROOT / "scripts"))
-import shadow_canary as canary  # noqa: E402  (the allow-listed reviewer.rs parser)
+import shadow_canary as canary  # noqa: E402  (the allow-listed replay-prompt.txt parser)
 
 
 def macro(name: str) -> str:
-    text = REVIEWER_RS.read_bytes().decode("utf-8").replace("\r\n", "\n")
-    return canary.prompt_macro(text, canary.code_states(text, REVIEWER_RS), name, REVIEWER_RS)
+    text = REPLAY_FIXTURE.read_bytes().decode("utf-8").replace("\r\n", "\n")
+    return canary.prompt_macro(text, canary.code_states(text, REPLAY_FIXTURE), name, REPLAY_FIXTURE)
 
 
 def arms() -> dict:
     head, block, tail = macro("prompt_head"), macro("gate_block"), macro("prompt_tail")
-    # The shadow prompt must be head + tail, as the canary reads it; if not, the layout below is not reviewer.rs's.
-    if canary.queue_system_prompt(REVIEWER_RS) != head + "\n\n" + tail:
-        sys.exit("reviewer.rs SYSTEM_PROMPT is not prompt_head!() + blank line + prompt_tail!(): update replay.py first")
+    # The shadow prompt must be head + tail, as the canary reads it; if not, the layout below is not replay-prompt.txt's.
+    if canary.replay_system_prompt(REPLAY_FIXTURE) != head + "\n\n" + tail:
+        sys.exit("replay-prompt.txt SYSTEM_PROMPT is not prompt_head!() + blank line + prompt_tail!(): update replay.py first")
     rules = RULES.read_text(encoding="utf-8").rstrip("\n")
     if not rules.strip():
         sys.exit(f"{RULES} is empty")

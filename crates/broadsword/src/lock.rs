@@ -19,12 +19,6 @@ pub struct Lock {
     file: File,
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum Mode {
-    Exclusive,
-    Shared,
-}
-
 impl Drop for Lock {
     fn drop(&mut self) {
         let _ = self.file.unlock(); // closing the handle (or the process ending) would release it anyway
@@ -38,19 +32,10 @@ pub fn acquire(
     wait: Duration,
     busy: &dyn Fn(Option<u32>) -> String,
 ) -> Result<Lock, String> {
-    acquire_mode(path, wait, Mode::Exclusive, busy)
-}
-
-pub(crate) fn acquire_mode(
-    path: &Path,
-    wait: Duration,
-    mode: Mode,
-    busy: &dyn Fn(Option<u32>) -> String,
-) -> Result<Lock, String> {
     let mut file = open(path)?;
     let started = Instant::now();
     loop {
-        if try_take(&mut file, path, mode)? {
+        if try_take(&mut file, path)? {
             return Ok(Lock { file });
         }
         if started.elapsed() >= wait {
@@ -74,13 +59,8 @@ fn open(path: &Path) -> Result<File, String> {
         .map_err(|e| format!("cannot open {}: {e}", path.display()))
 }
 
-fn try_take(file: &mut File, path: &Path, mode: Mode) -> Result<bool, String> {
-    let result = match mode {
-        Mode::Shared => file.try_lock_shared(),
-        Mode::Exclusive => file.try_lock(),
-    };
-    match result {
-        Ok(()) if matches!(mode, Mode::Shared) => Ok(true),
+fn try_take(file: &mut File, path: &Path) -> Result<bool, String> {
+    match file.try_lock() {
         Ok(()) => {
             // Diagnostics only: a failure to write is harmless.
             let _ = file
@@ -234,7 +214,7 @@ pub fn acquire_priority(
                     live.push((priority, n));
                 }
                 let own = lease.as_ref().map(|(_, _, n)| (priority, *n));
-                if live.iter().min().copied() == own && try_take(&mut file, path, Mode::Exclusive)?
+                if live.iter().min().copied() == own && try_take(&mut file, path)?
                 {
                     return Ok(Lock { file });
                 }

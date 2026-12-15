@@ -10,7 +10,7 @@
 //!
 //! One mutating call at a time: a mutating call runs on the thread that serves the connection while a dedicated
 //! concurrent read-only worker can serve `read_only` tools (`status`, `jobs`, `projects`, `tools`, `task_list`,
-//! `task_show`, `task_check`, `worktree_list`, `queue_list`, `queue_show`) without waiting behind long `check`/`build`/`run`
+//! `task_show`, `task_check`, `worktree_list`) without waiting behind long `check`/`build`/`run`
 //! calls. A second thread reads stdin into a bounded channel: `ping` is answered at once, `read_only` calls
 //! run on the read-only worker, `notifications/cancelled` for an active mutating, read-only, or queued request kills/drops it
 //! and sends no response (as the spec says), and other messages wait (at most `MAX_PENDING` of them) and are handled in
@@ -18,12 +18,12 @@
 //! -32600 with a null ID, so they cannot be confused with the original reply. End of input drains admitted calls.
 //!
 //! Protocol errors (unknown tool, malformed request) are JSON-RPC errors. Everything about running the tool
-//! (bad arguments, refusal, non-zero exit, timeout) is a normal result with `isError: true`.
+//! (bad arguments, refusal, non-zero exit) is a normal result with `isError: true`.
 
 use crate::config::Config;
 use crate::error::InputError;
 use crate::json::{self, J};
-use crate::reviewer::Secrets;
+use crate::scrub::Secrets;
 use crate::scrub;
 use crate::sys;
 use crate::tools::{self, Inputs, Ty, Val};
@@ -65,8 +65,8 @@ guards disk space, takes Git checkpoints and recovers interrupted work. The tool
 description, inputs, exit codes and flags: read it before calling. Every tool except `watch` can be called with tools/call. `watch` \
 never ends, so it is not available over MCP (its _meta.broadsword.mcp_callable is false): start it yourself from a terminal. \
 Mutating calls run one at a time, each as a separate process, and block until the tool ends: a build or check can take minutes, \
-and a call is killed after the mcp_call_timeout_seconds setting (1800 s as shipped). Read-only tools (`status`, `projects`, `jobs`, \
-`tools`, `task_list`, `task_show`, `task_check`, `worktree_list`, `queue_list`, `queue_show`) run on a concurrent read-only worker so \
+and can be cancelled. Read-only tools (`status`, `projects`, `jobs`, \
+`tools`, `task_list`, `task_show`, `task_check`, `worktree_list`) run on a concurrent read-only worker so \
 status queries stay responsive while a mutating call runs. The result's text is the tool's stdout, then a `stderr:` \
 section if there was any, then `exit code: N`; isError is true when the exit code is not 0 (each tool lists its exit codes: for \
 example 3 means refused because Broadsword is paused or the disk is low). From protocol version 2025-06-18 the same data is also in \
@@ -450,28 +450,23 @@ fn pump(mut src: impl Read, tail: Arc<Mutex<Tail>>) {
 /// What a finished (or killed) call produced.
 #[derive(Debug, Default, PartialEq)]
 pub struct Captured {
-    /// `None`: the process was killed on timeout, or ended without an exit code.
+    /// `None`: the process ended without an exit code.
     pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
     pub stdout_cut: bool,
     pub stderr_cut: bool,
-    /// Set when the call was killed for taking longer than this many seconds.
-    pub timed_out_after: Option<u64>,
 }
 
 impl Captured {
     pub fn is_error(&self) -> bool {
-        self.timed_out_after.is_some() || self.code != Some(0)
+        self.code != Some(0)
     }
 }
 
 /// The result's text: what the tool printed, then `stderr:` if any, then the exit code.
 pub fn render_text(c: &Captured, cap_kb: u64) -> String {
     let mut t = String::new();
-    if let Some(n) = c.timed_out_after {
-        t.push_str(&format!("timed out after {n} s (the mcp_call_timeout_seconds setting): the tool and everything it started were killed. It may have left a job interrupted; `recover` resumes it. Output up to that point follows.\n"));
-    }
     for (cut, name) in [(c.stdout_cut, "stdout"), (c.stderr_cut, "stderr")] {
         if cut {
             t.push_str(&format!(
@@ -491,7 +486,7 @@ pub fn render_text(c: &Captured, cap_kb: u64) -> String {
         }
     }
     match c.code {
-        Some(n) if c.timed_out_after.is_none() => t.push_str(&format!("exit code: {n}")),
+        Some(n) => t.push_str(&format!("exit code: {n}")),
         _ => t.push_str("exit code: none (killed)"),
     }
     t
@@ -526,7 +521,6 @@ pub fn call_result(c: &Captured, cap_kb: u64, structured: bool) -> J {
                     "exit_code",
                     J::Num(
                         c.code
-                            .filter(|_| c.timed_out_after.is_none())
                             .unwrap_or(-1)
                             .to_string(),
                     ),
@@ -788,10 +782,7 @@ fn execute_child(
         t_out.as_ref().is_none_or(|t| t.is_finished())
             && t_err.as_ref().is_none_or(|t| t.is_finished())
     };
-    let timeout = Duration::from_secs(cfg.mcp_call_timeout_seconds);
-    let start = Instant::now();
     let mut exited: Option<(Option<i32>, Instant)> = None;
-    let mut timed_out = false;
     let kill = |child: &mut std::process::Child| {
         // The tool starts cargo, rustc and shells: kill via the Windows Job Object first, then tree-kill backstop.
         if let Some(g) = &group {
@@ -817,10 +808,6 @@ fn execute_child(
             if readers_done() || at.elapsed() >= PIPE_GRACE {
                 break;
             }
-        } else if start.elapsed() >= timeout {
-            kill(&mut child);
-            timed_out = true;
-            break;
         }
         match step() {
             Side::Nothing => {}
@@ -840,16 +827,11 @@ fn execute_child(
     let (stdout, stderr) = (secrets.redact(&stdout), secrets.redact(&stderr));
     Ok((
         Ran::Done(Captured {
-            code: if timed_out {
-                None
-            } else {
-                exited.and_then(|(c, _)| c)
-            },
+            code: exited.and_then(|(c, _)| c),
             stdout,
             stderr,
             stdout_cut,
             stderr_cut,
-            timed_out_after: timed_out.then_some(cfg.mcp_call_timeout_seconds),
         }),
         secrets,
     ))
@@ -1166,7 +1148,7 @@ impl<'a, W: Write> Server<'a, W> {
         }
     }
 
-    /// Start a mutating tool as a child process, collect its output and wait for it to end, time out or be cancelled.
+    /// Start a mutating tool as a child process, collect its output and wait for it to end or be cancelled.
     fn run_child(
         &mut self,
         id: &J,
@@ -1802,14 +1784,10 @@ mod tests {
             render_text(&cut, 7),
             "[stdout truncated: only its last 7 KB are shown]\ntail\nexit code: 0"
         );
-        let to = Captured {
-            timed_out_after: Some(5),
-            ..captured(None, "partial\n", "")
-        };
+        let to = captured(None, "partial\n", "");
         let t = render_text(&to, 1);
         assert!(
-            t.starts_with("timed out after 5 s")
-                && t.contains("partial")
+            t.contains("partial")
                 && t.ends_with("exit code: none (killed)"),
             "{t}"
         );
@@ -1839,10 +1817,7 @@ mod tests {
             Some(&J::Num("1".into()))
         );
         let to = call_result(
-            &Captured {
-                timed_out_after: Some(1),
-                ..captured(None, "", "")
-            },
+            &captured(None, "", ""),
             1,
             true,
         );

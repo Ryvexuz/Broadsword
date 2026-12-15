@@ -1,6 +1,6 @@
-"""A one-shot OpenAI reviewer that speaks the Claude CLI's headless contract, for the merge queue's SHADOW review.
+"""Standalone OpenAI review adapter for benchmarks and client tools.
 
-The queue runs it as:  python -I -B clients/openai_review.py -p --system-prompt <s> --model <m> --tools "" --strict-mcp-config
+Usage: python -I -B clients/openai_review.py -p --system-prompt <s> --model <m> --tools "" --strict-mcp-config
 --max-turns 1 --output-format json   with the review prompt on stdin. It prints ONE JSON object like `claude --output-format json`:
 `result` (the answer text), `is_error`, `total_cost_usd` (null unless prices are configured), `usage` and `modelUsage` (keyed by
 the model the API says answered). Exit code 0 or 1. The key is never printed.
@@ -12,15 +12,12 @@ discarded ("codex_items" lists what was seen).
 Path order: the Codex CLI first (ChatGPT plan, `codex exec ... --json -o <file> -`, prompt on stdin, fresh temp folder); if it is missing
 or fails, the API below answers and the output records "backend": "api" plus "codex_error". A codex answer has "backend": "codex",
 "model_reported" (true only when a codex event names the answering model, see codex_model_used; on codex-cli 0.170.0 none does,
-so it is false) and "model_used" (the names reported, [] when none) and a null cost. It needs USERPROFILE/HOME/APPDATA/PATH for its sign-in;
-the queue's scrub drops only secret-named variables, so they survive.
+so it is false) and "model_used" (the names reported, [] when none) and a null cost. It needs USERPROFILE/HOME/APPDATA/PATH for its sign-in.
 
 The key comes from the OPENAI_API_KEY environment variable, else the main root's `.env` (the loader in openai_mcp.py).
 Optional environment: OPENAI_BASE_URL (tests point it at a local fake server), OPENAI_PRICE_INPUT_PER_MTOK and
-OPENAI_PRICE_OUTPUT_PER_MTOK (USD per million tokens; both needed for a cost), OPENAI_REVIEW_TIMEOUT (seconds, ONE deadline for the whole call,
-inside the queue's shadow limit) and OPENAI_REVIEW_CODEX_SHARE (0 < share <= 1, the part of it codex may use; the API fallback gets the
-rest). Invalid values are an error naming the variable. Until the queue passes them, absent ones use 240 and 0.6 and the result's "notes"
-(and "codex_error" on a fallback) say so.
+OPENAI_PRICE_OUTPUT_PER_MTOK (USD per million tokens). OPENAI_REVIEW_TIMEOUT optionally sets a deadline in seconds for
+the whole call. With a deadline, OPENAI_REVIEW_CODEX_SHARE controls the fraction available to Codex before the API fallback.
 
 Two gates sit at the lowest level every GPT call passes through: the cap and ledger wrap review_codex() and review_api() themselves
 (see `metered`), so review() and direct callers such as bench/reviewer/run_codex.py are both covered, and one call is counted once:
@@ -44,7 +41,7 @@ Two gates sit at the lowest level every GPT call passes through: the cap and led
    Broadsword root, also from a worktree: there is one record; written by scripts/shadow_canary.py on a full PASS). Missing, unreadable or different: scripts/shadow_canary.py --offline-only runs as a child
    (no model call) with the codex child environment. It must exit 0 AND leave a last-pass.json naming this version, else no codex is
    started and the result is is_error with codex_error "canary_failed: <reason>". `codex --version` failing, or no codex found, is "codex_unavailable".
-   Neither falls back to the API: the queue records the shadow as ERROR and goes on.
+   Neither falls back to the API.
 """
 
 import sys
@@ -85,7 +82,7 @@ class _Cancelled(oc.Fail):
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Shadow reviewer: same flags as the Claude CLI, answered by an OpenAI model.")
+    p = argparse.ArgumentParser(description="Standalone review adapter for OpenAI client tools.")
     p.add_argument("-p", "--print", dest="print_mode", action="store_true")
     p.add_argument("--system-prompt", default="")
     p.add_argument("--model", required=True)
@@ -148,24 +145,12 @@ def codex_env(environ, root: Path) -> dict:
     return {k: v for k, v in environ.items() if k.upper() != "OPENAI_API_KEY" and v.strip() not in secrets}
 
 
-# TEMPORARY (task t-20261119-175203): until the queue passes OPENAI_REVIEW_TIMEOUT and OPENAI_REVIEW_CODEX_SHARE, an ABSENT variable
-# falls back to these and the result says so. A PRESENT but invalid value is always an error. Remove once the queue passes both.
-LEGACY_TIMEOUT = 240.0
-LEGACY_CODEX_SHARE = 0.6
-
-
 def settings_of(environ):
-    """(overall deadline seconds, codex share of it, notes). OPENAI_REVIEW_TIMEOUT is the ONE deadline for the whole call (codex plus
-    the API fallback); the queue only kills this wrapper at shadow_reviewer_timeout_seconds, so the value it passes must leave room to
-    print the JSON. OPENAI_REVIEW_CODEX_SHARE (0 < share <= 1) is the part of it codex may use. A present but invalid value raises
-    oc.Fail naming the variable; an absent one uses the legacy value and adds a note naming the variable."""
-    notes = []
-
-    def number(name, legacy, ok, rule):
+    """No overall deadline by default. Accept an explicit deadline and Codex share."""
+    def number(name, default, ok, rule):
         raw = environ.get(name)
         if raw is None:
-            notes.append(f"{name} not set: using the legacy {legacy:g}")
-            return legacy
+            return default
         try:
             v = float(raw)
         except ValueError:
@@ -174,9 +159,9 @@ def settings_of(environ):
             raise oc.Fail(f"{name} is invalid ({raw!r}): {rule}")
         return v
 
-    timeout = number("OPENAI_REVIEW_TIMEOUT", LEGACY_TIMEOUT, lambda v: 0 < v < float("inf"), "must be a number of seconds > 0")
-    share = number("OPENAI_REVIEW_CODEX_SHARE", LEGACY_CODEX_SHARE, lambda v: 0 < v <= 1, "must be a number with 0 < share <= 1")
-    return timeout, share, notes
+    timeout = number("OPENAI_REVIEW_TIMEOUT", None, lambda v: 0 < v < float("inf"), "must be a number of seconds > 0")
+    share = number("OPENAI_REVIEW_CODEX_SHARE", 0.6, lambda v: 0 < v <= 1, "must be a number with 0 < share <= 1")
+    return timeout, share
 
 
 # The API fallback needs at least this many seconds; with less it fails with a clear error instead of starting a doomed call.
@@ -370,15 +355,15 @@ def kill_tree(p) -> None:
         pass
 
 
-def run_with_deadline(cmd, text_in: str, work: str, environ, budget: float):
-    """Run cmd with a hard time limit that really holds: returns (returncode, stdout, stderr), or raises oc.Fail on timeout/start error."""
+def run_with_deadline(cmd, text_in: str, work: str, environ, budget: float | None):
+    """Run cmd with an optional deadline: returns (returncode, stdout, stderr), or raises oc.Fail on timeout/start error."""
     kw = {} if os.name == "nt" else {"start_new_session": True}
     try:
         p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", cwd=work, env=dict(environ), **kw)
     except OSError as e:
         raise oc.Fail(f"codex could not start: {type(e).__name__}")
     try:
-        out, err = p.communicate(input=text_in, timeout=max(budget, 0.1))
+        out, err = p.communicate(input=text_in, timeout=None if budget is None else max(budget, 0.1))
     except KeyboardInterrupt:
         kill_tree(p)
         raise
@@ -397,7 +382,7 @@ def run_with_deadline(cmd, text_in: str, work: str, environ, budget: float):
     return p.returncode, out, err
 
 
-def review_codex(args, prompt: str, environ, deadline: float, timeout: float, share: float) -> dict:
+def review_codex(args, prompt: str, environ, deadline: float | None, timeout: float | None, share: float) -> dict:
     """Answer through the Codex CLI (the ChatGPT plan). Raises oc.Fail with a short reason when it cannot."""
     exe = find_codex(environ)
     if exe is None:
@@ -406,7 +391,7 @@ def review_codex(args, prompt: str, environ, deadline: float, timeout: float, sh
     root = oc.find_main_root(HERE)
     child = codex_env(environ, root)
     canary_gate(root, exe, child, deadline)  # raises Refused BEFORE any codex process other than `codex --version` starts
-    budget = min(timeout * share, deadline - time.monotonic())
+    budget = None if deadline is None else min(timeout * share, deadline - time.monotonic())
     with tempfile.TemporaryDirectory(prefix="bsw-codex-") as work:
         answer = Path(work) / "answer.txt"
         cmd = codex_command(exe, args.model, Path(work), answer)
@@ -880,7 +865,7 @@ def metered(backend: str, fn):
         note = ledger_row(root, environ, args.model, result, backend, reservation_token=res_token)
         if note:
             release_reservation(root, res_token)
-        try:  # plan use stays visible: one stderr line per call (not in the result, whose "notes" mean legacy defaults and ledger failures)
+        try:  # plan use stays visible: one stderr line per call (not in the result, whose "notes" mean ledger failures)
             print(f"GPT today before this call: {plans} plan calls, {credits:.4f} USD of credit spend (cap {daily_cap(root):g})", file=sys.stderr)
         except Exception:
             pass
@@ -942,9 +927,9 @@ def codex_version(exe: str, child: dict, budget: float) -> str:
     return version
 
 
-def canary_gate(root: Path, exe: str, child: dict, deadline: float) -> None:
+def canary_gate(root: Path, exe: str, child: dict, deadline: float | None) -> None:
     """Raises Refused unless the canary has passed for the installed codex version (running it offline when it has not)."""
-    version = codex_version(exe, child, min(20.0, max(deadline - time.monotonic(), 0.1)))
+    version = codex_version(exe, child, 20.0 if deadline is None else min(20.0, max(deadline - time.monotonic(), 0.1)))
     state = canary_state_file(root)
     if read_last_pass(state) == version:
         return
@@ -953,7 +938,8 @@ def canary_gate(root: Path, exe: str, child: dict, deadline: float) -> None:
         raise Refused("canary_failed: scripts/shadow_canary.py not found")
     try:
         with tempfile.TemporaryDirectory(prefix="bsw-canary-") as work:
-            code, out, err = run_with_deadline([sys.executable, "-I", "-B", str(script), "--offline-only"], "", work, child, (deadline - time.monotonic()) * CANARY_SHARE)
+            budget = None if deadline is None else (deadline - time.monotonic()) * CANARY_SHARE
+            code, out, err = run_with_deadline([sys.executable, "-I", "-B", str(script), "--offline-only"], "", work, child, budget)
     except oc.Fail as e:
         raise Refused(f"canary_failed: {oc.redact(str(e))}"[:300])
     if code != 0:
@@ -968,11 +954,10 @@ def review(args, prompt: str, environ) -> dict:
         raise oc.Fail("the review prompt is empty")
     if getattr(args, "tools", ""):
         raise oc.Fail("the reviewer does not support tools")
-    timeout, share, notes = settings_of(environ)
-    deadline = time.monotonic() + timeout
-    root = oc.find_main_root(HERE)
+    timeout, share = settings_of(environ)
+    deadline = None if timeout is None else time.monotonic() + timeout
     try:
-        return answer_call(args, prompt, environ, timeout, share, notes, deadline)  # the cap and ledger are inside review_codex / review_api
+        return answer_call(args, prompt, environ, timeout, share, deadline)  # the cap and ledger are inside review_codex / review_api
     except Refused as e:
         return refused_result(e)
 
@@ -984,12 +969,9 @@ def refused_result(e: Refused) -> dict:
     return result
 
 
-def answer_call(args, prompt: str, environ, timeout: float, share: float, notes: list, deadline: float) -> dict:
+def answer_call(args, prompt: str, environ, timeout: float | None, share: float, deadline: float | None) -> dict:
     try:
-        result = review_codex(args, prompt, environ, deadline, timeout, share)
-        if notes:
-            result["notes"] = result.get("notes", []) + notes
-        return result
+        return review_codex(args, prompt, environ, deadline, timeout, share)
     except Refused:
         raise
     except _Cancelled as e:
@@ -997,7 +979,8 @@ def answer_call(args, prompt: str, environ, timeout: float, share: float, notes:
     except Exception as e:  # any codex failure falls back, and is recorded
         codex_error = oc.redact(f"{type(e).__name__}: {e}" if not isinstance(e, oc.Fail) else str(e))[:400]
     try:
-        result = review_api(args, prompt, environ, deadline - time.monotonic(), timeout)
+        remaining = None if deadline is None else deadline - time.monotonic()
+        result = review_api(args, prompt, environ, remaining, timeout)
     except Refused:
         raise
     except oc.Fail as e:
@@ -1007,15 +990,13 @@ def answer_call(args, prompt: str, environ, timeout: float, share: float, notes:
     if result["is_error"]:  # the final error must show the codex failure too, not only the API's
         result["result"] = f"codex: {codex_error}; api: {result['result']}"
     result["backend"] = "api"
-    result["codex_error"] = codex_error + ("; " + "; ".join(notes) if notes else "")
-    if notes:
-        result["notes"] = result.get("notes", []) + notes
+    result["codex_error"] = codex_error
     return result
 
 
-def review_api(args, prompt: str, environ, remaining: float, timeout_total: float) -> dict:
+def review_api(args, prompt: str, environ, remaining: float | None, timeout_total: float | None) -> dict:
     """The API fallback, given what is left of the one overall deadline. No retries: a retry could run past the deadline."""
-    if remaining < MIN_API_SECONDS:
+    if remaining is not None and remaining < MIN_API_SECONDS:
         raise _PreCallFail(f"only {max(remaining, 0):.1f} s of the {timeout_total:.0f} s deadline remain, under the {MIN_API_SECONDS:.0f} s the API needs")
     root = oc.find_main_root(HERE)
     try:
@@ -1023,7 +1004,7 @@ def review_api(args, prompt: str, environ, remaining: float, timeout_total: floa
     except oc.Fail as e:
         raise _PreCallFail(str(e)) from e
     base = environ.get("OPENAI_BASE_URL") or oc.DEFAULT_BASE_URL
-    timeout = remaining
+    timeout = 120.0 if remaining is None else remaining  # HTTP response timeout only
     messages = []
     if args.system_prompt:
         messages.append({"role": "system", "content": args.system_prompt})

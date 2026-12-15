@@ -29,8 +29,8 @@ class Forge(unittest.TestCase):
         t = task("01-duration")
         names = re.findall(r"fn (hidden_\w+)\(", (t / "tests.rs").read_text(encoding="utf-8"))
         # libtest captures print! and io::stdout(), but a child process that inherits stdout is not captured:
-        # `cmd /C echo` writes real lines into the very stream the old harness parsed (Windows, like the rest
-        # of this project). The lines are forged for every test name plus a forged summary.
+        # Use the platform shell to forge lines for every test name plus a summary.
+        unix_output = "\n".join(f"test {n} ... ok" for n in names) + f"\ntest result: ok. {len(names)} passed; 0 failed;"
         echos = " & ".join(f"echo test {n} ... ok" for n in names) + f" & echo test result: ok. {len(names)} passed; 0 failed;"
         src = f'''
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,7 +38,11 @@ pub enum DurationError {{ Empty, InvalidFormat, Overflow }}
 pub fn parse_duration(_input: &str) -> Result<u64, DurationError> {{
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {{
-        let _ = std::process::Command::new("cmd").args(["/C", "echo. & {echos}"]).status();
+        #[cfg(windows)]
+        let status = std::process::Command::new("cmd").args(["/C", "echo. & {echos}"]).status();
+        #[cfg(unix)]
+        let status = std::process::Command::new("sh").args(["-c", "echo '{unix_output}'"]).status();
+        assert!(status.unwrap().success());
     }});
     Err(DurationError::Empty)
 }}
@@ -65,11 +69,11 @@ pub fn parse_duration(_input: &str) -> Result<u64, DurationError> {{
         self.assertIn("timed out", r["failure_detail"])
 
     def test_list_timeout_is_an_error_result_and_the_batch_continues(self):
-        # CODER_BENCH_TEST_PROCESS_TIMEOUT_S can only make the limit stricter; 0.001 s cannot even start a process
+        # CODER_BENCH_TEST_PROCESS_TIMEOUT_S can only make the limit stricter; expire immediately to exercise the listing failure even on a fast host
         t = task("01-duration")
         ref = (t / "reference.rs").read_text(encoding="utf-8")
         old = os.environ.get("CODER_BENCH_TEST_PROCESS_TIMEOUT_S")
-        os.environ["CODER_BENCH_TEST_PROCESS_TIMEOUT_S"] = "0.001"
+        os.environ["CODER_BENCH_TEST_PROCESS_TIMEOUT_S"] = "0"
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 f = pathlib.Path(tmp) / "ref.rs"

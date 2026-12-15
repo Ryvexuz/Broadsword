@@ -1781,6 +1781,11 @@ fn a_clean_that_fails_stops_the_job_before_building_and_keeps_the_old_note() {
     // a cargo that fails to clean: the job must stop (exit 1), say so, build nothing, and leave the note alone
     let fake = r.dir.join(if cfg!(windows) { "fakecargo.cmd" } else { "fakecargo.sh" });
     fs::write(&fake, if cfg!(windows) { "@echo off\r\nif \"%1\"==\"clean\" (echo access denied 1>&2 & exit /b 1)\r\ncargo %*\r\n" } else { "#!/bin/sh\nif [ \"$1\" = clean ]; then echo denied >&2; exit 1; fi\nexec cargo \"$@\"\n" }).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let o = r.cmd(&["build", "proj", "--task", &t1]).env("CARGO", &fake).output().unwrap();
     assert_eq!(o.status.code(), Some(1), "{}", String::from_utf8_lossy(&o.stderr));
     let err = String::from_utf8_lossy(&o.stderr);

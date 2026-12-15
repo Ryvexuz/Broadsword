@@ -233,7 +233,7 @@ pub use packages::{
 use packages::{guard_build_dir, link_in_path};
 
 mod kept;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 use kept::copy_tmp;
 #[cfg(test)]
 pub use kept::KEEP_DIR;
