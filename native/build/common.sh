@@ -386,6 +386,13 @@ bs_fix_rpaths() {
 }
 
 bs_write_receipt() {
+    bs_receipt write "$@"
+    bs_log "Wrote receipt: ${INSTALL_PREFIX}/build-receipt.json"
+}
+
+bs_receipt() {
+    local action="$1"
+    shift
     local started_at="$1"
     local finished_at="$2"
     shift 2
@@ -403,6 +410,7 @@ bs_write_receipt() {
         flags_serialized+="${flag}"$'\n'
     done
 
+    BS_RCPT_ACTION="$action" \
     BS_RCPT_ELF_SCRIPT="$BS_SCRIPT_DIR/sdk_elf.py" \
     BS_RCPT_PKG_ID="$PKG_ID" \
     BS_RCPT_PKG_VERSION="$PKG_VERSION" \
@@ -448,12 +456,11 @@ configure_flags = [
     line for line in os.environ.get("BS_RCPT_FLAGS", "").splitlines() if line != ""
 ]
 
-# Read back the installed dynamic tables independently of any repair step.
-audit = json.loads(subprocess.check_output([
-    sys.executable, "-I", "-B", os.environ["BS_RCPT_ELF_SCRIPT"], prefix
-]))
 files = []
 for root, dirs, filenames in os.walk(prefix, followlinks=False):
+    if os.environ["BS_RCPT_PKG_ID"] == "tools" and Path(root) == prefix:
+        dirs[:] = [d for d in dirs if d in ("bin", "include", "lib", "share")]
+        filenames.clear()
     dirs.sort()
     filenames.sort()
     root_path = Path(root)
@@ -494,6 +501,29 @@ for root, dirs, filenames in os.walk(prefix, followlinks=False):
 
 files.sort(key=lambda item: item["path"])
 
+if os.environ["BS_RCPT_ACTION"] == "verify":
+    try:
+        previous = json.loads(receipt_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        sys.exit(1)
+    expected = {
+        "package": os.environ["BS_RCPT_PKG_ID"],
+        "version": os.environ["BS_RCPT_PKG_VERSION"],
+        "license": os.environ["BS_RCPT_PKG_LICENSE"],
+        "linkage": os.environ["BS_RCPT_PKG_LINKAGE"],
+        "configure_flags": configure_flags,
+        "sources": sources,
+        "files": files,
+        "file_count": len(files),
+    }
+    sys.exit(0 if isinstance(previous, dict) and previous.get("elf") and
+             all(previous.get(k) == v for k, v in expected.items()) else 1)
+
+# Read back the installed dynamic tables independently of any repair step.
+audit = json.loads(subprocess.check_output([
+    sys.executable, "-I", "-B", os.environ["BS_RCPT_ELF_SCRIPT"], prefix
+]))
+
 primary = sources[0] if sources else {"url": "", "sha256": ""}
 receipt = {
     "schema_version": 1,
@@ -530,13 +560,15 @@ tmp_receipt = prefix / "build-receipt.json.tmp"
 tmp_receipt.write_text(json.dumps(receipt, indent=2, sort_keys=False) + "\n", encoding="utf-8")
 tmp_receipt.replace(receipt_path)
 PY
-    bs_log "Wrote receipt: ${INSTALL_PREFIX}/build-receipt.json"
 }
 
 bs_should_skip_existing() {
-    if [[ "$BS_FORCE_BUILD" -eq 0 && -f "${INSTALL_PREFIX}/build-receipt.json" ]]; then
-        bs_log "Already built (receipt exists at ${INSTALL_PREFIX}/build-receipt.json). Pass --force to rebuild."
-        return 0
+    if [[ "$BS_FORCE_BUILD" -eq 0 && -f "$INSTALL_PREFIX/build-receipt.json" ]]; then
+        if bs_receipt verify "" "" "${CONFIGURE_FLAGS[@]}"; then
+            bs_log "Verified existing install against receipt. Pass --force to rebuild."
+            return 0
+        fi
+        bs_warn "Installation or build inputs differ from receipt. Rebuilding."
     fi
     return 1
 }
