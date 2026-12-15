@@ -1,0 +1,40 @@
+{
+  "duration_ms": 160025,
+  "total_cost_usd": 1.0573034,
+  "usage": {
+    "input_tokens": 28,
+    "cache_creation_input_tokens": 70278,
+    "cache_read_input_tokens": 743437,
+    "output_tokens": 17314,
+    "output_tokens_details": {
+      "thinking_tokens": 10908
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 70278,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 7142,
+        "cache_read_input_tokens": 76689,
+        "cache_creation_input_tokens": 835,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 835
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "is_error": false,
+  "result": "**Verdict for `a6185734` (linux/astra/W5B-r, on root main `b22f8e1`): CHANGES**"
+}

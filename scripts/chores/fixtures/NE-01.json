@@ -1,0 +1,10 @@
+{
+  "duration_seconds": 639.180864619,
+  "usage": {
+    "input_tokens": 305205,
+    "output_tokens": 54349,
+    "thinking_tokens": 26625,
+    "cache_read_tokens": 5117189,
+    "total_tokens": 359554
+  }
+}
