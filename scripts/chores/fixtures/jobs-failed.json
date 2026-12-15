@@ -1,0 +1,41 @@
+{
+  "conclusion": "failure",
+  "jobs": [
+    {
+      "completedAt": "2026-12-15T06:24:56Z",
+      "conclusion": "success",
+      "databaseId": 152315582002,
+      "name": "build-test",
+      "startedAt": "2026-12-15T06:20:32Z",
+      "status": "completed",
+      "steps": []
+    },
+    {
+      "completedAt": "2026-12-15T06:22:58Z",
+      "conclusion": "success",
+      "databaseId": 152315582371,
+      "name": "python-clients",
+      "startedAt": "2026-12-15T06:20:32Z",
+      "status": "completed",
+      "steps": []
+    },
+    {
+      "completedAt": "2026-12-15T06:23:33Z",
+      "conclusion": "failure",
+      "databaseId": 152315582581,
+      "name": "python-scripts",
+      "startedAt": "2026-12-15T06:20:32Z",
+      "status": "completed",
+      "steps": [
+        {
+          "conclusion": "failure",
+          "name": "Test scripts",
+          "number": 3,
+          "status": "completed"
+        }
+      ]
+    }
+  ],
+  "status": "completed",
+  "url": "https://github.com/owner/project/actions/runs/49478411107"
+}
