@@ -123,6 +123,9 @@ bootstrap_ispc() (
     export C_INCLUDE_PATH="/usr/include/$(gcc -print-multiarch)${C_INCLUDE_PATH:+:$C_INCLUDE_PATH}"
     # ISPC unconditionally requests an i686 sysroot too. OIDN is x86_64-only.
     sed -i '/builtin_to_cpp(32 linux x86)/d' ispc-1.30.0/cmake/GenerateBuiltins.cmake
+    sed -i '/"x86,32"/d' ispc-1.30.0/cmake/GenericTargets.cmake
+    sed -i '/if (X86_ENABLED)/,/# XE targets/s/foreach (bit 32 64)/foreach (bit 64)/' \
+        ispc-1.30.0/cmake/CommonStdlibBuiltins.cmake
     local flags=()
     for dir in clangFrontend clangBasic clangEdit clangLex clangSupport clangASTMatchers; do
         flags+=("-D${dir}Path=$llvm_lib/libclang-cpp.so.21.1")
