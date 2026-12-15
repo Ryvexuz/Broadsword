@@ -31,7 +31,9 @@ CONFIGURE_FLAGS=(
     "-DEMBREE_TASKING_SYSTEM=TBB"
     "-DEMBREE_MAX_ISA=AVX2"
     "-DEMBREE_ZIP_MODE=OFF"
-    "-DCMAKE_INSTALL_RPATH=\$ORIGIN:\$ORIGIN/../../tools/lib"
+    # The embree target overrides INSTALL_RPATH with $ORIGIN. Append the
+    # external link directory so the loader can also find the shared TBB.
+    "-DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON"
 )
 
 bs_require_cmd cmake cmake
@@ -63,7 +65,8 @@ if bs_should_skip_existing; then
 fi
 
 STARTED_AT="$(bs_utc_now)"
-rm -rf "$BUILD_ROOT"
+# Reconfigure the versioned Ninja tree so install-only changes reuse objects.
+rm -f "$INSTALL_PREFIX/build-receipt.json"
 mkdir -p "$BUILD_ROOT" "$INSTALL_PREFIX"
 
 bs_log "Extracting ${EMBREE_ARCHIVE}..."
@@ -83,6 +86,11 @@ mkdir -p "${INSTALL_PREFIX}/share/doc/embree"
 cp "${SRC_DIR}/LICENSE.txt" "${INSTALL_PREFIX}/share/doc/embree/LICENSE.txt"
 if [[ -f "${SRC_DIR}/third-party-programs.txt" ]]; then
     cp "${SRC_DIR}/third-party-programs.txt" "${INSTALL_PREFIX}/share/doc/embree/third-party-programs.txt"
+fi
+
+deps="$(LD_LIBRARY_PATH= ldd "$INSTALL_PREFIX/lib/libembree4.so")"
+if [[ "$deps" == *"not found"* ]]; then
+    bs_die "Unresolved Embree runtime dependencies: $deps"
 fi
 
 FINISHED_AT="$(bs_utc_now)"
