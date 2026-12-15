@@ -14,6 +14,24 @@ If the trust store is elsewhere, point the client at the maintained bundle
 (for example, use `CURLOPT_CAINFO` with libcurl) and keep peer and hostname
 verification enabled.
 
+## OCCT fonts after relocation
+
+Run the SDK's `bin/fc-*` launchers. They resolve their own location and
+default to the adjacent SDK's `etc/fonts/fonts.conf` and `etc/fonts` search
+directory. The `.bin` files beside them are the underlying executables.
+The configuration uses the user's XDG font cache and reads system fonts
+from `/usr/share/fonts`.
+
+Fontconfig 2.16 on Linux uses compiled fallback directories. Applications
+loading `libfontconfig` directly (including through OCCT) must set both
+variables before Fontconfig initializes to use the SDK configuration.
+For example, with `sdk` set to the absolute path of the moved installation,
+launch the application with
+
+```sh
+FONTCONFIG_FILE="$sdk/etc/fonts/fonts.conf" FONTCONFIG_PATH="$sdk/etc/fonts" ./app
+```
+
 ## Checking an installed SDK
 
 From the repository root, run the read-only audit on one package directory.

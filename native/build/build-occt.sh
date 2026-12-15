@@ -22,6 +22,12 @@ OCCT_SHA256="4b3ecaa559cd4f772a8a763668ca692bf79a36b05c41e8871139eb8d4625de9c"
 
 bs_parse_args "$@"
 
+# Map both __FILE__ and debug paths in every bundled build. Keep Autoconf's
+# usual optimization and debug defaults when supplying flags ourselves.
+prefix_maps="-ffile-prefix-map=$BUILD_ROOT=. -ffile-prefix-map=$INSTALL_PREFIX=."
+export CFLAGS="${CFLAGS:+$CFLAGS }$prefix_maps"
+export CXXFLAGS="${CXXFLAGS:+$CXXFLAGS }$prefix_maps"
+
 FT_FLAGS=(-G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$INSTALL_PREFIX"
     -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=ON -DFT_REQUIRE_ZLIB=ON "-DZLIB_ROOT=$INSTALL_PREFIX"
     -DFT_DISABLE_BZIP2=ON -DFT_DISABLE_PNG=ON -DFT_DISABLE_HARFBUZZ=ON -DFT_DISABLE_BROTLI=ON)
@@ -49,8 +55,10 @@ OCCT_FLAGS=(
     "-DCMAKE_INSTALL_RPATH=\$ORIGIN"
 )
 
-CONFIGURE_FLAGS=("${OCCT_FLAGS[@]}" "--- FreeType ---" "${FT_FLAGS[@]}"
-    "--- fontconfig ---" "${FONTCONFIG_FLAGS[@]}")
+FONTCONFIG_DEFAULTS=(sysconfdir=/etc localstatedir=/var datadir=/usr/share)
+CONFIGURE_FLAGS=("CFLAGS=$CFLAGS" "CXXFLAGS=$CXXFLAGS" "${OCCT_FLAGS[@]}"
+    "--- FreeType ---" "${FT_FLAGS[@]}" "--- fontconfig ---" "${FONTCONFIG_FLAGS[@]}"
+    "${FONTCONFIG_DEFAULTS[@]}")
 
 bs_require_bootstrap
 bs_require_cmd cmake cmake
@@ -140,6 +148,8 @@ export PKG_CONFIG_PATH="$INSTALL_PREFIX/lib/pkgconfig:$PKG_CONFIG_PATH"
     cmake -S freetype-2.14.2 -B ft-build "${FT_FLAGS[@]}"
     cmake --build ft-build --parallel "$JOBS"
     cmake --install ft-build
+    [[ "$CFLAGS" != "$prefix_maps" ]] || export CFLAGS="-g -O2 $CFLAGS"
+    [[ "$CXXFLAGS" != "$prefix_maps" ]] || export CXXFLAGS="-g -O2 $CXXFLAGS"
     bs_check_memory
     (
         cd gperf-3.1
@@ -153,7 +163,9 @@ export PKG_CONFIG_PATH="$INSTALL_PREFIX/lib/pkgconfig:$PKG_CONFIG_PATH"
         export PATH="$BUILD_ROOT/host/bin:$PATH"
         export LD_RUN_PATH='$ORIGIN:$ORIGIN/../lib'
         ./configure "${FONTCONFIG_FLAGS[@]}"
-        make -j"$JOBS"
+        # Use conventional Linux paths for libfontconfig's compiled fallback.
+        # Install with the configured SDK directories, including conf.d links.
+        make -j"$JOBS" "${FONTCONFIG_DEFAULTS[@]}"
         make install
     )
     bs_fix_rpaths "$INSTALL_PREFIX"
@@ -169,6 +181,63 @@ bs_log "Building OCCT 8.0.2 with -j${JOBS}..."
 bs_check_memory
 cmake --build "$BUILD_DIR" --parallel "$JOBS"
 cmake --install "$BUILD_DIR"
+
+# The shared library and .pc file are sufficient for consumers. The libtool
+# archive hardcodes both libdir and Expat's link directory.
+rm -- "$INSTALL_PREFIX/lib/libfontconfig.la"
+
+# Keep the real executables beside the launchers for $ORIGIN/../lib.
+for tool in "$INSTALL_PREFIX"/bin/fc-*; do
+    mv -- "$tool" "$tool.bin"
+    cat > "$tool" <<'LAUNCHER'
+#!/bin/sh
+set -eu
+tool=$(realpath "$0")
+fonts=${tool%/bin/*}/etc/fonts
+export FONTCONFIG_PATH="${FONTCONFIG_PATH:-$fonts}"
+export FONTCONFIG_FILE="${FONTCONFIG_FILE:-$fonts/fonts.conf}"
+exec "$tool.bin" "$@"
+LAUNCHER
+    chmod 755 "$tool"
+done
+
+python3 -I -B - "$INSTALL_PREFIX" "$BUILD_ROOT" "$prefix_maps" <<'PY'
+from pathlib import Path
+import sys
+
+prefix, build, maps = sys.argv[1:]
+root = Path(prefix)
+
+for name in ("expat", "fontconfig", "freetype2", "zlib"):
+    pc = root / f"lib/pkgconfig/{name}.pc"
+    text = pc.read_text()
+    if not text.startswith(f"prefix={prefix}\n") or text.count("\nprefix="):
+        sys.exit(f"Unexpected prefix in {pc}")
+    text = text.replace(f"prefix={prefix}\n", "prefix=${pcfiledir}/../..\n", 1)
+    # fontconfig also records absolute -I and -L flags for Expat.
+    pc.write_text(text.replace(prefix, "${prefix}"))
+
+fonts = root / "etc/fonts/fonts.conf"
+text = fonts.read_text()
+cache = f"\t<cachedir>{prefix}/var/cache/fontconfig</cachedir>\n"
+if text.count(cache) != 1 or '<cachedir prefix="xdg">fontconfig</cachedir>' not in text:
+    sys.exit(f"Unexpected cache directories in {fonts}")
+fonts.write_text(text.replace(cache, ""))
+readme = fonts.parent / "conf.d/README"
+readme.write_text(readme.read_text().replace("/usr/share/fontconfig", "../../../share/fontconfig"))
+
+# OCCT ships both branches of an if(TRUE) in its installed CMake package.
+# Keep the installed paths and omit the unreachable build-tree paths and
+# private compiler maps from the flags exported to downstream projects.
+config = root / "lib/cmake/opencascade/OpenCASCADEConfig.cmake"
+text = config.read_text()
+start = text.index(f'\nelse()\n  set (OpenCASCADE_INSTALL_PREFIX "{build}/build")')
+end = text.index("\nendif()", start)
+text = (text[:start] + text[end:]).replace(maps, "")
+if prefix in text or build in text:
+    sys.exit(f"Unexpected absolute SDK path in {config}")
+config.write_text(text)
+PY
 
 # OCCT makes FreeType relative to THIRDPARTY_DIR in custom_*.sh. Default
 # that root to the relocated SDK, preserving env.sh's caller override.

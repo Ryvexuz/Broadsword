@@ -148,8 +148,25 @@ PY
                 exit 1
             fi
         )
-        export FONTCONFIG_FILE="$tmp/sdk/etc/fonts/fonts.conf" FONTCONFIG_PATH="$tmp/sdk/etc/fonts"
+        unset FONTCONFIG_FILE FONTCONFIG_PATH FONTCONFIG_SYSROOT
+        # fc-match can succeed using fallback fonts even when fonts.conf is missing.
+        "$bin/fc-conflist" > configs.txt
+        if ! grep -F "+ $tmp/sdk/etc/fonts/fonts.conf:" configs.txt; then
+            echo "Fontconfig did not load $tmp/sdk/etc/fonts/fonts.conf" >&2
+            exit 1
+        fi
         "$bin/fc-match" sans
+        # Exclude host .pc files and pkg-config's automatic prefix guessing.
+        unset PKG_CONFIG_PATH PKG_CONFIG_SYSROOT_DIR
+        export PKG_CONFIG_LIBDIR="$tmp/sdk/lib/pkgconfig"
+        for module in expat fontconfig freetype2 zlib; do
+            prefix="$(pkg-config --dont-define-prefix --variable=prefix "$module")"
+            libdir="$(pkg-config --dont-define-prefix --variable=libdir "$module")"
+            if [[ "$(realpath -e "$prefix")" != "$tmp/sdk" || "$(realpath -e "$libdir")" != "$tmp/sdk/lib" ]]; then
+                echo "Unexpected $module paths for $tmp/sdk: prefix=$prefix libdir=$libdir" >&2
+                exit 1
+            fi
+        done
         python3 -I -B -c 'import ctypes; ctypes.CDLL("./sdk/lib/libTKOpenGl.so")'
         ;;
     proj-gdal)
