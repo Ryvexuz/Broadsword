@@ -94,6 +94,7 @@ ocio_dependencies() {
     ocio_dep minizip-ng zlib-ng/minizip-ng 4.2.2 \
         71af7b9799856d8b03619df3949e9c1be9703f8de0795af71399ba283cb27aac LICENSE \
         -DMZ_COMPAT=OFF -DMZ_ZLIB=ON -DMZ_FETCH_LIBS=OFF -DMZ_BZIP2=OFF -DMZ_LZMA=OFF \
+        -DMZ_PPMD=OFF -DMZ_PKCRYPT=OFF -DMZ_WZAES=OFF \
         -DMZ_ZSTD=OFF -DMZ_OPENSSL=OFF -DMZ_LIBBSD=OFF -DMZ_ICONV=OFF
     ocio_dep Little-CMS mm2/Little-CMS lcms2.17 \
         6e6f6411db50e85ae8ff7777f01b2da0614aac13b7b9fcbea66dc56a1bc71418 LICENSE
