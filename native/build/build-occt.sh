@@ -32,6 +32,7 @@ OCCT_FLAGS=(
     "-DCMAKE_BUILD_TYPE=Release"
     "-DCMAKE_INSTALL_PREFIX=${INSTALL_PREFIX}"
     "-DBUILD_LIBRARY_TYPE=Shared"
+    "-D3RDPARTY_DIR=$INSTALL_PREFIX"
     "-D3RDPARTY_FREETYPE_DIR=$INSTALL_PREFIX"
     "-DBUILD_USE_PCH=ON"
     "-DINSTALL_DIR_LIB=lib"
@@ -168,6 +169,10 @@ bs_log "Building OCCT 8.0.2 with -j${JOBS}..."
 bs_check_memory
 cmake --build "$BUILD_DIR" --parallel "$JOBS"
 cmake --install "$BUILD_DIR"
+
+# OCCT makes FreeType relative to THIRDPARTY_DIR in custom_*.sh. Default
+# that root to the relocated SDK, preserving env.sh's caller override.
+sed -i 's|^  export THIRDPARTY_DIR=.*|  export THIRDPARTY_DIR="${CASROOT}"|' "$INSTALL_PREFIX/bin/env.sh"
 
 mkdir -p "${INSTALL_PREFIX}/share/doc/opencascade"
 cp "${SRC_DIR}/LICENSE_LGPL_21.txt" "${INSTALL_PREFIX}/share/doc/opencascade/LICENSE_LGPL_21.txt"
