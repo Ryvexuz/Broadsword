@@ -65,7 +65,17 @@ GDAL_CONFIGURE_FLAGS=(
     "-DCMAKE_INSTALL_RPATH=\$ORIGIN:\$ORIGIN/../lib"
 )
 
+SQLITE_FLAGS=("--prefix=$INSTALL_PREFIX" --disable-static --enable-shared --disable-readline)
+DEP_FLAGS=(-G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$INSTALL_PREFIX"
+    -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF
+    '-DCMAKE_INSTALL_RPATH=$ORIGIN:$ORIGIN/../lib')
+TIFF_FLAGS=(-Dtiff-static=OFF -Dtiff-tools=OFF -Dtiff-tests=OFF -Dtiff-contrib=OFF -Dtiff-docs=OFF)
+CURL_FLAGS=(-DCURL_USE_OPENSSL=ON -DCURL_USE_LIBPSL=OFF -DBUILD_CURL_EXE=OFF -DBUILD_STATIC_LIBS=OFF)
 CONFIGURE_FLAGS=(
+    "--- SQLite ---" "${SQLITE_FLAGS[@]}"
+    "--- TIFF, curl and GEOS ---" "${DEP_FLAGS[@]}"
+    "--- TIFF ---" "${TIFF_FLAGS[@]}"
+    "--- curl ---" "${CURL_FLAGS[@]}"
     "--- PROJ 9.9.0 ---"
     "${PROJ_CONFIGURE_FLAGS[@]}"
     "--- GDAL 3.13.3 ---"
@@ -76,15 +86,12 @@ bs_require_cmd cmake cmake
 bs_require_cmd ninja ninja-build
 bs_require_cmd g++ build-essential
 bs_require_cmd pkg-config pkg-config
-bs_require_cmd sqlite3 sqlite3
+bs_require_cmd make build-essential
+bs_require_cmd bzip2 bzip2
 bs_require_cmd tar tar
 bs_require_cmd xz xz-utils
 bs_require_cmd curl curl
 bs_require_cmd python3 python3
-bs_require_header sqlite3.h libsqlite3-dev
-bs_require_header tiff.h libtiff-dev
-bs_require_header curl/curl.h libcurl4-openssl-dev
-bs_require_header geos_c.h libgeos-dev
 bs_require_pkg_config expat libexpat1-dev
 bs_require_pkg_config zlib zlib1g-dev
 bs_require_pkg_config openssl libssl-dev
@@ -94,6 +101,14 @@ bs_check_preflight_deps || preflight_ok=0
 bs_check_memory
 bs_fetch_source "$PROJ_ARCHIVE" "$PROJ_URL" "$PROJ_SHA256"
 bs_fetch_source "$GDAL_ARCHIVE" "$GDAL_URL" "$GDAL_SHA256"
+bs_fetch_source sqlite-autoconf-3500400.tar.gz https://www.sqlite.org/2025/sqlite-autoconf-3500400.tar.gz \
+    a3db587a1b92ee5ddac2f66b3edb41b26f9c867275782d46c3a088977d6a5b18
+bs_fetch_source tiff-4.7.1.tar.xz https://download.osgeo.org/libtiff/tiff-4.7.1.tar.xz \
+    b92017489bdc1db3a4c97191aa4b75366673cb746de0dce5d7a749d5954681ba
+bs_fetch_source curl-8.18.0.tar.xz https://curl.se/download/curl-8.18.0.tar.xz \
+    40df79166e74aa20149365e11ee4c798a46ad57c34e4f68fd13100e2c9a91946
+bs_fetch_source geos-3.14.1.tar.bz2 https://download.osgeo.org/geos/geos-3.14.1.tar.bz2 \
+    3c20919cda9a505db07b5216baa980bacdaa0702da715b43f176fb07eff7e716
 bs_print_plan
 
 if [[ "$BS_CHECK_ONLY" -eq 1 ]]; then
@@ -111,8 +126,39 @@ if bs_should_skip_existing; then
 fi
 
 STARTED_AT="$(bs_utc_now)"
-rm -rf "$BUILD_ROOT"
+rm -f "$INSTALL_PREFIX/build-receipt.json"
 mkdir -p "$BUILD_ROOT" "$INSTALL_PREFIX"
+
+# Build the GIS dependencies into this SDK only. The SQLite shell must not
+# link GNU readline. Keep GEOS unmodified and dynamically linked.
+export PATH="$INSTALL_PREFIX/bin:$PATH"
+export CMAKE_PREFIX_PATH="$INSTALL_PREFIX:$CMAKE_PREFIX_PATH"
+export PKG_CONFIG_PATH="$INSTALL_PREFIX/lib/pkgconfig:$PKG_CONFIG_PATH"
+mkdir -p "$INSTALL_PREFIX/share/licenses"
+(
+    cd "$BUILD_ROOT"
+    tar -xf "$BROADSWORD_SDK_CACHE/sqlite-autoconf-3500400.tar.gz"
+    cd sqlite-autoconf-3500400
+    bs_check_memory
+    LDFLAGS="-Wl,-rpath,$INSTALL_PREFIX/lib" ./configure "${SQLITE_FLAGS[@]}"
+    make -j"$JOBS"
+    make install
+)
+build_gis_dep() {
+    local archive=$1 license=$2
+    shift 2
+    local name="${archive%.tar.*}"
+    bs_check_memory
+    tar -xf "$BROADSWORD_SDK_CACHE/$archive" -C "$BUILD_ROOT"
+    cmake -S "$BUILD_ROOT/$name" -B "$BUILD_ROOT/$name-build" "${DEP_FLAGS[@]}" "$@"
+    cmake --build "$BUILD_ROOT/$name-build" --parallel "$JOBS"
+    cmake --install "$BUILD_ROOT/$name-build"
+    cp "$BUILD_ROOT/$name/$license" "$INSTALL_PREFIX/share/licenses/$name.txt"
+}
+build_gis_dep tiff-4.7.1.tar.xz LICENSE.md "${TIFF_FLAGS[@]}"
+build_gis_dep curl-8.18.0.tar.xz COPYING "${CURL_FLAGS[@]}"
+build_gis_dep geos-3.14.1.tar.bz2 COPYING
+bs_check_memory
 
 bs_log "Extracting ${PROJ_ARCHIVE}..."
 tar -xzf "${BROADSWORD_SDK_CACHE}/${PROJ_ARCHIVE}" -C "$BUILD_ROOT"
