@@ -13,6 +13,11 @@ BROADSWORD_SDK_PREFIX="${BROADSWORD_SDK_PREFIX:-$HOME/.local/share/broadsword-sd
 BROADSWORD_HEAVY_LOCK="${BROADSWORD_HEAVY_LOCK:-$HOME/.cache/bs-locks/heavy-build.lock}"
 BROADSWORD_MIN_MEM_MB="${BROADSWORD_MIN_MEM_MB:-3000}"
 
+BS_TOOLS="${BROADSWORD_SDK_PREFIX}/tools"
+export PATH="$BS_TOOLS/bin:$PATH"
+export CMAKE_PREFIX_PATH="$BS_TOOLS${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
+export PKG_CONFIG_PATH="$BS_TOOLS/lib/pkgconfig:$BS_TOOLS/share/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+
 BS_CHECK_ONLY=0
 BS_NO_DOWNLOAD=0
 BS_FORCE_BUILD=0
@@ -150,6 +155,7 @@ bs_require_header() {
     local apt_pkg="$2"
     local candidate
     for candidate in \
+        "$BS_TOOLS/include/${rel_header}" \
         "/usr/include/${rel_header}" \
         "/usr/include/x86_64-linux-gnu/${rel_header}" \
         "/usr/local/include/${rel_header}"; do
@@ -166,6 +172,7 @@ bs_require_cmake_or_header() {
     local apt_pkg="$3"
     local dir
     for dir in \
+        "$BS_TOOLS/lib/cmake/${cmake_name}" \
         "/usr/lib/x86_64-linux-gnu/cmake/${cmake_name}" \
         "/usr/lib/cmake/${cmake_name}" \
         "/usr/share/cmake/${cmake_name}" \
