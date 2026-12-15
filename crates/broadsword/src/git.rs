@@ -884,38 +884,31 @@ fn nul_list<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<u8> {
     v
 }
 
-/// The tree `git add` of exactly these files would give, the real index left unchanged: their blobs go through the repo's
-/// own filters (core.autocrlf, `.gitattributes`) judged against a COPY of the real index, as `git add` judges them (a path
-/// whose index blob already holds CRs keeps them; plain `hash-object` does not read the index and would convert it).
-/// Entries of the copy outside `files` (deleted files, secret paths) are removed by name: no file is read for them.
+/// Stage exactly these files through the repo's filters, leaving the real index alone.
+/// Seed the temporary index with the tracked modes and blobs (e.g. autocrlf needs
+/// to know which blobs already contain CRs). Copying the index file would give
+/// its cached stats a newer timestamp, hiding same-size edits in the same tick.
 /// `core.safecrlf=false` only silences git's line-ending warning or error; it changes no content.
-fn staged_tree_of(dir: &Path, state: &Path, tag: &str, files: &[String]) -> Result<String> {
+fn staged_tree_of(
+    dir: &Path,
+    state: &Path,
+    tag: &str,
+    files: &[String],
+    tracked: &[String],
+) -> Result<String> {
     let idx = unique_index(state, tag);
     let result = (|| {
-        let real = PathBuf::from(git_text(dir, &["rev-parse", "--git-path", "index"], None)?);
-        let real = if real.is_absolute() {
-            real
-        } else {
-            dir.join(real)
-        };
-        match std::fs::copy(&real, &idx) {
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {} // no index yet: start from an empty one
-            Err(e) => return Err(Error::io(real, e)),
-        }
         let keep: HashSet<&str> = files.iter().map(String::as_str).collect();
-        let present =
-            String::from_utf8_lossy(&git(dir, &["ls-files", "-z"], Some(&idx), None)?).into_owned();
-        let gone: Vec<&str> = present
-            .split('\0')
-            .filter(|p| !p.is_empty() && !keep.contains(p))
-            .collect();
-        if !gone.is_empty() {
+        let seed = nul_list(tracked.iter().filter_map(|entry| {
+            let (_, path) = entry.split_once('\t')?;
+            keep.contains(path).then_some(entry.as_str())
+        }));
+        if !seed.is_empty() {
             git(
                 dir,
-                &["update-index", "--force-remove", "-z", "--stdin"],
+                &["update-index", "-z", "--index-info"],
                 Some(&idx),
-                Some(&nul_list(gone.into_iter())),
+                Some(&seed),
             )?;
         }
         if !files.is_empty() {
@@ -1057,7 +1050,8 @@ fn excluded(rel: &str, opts: &Opts) -> bool {
 pub fn capture(dir: &Path, state: &Path, tag: &str, opts: &Opts) -> Result<Captured> {
     std::fs::create_dir_all(state).map_err(|e| Error::io(state.to_path_buf(), e))?;
     let mut modes = HashMap::new();
-    for entry in list_files(dir, &["ls-files", "-s", "-z"])? {
+    let tracked = list_files(dir, &["ls-files", "-s", "-z"])?;
+    for entry in &tracked {
         if let Some((meta, path)) = entry.split_once('\t') {
             modes.insert(
                 path.to_string(),
@@ -1079,7 +1073,7 @@ pub fn capture(dir: &Path, state: &Path, tag: &str, opts: &Opts) -> Result<Captu
         !secret
     });
     let raw_tree = tree_of(dir, state, tag, &files, &modes)?;
-    let tree = staged_tree_of(dir, state, &format!("{tag}-add"), &files)?;
+    let tree = staged_tree_of(dir, state, &format!("{tag}-add"), &files, &tracked)?;
 
     let mut kept = Vec::new();
     let mut skipped = Vec::new();
@@ -1983,6 +1977,40 @@ mod tests {
         let out = git_text(&repo, &["-c", "alias.envdump=!env", "envdump"], None).unwrap();
         crate::scrub::planted::assert_clean("git.rs git()", &out);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn snapshot_rechecks_same_size_edits_in_the_index_timestamp_tick() {
+        let d = temp_repo("racy");
+        let state = state_for("racy");
+        // Model a coarse clock without depending on the wall clock or a sleep.
+        // Only mtime is settable, so tell Git not to distinguish writes by ctime.
+        git_text(&d, &["config", "core.trustctime", "false"], None).unwrap();
+        let tick = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let stamp = |p| {
+            fs::File::options()
+                .write(true)
+                .open(p)
+                .unwrap()
+                .set_modified(tick)
+                .unwrap()
+        };
+        let file = d.join("tracked.txt");
+        let index = d.join(".git/index");
+        stamp(&file);
+        git_text(&d, &["add", "tracked.txt"], None).unwrap();
+        stamp(&index);
+        let before = fs::read(&index).unwrap();
+        fs::write(&file, "two").unwrap();
+        stamp(&file);
+
+        let tree = capture(&d, &state, "racy", &opts()).unwrap().tree;
+        let staged = show(&d, &tree, "tracked.txt");
+        assert_eq!(fs::read(&index).unwrap(), before);
+        assert_eq!(show(&d, "", "tracked.txt"), "one");
+        fs::remove_dir_all(&state).unwrap();
+        fs::remove_dir_all(&d).unwrap();
+        assert_eq!(staged, "two");
     }
 
     #[test]
