@@ -6,15 +6,7 @@
 
 This schedule starts at root `4edd4f55c54fa92482ed4d0cda6d47bbcfe5037e` and Forge `cf02b05b5cc1c03f6312fa0211ee7450645ddc3b`. [Board 38](../review/dispatch-38/index.html) predates the Studio overlay correction. It has **86 verified local packages, nine blocked, thirteen waiting, H05 ready and twelve external items**. The local [planning board](../review/parallel-39/index.html) explores this snapshot. The tables below also work without local review files. No package changes state here.
 
-## How to run two tasks at once
-
-The [current configuration](../broadsword.toml) admits **two active tasks total**. The eight teams below describe specialties. The coordinator may occupy one seat. Independent reproduction uses a released seat. Check live claims before starting. The pairs are ordered suggestions, with no requirement to wait for a whole row or spend a fixed number of days on it.
-
-- **At launch** pin both heads, register narrow disjoint claims in the existing task board and isolate concurrent edits. Read shared inputs at the pinned revision. The integrator alone changes host registration, manifests, lockfiles and shared documentation. Route cross-domain work through the host or a shared lower layer. Keep the [four-layer boundary](adr/0005-four-layer-dag-and-wrap-first.md).
-- **On this laptop** use one heavy build, GPU measurement or full suite at a time. Prefer the existing runner, one shared `build/`, one Cargo job and a second seat doing source review, fixture work or log analysis. Respect slot admission, the 20 GB floor and 2 GB job headroom. Stop launching heavy jobs under memory pressure. O04 already had an interrupted trial. Record waits and retries before suggesting more concurrency.
-- **At handoff** finish a small local commit, then release the claim. The other agent reproduces it on the landed revision with a different input. The author can work on a disjoint next item. If both finish together, swap reviews. Only one reviewer uses the build slot at once. If scope overlaps, queue the integration change.
-- **When blocked** record the exact missing input and move to the first independent task with available inputs. Use a fixture to develop against an interface, then repeat with the actual artifact before accepting the result. Start with the [blocked work](#what-unblocks-the-most-work) if the other seat owns the host. No need to idle both seats for a missing device.
-- **At acceptance** follow [the existing verification method](stage7/VERIFICATION_METHODOLOGY.md). Keep the failure, passing control, selective fault, exact commands and counts including filters, both SHAs, environment, raw hashes, losing comparisons, rollback and independent replay in the normal `broadsword-evidence-v1` packet. Keep temporary logs under `scratch/` and final evidence under `review/`. A green component test cannot close a product journey.
+The seat numbers below group related work. They impose no concurrency limit.
 
 ## Assignment 39 in detail
 

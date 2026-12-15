@@ -5,7 +5,7 @@
   - Root `Broadsword`: `2e3be5bd4327c1591630685f43db6c25907b757c` (`2e3be5b`, `build/bin/broadsword.exe` installed at `2e3be5b`)
   - `projects/forge`: `9dbfbd599a901c1f8692b9ac6b86cd2c12a05b8e` (`9dbfbd5`)
   - External research repo `C:\Users\setup\Desktop\LL`: `93aa30c3ca1bd18bc70b66520897517d745bcaa8` (strictly read-only, untouched)
-- **Policy Basis:** `AGENTS.md` Zero-Tautological-Test Rule & 4-Part Verification Policy (`docs/stage7/VERIFICATION_METHODOLOGY.md`)
+- Historical experiment. The associated verification policy was retired on 14 December 2026.
 - **Host Environment:** Windows 11 Home `10.0.26300` 64-bit, AMD Ryzen 7 7445HS (6C/12T), 15.27 GB RAM, `rustc 1.100.0`, `cargo 1.100.0`, `Python 3.13.15`, Disk `C:` `28.70 GB` free (`>= 20.0 GB` floor), `0` stray `target/` directories.
 
 ---

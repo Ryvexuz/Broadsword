@@ -1,5 +1,7 @@
 # Stage 7 ("The Reforging") — Execution Plan
 
+Historical plan. The verification policy and agent procedures described here were retired on 14 December 2026.
+
 **Baseline Snapshot:** `Broadsword@8371ca1` (`cbc2d19` code/tests), `projects/forge@3f4086e`, `C:\Users\setup\Desktop\LL@93aa30c` (strictly read-only quarantined).  
 **Authoritative Spec:** `SPEC.md` §5 (`teamwork_orchestrator_stage7`).  
 **Scope Mode:** Local-only development (`R1` feature/acquisition freeze; 20 GB disk floor; zero GPL; real tests only).

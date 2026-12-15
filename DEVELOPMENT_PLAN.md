@@ -1,6 +1,6 @@
 # BROADSWORD — Development Plan
 
-Authoritative engineering workflow, architecture build order, verification gates, and active backlog for Broadsword and `projects/forge`. Behavioral rules live in `AGENTS.md`; capability status lives in `ROADMAP.md` and generated `STATUS.md`.
+Architecture, build order and backlog for Broadsword and `projects/forge`. Behavioral rules live in `AGENTS.md`; capability status lives in `ROADMAP.md` and generated `STATUS.md`.
 
 ---
 
@@ -9,7 +9,7 @@ Authoritative engineering workflow, architecture build order, verification gates
 Broadsword is organized into two local Git repositories:
 
 1. **Broadsword Harness & Sidecar (Root Repository):**
-   - `crates/broadsword/` — Windows-first Rust orchestrator (`lib.rs` + thin `main.rs`, stdio MCP server, task board, Git worktrees, fail-closed checkpoints/scrubbing, merge queue with LLM review fencing + `donecheck` + `perfgate`, RAM/CPU `slot_gate`, and shared `build/` target discipline).
+   - `crates/broadsword/` — Windows-first Rust orchestrator (`lib.rs` + thin `main.rs`, stdio MCP server, task board, Git worktrees, fail-closed checkpoints/scrubbing, and shared `build/` target discipline).
    - `scripts/` & `clients/` — Stdlib-only Python governance, verification, benchmarking, and OpenAI/Codex adapters (`forge_merge.py`, `native_deps.py`, `verify_swarm.py`, `roadmap_status.py`, `housekeeping.py`, `check_ci_workflow.py`, `dinnerbell.py`, `tech_acq.py`).
    - [Native manifest](native/manifest.toml) — ten bundles with pinned archive digests. Nine have runtime or ABI tests. The tenth supplies the OpenUSD Kitchen_set fixture. The [N01 replay](PROGRESS.md) found legacy receipts on all ten installed bundles. Strict status and offline bootstrap require a verified extraction recipe and staged file digests. Runtime success alone cannot establish provenance.
 2. **Forge Product Workspace (`projects/forge/`, 63 crates):**
@@ -24,22 +24,9 @@ Broadsword is organized into two local Git repositories:
 
 ---
 
-## 2. Standard Engineering Workflow
+## 2. Local development
 
-1. **Task Claims & Worktrees:** Every parallel task gets disjoint file claims (`broadsword task start`) and an isolated worktree under `worktrees/<project>/<task_id>` sharing root `build/` (`CARGO_TARGET_DIR = build/`). Maintain `disk_floor_gb >= 20` (`python -I scripts/housekeeping.py audit`).
-2. **4-Part Verification Policy (`AGENTS.md`, `docs/stage7/VERIFICATION_METHODOLOGY.md`):**
-   - **Implementation Verification:** Exact command, exit code `0`, exact pass/fail/ignored/skipped counts (`0` skips in zero-skip native suites).
-   - **Test Qualification:** Zero tautological tests; negative/adversarial controls and selective mutation/fault-injection probes verify tests catch real defects.
-   - **Comparative Qualification:** Performance/accuracy claims compare against strong, matched comparators (`faer`, L-BFGS, PCG/AMG, Rapier3d, Mitsuba/Blender) and report losing/failing cases candidly.
-   - **Independent Reproduction:** Separate reviewer/verifier checks raw `broadsword-evidence-v1` artifacts and exact 40-hex SHAs.
-3. **Tiered Verification Gates (`docs/stage7/DEVELOPMENT_EFFICIENCY_REPORT.md`):**
-   - **Tier 0 (Pre-commit / local):** `cargo fmt --check`, `forge_merge.py check-deps`, targeted `cargo clippy` / `cargo test` on affected crates, `roadmap_status.py --check-status`, `check_ci_workflow.py`.
-   - **Tier 1 (Harness & sidecar):** `build/bin/broadsword.exe test broadsword`, Python `scripts/` + `clients/` unittest suites.
-   - **Tier 2 (Forge zero-skip native + GPU/physics gates):** `python -I scripts/verify_swarm.py` (`8/8` lanes, `9/9` native suites with `0` skips).
-   - **Tier 3–4 (Full workspace & release qualification):** `cargo test --locked --workspace`, release `perfgate` headroom/CV checks, and independent review.
-4. **Continuity:** Update `ROADMAP.md`, regenerate `STATUS.md` via `python -I scripts/roadmap_status.py --write-status`, and record verified SHAs in `PROGRESS.md` and `LAB_LOG.md`.
-
----
+The [working rules](AGENTS.md) cover both repositories. See [README.md](README.md) for local commands.
 
 ## 3. Active Engineering & Infrastructure Backlog
 
@@ -73,7 +60,5 @@ The following working descriptions preserve the milestone decisions in [ROADMAP.
 
 ### Broadsword Harness & Sidecar Improvements
 - **CLI and MCP.** Keep the [native argument and cancellation regressions](crates/broadsword/tests/mcp_call.rs) from K01–02. Single shell lines retain shell semantics. Recheck subprocess containment under contention (J03–04).
-- **Merge queue.** `queue run --all` already drains runnable entries. Keep the [ownership tests](crates/broadsword/tests/queue/locks.rs) and [reviewed-tip attributes](crates/broadsword/src/wtgit.rs). Q02 releases the lane before advisory comparisons. The original driver still waits and interrupted advisory work can remain deferred. Address shared state and selective verification in Q03–04.
 - **Checkpoint exclusions.** [Path checks](crates/broadsword/src/git.rs) already allow `.envoy.yaml` and protect `.env`, `.envrc` and variants starting with `.env.`, `.env-` or `.env_`. Keep the [escaped list format](crates/broadsword/src/record.rs) for `secret_skipped` compatible with existing records. Repeat the synthetic delimiter checks with real Unix filenames when that platform is available.
 - **Benchmark scoring.** The [CLI receipt handler](bench/cli_result.py) records bounded, redacted diagnostics. The reviewer and coder share [Chat and Responses parsing](bench/reviewer/run_openai.py). New replay receipts bind the prompts and model. Legacy inputs remain unverified. Keep live-provider rankings separate from offline checks. [O02](docs/DELIVERY_PLAN.md#o02) covers long-task rule adherence.
-- **Unix Done-Check Containment:** Add Linux cgroup / `PR_SET_CHILD_SUBREAPER` process-tree containment for off-Windows `donecheck` execution.

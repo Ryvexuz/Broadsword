@@ -8,7 +8,7 @@ Concise architectural reference for the Broadsword harness and the `projects/for
 
 | Component | Location | Language / Edition | Responsibility |
 |---|---|---|---|
-| **Broadsword Harness** | `crates/broadsword/` | Pure-`std` Rust 2021 (`lib.rs` + thin `main.rs`) | CLI & stdio MCP server, task board, worktrees, checkpoints, merge queue + LLM reviewer + `donecheck` + `perfgate`, RAM/CPU `slot_gate`, disk guard |
+| **Broadsword Harness** | `crates/broadsword/` | Pure-`std` Rust 2021 (`lib.rs` + thin `main.rs`) | CLI & stdio MCP server, task board, worktrees, checkpoints, disk guard |
 | **Python Sidecar** | `scripts/`, `clients/`, `bench/` | Python 3.11+ (stdlib only) | `forge_merge.py` (ADR 0005 DAG & duplication lint), `native_deps.py`, `verify_swarm.py`, `roadmap_status.py`, `housekeeping.py`, `check_ci_workflow.py`, `dinnerbell.py`, `tech_acq.py`, OpenAI/Codex wrappers |
 | **Native `[wrap first]` SDKs** | `shared/native/`, `native/manifest.toml` | Prebuilt C/C++ DLLs & tools | 10 SHA-256-pinned, zero-GPL packages (`ffmpeg-lgpl`, `clap`, `lldb-dap`, `opencolorio`, `occt`, `proj-gdal`, `openusd-fixtures`, `openusd`, `oidn`, `embree`) |
 | **Forge Workspace** | `projects/forge/` | Rust (`63` workspace crates) | Standalone 4-layer acyclic DAG product suite (`core/*` -> `platform/*` -> `domains/*/*` -> `host/*`) |
@@ -20,12 +20,10 @@ Concise architectural reference for the Broadsword harness and the `projects/for
 
 1. **Configuration (`crates/broadsword/src/config.rs`, `docs/CONFIG.md`):**
    - Loads `broadsword.toml` with strict duplicate-key rejection, `\"`/`\\` escape parity with Python `tomllib`, disjoint managed-directory invariants (`scratch_dir`, `build_dir`, `state_dir`, `install_dir`, `worktrees_dir`), and `disk_floor_gb >= 20`.
-2. **Task & Worktree Isolation (`task.rs`, `worktree.rs`, `slot_gate.rs`):**
-   - Enforces disjoint file claims, RAM/commit-charge + CPU admission (`slot_gate.rs`), and isolated task worktrees under `worktrees/<project>/<task_id>` sharing root `build/`.
+2. **Task & Worktree Isolation (`task.rs`, `worktree.rs`):**
+   - Enforces disjoint file claims, and isolated task worktrees under `worktrees/<project>/<task_id>` sharing root `build/`.
 3. **Checkpoint, Scrubbing & Execution (`git.rs`, `wtgit.rs`, `scrub.rs`, `job/*`):**
    - Unified `GitCmd` + memoised `scrub::child_env` strips `.env` secrets and `*_KEY`/`*_TOKEN`/`*_SECRET` vars, filters SSH/TLS keys & credential files out of checkpoints, and injects `FORGE_NATIVE_ROOT` + `FORGE_ALLOW_HARNESS_CONFIG=1` into Forge runs.
-4. **Merge Queue & Review Gate (`queue/*`, `reviewer.rs`, `donecheck.rs`, `perfgate.rs`):**
-   - Verifies brief provenance (`main` briefs dir + `brief_sha256`), fences untrusted diffs with per-call random delimiters (`<<<BEGIN_UNTRUSTED_DIFF_<id>>>>`), scans for prompt-injection directives, runs mechanical `donecheck` + release `perfgate` headroom/CV checks, and requires independent/shadow agreement on `--risk high`.
 
 ---
 
@@ -69,8 +67,6 @@ All DLL/shared-library loads pass through fail-closed `foundation::dynlib::DynLi
 
 ---
 
-## 5. Git Push & Checkpoint Ref Hygiene (`REV-SEC-S12`)
+## 5. Recovery and GitHub
 
-- **Local-Only Operational Refs:** Checkpoint refs under `refs/broadsword/*` (`refs/broadsword/checkpoints/*`, `refs/broadsword/checkpoints-ignored/*`) are strictly local operational state and must never be pushed to remote repositories.
-- **No Unbounded Mirror Pushes:** `git push --mirror` (and any refspec publishing `refs/broadsword/*`) is prohibited without explicit user authorization.
-- **Remote Push Gate:** All `git push`, `--force`, or remote CI actions require explicit user authorization; `M1a` also keeps ignored-file checkpoint capture disabled by default unless project-explicitly allowlisted.
+Normal branch pushes to GitHub start CI in the background. Checkpoints in `refs/broadsword/*` are local recovery data. A mirror push would also publish these snapshots, including any ignored assets captured by an opt-in list.

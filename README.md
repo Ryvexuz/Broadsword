@@ -3,7 +3,7 @@
 Broadsword is a Windows-first Rust engineering, simulation, and AI-orchestrated development ecosystem consisting of two local repositories:
 
 1. **Broadsword Harness (this root repo):**
-   - `crates/broadsword/` — Pure-`std` Rust CLI & stdio MCP orchestrator (task board, Git worktrees, fail-closed checkpoints/secret scrubbing, merge queue with fenced LLM review, `donecheck`, `perfgate`, RAM/CPU slot admission, and disk guard enforcing `>= 20 GB` free space).
+   - `crates/broadsword/` — Pure-`std` Rust CLI & stdio MCP orchestrator (task board, Git worktrees, fail-closed checkpoints/secret scrubbing, and disk guard enforcing `>= 20 GB` free space).
    - `scripts/` & `clients/` — Stdlib-only Python governance gates (`forge_merge.py`, `native_deps.py`, `verify_swarm.py`, `roadmap_status.py`, `check_ci_workflow.py`, `housekeeping.py`) and model wrappers.
    - `shared/native/` — 10 SHA-256-pinned, zero-GPL `[wrap first]` C/C++ packages (`FFmpeg`, `CLAP`, `LLDB-DAP`, `OpenColorIO`, `OpenCASCADE`, `PROJ/GDAL`, `OpenUSD`, `OIDN`, `Embree`).
 2. **Forge Product Workspace (`projects/forge/`):**
@@ -56,10 +56,10 @@ cargo test --manifest-path projects/forge/Cargo.toml --offline --locked -p timel
 
 ## Authoritative Documentation
 
-- `AGENTS.md` — Working rules, 4-part verification policy, ADR 0005 boundaries, and safety/quarantine guardrails.
+- `AGENTS.md` — Working rules, project map and Forge layers.
 - `ROADMAP.md` — Single authoritative 71-node capability roadmap (`0.1`–`5.4`), engineering phase summary, waivers, and open decisions.
 - `STATUS.md` — Machine-generated capability status matrix (`python -I scripts/roadmap_status.py --write-status`; do not hand-edit).
-- `DEVELOPMENT_PLAN.md` — Development workflow, verification tiers, repo topology status, and active backlog.
+- `DEVELOPMENT_PLAN.md` — Repo topology, build order and backlog.
 - `docs/ARCHITECTURE.md` — Harness lifecycle, Forge 4-layer DAG, and native SDK resolution architecture.
 - `docs/CONFIG.md` — Complete `broadsword.toml` configuration key reference.
 - `docs/MOVING.md` — Machine migration and bootstrap instructions.

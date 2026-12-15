@@ -1,6 +1,7 @@
 # Broadsword delivery plan
 
-**After Assignment 38** use the [two-task schedule and product acceptance checks](PARALLEL_PLAN.md) for the next dispatch. The first dispatch below describes the original starting point.
+The original assignment numbers and dependencies below predate the 14 December reset. Scheduling, queue and review procedures in these estimates are historical. See [the working rules](../AGENTS.md).
+
 
 13 December 2026 · Planning snapshot · Root `ab7106628306d96bf08a75f0b87b109f7126997f` · Forge `546922f5403956c3b15a169b52ef534d0878d64f`
 
@@ -38,7 +39,7 @@ Start with one coordinating lead and up to three workers, subject to actual reso
 | H01 | Read-only interface inventory in scratch. Coordinate `host/desktop-studio/src/lib.rs` and workspace manifests when integration begins. | `python -I -B scripts/forge_merge.py check-deps` |
 | T01 | Root `crates/broadsword/tests/tasks.rs` and `tests/worktrees.rs` in that crate. Request the corresponding implementation path if a control fails. | `cargo test --offline --locked -p broadsword --test tasks --test worktrees` |
 | A01 | Forge `core/asset-db/src/lib.rs`, its persistence tests and a live-document regression. Keep store validation strict. | `cargo test --offline --locked --manifest-path projects/forge/Cargo.toml -p asset-db -p live-link` |
-| V01 | Read-only fix commits, prior evidence and a separate scratch replay directory. Never overwrite original bundles. | `python -I -B scripts/verify_swarm.py --verify-evidence --allow-historical-sha review/deep-review-ea2104b/evidence.json` checks the archived inputs. Replay each failing case separately. |
+| V01 | Replay earlier regressions on the relevant revisions. | Run the affected test suites. |
 
 These commands start the investigation. Where available, run Cargo through the Broadsword runner in the relevant project directory and adjust manifest paths for that directory. Do not infer runtime correctness from evidence validation.
 
@@ -67,22 +68,9 @@ Bands set a suggested order. **Needs** lists specific proposed handoffs. An empt
 - **Media.** W01 sets the clock. L supplies audio, R the reference transform, U the editor. Integrate the edit, mix, composite and titles at W05.
 - **Other products.** E, Y and DVE can run independently. Y02 needs the game level adapter. Public API work begins with API01 and uses an editable level for API03. Arrange the physical and external checks as early as their inputs allow.
 
-## How to assign a package
-
-1. Use the package ID, scope and proof below. Confirm branch heads, current source and active claims. Register the smallest disjoint paths in the existing task board. Use the existing worktree workflow for concurrent writes. The listed directories are ownership boundaries, not blanket write grants.
-2. Keep one integrator for root `broadsword.toml`, shared manifests and lockfiles, common CLI registration, workflow files, consolidated status documents and Forge host registration. A specialist supplies its small integration change for the lead to land. Only D or the lead updates shared plan text at a time. Cross-domain calls compose in the host or a shared lower layer under [ADR 0005](adr/0005-four-layer-dag-and-wrap-first.md).
-3. Pin both revisions. Reproduce before fixing. Test the real public path, a negative or fault case and a known-good control. Preserve failures, skips, filtered tests and raw outputs. Compare equal work for any speed or accuracy claim. Another reviewer verifies the landed SHA and evidence under the [verification method](stage7/VERIFICATION_METHODOLOGY.md).
-4. Prefer the existing Broadsword runner, one shared `build/` and disposable `scratch/` logs. Respect slot admission and the 20 GB reserve. Serialize full suites, GPU measurements and hardware tests on this machine. The configured merge-train and Python parallelism are separate from the worker count.
-5. Hand back the tested commit, changed paths, interfaces, exact command and exit, passed/failed/ignored/skipped/filtered counts, known limitations, rollback and `broadsword-evidence-v1` artifact location. Keep evidence outside disposable scratch. Review and merge a small change, replay against the integrated head and release its claims. If blocked, return the precise missing input and take the next ready task.
-
-### Reusable agent brief
-
-> Take one package from this plan. State the ID, input revisions, exact claimed paths and acceptance check first. Verify existing behavior before changing it. Work locally within Broadsword and follow AGENTS.md. Use separate fixtures and leave shared registration files to the integrator. Prove the user-visible outcome and a failing control. Return a small tested local commit when code changes are warranted, evidence, remaining blockers and the next consumer. Stop at that boundary.
-
 ## Scope corrections and limits
 
 - The [status report](../STATUS.md) records milestones. A 63-crate dependency graph and 71 valid references give no guarantee of product readiness. The local material assessment is in `review/roadmap-gap-ab71066/README.md` and the original deep review in `review/deep-review-ea2104b/REVIEW.md`. Both are local, untracked inputs. The original numbered findings end at 14. The material work follows the subsequent evaluation.
-- Check the current implementation before following older notes. `queue run --all`, queued read-only cancellation and reviewed-tip attribute lookup exist. Native OCIO, OCCT, PROJ/GDAL and LLDB bridges exist too. Retain their tests and concentrate on missing behavior and independent acceptance. Use existing components before adding dependencies.
 - This list inventories known work and proposed tests. It does not authorize publication, purchases, license selection, paid model calls, destructive changes or external services. Keep archival siblings and quarantined research untouched. Linux, hardware and human evidence cannot be inferred from local Windows tests.
 - The final capability index includes the original acceptance wording. The [editor record](nodes/2.10.md) documents retirement of an older language target. Preserve that history without reactivating it. The proposed stage, topology and policy decisions remain with the owner.
 
@@ -95,7 +83,6 @@ Paths are relative to the named repository. The test line gives starting suites 
 | [B · Build, resource limits and recovery of the installation](#group-b) | Root | 4 | B01, B02 |
 | [T · Task board, agent scheduling and worktrees](#group-t) | Root | 3 | T01 |
 | [J · Execution, checkpoints and recovery](#group-j) | Root | 4 | J01, J02 |
-| [Q · Merge queue, gating and review](#group-q) | Root | 4 | Q01 |
 | [K · CLI and MCP interface](#group-k) | Root | 3 | K01, K02 |
 | [I · Model clients, prompts and review budgets](#group-i) | Root | 3 | I01 |
 | [O · Benchmarks, developer performance and scoring](#group-o) | Root | 4 | O01 |
@@ -191,7 +178,6 @@ Lead duties include reviewing incoming changes, landing shared files, checking c
 
 **Root** · crates/broadsword/src/{task.rs,task/,worktree.rs,pause.rs}, scripts/{auto_agent,slot_check,stale_claims,stall_restart,wake_on_event,reapply,session_end_check}.py and driver scripts
 
-**Verification** · tasks, worktrees, test_auto_agent, test_stale_claims, test_start_driver
 
 | Package | Band | Needs | Deliverable | Acceptance evidence |
 |---|---|---|---|---|
@@ -214,20 +200,8 @@ Lead duties include reviewing incoming changes, landing shared files, checking c
 | <a id="j04"></a>**J04** | 3 | [J02](#j02), [J03](#j03) | **Test recovery under contention**<br>Interrupt parallel jobs sharing a project and restart the runner. Check locks, job records and rollback candidates together. | Each run recovers its own files only. A corrupted record fails safely with a usable diagnostic. |
 
 <a id="group-q"></a>
-### Q · Merge queue, gating and review
+The merge queue work in group Q was retired on 14 December 2026.
 
-**Root** · crates/broadsword/src/{queue/,reviewer.rs,perfgate.rs,flake.rs,wtgit.rs,affected.rs,deprule.rs}
-
-**Verification** · queue, queue_train, queue_postcheck, queue_shadow, wtgit, perfgate
-
-| Package | Band | Needs | Deliverable | Acceptance evidence |
-|---|---|---|---|---|
-| <a id="q01"></a>**Q01** | 1 | — | **Reconcile queue behavior with the plan**<br>Exercise existing queue run --all, interrupted drains, parallel review, attribute lookup at the reviewed tip and ownership of the merge lock. | A competing caller cannot merge twice. A moved tip forces the proper recheck. Record already satisfied backlog entries. |
-| <a id="q02"></a>**Q02** | 2 | [Q01](#q01) | **Keep advisory work off the merge path**<br>Trace shadow timing. Move only non-gating work after fast-forward where safe. Preserve required high-risk agreement, timeouts and restart bookkeeping. | Slow advisory work cannot conceal a failed required review. Cancellation or a crash never creates two verdicts for one revision. |
-| <a id="q03"></a>**Q03** | 2 | [Q01](#q01) | **Reduce shared mutable queue state**<br>Address REV-HAR-07 in queue postcheck and review state. Give pending work and review serialization explicit lifetimes. Exercise bisect, rejected and partially merged trains. | Concurrent runs cannot leak outcomes or bypass serialization. Post-merge failures remain visible and recoverable. |
-| <a id="q04"></a>**Q04** | 3 | [Q03](#q03) | **Prove selective checks are safe**<br>Compare affected-package selection and dependency checks against whole-workspace truth on changes to sources, manifests, native inputs and shared configuration. | Every affected target is included. Unknown impact expands coverage. Flakes and perf-gate variance stay visible. |
-
-<a id="group-k"></a>
 ### K · CLI and MCP interface
 
 **Root** · crates/broadsword/src/{mcp.rs,tools.rs,tools/,error.rs,json.rs,main.rs} and tests/{mcp,mcp_call,tools,cli}.rs
@@ -270,9 +244,7 @@ Lead duties include reviewing incoming changes, landing shared files, checking c
 <a id="group-v"></a>
 ### V · Verification, evidence and CI
 
-**Root** · scripts/{verify_swarm,forge_merge,check_ci_workflow,main_provenance,node_check,readiness,brief_lint,brief_preflight}.py, matching tests and root .github/workflows/
 
-**Verification** · test_verify_swarm, test_forge_merge, test_check_ci_workflow, test_brief_lint
 
 | Package | Band | Needs | Deliverable | Acceptance evidence |
 |---|---|---|---|---|
@@ -298,9 +270,9 @@ Lead duties include reviewing incoming changes, landing shared files, checking c
 <a id="group-d"></a>
 ### D · Governance, Python maintenance and continuity
 
-**Root** · scripts/{roadmap_status,ledger_check,sync_playbook}.py and matching tests, documentation inventory, root Python packaging proposal
+**Root** · scripts/roadmap_status.py and its tests, documentation inventory, root Python packaging proposal
 
-**Verification** · test_roadmap_status, test_ledger_check, test_sync_playbook
+**Verification** · test_roadmap_status
 
 | Package | Band | Needs | Deliverable | Acceptance evidence |
 |---|---|---|---|---|

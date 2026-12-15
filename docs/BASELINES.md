@@ -1,6 +1,6 @@
 # Baselines: before/after evidence for process changes
 
-Project rule: every process change needs before/after evidence (throughput, quality, cost). If the evidence does not show an improvement, switch back. `scripts/baseline.py` gathers the numbers. A later ledger check that reads these files is planned; it is not built yet, and nothing enforces the ledger rule today.
+Use `scripts/baseline.py` to compare historical throughput, quality and cost when those numbers are useful.
 
 ## Commands
 
@@ -68,16 +68,6 @@ A task counts if it merged (ended) inside `[since, until)`. A queue entry, revie
 **Known limits.** (1) `idle_share` stays 0 while old tasks are still marked `running`, because it follows `dev_metrics`. (2) `state/` and `main` are fixed names here, like in `dev_metrics.py` and `review_costs.py` (a gap shared by all three). (3) The never-overwrite guard uses `os.link`, which a file system without hard links (exFAT) does not support: `record` then exits 1 with "cannot create".
 
 **Compare like with like.** Use windows of similar length and task mix (project, risk tier, reviewer model). A window of crash-sim checks (6 s) against one of Broadsword checks (3 minutes) measures the mix, not the change.
-
-## With the RETRO ledger
-
-1. Before a process change merges, record its "before":
-   `baseline.py record pre-<change> --since <8 h before> --until <now>`.
-2. Add or update the ledger row. In Status, write `before: pre-<change> after: pending YYYY-MM-DD`. Optionally add `metrics: a,b`.
-3. Once enough tasks have merged with the change, record `post-<change>` and replace `pending YYYY-MM-DD` with `post-<change>`.
-4. Compare by hand: `baseline.py compare pre-<change> post-<change> --min-samples <n> --noise <percent>`. The change stays only if the overall verdict is BETTER. NOISE and WORSE both mean switch back (the row's Status says `reverted` or `fixed`), or extend the trial, record `post-<change>` again under a new name and compare again. (A later `ledger_check.py` is planned to do this check; it is not built yet.)
-
-A row's Since cell starting with `planned` means the change is not in force yet.
 
 ## Starting settings (a suggestion, not a default)
 
