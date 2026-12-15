@@ -368,6 +368,11 @@ bs_utc_now() {
     date -u +"%Y-%m-%dT%H:%M:%SZ"
 }
 
+bs_fix_rpaths() {
+    python3 -I -B "$BS_SCRIPT_DIR/sdk_elf.py" "$1" --patchelf "$BS_PATCHELF" >/dev/null ||
+        bs_die "ELF relocation failed for $1"
+}
+
 bs_write_receipt() {
     local started_at="$1"
     local finished_at="$2"
@@ -386,6 +391,7 @@ bs_write_receipt() {
         flags_serialized+="${flag}"$'\n'
     done
 
+    BS_RCPT_ELF_SCRIPT="$BS_SCRIPT_DIR/sdk_elf.py" \
     BS_RCPT_PKG_ID="$PKG_ID" \
     BS_RCPT_PKG_VERSION="$PKG_VERSION" \
     BS_RCPT_PKG_LICENSE="$PKG_LICENSE" \
@@ -403,6 +409,7 @@ import platform
 import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 prefix = Path(os.environ["BS_RCPT_INSTALL_PREFIX"])
@@ -429,6 +436,10 @@ configure_flags = [
     line for line in os.environ.get("BS_RCPT_FLAGS", "").splitlines() if line != ""
 ]
 
+# Read back the installed dynamic tables independently of any repair step.
+audit = json.loads(subprocess.check_output([
+    sys.executable, "-I", "-B", os.environ["BS_RCPT_ELF_SCRIPT"], prefix
+]))
 files = []
 for root, dirs, filenames in os.walk(prefix, followlinks=False):
     dirs.sort()
@@ -500,6 +511,7 @@ receipt = {
     "finished_at": os.environ["BS_RCPT_FINISHED_AT"],
     "file_count": len(files),
     "files": files,
+    **audit,
 }
 
 tmp_receipt = prefix / "build-receipt.json.tmp"

@@ -64,7 +64,7 @@ tar -xf "$BROADSWORD_SDK_CACHE/oneTBB-2022.3.0.tar.gz"
     cd nasm-2.16.03
     ./configure "${nasm_flags[@]}"
     bs_check_memory
-    LD_RUN_PATH='$ORIGIN/../lib' make -j"$JOBS
+    LD_RUN_PATH='$ORIGIN/../lib' make -j"$JOBS"
     make install DESTDIR="$stage"
 )
 bs_check_memory
