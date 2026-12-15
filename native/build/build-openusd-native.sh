@@ -73,7 +73,12 @@ if bs_should_skip_existing; then
 fi
 
 STARTED_AT="$(bs_utc_now)"
-rm -rf "$BUILD_ROOT"
+# Keep Ninja's completed objects across interrupted builds of this version.
+# An explicit --force still requests a clean rebuild.
+if (( BS_FORCE_BUILD )); then
+    rm -rf "$BUILD_ROOT"
+    rm -f "$INSTALL_PREFIX/build-receipt.json"
+fi
 mkdir -p "$BUILD_ROOT" "$INSTALL_PREFIX"
 
 bs_log "Extracting ${USD_ARCHIVE}..."
@@ -90,7 +95,7 @@ cmake --build "$BUILD_DIR" --parallel "$JOBS"
 cmake --install "$BUILD_DIR"
 
 mkdir -p "${INSTALL_PREFIX}/share/licenses/openusd"
-cp "${SRC_DIR}/LICENSE.txt" "${INSTALL_PREFIX}/share/licenses/openusd/LICENSE.txt"
+cp "${SRC_DIR}/LICENSE.txt" "${SRC_DIR}/NOTICE.txt" "${INSTALL_PREFIX}/share/licenses/openusd/"
 
 FINISHED_AT="$(bs_utc_now)"
 bs_write_receipt "$STARTED_AT" "$FINISHED_AT" "${CONFIGURE_FLAGS[@]}"
