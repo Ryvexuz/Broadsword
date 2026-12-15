@@ -60,7 +60,8 @@ def dependencies(path, prefix):
             continue
         if (prefix / "lib" / name).exists() or (path.parent / name).exists():
             raise ValueError(f"{path}: bundled {name} resolved to {target}")
-        if resolved.is_relative_to(prefix.parent) and prefix.parent != Path("/"):
+        sdk_root = Path(os.environ.get("BROADSWORD_SDK_PREFIX", prefix.parent)).resolve()
+        if resolved.is_relative_to(sdk_root) and sdk_root != Path("/"):
             raise ValueError(f"{path}: dependency outside package: {target}")
         system.append(name)
     return system
