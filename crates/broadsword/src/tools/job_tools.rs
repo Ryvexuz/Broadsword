@@ -3,9 +3,9 @@ use super::*;
 pub(super) const STATUS: Tool = registered! {
         name: "status",
         summary: "Show free disk, RAM and CPU against the limits, and whether Broadsword is paused.",
-        description: "Reports the machine's health: free disk space against the disk floor, free RAM and CPU load (sampled over one second) against their warning limits, and whether Broadsword is currently paused because the disk ran low. Use it first to learn whether it is safe to start work, or to see why jobs are being refused. It only reads; it changes nothing, needs no disk space, and returns within about a second. A WARN marker on a line is information, not a failure.",
+        description: "Reports free disk space against the disk floor, available RAM and CPU load (sampled over one second) against their warning limits, and whether Broadsword is paused because the disk ran low. On Linux, RAM reflects the tightest available space and the highest usage percentage across the host and visible cgroup v2 hard limits. A WARN marker is informational. This command only reads and returns within about a second.",
         params: &[],
-        outputs: "Four text lines: disk, ram and cpu, each ending in [ok] or [WARN], then `paused: no`, or `paused: YES` followed by the reason from the pause file.",
+        outputs: "The disk, ram and cpu lines end in [ok] or [WARN]. Build information follows, then `paused: no` or `paused: YES` followed by the reason from the pause file.",
         exit_codes: &[
             E0,
             ExitDoc { code: "1", meaning: "a probe (disk, RAM or CPU) could not be read" },

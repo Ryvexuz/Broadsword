@@ -13,6 +13,45 @@ pub struct Ram {
     pub total: u64,
 }
 
+impl Ram {
+    fn used_percent(self) -> f64 {
+        if self.total == 0 {
+            return 100.0;
+        }
+        self.total.saturating_sub(self.avail) as f64 * 100.0 / self.total as f64
+    }
+}
+
+/// The smallest byte budget and the highest utilization can come from different
+/// scopes. A small, idle cgroup must not hide a low-memory warning on the host.
+#[derive(Debug)]
+pub(crate) struct RamStatus {
+    pub effective: Ram,
+    pub max_used_percent: f64,
+}
+
+impl From<Ram> for RamStatus {
+    fn from(ram: Ram) -> Self {
+        Self {
+            effective: ram,
+            max_used_percent: ram.used_percent(),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux_memory;
+
+#[cfg(target_os = "linux")]
+pub(crate) use linux_memory::ram_status;
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn ram_status() -> Result<RamStatus, String> {
+    ram().map(RamStatus::from)
+}
+
+/// Allocation headroom in bytes. Linux has a hard system commit budget only
+/// in overcommit mode 2. In modes 0 and 1 this reports effective available RAM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Commit {
     pub avail: u64,
@@ -214,77 +253,43 @@ mod posix_parse {
         out
     }
 
+    fn meminfo_bytes(text: &str, key: &str) -> Result<u64, String> {
+        let value = text
+            .lines()
+            .find_map(|line| line.strip_prefix(key))
+            .ok_or_else(|| format!("{key} missing from /proc/meminfo"))?;
+        value
+            .trim()
+            .strip_suffix("kB")
+            .and_then(|n| n.trim().parse::<u64>().ok())
+            .and_then(|kb| kb.checked_mul(1024))
+            .ok_or_else(|| format!("invalid {key} in /proc/meminfo"))
+    }
+
     pub(super) fn proc_meminfo(text: &str) -> Result<Ram, String> {
-        let mut total_kb: Option<u64> = None;
-        let mut avail_kb: Option<u64> = None;
-        let mut free_kb: Option<u64> = None;
-        let mut buffers_kb: u64 = 0;
-        let mut cached_kb: u64 = 0;
-        for line in text.lines() {
-            let Some((k, v)) = line.split_once(':') else {
-                continue;
-            };
-            let kb = v
-                .split_whitespace()
-                .next()
-                .and_then(|n| n.parse::<u64>().ok());
-            match (k.trim(), kb) {
-                ("MemTotal", Some(n)) => total_kb = Some(n),
-                ("MemAvailable", Some(n)) => avail_kb = Some(n),
-                ("MemFree", Some(n)) => free_kb = Some(n),
-                ("Buffers", Some(n)) => buffers_kb = n,
-                ("Cached", Some(n)) => cached_kb = n,
-                _ => {}
-            }
+        let total = meminfo_bytes(text, "MemTotal:")?;
+        // On old kernels without MemAvailable, only count genuinely free pages.
+        let avail = if text.lines().any(|l| l.starts_with("MemAvailable:")) {
+            meminfo_bytes(text, "MemAvailable:")?
+        } else {
+            meminfo_bytes(text, "MemFree:")?
+        };
+        if total == 0 || avail > total {
+            return Err("invalid available or total RAM in /proc/meminfo".into());
         }
-        let total = total_kb
-            .ok_or_else(|| "MemTotal missing from /proc/meminfo".to_string())?
-            .saturating_mul(1024);
-        let avail = avail_kb
-            .or_else(|| free_kb.map(|f| f.saturating_add(buffers_kb).saturating_add(cached_kb)))
-            .ok_or_else(|| "MemAvailable/MemFree missing from /proc/meminfo".to_string())?
-            .saturating_mul(1024);
         Ok(Ram { avail, total })
     }
 
     pub(super) fn proc_commitinfo(text: &str) -> Result<Commit, String> {
-        let mut commit_limit_kb: Option<u64> = None;
-        let mut committed_as_kb: Option<u64> = None;
-        let mut swap_total_kb: u64 = 0;
-        let mut swap_free_kb: u64 = 0;
-        for line in text.lines() {
-            let Some((k, v)) = line.split_once(':') else {
-                continue;
-            };
-            let kb = v
-                .split_whitespace()
-                .next()
-                .and_then(|n| n.parse::<u64>().ok());
-            match (k.trim(), kb) {
-                ("CommitLimit", Some(n)) => commit_limit_kb = Some(n),
-                ("Committed_AS", Some(n)) => committed_as_kb = Some(n),
-                ("SwapTotal", Some(n)) => swap_total_kb = n,
-                ("SwapFree", Some(n)) => swap_free_kb = n,
-                _ => {}
-            }
+        let total = meminfo_bytes(text, "CommitLimit:")?;
+        let used = meminfo_bytes(text, "Committed_AS:")?;
+        if total == 0 {
+            return Err("zero CommitLimit in /proc/meminfo".into());
         }
-        if let (Some(limit_kb), Some(used_kb)) = (commit_limit_kb, committed_as_kb) {
-            if limit_kb > 0 {
-                let total = limit_kb.saturating_mul(1024);
-                let used = used_kb.saturating_mul(1024);
-                return Ok(Commit {
-                    avail: total.saturating_sub(used),
-                    total,
-                });
-            }
-        }
-        let ram = proc_meminfo(text)?;
-        let total = ram.total.saturating_add(swap_total_kb.saturating_mul(1024));
-        let avail = ram
-            .avail
-            .saturating_add(swap_free_kb.saturating_mul(1024))
-            .min(total);
-        Ok(Commit { avail, total })
+        Ok(Commit {
+            avail: total.saturating_sub(used),
+            total,
+        })
     }
 
     pub(super) fn proc_cpu_stat(text: &str) -> Result<(u64, u64), String> {
@@ -335,7 +340,9 @@ mod posix_parse {
 
 #[cfg(all(not(windows), unix))]
 mod imp {
-    use super::{posix_parse, Commit, Disk, ProcState, Ram};
+    use super::{posix_parse, Disk, ProcState};
+    #[cfg(not(target_os = "linux"))]
+    use super::{Commit, Ram};
     use std::path::Path;
     use std::process::Command;
 
@@ -382,12 +389,17 @@ mod imp {
         posix_parse::df_pk(&String::from_utf8_lossy(&out.stdout))
     }
 
+    #[cfg(target_os = "linux")]
+    pub use super::linux_memory::{commit, ram};
+
+    #[cfg(not(target_os = "linux"))]
     pub fn ram() -> Result<Ram, String> {
         let text = std::fs::read_to_string("/proc/meminfo")
             .map_err(|e| format!("cannot read /proc/meminfo: {e}"))?;
         posix_parse::proc_meminfo(&text)
     }
 
+    #[cfg(not(target_os = "linux"))]
     pub fn commit() -> Result<Commit, String> {
         let text = std::fs::read_to_string("/proc/meminfo")
             .map_err(|e| format!("cannot read /proc/meminfo: {e}"))?;

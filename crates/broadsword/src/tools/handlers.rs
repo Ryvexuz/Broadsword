@@ -19,7 +19,7 @@ fn flag(ok: bool) -> &'static str {
 
 pub(super) fn cmd_status(cfg: &Config) -> crate::error::Result<()> {
     let d = sys::disk(&cfg.root).map_err(Error::Sys)?;
-    let r = sys::ram().map_err(Error::Sys)?;
+    let memory = sys::ram_status().map_err(Error::Sys)?;
     let cpu = sys::cpu_percent(Duration::from_secs(1)).map_err(Error::Sys)?;
     println!(
         "disk: {} free of {} (floor {} GB) [{}]",
@@ -28,9 +28,10 @@ pub(super) fn cmd_status(cfg: &Config) -> crate::error::Result<()> {
         cfg.disk_floor_gb,
         flag(!pause::below_floor(d.free, cfg.floor_bytes()))
     );
-    let used = (r.total - r.avail) as f64 * 100.0 / r.total as f64;
+    let r = memory.effective;
+    let used = memory.max_used_percent;
     println!(
-        "ram:  {} free of {} ({:.0}% used, warn at {}%) [{}]",
+        "ram:  {} available of {} (up to {:.0}% used, warn at {}%) [{}]",
         pause::gb(r.avail),
         pause::gb(r.total),
         used,
