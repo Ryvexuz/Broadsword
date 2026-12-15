@@ -26,6 +26,7 @@ CONFIGURE_FLAGS=(
     "extract=tar -xJf --strip-components=1"
 )
 
+bs_require_bootstrap
 bs_require_cmd tar tar
 bs_require_cmd xz xz-utils
 bs_require_cmd curl curl
@@ -62,9 +63,9 @@ if bs_should_skip_existing; then
 fi
 
 STARTED_AT="$(bs_utc_now)"
-STAGE_TMP="${INSTALL_PREFIX}.staging.$$"
-rm -rf "$STAGE_TMP"
-mkdir -p "$STAGE_TMP" "$(dirname "$INSTALL_PREFIX")"
+mkdir -p "$(dirname "$INSTALL_PREFIX")"
+STAGE_TMP="$(mktemp -d "${INSTALL_PREFIX}.staging.XXXXXXXX")"
+trap 'rm -rf -- "$STAGE_TMP"' EXIT
 
 bs_log "Extracting ${LLVM_ARCHIVE} into ${STAGE_TMP}..."
 bs_check_memory
@@ -72,22 +73,17 @@ tar -xJf "${BROADSWORD_SDK_CACHE}/${LLVM_ARCHIVE}" -C "$STAGE_TMP" --strip-compo
 
 for req_bin in bin/lldb-dap bin/lldb bin/lldb-server bin/clang++ bin/ld.lld; do
     if [[ ! -x "${STAGE_TMP}/${req_bin}" ]]; then
-        rm -rf "$STAGE_TMP"
         bs_die "Expected executable missing from extracted LLVM release: ${req_bin}"
     fi
 done
 
-if command -v ldd >/dev/null 2>&1; then
-    missing_libs="$(ldd "${STAGE_TMP}/bin/lldb-dap" "${STAGE_TMP}/bin/lldb-server" 2>/dev/null | grep 'not found' || true)"
-    if [[ -n "$missing_libs" ]]; then
-        bs_warn "Missing runtime shared libraries detected by ldd:"
-        printf '%s\n' "$missing_libs" >&2
-    fi
-fi
+# The LLVM release includes a Python module with an upstream build path
+# and a libc++ runtime without a search path for its bundled ABI library.
+# bs_fix_rpaths runs ldd on all dynamic dependencies and dies on any miss.
+bs_fix_rpaths "$STAGE_TMP"
+INSTALL_PREFIX="$STAGE_TMP" bs_write_receipt "$STARTED_AT" "$(bs_utc_now)" "${CONFIGURE_FLAGS[@]}"
 
-rm -rf "$INSTALL_PREFIX"
+rm -rf -- "$INSTALL_PREFIX"
 mv "$STAGE_TMP" "$INSTALL_PREFIX"
-
-FINISHED_AT="$(bs_utc_now)"
-bs_write_receipt "$STARTED_AT" "$FINISHED_AT" "${CONFIGURE_FLAGS[@]}"
+trap - EXIT
 bs_log "LLVM 23.1.7 (lldb-dap) staging complete: ${INSTALL_PREFIX}"
