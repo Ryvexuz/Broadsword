@@ -427,13 +427,11 @@ bs_receipt() {
     BS_RCPT_FINISHED_AT="$finished_at" \
     BS_RCPT_SOURCES="$sources_serialized" \
     BS_RCPT_FLAGS="$flags_serialized" \
-    python3 -I - <<'PY'
-import hashlib
+    python3 -I -B - <<'PY'
 import json
 import os
 import platform
 import shutil
-import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -462,50 +460,10 @@ configure_flags = [
     line for line in os.environ.get("BS_RCPT_FLAGS", "").splitlines() if line != ""
 ]
 
-files = []
-for root, dirs, filenames in os.walk(prefix, followlinks=False):
-    if os.environ["BS_RCPT_PKG_ID"] == "tools" and Path(root) == prefix:
-        dirs[:] = [d for d in dirs if d in ("bin", "include", "lib", "share")]
-        filenames.clear()
-    dirs.sort()
-    filenames.sort()
-    root_path = Path(root)
-    for dname in list(dirs):
-        p = root_path / dname
-        if p.is_symlink():
-            rel = p.relative_to(prefix).as_posix()
-            files.append({
-                "path": rel,
-                "kind": "symlink",
-                "target": os.readlink(p),
-            })
-            dirs.remove(dname)
-    for fname in filenames:
-        p = root_path / fname
-        if p == receipt_path:
-            continue
-        rel = p.relative_to(prefix).as_posix()
-        st = p.lstat()
-        if stat.S_ISLNK(st.st_mode):
-            files.append({
-                "path": rel,
-                "kind": "symlink",
-                "target": os.readlink(p),
-            })
-        elif stat.S_ISREG(st.st_mode):
-            h = hashlib.sha256()
-            with p.open("rb") as f:
-                for chunk in iter(lambda: f.read(1024 * 1024), b""):
-                    h.update(chunk)
-            files.append({
-                "path": rel,
-                "kind": "file",
-                "mode": f"{stat.S_IMODE(st.st_mode):04o}",
-                "size": st.st_size,
-                "sha256": h.hexdigest(),
-            })
+sys.path.insert(0, str(Path(os.environ["BS_RCPT_ELF_SCRIPT"]).parent))
+from sdk_identity import installed_files
 
-files.sort(key=lambda item: item["path"])
+files = installed_files(prefix, os.environ["BS_RCPT_PKG_ID"])
 
 app_inventory = {}
 if os.environ["BS_RCPT_PKG_ID"] == "opencolorio":
