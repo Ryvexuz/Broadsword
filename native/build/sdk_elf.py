@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 
 
@@ -87,7 +88,14 @@ def inspect(prefix, patchelf=None):
                 search = "$ORIGIN"
                 if not path.parent.is_relative_to(prefix / "lib"):
                     search += "/" + relative
-                command(patchelf, "--set-rpath", search, path)
+                # LLVM ships some modules read-only. Restore their archive
+                # permissions before hashing, including on patch failure.
+                mode = stat.S_IMODE(path.stat().st_mode)
+                try:
+                    path.chmod(mode | stat.S_IWUSR)
+                    command(patchelf, "--set-rpath", search, path)
+                finally:
+                    path.chmod(mode)
                 tags = dynamic(path)
         validate(path, prefix, tags)
         records[str(path.relative_to(prefix))] = tags
