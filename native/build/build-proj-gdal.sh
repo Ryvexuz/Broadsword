@@ -105,6 +105,7 @@ if [[ "$BS_CHECK_ONLY" -eq 1 ]]; then
 fi
 
 [[ "$preflight_ok" -eq 1 ]] || bs_die "Install missing system packages before building."
+bs_acquire_build_lock
 if bs_should_skip_existing; then
     exit 0
 fi
@@ -122,7 +123,8 @@ bs_log "Configuring PROJ 9.9.0..."
 cmake -S "$PROJ_SRC" -B "$PROJ_BUILD" "${PROJ_CONFIGURE_FLAGS[@]}"
 
 bs_log "Building PROJ 9.9.0 with -j${JOBS}..."
-bs_run_locked cmake --build "$PROJ_BUILD" --parallel "$JOBS"
+bs_check_memory
+cmake --build "$PROJ_BUILD" --parallel "$JOBS"
 cmake --install "$PROJ_BUILD"
 
 mkdir -p "${INSTALL_PREFIX}/share/doc/proj"
@@ -137,7 +139,8 @@ bs_log "Configuring GDAL 3.13.3 (zero GPL drivers)..."
 cmake -S "$GDAL_SRC" -B "$GDAL_BUILD" "${GDAL_CONFIGURE_FLAGS[@]}"
 
 bs_log "Building GDAL 3.13.3 with -j${JOBS}..."
-bs_run_locked cmake --build "$GDAL_BUILD" --parallel "$JOBS"
+bs_check_memory
+cmake --build "$GDAL_BUILD" --parallel "$JOBS"
 cmake --install "$GDAL_BUILD"
 
 mkdir -p "${INSTALL_PREFIX}/share/gdal"

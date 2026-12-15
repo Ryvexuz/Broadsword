@@ -56,6 +56,7 @@ if [[ "$BS_CHECK_ONLY" -eq 1 ]]; then
 fi
 
 [[ "$preflight_ok" -eq 1 ]] || bs_die "Install missing system packages before fetching."
+bs_acquire_build_lock
 if bs_should_skip_existing; then
     exit 0
 fi
@@ -66,7 +67,8 @@ rm -rf "$STAGE_TMP"
 mkdir -p "$STAGE_TMP" "$(dirname "$INSTALL_PREFIX")"
 
 bs_log "Extracting ${LLVM_ARCHIVE} into ${STAGE_TMP}..."
-bs_run_locked tar -xJf "${BROADSWORD_SDK_CACHE}/${LLVM_ARCHIVE}" -C "$STAGE_TMP" --strip-components=1
+bs_check_memory
+tar -xJf "${BROADSWORD_SDK_CACHE}/${LLVM_ARCHIVE}" -C "$STAGE_TMP" --strip-components=1
 
 for req_bin in bin/lldb-dap bin/lldb bin/lldb-server bin/clang++ bin/ld.lld; do
     if [[ ! -x "${STAGE_TMP}/${req_bin}" ]]; then

@@ -69,6 +69,7 @@ if [[ "$BS_CHECK_ONLY" -eq 1 ]]; then
 fi
 
 [[ "$preflight_ok" -eq 1 ]] || bs_die "Install missing system packages before building."
+bs_acquire_build_lock
 if bs_should_skip_existing; then
     exit 0
 fi
@@ -86,7 +87,8 @@ bs_log "Configuring OpenColorIO 2.6.0..."
 cmake -S "$SRC_DIR" -B "$BUILD_DIR" "${CONFIGURE_FLAGS[@]}"
 
 bs_log "Building OpenColorIO 2.6.0 with -j${JOBS}..."
-bs_run_locked cmake --build "$BUILD_DIR" --parallel "$JOBS"
+bs_check_memory
+cmake --build "$BUILD_DIR" --parallel "$JOBS"
 cmake --install "$BUILD_DIR"
 
 mkdir -p "${INSTALL_PREFIX}/share/licenses/opencolorio"

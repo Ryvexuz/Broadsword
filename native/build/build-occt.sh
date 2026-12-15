@@ -67,6 +67,7 @@ if [[ "$BS_CHECK_ONLY" -eq 1 ]]; then
 fi
 
 [[ "$preflight_ok" -eq 1 ]] || bs_die "Install missing system packages before building."
+bs_acquire_build_lock
 if bs_should_skip_existing; then
     exit 0
 fi
@@ -84,7 +85,8 @@ bs_log "Configuring OCCT 8.0.2 (no VTK, shared LGPL-2.1)..."
 cmake -S "$SRC_DIR" -B "$BUILD_DIR" "${CONFIGURE_FLAGS[@]}"
 
 bs_log "Building OCCT 8.0.2 with -j${JOBS}..."
-bs_run_locked cmake --build "$BUILD_DIR" --parallel "$JOBS"
+bs_check_memory
+cmake --build "$BUILD_DIR" --parallel "$JOBS"
 cmake --install "$BUILD_DIR"
 
 mkdir -p "${INSTALL_PREFIX}/share/doc/opencascade"

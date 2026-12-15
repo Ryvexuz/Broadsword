@@ -198,19 +198,19 @@ bs_available_mem_mb() {
 
 bs_check_memory() {
     local avail
-    avail="$(bs_available_mem_mb)"
-    bs_log "Available memory: ${avail} MB (minimum for build: ${BROADSWORD_MIN_MEM_MB} MB)"
-    if [[ -z "$avail" ]] || ! [[ "$avail" =~ ^[0-9]+$ ]]; then
-        bs_warn "Could not determine available memory from free -m"
-        return 0
-    fi
-    if (( avail < BROADSWORD_MIN_MEM_MB )); then
-        if [[ "$BS_CHECK_ONLY" -eq 1 ]]; then
-            bs_warn "Available memory (${avail} MB) is below ${BROADSWORD_MIN_MEM_MB} MB threshold for building"
+    while :; do
+        avail="$(bs_available_mem_mb)"
+        [[ "$avail" =~ ^[0-9]+$ ]] || bs_die "Could not determine available memory from free -m"
+        bs_log "Available memory: ${avail} MB (minimum for build: ${BROADSWORD_MIN_MEM_MB} MB)"
+        if (( avail >= BROADSWORD_MIN_MEM_MB )); then
             return 0
         fi
-        bs_die "Refusing heavy build: available memory ${avail} MB < ${BROADSWORD_MIN_MEM_MB} MB"
-    fi
+        bs_warn "Below memory threshold for building"
+        if (( BS_CHECK_ONLY )); then
+            return 0
+        fi
+        sleep 15
+    done
 }
 
 bs_find_mirror_file() {
@@ -319,11 +319,13 @@ bs_print_plan() {
     fi
 }
 
-bs_run_locked() {
-    bs_check_memory
+# Hold the descriptor through configure, compile, install and receipt generation.
+bs_acquire_build_lock() {
     mkdir -p "$(dirname "$BROADSWORD_HEAVY_LOCK")"
     bs_log "Acquiring heavy build lock: $BROADSWORD_HEAVY_LOCK"
-    flock "$BROADSWORD_HEAVY_LOCK" "$@"
+    exec {BS_LOCK_FD}>"$BROADSWORD_HEAVY_LOCK"
+    flock "$BS_LOCK_FD"
+    bs_check_memory
 }
 
 bs_utc_now() {

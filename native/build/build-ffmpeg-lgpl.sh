@@ -70,6 +70,7 @@ if [[ "$BS_CHECK_ONLY" -eq 1 ]]; then
 fi
 
 [[ "$preflight_ok" -eq 1 ]] || bs_die "Install missing system packages before building."
+bs_acquire_build_lock
 if bs_should_skip_existing; then
     exit 0
 fi
@@ -83,7 +84,8 @@ tar -xzf "${BROADSWORD_SDK_CACHE}/${OPENH264_ARCHIVE}" -C "$BUILD_ROOT"
 OPENH264_SRC="${BUILD_ROOT}/openh264-2.6.0"
 
 bs_log "Building pinned OpenH264 2.6.0 (BSD-2-Clause)..."
-bs_run_locked make -C "$OPENH264_SRC" -j"$JOBS" PREFIX="$INSTALL_PREFIX" LIBDIR_NAME=lib libraries
+bs_check_memory
+make -C "$OPENH264_SRC" -j"$JOBS" PREFIX="$INSTALL_PREFIX" LIBDIR_NAME=lib libraries
 make -C "$OPENH264_SRC" PREFIX="$INSTALL_PREFIX" LIBDIR_NAME=lib install-shared
 mkdir -p "${INSTALL_PREFIX}/share/licenses/openh264"
 cp "${OPENH264_SRC}/LICENSE" "${INSTALL_PREFIX}/share/licenses/openh264/LICENSE"
@@ -102,7 +104,8 @@ bs_log "Configuring FFmpeg 9.1 (LGPL-only)..."
 )
 
 bs_log "Compiling FFmpeg 9.1 with -j${JOBS}..."
-bs_run_locked make -C "$FFMPEG_BUILD" -j"$JOBS"
+bs_check_memory
+make -C "$FFMPEG_BUILD" -j"$JOBS"
 make -C "$FFMPEG_BUILD" install
 
 if [[ -f "${FFMPEG_SRC}/COPYING.LGPLv3" ]]; then
