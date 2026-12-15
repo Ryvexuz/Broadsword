@@ -11,7 +11,7 @@ source "${SCRIPT_DIR}/common.sh"
 
 PKG_ID="openusd-native"
 PKG_VERSION="26.08"
-PKG_LICENSE="TOST-1.0"
+PKG_LICENSE="TOST-1.0 AND Apache-2.0"
 PKG_LINKAGE="dynamic-permissive"
 DEFAULT_JOBS=2
 

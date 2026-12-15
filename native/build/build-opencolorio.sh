@@ -9,7 +9,7 @@ source "${SCRIPT_DIR}/common.sh"
 
 PKG_ID="opencolorio"
 PKG_VERSION="2.6.0"
-PKG_LICENSE="BSD-3-Clause"
+PKG_LICENSE="BSD-3-Clause AND MIT AND Zlib"
 PKG_LINKAGE="dynamic-permissive"
 DEFAULT_JOBS=4
 

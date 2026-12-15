@@ -11,7 +11,7 @@ source "${SCRIPT_DIR}/common.sh"
 
 PKG_ID="proj-gdal"
 PKG_VERSION="9.9.0-3.13.3"
-PKG_LICENSE="MIT AND LGPL-2.1-only"
+PKG_LICENSE="MIT AND LGPL-2.1-only AND curl AND libtiff AND LicenseRef-SQLite-Public-Domain"
 PKG_LINKAGE="dynamic-lgpl"
 DEFAULT_JOBS=2
 
@@ -197,9 +197,7 @@ cmake --build "$GDAL_BUILD" --parallel "$JOBS"
 cmake --install "$GDAL_BUILD"
 
 mkdir -p "${INSTALL_PREFIX}/share/gdal"
-if [[ -f "${GDAL_SRC}/LICENSE.TXT" ]]; then
-    cp "${GDAL_SRC}/LICENSE.TXT" "${INSTALL_PREFIX}/share/gdal/LICENSE.TXT"
-fi
+cp "$GDAL_SRC/LICENSE.TXT" "$INSTALL_PREFIX/share/gdal/LICENSE.TXT"
 
 # The shared receipt audit checks the full dependency graph for GPL libraries.
 if [[ ! -e "${INSTALL_PREFIX}/lib/libproj.so.25" ]]; then

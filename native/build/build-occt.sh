@@ -10,7 +10,7 @@ source "${SCRIPT_DIR}/common.sh"
 
 PKG_ID="occt"
 PKG_VERSION="8.0.2"
-PKG_LICENSE="LGPL-2.1-only"
+PKG_LICENSE="LGPL-2.1-only WITH OCCT-exception-1.0 AND FTL AND MIT-advertising"
 PKG_LINKAGE="dynamic-lgpl"
 DEFAULT_JOBS=2
 

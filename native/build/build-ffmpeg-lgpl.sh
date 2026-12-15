@@ -114,11 +114,9 @@ make -C "$FFMPEG_BUILD" -j"$JOBS"
 make -C "$FFMPEG_BUILD" install
 unset LD_RUN_PATH
 
-if [[ -f "${FFMPEG_SRC}/COPYING.LGPLv3" ]]; then
-    cp "${FFMPEG_SRC}/COPYING.LGPLv3" "${INSTALL_PREFIX}/LICENSE.txt"
-elif [[ -f "${FFMPEG_SRC}/LICENSE.md" ]]; then
-    cp "${FFMPEG_SRC}/LICENSE.md" "${INSTALL_PREFIX}/LICENSE.txt"
-fi
+mkdir -p "$INSTALL_PREFIX/share/licenses/ffmpeg"
+cp "$FFMPEG_SRC"/{COPYING.LGPLv3,COPYING.GPLv3,LICENSE.md} "$INSTALL_PREFIX/share/licenses/ffmpeg/"
+cp "$FFMPEG_SRC/COPYING.LGPLv3" "$INSTALL_PREFIX/LICENSE.txt"
 
 # Verify zero-GPL configuration on the built ffmpeg binary.
 VERSION_OUT="$("${INSTALL_PREFIX}/bin/ffmpeg" -version)"
