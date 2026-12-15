@@ -57,3 +57,13 @@ relocated/program
         self.assertIn("nasm ninja-build", result["key_lines"][1])
         self.assertEqual(result["counts"]["missing_packages"], 2)
         self.assertFalse((self.root / "sdk").exists())
+
+    def test_bad_elf_is_reported_even_if_relocation_succeeds(self):
+        with self.recipe.open("a") as recipe:
+            recipe.write("head -c 8 sdk/program > sdk/damaged\n")
+        result = self.build()
+        self.assertFalse(result["ok"])
+        self.assertIn("ELF audit", result["key_lines"][0])
+        log = Path(result["log_path"]).read_text()
+        self.assertIn("damaged", log)
+        self.assertIn("[relocation] exit 0", log)

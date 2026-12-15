@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 import json
-from pathlib import Path
 import re
 
 from ._common import ChoreResult, Location, LOG_HELP, Run, cli, header
@@ -62,9 +61,12 @@ def ci_status(repo: Location, branch: str | None = None, *, run_id: int | None =
                 label = f"{job['name']} / {step}" if step else job["name"]
             logs = run.command("failed log", [*view, "--log-failed"], repo)
             # gh ignores --exit-status in both JSON and log modes.
-            run.command(label, [*view, "--exit-status"], repo)
+            status = run.command(label, [*view, "--exit-status"], repo)
             error = _error(logs.stdout)
-            run.lines.insert(0, label + (f": {error}" if error else ""))
+            if status.returncode and run.failure == label and error:
+                run.lines[0] = f"{label}: {error}"
+            else:
+                run.lines.insert(0, label + (f": {error}" if error else ""))
         if data.get("url"):
             run.lines.append(data["url"])
         return run.finish(f"CI {run_id} {state} | {len(failed)}/{len(jobs)} jobs failed")

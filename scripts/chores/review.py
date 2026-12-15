@@ -14,8 +14,8 @@ from .usage import model_counts
 def _verdict(result: str) -> str:
     for line in result.splitlines():
         plain = line.strip(" #*_`")
-        if re.match(r"(?i)^(?:verdict\b|PASS\b|CHANGES\b|BLOCKED\b)", plain):
-            match = re.search(r"\b(PASS|CHANGES|BLOCKED)\b", plain)
+        if re.search(r"(?i)\bverdict\b|\breview:|^(?:PASS|CHANGES|BLOCKED)\b", plain):
+            match = re.search(r"\b(PASS|CHANGES|BLOCKED)\b(?! is cleared)", plain)
             if match:
                 return match[1]
     return "UNKNOWN"

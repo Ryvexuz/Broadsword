@@ -29,6 +29,7 @@ class ChoreResult(TypedDict):
 
 Chore = Callable[..., ChoreResult]
 _F = TypeVar("_F", bound=Chore)
+CHORE: dict[str, dict[str, Any]] = {}
 
 
 def header(output: str, **meanings: str) -> Callable[[_F], _F]:
@@ -40,8 +41,9 @@ def header(output: str, **meanings: str) -> Callable[[_F], _F]:
             params.append(dict(name=p.name, type=p.annotation, required=required,
                                keyword_only=p.kind is p.KEYWORD_ONLY,
                                default=None if required else p.default, meaning=meanings[p.name]))
-        setattr(fn, "CHORE", dict(name=fn.__name__, description=inspect.getdoc(fn),
-                                  parameters=params, output=output))
+        CHORE[fn.__name__] = dict(name=fn.__name__, description=inspect.getdoc(fn),
+                                  parameters=params, output=output)
+        setattr(fn, "CHORE", CHORE[fn.__name__])
         return fn
     return describe
 
@@ -58,7 +60,7 @@ def cli(*functions: Chore) -> None:
         p = sub.add_parser(fn.__name__) if sub else parser
         p.description = fn.__doc__
         p.set_defaults(function=fn)
-        for arg in getattr(fn, "CHORE")["parameters"]:
+        for arg in CHORE[fn.__name__]["parameters"]:
             name, kind = arg["name"], arg["type"]
             options: dict[str, Any] = {"help": arg["meaning"]}
             if not arg["required"]:
@@ -120,17 +122,27 @@ class Run:
         self.write(f"\n[{step}] $ {shlex.join(argv)}")
         start = time.monotonic()
         try:
-            proc = subprocess.run(
-                argv, cwd=cwd, env=env, input=stdin.encode() if stdin is not None else b"",
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE if separate else subprocess.STDOUT,
-            )
-            out = proc.stdout.decode("utf-8", "replace")
+            # Keep build and test output visible on disk even during a long run.
+            # JSON and patch consumers need stdout free of stderr diagnostics.
+            with self.path.open("a+b") as log:
+                start_pos = log.tell()
+                proc = subprocess.run(
+                    argv, cwd=cwd, env=env, input=stdin.encode() if stdin is not None else b"",
+                    stdout=subprocess.PIPE if separate else log,
+                    stderr=subprocess.PIPE if separate else subprocess.STDOUT,
+                )
+                if separate:
+                    log.write(proc.stdout + proc.stderr)
+                    out = proc.stdout.decode("utf-8", "replace")
+                else:
+                    log.seek(start_pos)
+                    out = log.read().decode("utf-8", "replace")
             err = (proc.stderr or b"").decode("utf-8", "replace")
             result = subprocess.CompletedProcess(argv, proc.returncode, out, err)
         except OSError as exc:
             result = subprocess.CompletedProcess(argv, 127, "", str(exc))
-        self.write(result.stdout + result.stderr)
-        self.write(f"[{step}] exit {result.returncode} in {time.monotonic() - start:.3f}s")
+            self.write(str(exc))
+        self.write(f"\n[{step}] exit {result.returncode} in {time.monotonic() - start:.3f}s")
         if result.returncode:
             self.fail(step, diagnostic(result.stderr or result.stdout) or f"exit {result.returncode}")
         return result
