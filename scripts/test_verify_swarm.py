@@ -543,7 +543,14 @@ fn must_be_filtered() { panic!("lost the test arguments"); }
 """,
             encoding="utf-8",
         )
-        build = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "build")).resolve()
+        # Share a real Cargo cache across both invocations, but keep poisoned
+        # artifacts out of other builds. Cargo must create the target itself
+        # for its cleanup safety tag to exist even under a pre-created cache.
+        cache = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "build")).resolve()
+        cache.mkdir(parents=True, exist_ok=True)
+        probe = tempfile.TemporaryDirectory(dir=cache, prefix="swarm-")
+        self.addCleanup(probe.cleanup)
+        build = Path(probe.name) / "target"
         args = ("cargo", "test", "--offline", "--lib", "--manifest-path", str(folder / "Cargo.toml"))
         if poison_dep:
             args += ("--release",)
@@ -607,6 +614,16 @@ fn must_be_filtered() { panic!("lost the test arguments"); }
         self.assertFalse((folder / "ran").exists(), "stale dependency information was ignored")
         self.assertFalse(report["ok"])
         self.assertIn(str(exe.with_suffix(".d")), report["lanes"][0]["error"])
+
+    def test_foreign_source_in_windows_short_temp_path(self) -> None:
+        active = VS._norm_fs_path(r"C:\Users\runneradmin\AppData\Local\Temp\project")
+        foreign = r"C:\Users\RUNNER~1\AppData\Local\Temp\project\worktrees\other\src\lib.rs"
+        exe = self.root / "probe.exe"
+        exe.write_bytes(b"\0" + foreign.encode() + b"\0")
+        self.assertEqual(VS._foreign_source(exe, active), foreign)
+        dep = exe.with_suffix(".d")
+        dep.write_bytes(f"probe.exe: {active}/src/lib.rs {foreign}\n".encode())
+        self.assertEqual(VS._foreign_source(dep, active), foreign)
 
     def test_sanitize_foreign_build_artifacts_only_removes_stale_worktree_bins(self) -> None:
         deps = self.root / "build" / "debug" / "deps"

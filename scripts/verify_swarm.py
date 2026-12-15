@@ -111,7 +111,7 @@ class ExecutionResult:
 # Do not parse the end of an http:// URL as a Windows drive prefix.
 _PATH_RUN_RE = re.compile(
     rb"(?:[/\\]{2}\?[/\\])?(?:[A-Za-z]:(?!//)[/\\]|/(?:Users|home|tmp|var|mnt)/)"
-    rb"(?:(?![A-Za-z]:[/\\])[A-Za-z0-9_./\\ +@()\x80-\xff-]){6,}"
+    rb"(?:(?![A-Za-z]:[/\\])[A-Za-z0-9_./\\ +@()~\x80-\xff-]){6,}"
 )
 
 
@@ -753,7 +753,7 @@ def subprocess_executor(
     cwd: Path,
     env: Mapping[str, str],
 ) -> ExecutionResult:
-    t0 = time.monotonic()
+    t0 = time.perf_counter()
     proc = subprocess.Popen(
         list(argv),
         cwd=str(cwd),
@@ -787,7 +787,7 @@ def subprocess_executor(
 
     t_out.join()
     t_err.join()
-    duration_s = time.monotonic() - t0
+    duration_s = time.perf_counter() - t0
     return ExecutionResult(
         returncode=proc.returncode if proc.returncode is not None else 1,
         stdout="".join(out_chunks),
@@ -896,8 +896,8 @@ def run_swarm(
     base_env["CARGO_TARGET_DIR"] = str(target_dir)
     base_env["CARGO_BUILD_JOBS"] = str(cargo_build_jobs)
 
-    # Telemetry & scheduling state
-    t_start = time.monotonic()
+    # Use the high-resolution performance counter for sub-tick lanes on Windows.
+    t_start = time.perf_counter()
     last_tick = t_start
     lock = threading.Lock()
     cond = threading.Condition(lock)
@@ -988,12 +988,12 @@ def run_swarm(
             attempt = 0
             while True:
                 record["retries"] = attempt
-                started = time.monotonic()
+                started = time.perf_counter()
                 try:
                     res = exec_fn(argv, cwd, env)
                 except BaseException as exc:
                     # No child exit code exists when the launch itself fails.
-                    record["duration_s"] = round(time.monotonic() - started, 4)
+                    record["duration_s"] = round(time.perf_counter() - started, 4)
                     record["error"] = (
                         f"command `{' '.join(cmd.argv)}` in `{cwd}`: {type(exc).__name__}: {exc}"
                     )
@@ -1061,7 +1061,7 @@ def run_swarm(
         # Caller holds cond. Release both reservations and publish the terminal
         # state before the scheduler can dispatch another lane.
         nonlocal active_workers, active_cargo, total_retries, peak_rss_mib, abort_new
-        _account_interval(time.monotonic())
+        _account_interval(time.perf_counter())
         active_workers -= 1
         if lane_map[name].uses_cargo:
             active_cargo -= 1
@@ -1075,7 +1075,7 @@ def run_swarm(
         cond.notify_all()
 
     def _run_one_lane(name: str) -> None:
-        start = time.monotonic()
+        start = time.perf_counter()
         result = _lane_result(name, "failed")
         try:
             _execute_lane(name, result)
@@ -1084,13 +1084,13 @@ def run_swarm(
             # leave a failure report and wake the scheduler.
             result.update(status="failed", error=f"{type(exc).__name__}: {exc}")
         finally:
-            result["duration_s"] = round(time.monotonic() - start, 4)
+            result["duration_s"] = round(time.perf_counter() - start, 4)
             with cond:
                 _finish_lane(name, result)
 
     with cond:
         while True:
-            now = time.monotonic()
+            now = time.perf_counter()
             _account_interval(now)
 
             # Topological order settles blocked dependencies in a single pass.
@@ -1138,7 +1138,7 @@ def run_swarm(
     for t in running_threads:
         t.join()
 
-    wall_s = max(1e-6, time.monotonic() - t_start)
+    wall_s = max(1e-6, time.perf_counter() - t_start)
     lanes_passed = sum(1 for r in lane_results.values() if r["status"] == "passed")
     lanes_failed = sum(1 for r in lane_results.values() if r["status"] == "failed")
     lanes_blocked = sum(1 for r in lane_results.values() if r["status"] == "blocked")
