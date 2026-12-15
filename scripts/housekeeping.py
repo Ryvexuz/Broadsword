@@ -856,6 +856,7 @@ def run_cargo_sweep(
     cargo_sweep_bin: Path | None = None,
 ) -> dict:
     """Run cargo-sweep fail-closed against verified workspace manifests (--dry-run default)."""
+    supplied_root = root.absolute()
     root = validated_root(root)
     cfg = load_config(root)
     days = cfg.sweep_older_than_days if older_than_days is None else float(older_than_days)
@@ -878,7 +879,13 @@ def run_cargo_sweep(
             if (cand / "Cargo.toml").is_file() and not is_link_or_reparse(cand):
                 manifest_dirs.append(_validate_manifest_dir(root, cand))
     else:
-        manifest_dirs = [_validate_manifest_dir(root, m) for m in manifests]
+        manifest_dirs = []
+        for manifest in manifests:
+            # Windows may expand an 8.3 root (e.g. RUNNER~1) during validation.
+            # Rebase only that prefix, leaving traversal and links visible to the validator.
+            if manifest.is_relative_to(supplied_root):
+                manifest = manifest.relative_to(supplied_root)
+            manifest_dirs.append(_validate_manifest_dir(root, manifest))
 
     exe = find_cargo_sweep(cargo_sweep_bin)
     mode = "apply" if apply else "dry-run"

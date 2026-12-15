@@ -325,9 +325,10 @@ class HousekeepingTests(unittest.TestCase):
                 report = hk.run_clean(self.root, apply=True, include_reproducible_build=True, prune_cargo_age=True)
                 self.assertEqual(report["deleted_files"], 0)
                 self.assertEqual(artifact.read_bytes(), b"worktree output")
-                self.assertIn(str(self.root / name), report["errors"][0])
-                self.assertEqual(report["cargo_unit_prune"]["active_locks"], [str(self.root / name)])
-                self.assertIn(str(self.root / name), report["cargo_unit_prune"]["errors"][0])
+                lock = str(self.root.resolve(strict=True) / name)
+                self.assertIn(lock, report["errors"][0])
+                self.assertEqual(report["cargo_unit_prune"]["active_locks"], [lock])
+                self.assertIn(lock, report["cargo_unit_prune"]["errors"][0])
             unlocked = hk.run_clean(self.root, apply=True, include_reproducible_build=True)
             self.assertEqual(unlocked["deleted_files"], 1)
             self.assertFalse(artifact.exists())
@@ -426,6 +427,8 @@ class HousekeepingTests(unittest.TestCase):
         with self.assertRaises(hk.SafetyError):
             hk.run_cargo_sweep(self.root, manifests=[Path("../outside")])
         with self.assertRaises(hk.SafetyError):
+            hk.run_cargo_sweep(self.root, manifests=[self.root / "projects/.."])
+        with self.assertRaises(hk.SafetyError):
             hk.run_cargo_sweep(self.root, manifests=[Path("projects/demo")])
         with self.assertRaises(ValueError):
             hk.run_cargo_sweep(self.root, older_than_days=-1)
@@ -472,7 +475,8 @@ class HousekeepingTests(unittest.TestCase):
         recorded = log_file.read_text(encoding="utf-8")
         self.assertIn("--dry-run", recorded)
         self.assertIn("--time 7", recorded)
-        self.assertIn(str(self.root / "build"), recorded)
+        self.assertEqual(dry["manifests"], [str(self.root.resolve(strict=True))])
+        self.assertIn(str(self.root.resolve(strict=True) / "build"), recorded)
         self.assertTrue(decoy_rlib.exists())
 
         with _held_lock(self.root / "build/debug/.cargo-artifact-lock"):

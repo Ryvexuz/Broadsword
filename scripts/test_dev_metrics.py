@@ -13,14 +13,12 @@ import io
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
-_spec = importlib.util.spec_from_file_location("dev_metrics_under_test", HERE / "dev_metrics.py")
-dm = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(dm)
 
 HEAD = "date_utc\trole\tmodel\ttask\ttokens\tseconds\toutcome\tnote\n"
 
@@ -32,6 +30,24 @@ def scratch_tmp():
     base = HERE.parent / m.group(1)
     base.mkdir(parents=True, exist_ok=True)
     return tempfile.TemporaryDirectory(dir=base, prefix="test-dev-metrics-", ignore_cleanup_errors=True)
+
+
+def setUpModule():
+    # dev_metrics locates state via git at import time. Give it its own checkout
+    # so even tests that read optional run or verdict logs never see local data.
+    global dm
+    tmp = scratch_tmp()
+    unittest.addModuleCleanup(tmp.cleanup)
+    root = pathlib.Path(tmp.name)
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    (root / "state/tasks").mkdir(parents=True)
+    (root / "scripts").mkdir()
+    shutil.copyfile(HERE.parent / "broadsword.toml", root / "broadsword.toml")
+    script = root / "scripts/dev_metrics.py"
+    shutil.copyfile(HERE / script.name, script)
+    spec = importlib.util.spec_from_file_location("dev_metrics_under_test", script)
+    dm = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(dm)
 
 
 def task(tid, status="done", started=1000, ended=1600):
@@ -50,6 +66,9 @@ def run(tid, tokens, role="coder", model="sonnet", seconds="60"):
 
 
 class ModelRows(unittest.TestCase):
+    def test_metrics_root_is_the_scratch_checkout(self):
+        self.assertEqual(dm.ROOT.resolve(), pathlib.Path(dm.__file__).resolve().parents[1])
+
     def test_coder_rows_from_the_runs_file(self):
         with scratch_tmp() as d:
             old = dm.ROOT
