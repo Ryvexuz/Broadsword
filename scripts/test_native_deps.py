@@ -45,6 +45,47 @@ def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _build_receipt_files_list(install_dir: Path) -> list[dict[str, object]]:
+    """Build a NE-H `common.sh`-compatible `files[]` list for a source-build prefix."""
+    entries: list[dict[str, object]] = []
+    for root_dir, dirnames, filenames in os.walk(install_dir, followlinks=False):
+        root_p = Path(root_dir)
+        kept_dirs: list[str] = []
+        for dname in sorted(dirnames):
+            dpath = root_p / dname
+            if dpath.is_symlink():
+                entries.append({
+                    "path": dpath.relative_to(install_dir).as_posix(),
+                    "kind": "symlink",
+                    "target": os.readlink(dpath),
+                })
+            else:
+                kept_dirs.append(dname)
+        dirnames[:] = kept_dirs
+        for fname in sorted(filenames):
+            fpath = root_p / fname
+            rel = fpath.relative_to(install_dir).as_posix()
+            if rel == MOD.BUILD_RECEIPT_NAME:
+                continue
+            if fpath.is_symlink():
+                entries.append({
+                    "path": rel,
+                    "kind": "symlink",
+                    "target": os.readlink(fpath),
+                })
+            else:
+                st = fpath.lstat()
+                entries.append({
+                    "path": rel,
+                    "kind": "file",
+                    "mode": f"{stat.S_IMODE(st.st_mode) & 0o777:04o}",
+                    "size": st.st_size,
+                    "sha256": _sha256_bytes(fpath.read_bytes()),
+                })
+    entries.sort(key=lambda item: str(item["path"]))
+    return entries
+
+
 def _make_zip_bytes(
     entries: dict[str, bytes],
     *,
@@ -1147,7 +1188,7 @@ class NativeDepsTests(unittest.TestCase):
             with self.assertRaisesRegex(MOD.NativeDepsError, "platform mismatch"):
                 MOD.fetch_package(mf, ff_pkg)
 
-            # Valid build-receipt.json stages cleanly and caches
+            # Missing `files` list in build-receipt.json fails closed
             (ff_install / MOD.BUILD_RECEIPT_NAME).write_text(
                 json.dumps({
                     "package": "ffmpeg-lgpl",
@@ -1155,6 +1196,23 @@ class NativeDepsTests(unittest.TestCase):
                     "source_url": "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz",
                     "sha256": src_sha,
                     "configure_flags": ["--disable-gpl", "--enable-shared"],
+                }),
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(MOD.NativeDepsError, "files"):
+                MOD.fetch_package(mf, ff_pkg)
+
+            # Valid build-receipt.json (with files[] matching prefix) stages cleanly and caches
+            ff_files = _build_receipt_files_list(ff_install)
+            (ff_install / MOD.BUILD_RECEIPT_NAME).write_text(
+                json.dumps({
+                    "package": "ffmpeg-lgpl",
+                    "platform": "linux-x86_64",
+                    "source_url": "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz",
+                    "sha256": src_sha,
+                    "configure_flags": ["--disable-gpl", "--enable-shared"],
+                    "file_count": len(ff_files),
+                    "files": ff_files,
                 }),
                 encoding="utf-8",
             )
@@ -1173,13 +1231,14 @@ class NativeDepsTests(unittest.TestCase):
             self.assertEqual(receipt["install_prefix"], "ffmpeg-lgpl-9.1-linux-x86_64")
             self.assertIn("cached", MOD.fetch_package(mf, ff_pkg))
 
-            # Multi-source source-build (proj-gdal) verifies both pinned sources
+            # Multi-source source-build (proj-gdal) verifies both pinned sources and files[]
             pg_install = prefix_root / "proj-gdal-9.9.0-3.13.3-linux-x86_64"
             (pg_install / "lib").mkdir(parents=True)
             (pg_install / "share" / "doc" / "proj").mkdir(parents=True)
             (pg_install / "share" / "doc" / "proj" / "COPYING").write_text("MIT\n", encoding="utf-8")
             (pg_install / "lib" / "libproj.so.25").write_bytes(b"ELF-proj")
             (pg_install / "lib" / "libgdal.so.39").write_bytes(b"ELF-gdal")
+            pg_files = _build_receipt_files_list(pg_install)
             (pg_install / MOD.BUILD_RECEIPT_NAME).write_text(
                 json.dumps({
                     "package": "proj-gdal",
@@ -1188,6 +1247,8 @@ class NativeDepsTests(unittest.TestCase):
                         {"url": "https://download.osgeo.org/proj/proj-9.9.0.tar.gz", "sha256": proj_sha},
                         {"url": "https://download.osgeo.org/gdal/3.13.3/gdal-3.13.3.tar.xz", "sha256": gdal_sha},
                     ],
+                    "file_count": len(pg_files),
+                    "files": pg_files,
                 }),
                 encoding="utf-8",
             )
@@ -1204,6 +1265,197 @@ class NativeDepsTests(unittest.TestCase):
         self._write_manifest(manifest_body.replace("ffmpeg-lgpl-9.1-linux-x86_64", "../escape"))
         with self.assertRaises(MOD.NativeDepsError):
             MOD.verify_manifest(root=self.root, target_platform="linux-x86_64")
+
+    def test_source_build_staging_rejects_changed_byte_and_extra_file_in_prefix(self):
+        src_sha = "a" * 64
+        prefix_root = self.root / "sdk-prefix-verify"
+        ff_install = prefix_root / "ffmpeg-lgpl-9.1-linux-x86_64"
+        (ff_install / "bin").mkdir(parents=True)
+        (ff_install / "lib").mkdir(parents=True)
+        (ff_install / "include" / "libavcodec").mkdir(parents=True)
+        (ff_install / "LICENSE.txt").write_text("LGPL-3.0-or-later\n", encoding="utf-8")
+        ff_bin = ff_install / "bin" / "ffmpeg"
+        ff_bin.write_text("#!/bin/sh\necho ffmpeg 9.1\n", encoding="utf-8")
+        if os.name != "nt":
+            os.chmod(ff_bin, 0o755)
+        avcodec_real = ff_install / "lib" / "libavcodec.so.63.0.0"
+        avcodec_real.write_bytes(b"ELF-avcodec-v1")
+        avcodec_link = ff_install / "lib" / "libavcodec.so.63"
+        if os.name != "nt":
+            os.symlink("libavcodec.so.63.0.0", avcodec_link)
+        else:
+            avcodec_link.write_bytes(b"ELF-avcodec-v1")
+        header = ff_install / "include" / "libavcodec" / "avcodec.h"
+        header.write_text("// header\n", encoding="utf-8")
+
+        files_list = _build_receipt_files_list(ff_install)
+        (ff_install / MOD.BUILD_RECEIPT_NAME).write_text(
+            json.dumps({
+                "package": "ffmpeg-lgpl",
+                "version": "9.1",
+                "platform": "linux-x86_64",
+                "source_url": "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz",
+                "sha256": src_sha,
+                "file_count": len(files_list),
+                "files": files_list,
+            }),
+            encoding="utf-8",
+        )
+
+        self._write_manifest(
+            "schema_version = 1\n\n"
+            "[[packages]]\n"
+            'id = "ffmpeg-lgpl"\n'
+            'version = "9.1"\n'
+            'license = "LGPL-3.0-or-later"\n'
+            'linkage = "dynamic-lgpl"\n'
+            'broadsword_key = "native_ffmpeg_dir"\n'
+            'rel_dir = "shared/native/ffmpeg-lgpl-9.1"\n'
+            'url = "https://example.invalid/ffmpeg-win.zip"\n'
+            f'sha256 = "{"d" * 64}"\n'
+            'license_files = ["LICENSE.txt"]\n'
+            'required_paths = ["bin/avcodec-63.dll"]\n\n'
+            "[packages.targets.linux-x86_64]\n"
+            'kind = "source-build"\n'
+            'version = "9.1"\n'
+            'source_url = "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz"\n'
+            f'sha256 = "{src_sha}"\n'
+            'build_script = "native/build/build-ffmpeg-lgpl.sh"\n'
+            'install_prefix = "ffmpeg-lgpl-9.1-linux-x86_64"\n'
+            'license_files = ["LICENSE.txt"]\n'
+            'required_paths = ["bin/ffmpeg", "lib/libavcodec.so.63", "include/libavcodec/avcodec.h"]\n'
+        )
+        mf = MOD.verify_manifest(root=self.root, target_platform="linux-x86_64")
+        ff_pkg = mf.packages[0]
+        staged_dir = self.root / ff_pkg.rel_dir
+
+        with mock.patch.dict(os.environ, {"BROADSWORD_SDK_PREFIX": str(prefix_root)}):
+            # 1. Single changed byte (same file length) in prefix MUST fail closed
+            avcodec_real.write_bytes(b"ELF-avcodec-v2")
+            with self.assertRaisesRegex(MOD.NativeDepsError, "SHA-256 mismatch"):
+                MOD.fetch_package(mf, ff_pkg)
+            self.assertFalse(staged_dir.exists())
+            avcodec_real.write_bytes(b"ELF-avcodec-v1")
+
+            # 2. Extra unrecorded file in prefix MUST fail closed
+            extra = ff_install / "lib" / "leftover_untracked.so"
+            extra.write_bytes(b"unexpected-bytes")
+            with self.assertRaisesRegex(MOD.NativeDepsError, "unexpected staged file"):
+                MOD.fetch_package(mf, ff_pkg)
+            self.assertFalse(staged_dir.exists())
+            extra.unlink()
+
+            # 3. Missing file recorded in files[] MUST fail closed
+            header.unlink()
+            with self.assertRaisesRegex(MOD.NativeDepsError, "missing staged file"):
+                MOD.fetch_package(mf, ff_pkg)
+            self.assertFalse(staged_dir.exists())
+            header.write_text("// header\n", encoding="utf-8")
+
+            if os.name != "nt":
+                # 4. Changed Unix mode (0755 -> 0644) MUST fail closed
+                os.chmod(ff_bin, 0o644)
+                with self.assertRaisesRegex(MOD.NativeDepsError, "mode mismatch"):
+                    MOD.fetch_package(mf, ff_pkg)
+                self.assertFalse(staged_dir.exists())
+                os.chmod(ff_bin, 0o755)
+
+                # 5. Changed symlink target MUST fail closed
+                avcodec_link.unlink()
+                os.symlink("../LICENSE.txt", avcodec_link)
+                with self.assertRaisesRegex(MOD.NativeDepsError, "symlink target mismatch"):
+                    MOD.fetch_package(mf, ff_pkg)
+                self.assertFalse(staged_dir.exists())
+                avcodec_link.unlink()
+                os.symlink("libavcodec.so.63.0.0", avcodec_link)
+
+            # 6. Exact match succeeds and passes strict status
+            self.assertIn("source-build", MOD.fetch_package(mf, ff_pkg))
+            self.assertEqual(MOD.package_status(mf)[0]["state"], "staged")
+
+    @unittest.skipIf(os.name == "nt", "POSIX symlink health check test")
+    def test_health_check_preserves_symlink_argv0_and_enforces_containment(self):
+        # Simulate LLVM's `bin/ld.lld -> lld` multi-call binary: fails if invoked as `lld`.
+        lld_script = (
+            b"#!/bin/sh\n"
+            b'name=$(basename "$0")\n'
+            b'if [ "$name" != "ld.lld" ]; then\n'
+            b'  echo "lld is a generic driver; got argv[0]=$0" >&2\n'
+            b"  exit 1\n"
+            b"fi\n"
+            b'case "$0" in\n'
+            b"  */bin/ld.lld) echo \"LLD 23.1.7 ($0)\" ;;\n"
+            b'  *) echo "unexpected path $0" >&2; exit 2 ;;\n'
+            b"esac\n"
+        )
+        payload = _make_tar_gz_bytes(
+            {
+                "llvm-23/LICENSE.TXT": b"Apache-2.0-with-LLVM-exception\n",
+                "llvm-23/bin/lld": lld_script,
+            },
+            modes={"llvm-23/LICENSE.TXT": 0o644, "llvm-23/bin/lld": 0o755},
+            symlinks={"llvm-23/bin/ld.lld": "lld"},
+            compression="gz",
+        )
+        arc_path = self.root / "scratch" / "llvm-multicall.tar.gz"
+        arc_path.write_bytes(payload)
+        self._write_manifest(
+            "schema_version = 1\n\n"
+            "[[packages]]\n"
+            'id = "lldb-dap"\n'
+            'version = "23.1.7"\n'
+            'license = "Apache-2.0-with-LLVM-exception"\n'
+            'linkage = "tool-process"\n'
+            'broadsword_key = "native_lldb_dap_dir"\n'
+            f'url = {json.dumps(arc_path.as_uri())}\n'
+            f'sha256 = {json.dumps(_sha256_bytes(payload))}\n'
+            'rel_dir = "shared/native/lldb-dap-23.1.7"\n'
+            'strip_prefix = "llvm-23"\n'
+            'license_files = ["LICENSE.TXT"]\n'
+            'required_paths = ["bin/ld.lld"]\n'
+            'health_checks = [["bin/ld.lld", "--version"]]\n'
+        )
+        mf = MOD.verify_manifest(root=self.root, allow_local_urls=True)
+        pkg = mf.packages[0]
+        msg = MOD.fetch_package(mf, pkg)
+        self.assertIn("staged", msg)
+        self.assertEqual(MOD.package_status(mf)[0]["state"], "staged")
+
+        # Containment check must still reject an escaping symlink target without executing it.
+        marker = self.root / "scratch" / "escaped_ran"
+        outside_tool = self.root / "scratch" / "outside_lld"
+        outside_tool.write_text(f"#!/bin/sh\ntouch {marker}\nexit 0\n", encoding="utf-8")
+        os.chmod(outside_tool, 0o755)
+        fake_stage = self.root / "scratch" / "escape_stage"
+        (fake_stage / "bin").mkdir(parents=True)
+        os.symlink(str(outside_tool), fake_stage / "bin" / "ld.lld")
+        with self.assertRaisesRegex(MOD.NativeDepsError, "health check executable missing in staged tree"):
+            MOD._run_pkg_health_checks(fake_stage, pkg)
+        self.assertFalse(marker.exists())
+
+    def test_pre_platform_receipt_reports_unverified_not_wrong_platform(self):
+        manifest, pkg, target = self._stage_local_clap()
+        receipt_path = target / MOD.RECEIPT_NAME
+        current = json.loads(receipt_path.read_text(encoding="utf-8"))
+        # Simulate base-version Windows/pre-NE-02 receipt: has files_sha256 & extraction, no platform/files_mode
+        pre_platform = {
+            k: v
+            for k, v in current.items()
+            if k not in ("platform", "files_mode", "symlinks")
+        }
+        raw_bytes = (json.dumps(pre_platform, indent=2) + "\n").encode("utf-8")
+        receipt_path.write_bytes(raw_bytes)
+
+        state = MOD.package_status(manifest)[0]["state"]
+        self.assertEqual(state, "unverified (receipt predates platform/files_mode; re-fetch)")
+        self.assertNotIn("wrong platform", state)
+        self.assertFalse(MOD._receipt_matches(target, pkg))
+        with self.assertRaisesRegex(MOD.NativeDepsError, "predates platform/files_mode"):
+            MOD.sanitize_staged_package(manifest, pkg)
+        self.assertEqual(receipt_path.read_bytes(), raw_bytes)
+        # Re-fetch upgrades cleanly to staged
+        self.assertIn("staged", MOD.fetch_package(manifest, pkg))
+        self.assertEqual(MOD.package_status(manifest)[0]["state"], "staged")
 
     @unittest.skipIf(os.name == "nt", "POSIX execute-bit preservation test")
     def test_zip_and_tar_preserve_execute_bits_and_strict_status_catches_mode_drift(self):
@@ -1387,10 +1639,11 @@ class NativeDepsTests(unittest.TestCase):
         if os.name == "nt":
             return
 
-        # Exercise real 7zz CLI subprocess path (`l -slt` inspection + `x -y -o<dir>` extraction)
+        # Exercise real 7zz CLI subprocess path (`l -slt` with realistic Attributes output + `x -y -o<dir>`)
         # using a real executable helper script backed by a zip payload.
         fake_bin = self.root / "scratch" / "bin7z"
         fake_bin.mkdir(parents=True)
+        extract_marker = self.root / "scratch" / "7zz_extract_invoked"
         helper_7zz = fake_bin / "7zz"
         helper_7zz.write_text(
             f"#!{sys.executable}\n"
@@ -1409,9 +1662,12 @@ class NativeDepsTests(unittest.TestCase):
             "        print(f'Path = {info.filename}')\n"
             "        mode = (info.external_attr >> 16) & 0o177777\n"
             "        if stat.S_IFMT(mode) == stat.S_IFLNK:\n"
-            "            print(f'Symbolic Link = {zf.read(info).decode()}')\n"
+            "            print('Attributes = L_ lrwxrwxrwx')\n"
+            "        else:\n"
+            "            print(f'Attributes = A_ {stat.filemode(stat.S_IFREG | (mode & 0o777 or 0o644))}')\n"
             "        print()\n"
             "elif cmd == 'x':\n"
+            f"    Path({str(extract_marker)!r}).write_text('ran', encoding='utf-8')\n"
             "    out = Path([a[2:] for a in sys.argv if a.startswith('-o')][0])\n"
             "    for info in zf.infolist():\n"
             "        dst = out / info.filename\n"
@@ -1432,11 +1688,8 @@ class NativeDepsTests(unittest.TestCase):
             _make_zip_bytes(
                 {"pkg/bin/run": b"#!/bin/sh\necho hi\n", "pkg/lib/libx.so.1": b"ELF"},
                 modes={"pkg/bin/run": 0o755, "pkg/lib/libx.so.1": 0o644},
-                symlinks={"pkg/lib/libx.so": "libx.so.1"},
             )
         )
-        bad_link_7z = self.root / "scratch" / "badlink.7z"
-        bad_link_7z.write_bytes(_make_zip_bytes({"pkg/a.txt": b"ok"}, symlinks={"pkg/esc": "../../etc/passwd"}))
         corrupt_7z = self.root / "scratch" / "corrupt.7z"
         corrupt_7z.write_bytes(b"not a valid archive")
 
@@ -1445,16 +1698,100 @@ class NativeDepsTests(unittest.TestCase):
                 dest_p = Path(dest)
                 MOD.extract_archive(good_7z, dest_p, "pkg")
                 self.assertEqual(stat.S_IMODE((dest_p / "bin" / "run").lstat().st_mode), 0o755)
-                self.assertTrue((dest_p / "lib" / "libx.so").is_symlink())
-                self.assertEqual(os.readlink(dest_p / "lib" / "libx.so"), "libx.so.1")
-            with tempfile.TemporaryDirectory() as dest:
-                dest_p = Path(dest)
-                with self.assertRaisesRegex(MOD.NativeDepsError, "escapes staged tree"):
-                    MOD.extract_archive(bad_link_7z, dest_p, "pkg")
-                self.assertEqual(list(dest_p.iterdir()), [])
+                self.assertEqual((dest_p / "lib" / "libx.so.1").read_bytes(), b"ELF")
             with tempfile.TemporaryDirectory() as dest:
                 with self.assertRaisesRegex(MOD.NativeDepsError, "failed to inspect 7z archive"):
                     MOD.extract_archive(corrupt_7z, Path(dest), "pkg")
+
+    def test_7z_rejects_symlinks_from_attributes_and_py7zr_without_extracting(self):
+        if os.name != "nt":
+            fake_bin = self.root / "scratch" / "bin7z_sym"
+            fake_bin.mkdir(parents=True)
+            extract_marker = self.root / "scratch" / "7zz_sym_extract_invoked"
+            helper_7zz = fake_bin / "7zz"
+            helper_7zz.write_text(
+                f"#!{sys.executable}\n"
+                "import stat, sys, zipfile\n"
+                "from pathlib import Path\n"
+                "cmd = sys.argv[1]\n"
+                "arc = Path(sys.argv[-1])\n"
+                "zf = zipfile.ZipFile(arc, 'r')\n"
+                "if cmd == 'l':\n"
+                "    print('----------')\n"
+                "    for info in zf.infolist():\n"
+                "        print(f'Path = {info.filename}')\n"
+                "        mode = (info.external_attr >> 16) & 0o177777\n"
+                "        if stat.S_IFMT(mode) == stat.S_IFLNK:\n"
+                "            # Real 7zz prints Attributes without a Symbolic Link target line\n"
+                "            print('Attributes = L_ lrwxrwxrwx')\n"
+                "        else:\n"
+                "            print('Attributes = A_ -rw-r--r--')\n"
+                "        print()\n"
+                "elif cmd == 'x':\n"
+                f"    Path({str(extract_marker)!r}).write_text('ran', encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+            os.chmod(helper_7zz, 0o755)
+
+            # Both in-tree symlinks and symlinked-parent writes must be rejected BEFORE 7zz x runs.
+            sym_in_tree = self.root / "scratch" / "sym_in_tree.7z"
+            sym_in_tree.write_bytes(
+                _make_zip_bytes({"pkg/lib/libx.so.1": b"ELF"}, symlinks={"pkg/lib/libx.so": "libx.so.1"})
+            )
+            sym_parent_escape = self.root / "scratch" / "sym_parent.7z"
+            sym_parent_escape.write_bytes(
+                _make_zip_bytes({"pkg/sub/pwn.txt": b"evil"}, symlinks={"pkg/sub": ".."})
+            )
+
+            with mock.patch.object(MOD, "_find_7z_bin", return_value=str(helper_7zz)):
+                for arc in (sym_in_tree, sym_parent_escape):
+                    extract_marker.unlink(missing_ok=True)
+                    with self.subTest(archive=arc.name), tempfile.TemporaryDirectory() as dest:
+                        dest_p = Path(dest)
+                        with self.assertRaisesRegex(MOD.NativeDepsError, "7z archive symlink"):
+                            MOD.extract_archive(arc, dest_p, "pkg")
+                        self.assertFalse(
+                            extract_marker.exists(),
+                            f"7zz x must not be invoked when {arc.name} contains a symlink",
+                        )
+                        self.assertEqual(list(dest_p.iterdir()), [])
+
+        # Also verify py7zr fallback rejects symlinks before calling extractall()
+        extracted_flag = {"called": False}
+
+        class _FakeFileInfo:
+            def __init__(self, filename: str, is_symlink: bool = False):
+                self.filename = filename
+                self.is_symlink = is_symlink
+
+        class _FakeSevenZipFile:
+            def __init__(self, path, mode="r"):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def list(self):
+                return [_FakeFileInfo("pkg/a.txt", False), _FakeFileInfo("pkg/sub", True)]
+
+            def extractall(self, path):
+                extracted_flag["called"] = True
+
+        fake_py7zr = type("FakePy7zr", (), {"SevenZipFile": _FakeSevenZipFile})
+        dummy_7z = self.root / "scratch" / "py7zr_sym.7z"
+        dummy_7z.write_bytes(b"7z")
+        with (
+            mock.patch.object(MOD, "_find_7z_bin", return_value=None),
+            mock.patch.object(MOD.importlib.util, "find_spec", return_value=object()),
+            mock.patch.dict(sys.modules, {"py7zr": fake_py7zr}),
+            tempfile.TemporaryDirectory() as dest,
+        ):
+            with self.assertRaisesRegex(MOD.NativeDepsError, "7z archive symlink"):
+                MOD.extract_archive(dummy_7z, Path(dest), "pkg")
+        self.assertFalse(extracted_flag["called"])
 
     def test_separate_bridge_output_layer_keeps_strict_status_green_and_catches_tampering(self):
         archive = self.root / "scratch" / "ocio.zip"
@@ -1597,24 +1934,30 @@ class NativeDepsTests(unittest.TestCase):
         self.assertEqual((target / MOD.RECEIPT_NAME).read_bytes(), orig_receipt)
         self.assertEqual(MOD.package_status(manifest)[0]["state"], "staged")
 
-    def test_manifest_patch_applies_and_validates_on_linux_and_windows(self):
-        patch_path = ROOT / "review" / "linux-native" / "NE-02-manifest.patch"
-        self.assertTrue(patch_path.is_file(), f"missing proposed manifest patch at {patch_path}")
-        if shutil.which("patch") is None:
-            self.fail("`patch` CLI is required to verify NE-02-manifest.patch")
-
-        patched_root = self.root / "patched-repo"
+    def _verify_linux_and_windows_manifest_copy(
+        self, label: str, manifest_src: Path, patch_path: Path
+    ) -> tuple[Path, bool]:
+        patched_root = self.root / f"patched-repo-{label}"
         (patched_root / "native").mkdir(parents=True)
         shutil.copy2(ROOT / "broadsword.toml", patched_root / "broadsword.toml")
-        shutil.copy2(ROOT / "native" / "manifest.toml", patched_root / "native" / "manifest.toml")
-        res = subprocess.run(
-            ["patch", "-p1", "-i", str(patch_path)],
-            cwd=patched_root,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(res.returncode, 0, f"patch failed: {res.stdout}\n{res.stderr}")
+        copied_manifest = patched_root / "native" / "manifest.toml"
+        shutil.copy2(manifest_src, copied_manifest)
+
+        already_has_linux = "[packages.targets.linux-x86_64]" in copied_manifest.read_text(encoding="utf-8")
+        applied_patch = False
+        if not already_has_linux:
+            self.assertTrue(patch_path.is_file(), f"missing proposed manifest patch at {patch_path}")
+            if shutil.which("patch") is None:
+                self.fail("`patch` CLI is required to verify NE-02-manifest.patch")
+            res = subprocess.run(
+                ["patch", "-p1", "-i", str(patch_path)],
+                cwd=patched_root,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, f"patch failed: {res.stdout}\n{res.stderr}")
+            applied_patch = True
 
         mf_linux = MOD.verify_manifest(root=patched_root, target_platform="linux-x86_64")
         self.assertEqual(len(mf_linux.packages), 10)
@@ -1642,6 +1985,26 @@ class NativeDepsTests(unittest.TestCase):
         # Unsupported platform fails closed
         with self.assertRaisesRegex(MOD.NativeDepsError, "no target defined for platform 'macos-aarch64'"):
             MOD.verify_manifest(root=patched_root, target_platform="macos-aarch64")
+        return copied_manifest, applied_patch
+
+    def test_manifest_patch_applies_and_validates_on_linux_and_windows(self):
+        patch_path = ROOT / "review" / "linux-native" / "NE-02-manifest.patch"
+        repo_manifest = ROOT / "native" / "manifest.toml"
+        repo_already_patched = "[packages.targets.linux-x86_64]" in repo_manifest.read_text(encoding="utf-8")
+
+        # State 1: real repo manifest (applies patch before merge; skips patch once already applied)
+        with self.subTest(state="repo-manifest"):
+            result_manifest, applied = self._verify_linux_and_windows_manifest_copy(
+                "repo", repo_manifest, patch_path
+            )
+            self.assertEqual(applied, not repo_already_patched)
+
+        # State 2: already-applied manifest must skip `patch` and still pass all assertions
+        with self.subTest(state="already-applied-manifest"):
+            _, applied_second = self._verify_linux_and_windows_manifest_copy(
+                "already-applied", result_manifest, patch_path
+            )
+            self.assertFalse(applied_second)
 
 
 if __name__ == "__main__":
