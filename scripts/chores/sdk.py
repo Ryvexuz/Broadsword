@@ -38,7 +38,7 @@ def sdk_build(lib: str, *, worktree: Location = ".", jobs: int = 4, check_only: 
     # common.sh opens and locks a second descriptor. Use a private inner
     # lock while flock holds the shared lock around the entire recipe.
     with tempfile.TemporaryDirectory() as tmp:
-        env = dict(os.environ, BROADSWORD_HEAVY_LOCK=str(Path(tmp) / "inner.lock"))
+        env = dict(os.environ, BROADSWORD_HEAVY_LOCK=str(Path(tmp) / "inner.lock")) if lock else None
         build = run.command("build", locked(recipe + ["--jobs", str(jobs)], lock, lock_path),
                             worktree, env=env)
     run.counts["build_ms"] = round((time.monotonic() - start) * 1000)

@@ -5,7 +5,7 @@ from ._common import Chore, ChoreResult
 if TYPE_CHECKING:
     from .api import *
 
-NAMES = ("usage_log", "usage_scan", "check_suite", "pre_push_report", "sdk_build",
+NAMES = ("usage_log", "usage_scan", "log_job", "backfill", "check_suite", "pre_push_report", "sdk_build",
          "safe_commit_push", "review_run", "ci_status")
 __all__ = ["ChoreResult", *NAMES]
 

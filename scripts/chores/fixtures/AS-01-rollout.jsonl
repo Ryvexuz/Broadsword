@@ -1,0 +1,2 @@
+{"type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {"input_tokens": 9257746, "cached_input_tokens": 9103227, "cache_write_input_tokens": 0, "output_tokens": 32557, "reasoning_output_tokens": 11987, "total_tokens": 9290303}}}}
+{"type": "event_msg", "payload": {"type": "task_complete"}}

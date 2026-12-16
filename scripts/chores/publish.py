@@ -15,7 +15,8 @@ class _GitError(Exception):
 
 
 @header("Number of path arguments and temporary_git_dir (0 or 1). First error, commit and verified tips in key_lines.",
-        repo="Local checkout.", paths="Git paths to stage against HEAD.", message="Commit message.",
+        repo="Local checkout root.", paths="Git paths relative to the repo root, staged against HEAD.",
+        message="Commit message.",
         branch="Local and remote branch name.", remote="Named Git remote.", log_dir=LOG_HELP)
 def safe_commit_push(repo: Location, paths: Sequence[Location], message: str, branch: str, *,
                      remote: str = "origin", log_dir: Location | None = None) -> ChoreResult:

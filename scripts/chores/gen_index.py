@@ -26,6 +26,9 @@ Each call returns a `ChoreResult` dictionary with `ok` (bool), `summary` (str),
 `counts` (str to int), `key_lines` (list of str), `wall_s` (seconds elapsed)
 and `log_path` (full output). Locations accept strings and pathlib paths.
 The module CLIs print one JSON result. Append `--help` for arguments.
+Place `--gh` or `--claude` last. The remaining arguments form the command prefix,
+including flags such as `python -c`. Full logs accumulate in `~/.cache/bs-chores/logs`
+or the selected log directory. The tools do not prune them.
 Run `python -B scripts/chores/gen_index.py` to refresh this index and the stub.
 Use `--check` to compare without writing.
 ''']

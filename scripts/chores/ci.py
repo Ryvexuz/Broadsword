@@ -18,9 +18,9 @@ def _error(text: str) -> str:
 
 
 @header("Jobs, failed jobs, first failed job and step, first panic or error, run URL. "
-        "Failed runs use gh's --exit-status. Pending runs return immediately.",
+        "Failed runs use gh's --exit-status. Pending runs set pending=1 and return immediately.",
         repo="Local checkout for gh.", branch="Branch to query, defaults to the current branch.",
-        run_id="Explicit run ID instead of branch lookup.", gh="GitHub CLI executable or argv prefix.",
+        run_id="Explicit run ID instead of branch lookup.", gh="GitHub CLI argv prefix. Put last on CLI.",
         log_dir=LOG_HELP)
 def ci_status(repo: Location, branch: str | None = None, *, run_id: int | None = None,
               gh: Sequence[str] = ("gh",), log_dir: Location | None = None) -> ChoreResult:
@@ -51,7 +51,8 @@ def ci_status(repo: Location, branch: str | None = None, *, run_id: int | None =
         data = json.loads(info.stdout)
         jobs = data["jobs"]
         failed = [j for j in jobs if j.get("conclusion") in ("failure", "timed_out")]
-        run.counts.update(jobs=len(jobs), failed_jobs=len(failed))
+        pending = not data.get("conclusion") and data.get("status") != "completed"
+        run.counts.update(jobs=len(jobs), failed_jobs=len(failed), pending=int(pending))
         state = data.get("conclusion") or data.get("status") or "unknown"
         if failed or state in ("failure", "timed_out", "cancelled"):
             label = "workflow"

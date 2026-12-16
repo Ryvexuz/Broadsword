@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -51,6 +52,19 @@ print(pathlib.Path(sys.argv[1]).read_text())
                             claude=[sys.executable, "-c", "raise SystemExit('review unavailable')"])
         self.assertFalse(result["ok"])
         self.assertIn("claude: review unavailable", result["key_lines"][0])
+
+    def test_failed_cli_retains_usage(self):
+        result = subprocess.run(
+            [sys.executable, "-B", "-m", "scripts.chores.review", "--packet-dir", str(self.root),
+             "--log-dir", str(self.root), "--claude", sys.executable, "-c",
+             "import sys, pathlib; print(pathlib.Path(sys.argv[1]).read_text()); sys.exit(1)",
+             str(FIXTURES / "OP-47.json")],
+            cwd=FIXTURES.parents[2], capture_output=True, check=True, text=True)
+        obj = json.loads(result.stdout)
+        self.assertFalse(obj["ok"])
+        self.assertIn("claude:", obj["key_lines"][0])
+        self.assertEqual(obj["counts"]["total_tokens"], 831057)
+        self.assertIn("total_cost_usd=1.0573034", obj["key_lines"])
 
     def test_verdict(self):
         for job, expected in [("OP-08", "CHANGES"), ("OP-37", "PASS"), ("OP-48", "PASS")]:

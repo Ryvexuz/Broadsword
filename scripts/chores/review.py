@@ -4,21 +4,10 @@ from __future__ import annotations
 from collections.abc import Sequence
 import json
 from pathlib import Path
-import re
 import shutil
 
 from ._common import ChoreResult, Location, LOG_HELP, Run, cli, header
-from .usage import model_counts
-
-
-def _verdict(result: str) -> str:
-    for line in result.splitlines():
-        plain = line.strip(" #*_`")
-        if re.search(r"(?i)\bverdict\b|\breview:|^(?:PASS|CHANGES|BLOCKED)\b", plain):
-            match = re.search(r"\b(PASS|CHANGES|BLOCKED)\b(?! is cleared)", plain)
-            if match:
-                return match[1]
-    return "UNKNOWN"
+from ._accounting import _verdict, model_counts
 
 
 @header("Token fields and duration_ms. Key lines include verdict, USD and saved JSON. "
@@ -27,7 +16,7 @@ def _verdict(result: str) -> str:
         prompt="Prompt passed to claude -p.", worktree="Source checkout and Claude --add-dir.",
         base="Base revision for the three-dot diff.", tip="Tip revision.",
         handoff="Handoff file to copy.", extra_files="Additional files to copy.",
-        claude="Claude executable or argv prefix.", log_dir=LOG_HELP)
+        claude="Claude argv prefix. Put last on CLI.", log_dir=LOG_HELP)
 def review_run(packet_dir: Location | None = None, prompt: str = "Review this packet. Return PASS, CHANGES or BLOCKED.",
                *, worktree: Location | None = None, base: str | None = None, tip: str = "HEAD",
                handoff: Location | None = None, extra_files: Sequence[Location] = (),
@@ -62,17 +51,19 @@ def review_run(packet_dir: Location | None = None, prompt: str = "Review this pa
         saved = run.path.with_suffix(".json")
         saved.write_text(output.stdout, encoding="utf-8", newline="")
         run.lines.append(f"JSON {saved}")
-        if output.returncode:
-            return run.finish("Opus review")
         data = json.loads(output.stdout)
-        verdict = _verdict(data["result"])
-        run.lines.insert(0, "verdict " + verdict)
+        if output.returncode and not output.stderr.strip():
+            run.lines[0] = f"claude: exit {output.returncode}"
         if "usage" in data:
             run.counts = model_counts(data)
         if "total_cost_usd" in data:
             run.lines.append(f"total_cost_usd={data['total_cost_usd']}")
+        verdict = _verdict(data.get("result") or "")
+        run.lines.insert(int(bool(run.failure)), "verdict " + verdict)
         if data.get("is_error"):
-            run.fail("claude", data["result"])
+            run.fail("claude", data.get("result") or data.get("subtype") or "review error")
+        elif "result" not in data and not output.returncode:
+            run.fail("review", "missing result")
         return run.finish(f"Opus {verdict} | {packet.name}")
     except (OSError, ValueError, TypeError, KeyError) as exc:
         run.fail("review", str(exc))

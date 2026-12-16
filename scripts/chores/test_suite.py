@@ -33,7 +33,8 @@ class SuiteTests(unittest.TestCase):
 
     def test_real_unittest_failure_and_error(self):
         (self.root / "test_sample.py").write_text(
-            "import unittest\nclass Sample(unittest.TestCase):\n"
+            "import sys, unittest\nprint('fatal: git', file=sys.stderr)\n"
+            "print('error: cargo', file=sys.stderr)\nclass Sample(unittest.TestCase):\n"
             "    def test_failure(self): self.fail('broken')\n"
             "    def test_error(self): raise ValueError('bad')\n")
         result = _suite(Run("test", self.root), self.root,
@@ -53,6 +54,13 @@ class SuiteTests(unittest.TestCase):
         result = _suite(Run("test", self.root), self.root, [("scripts", step)], None, False, True, lock)
         self.assertTrue(result["ok"], result)
         self.assertIn("projects/forge missing", result["key_lines"])
+
+    def test_rust_diagnostics_before_noise(self):
+        from ._common import diagnostic
+        noise = "fatal: git\nTraceback (most recent call last):\n"
+        self.assertEqual(diagnostic(noise + "error[E0308]: mismatched types"), "error[E0308]: mismatched types")
+        self.assertEqual(diagnostic(noise + "error: test failed\nthread panicked at src/lib.rs"),
+                         "thread panicked at src/lib.rs")
 
     def test_totals(self):
         counts = {}

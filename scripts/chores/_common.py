@@ -63,15 +63,18 @@ def cli(*functions: Chore) -> None:
         for arg in CHORE[fn.__name__]["parameters"]:
             name, kind = arg["name"], arg["type"]
             options: dict[str, Any] = {"help": arg["meaning"]}
-            if not arg["required"]:
+            if arg["keyword_only"] or not arg["required"]:
                 name = "--" + name.replace("_", "-")
+                options["required"] = arg["required"]
                 options["default"] = arg["default"]
             if kind == "bool":
                 options["action"] = argparse.BooleanOptionalAction
             elif kind in ("int", "int | None"):
                 options["type"] = int
+            elif kind in ("float", "float | None"):
+                options["type"] = float
             elif kind.startswith("Sequence"):
-                options["nargs"] = "+"
+                options["nargs"] = argparse.REMAINDER if name in ("--claude", "--gh") else "+"
             p.add_argument(name, **options)
     args = vars(parser.parse_args())
     fn = args.pop("function")
@@ -88,9 +91,10 @@ def locked(argv: list[str], lock: bool, lock_path: Location) -> list[str]:
 
 def diagnostic(output: str) -> str:
     lines = output.strip().splitlines()
-    for pattern in (r"panicked at", r"^(?:FAIL|ERROR|fatal|error|Traceback|Diff in|.*\[rejected\])"):
+    for pattern in (r"^(?:FAIL|ERROR): ", r"panicked at", r"^error(?:\[E\d+\])?:",
+                    r"(?i)^(?:FAIL|ERROR|fatal|Traceback|Diff in|.*\[rejected\])"):
         for line in lines:
-            if re.search(pattern, line, re.I):
+            if re.search(pattern, line):
                 return line.strip()[:300]
     return lines[-1][:300] if lines else ""
 
