@@ -176,6 +176,8 @@ Token fields and duration_ms. Key lines include verdict, USD and saved JSON. A r
 
 CLI `python -m scripts.chores.review`
 
+Commands covered `claude -p`
+
 | Argument | Type | Default | Meaning |
 |---|---|---|---|
 | `packet_dir` | `Location \| None` | `None` | Existing packet or destination, defaults to a unique directory beside the log. |
@@ -185,7 +187,14 @@ CLI `python -m scripts.chores.review`
 | `tip` | `str` | `'HEAD'` | Tip revision. |
 | `handoff` | `Location \| None` | `None` | Handoff file to copy. |
 | `extra_files` | `Sequence[Location]` | `()` | Additional files to copy. |
-| `claude` | `Sequence[str]` | `('claude',)` | Claude argv prefix. Put last on CLI. |
+| `build_packet` | `bool` | `False` | Build indexed per-file diffs from worktree or the current repo. |
+| `forge_sha` | `str \| None` | `None` | Optional Forge tip for indexed packets. |
+| `forge_repo` | `Location \| None` | `None` | Forge checkout. |
+| `forge_base` | `str \| None` | `None` | Override the Forge merge base. |
+| `result_json` | `Location \| None` | `None` | check_suite result for indexed packets. |
+| `cache_ttl` | `str \| None` | `None` | Optional CLAUDE_CODE_PROMPT_CACHE_TTL in the child environment. |
+| `target` | `Location \| None` | `None` | Usage JSONL. Defaults to BS_USAGE_LOG or ~/Desktop/Broadsword/review/usage-log.jsonl. |
+| `claude` | `Sequence[str]` | `('claude',)` | Claude argv prefix. Put last on CLI. Custom executables retain their own flag conventions. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
 
 ## ci_status
@@ -262,4 +271,29 @@ Executable `scripts/chores/bin/lock-stats`
 |---|---|---|---|
 | `target` | `Location` | `'~/Desktop/Broadsword/review/usage-log.jsonl'` | Usage JSONL. |
 | `output` | `Location` | `'~/Desktop/Broadsword/review/feed/lock-stats.md'` | Markdown destination. |
+| `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
+
+## make_review_packet
+
+make-review-packet ROOT_SHA [FORGE_SHA] DIR writes one diff per included file and tip instructions.
+
+Included files, hunks and omissions. Key lines give the packet index or first Git failure.
+
+CLI `python -m scripts.chores.packet`
+
+Executable `scripts/chores/bin/make-review-packet`
+
+Commands covered `git diff`, `git merge-base`
+
+| Argument | Type | Default | Meaning |
+|---|---|---|---|
+| `root_sha` | `str` | `required` | Broadsword tip. |
+| `packet_dir` | `Location` | `required` | Destination directory. |
+| `forge_sha` | `str \| None` | `None` | Optional Forge tip before the directory on the CLI. |
+| `repo` | `Location` | `'.'` | Broadsword checkout. |
+| `forge_repo` | `Location \| None` | `None` | Forge checkout, defaults to projects/forge under repo. |
+| `base` | `str \| None` | `None` | Root base. Defaults to the merge base with origin/main. |
+| `forge_base` | `str \| None` | `None` | Independent Forge base, same default. |
+| `result_json` | `Location \| None` | `None` | check_suite result JSON. |
+| `handoff` | `Location \| None` | `None` | Handoff path. Include its text and any check_suite summary. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
