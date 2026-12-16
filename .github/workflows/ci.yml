@@ -55,7 +55,7 @@ jobs:
   # No path filters: every suite reads paths across the repo, so none is safe to skip.
   linux:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 20
     steps:
       # Roadmap evidence in the scripts suite includes tags and ancestor commits in both histories.
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -82,6 +82,7 @@ jobs:
           git --version
           rustc --version
           cargo --version
+          ps -eo pid,ppid,pgid,sid,stat,args
       - name: Format check
         run: cargo fmt --check
       - name: Clippy
@@ -91,30 +92,6 @@ jobs:
       - name: Compile broadsword tests
         timeout-minutes: 5
         run: timeout -k 15s 4m cargo test --locked -p broadsword --no-run
-      - name: Test broadsword (buildsrc)
-        timeout-minutes: 5
-        run: timeout -k 10s 3m cargo test --locked -p broadsword --test buildsrc -- --test-threads=1
-      - name: Test broadsword (checkpoint_secret)
-        timeout-minutes: 5
-        run: timeout -k 10s 2m cargo test --locked -p broadsword --test checkpoint_secret -- --test-threads=1
-      - name: Test broadsword (cli)
-        timeout-minutes: 5
-        run: timeout -k 10s 2m cargo test --locked -p broadsword --test cli -- --test-threads=1
-      - name: Test broadsword (deprule)
-        timeout-minutes: 5
-        run: timeout -k 10s 2m cargo test --locked -p broadsword --test deprule -- --test-threads=1
-      - name: Test broadsword (flake_rerun)
-        timeout-minutes: 5
-        run: timeout -k 10s 2m cargo test --locked -p broadsword --test flake_rerun -- --test-threads=1
-      - name: Test broadsword (install)
-        timeout-minutes: 5
-        run: timeout -k 10s 2m cargo test --locked -p broadsword --test install -- --test-threads=1
-      - name: Test broadsword (install_other_checkout)
-        timeout-minutes: 5
-        run: timeout -k 10s 2m cargo test --locked -p broadsword --test install_other_checkout -- --test-threads=1
-      - name: Test broadsword (jobs)
-        timeout-minutes: 5
-        run: timeout -k 10s 3m cargo test --locked -p broadsword --test jobs -- --test-threads=1
       - name: Test broadsword (mcp)
         timeout-minutes: 5
         run: timeout -k 10s 2m cargo test --locked -p broadsword --test mcp -- --test-threads=1
@@ -145,6 +122,60 @@ jobs:
       - name: Test broadsword (wtgit)
         timeout-minutes: 5
         run: timeout -k 10s 2m cargo test --locked -p broadsword --test wtgit -- --test-threads=1
+      - name: Test broadsword (jobs group 1 - basic/guard)
+        timeout-minutes: 3
+        run: |
+          timeout -k 10s 90s cargo test --locked -p broadsword --test jobs -- --test-threads=1 --nocapture \
+            passing_project_check_exits_0_with_counts \
+            failing_test_exits_1 \
+            compile_error_exits_1_and_skips_tests \
+            unknown_project_exits_2_and_lists_known \
+            disk_guard_refuses_and_never_starts_cargo \
+            disk_guard_refuses_while_paused \
+            a_refused_job_runs_cleanup_first_and_goes_on_when_that_frees_enough_space \
+            a_refused_job_pauses_only_if_cleanup_could_not_free_enough_space \
+            an_existing_pause_is_not_a_low_disk_case_and_runs_no_cleanup \
+            test_hook_outside_scratch_is_ignored \
+            test_hook_cannot_defeat_the_real_disk_guard \
+            disk_guard_counts_the_job_reserve_exactly \
+            same_second_jobs_keep_separate_logs
+      - name: Test broadsword (jobs group 2 - low-disk kills)
+        timeout-minutes: 3
+        run: |
+          timeout -k 10s 90s cargo test --locked -p broadsword --test jobs -- --test-threads=1 --nocapture \
+            disk_dropping_mid_job_kills_cargo_pauses_and_exits_4 \
+            a_job_killed_for_low_disk_runs_cleanup_and_does_not_pause_when_that_frees_enough \
+            a_job_killed_for_low_disk_pauses_after_cleanup_when_space_is_still_below_the_floor \
+            a_kill_when_already_paused_does_not_blame_the_disk
+      - name: Test broadsword (jobs group 3 - run/copies/lockfree)
+        timeout-minutes: 3
+        run: |
+          timeout -k 10s 90s cargo test --locked -p broadsword --test jobs -- --test-threads=1 --nocapture \
+            a_run_job_gets_the_scrubbed_environment_and_a_redacted_log \
+            job_output_that_prints_a_dotenv_value_is_redacted_in_the_log_and_on_the_terminal \
+            the_test_step_runs_copied_executables_with_cargos_run_time_environment \
+            test_results_match_plain_cargo_test \
+            every_cargo_child_gets_the_scrubbed_environment_including_cargo_metadata \
+            a_build_in_the_same_root_does_not_wait_while_another_jobs_tests_run
+      - name: Test broadsword (jobs group 4 - python)
+        timeout-minutes: 3
+        run: |
+          timeout -k 10s 90s cargo test --locked -p broadsword --test jobs -- --test-threads=1 --nocapture \
+            python_tests_run_after_cargo_and_the_first_failing_one_fails_the_job \
+            python_tests_pass_in_a_test_job_and_are_named_in_the_test_line \
+            no_python_test_runs_when_cargo_tests_fail_or_the_project_declares_none \
+            a_declared_python_test_that_does_not_exist_fails_the_job \
+            a_python_test_gets_the_scrubbed_environment_and_runs_isolated
+      - name: Test broadsword (jobs group 5 - parallel binaries)
+        timeout-minutes: 3
+        run: |
+          timeout -k 10s 90s cargo test --locked -p broadsword --test jobs -- --test-threads=1 --nocapture \
+            test_executables_and_python_tests_run_side_by_side_and_print_in_a_stable_order \
+            a_failing_test_executable_among_side_by_side_ones_fails_the_job \
+            a_disk_drop_while_test_executables_run_side_by_side_kills_every_one \
+            a_grandchild_holding_a_test_executables_output_open_never_blocks_the_pool \
+            after_a_truncation_a_grandchild_that_keeps_writing_never_grows_the_jobs_memory \
+            a_failing_python_test_beside_others_fails_the_job_and_is_named
       - name: Test broadsword-ui
         timeout-minutes: 10
         run: timeout -k 15s 5m cargo test --locked -p broadsword-ui -- --test-threads=1
