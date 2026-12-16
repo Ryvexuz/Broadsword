@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 
-from . import backfill, log_job
+from . import backfill, log_job, usage_scan
 from .test_usage import FIXTURES
 
 
@@ -88,6 +88,22 @@ class LedgerTests(unittest.TestCase):
                          dict(input=5422394, cached=5117189, output=54349, reasoning=26625))
         self.assertIsNone(rows["NE-01"]["cost_usd"])
         self.assertIsNone(rows["NE-01"]["tok_cache_write"])
+
+    def test_nested_review_packet_copy_is_not_another_job(self):
+        wave = self.root / "team-wave5"
+        packet = wave / "OP-48"
+        packet.mkdir(parents=True)
+        original = wave / "OP-47.json"
+        shutil.copy(FIXTURES / original.name, original)
+        shutil.copy(original, packet / "OP-47-verdict.json")
+        shutil.copy(FIXTURES / "OP-48.json", wave)
+        scan = usage_scan(self.root, log_dir=self.logs)
+        self.assertTrue(scan["ok"], scan)
+        self.assertEqual(scan["counts"]["runs"], 2)
+        result = backfill(self.root, target=self.target, log_dir=self.logs)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["counts"], dict(appended=2, skipped=0))
+        self.assertCountEqual([row["job_id"] for row in self.rows()], ["OP-47", "OP-48"])
 
     def test_concurrent_writers_and_backfill(self):
         def write(job):
