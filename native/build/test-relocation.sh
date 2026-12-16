@@ -162,7 +162,7 @@ check_gis_scripts() {
                 echo "Expected empty stdout from failed $bad, got: $(cat "$tmp/bad.out")" >&2
                 exit 1
             fi
-            if ! grep -Fq "/bin/$name-config" "$tmp/bad.err"; then
+            if ! grep -Fq "expected resolved path to end with /bin/$name-config" "$tmp/bad.err"; then
                 echo "Expected clear suffix error from $bad, got: $(cat "$tmp/bad.err")" >&2
                 exit 1
             fi
@@ -173,6 +173,111 @@ check_gis_scripts() {
     "$bin/gdal-config" --plugindir | grep -Fx "$tmp/sdk/lib/gdalplugins"
     "$bin/geos-config" --includes | grep -Fx "$tmp/sdk/include"
     "$bin/geos-config" --ldflags | grep -Fx -- "-L$tmp/sdk/lib"
+}
+
+check_gdal_prefix() {
+    python3 -I -B - "$original" <<'PY'
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import sys
+
+original = sys.argv[1].rstrip("/")
+sdk = Path("sdk").resolve()
+receipt = json.loads((sdk / "build-receipt.json").read_text(encoding="utf-8"))
+expected_neutral = f"/opt/broadsword-sdk/{receipt['package']}-{receipt['version']}-linux-x86_64"
+remediation = (
+    "Rebuild proj-gdal with the neutral prefix map in native/build/common.sh "
+    "(native/build/build-proj-gdal.sh --force)."
+)
+
+try:
+    user = pwd.getpwuid(os.getuid()).pw_name
+except KeyError:
+    user = os.environ.get("USER", "")
+home = str(Path.home()).rstrip("/")
+sdk_parent = os.environ.get("BROADSWORD_SDK_PREFIX", "").rstrip("/")
+standard_dirs = {
+    "bin", "dev", "etc", "include", "lib", "local", "opt", "proc",
+    "run", "sbin", "share", "sys", "tmp", "usr", "var",
+}
+
+def host_markers(*, binary=False):
+    markers = ["/home/", "/Users/", "bs-sdk-build", "bs-target", "/worktrees/", "/.cache/"]
+    if home and home != "/":
+        markers.append(home)
+    if original and original != "/" and original != expected_neutral:
+        markers.append(original)
+    if (
+        sdk_parent
+        and sdk_parent != "/"
+        and sdk_parent.strip("/") not in standard_dirs
+        and not expected_neutral.startswith(sdk_parent + "/")
+    ):
+        markers.append(sdk_parent)
+    if user and (not binary or user not in standard_dirs):
+        markers.append(f"/{user}/")
+    deduped = []
+    for marker in markers:
+        if marker not in deduped:
+            deduped.append(marker)
+    return deduped
+
+# 1. Check compiled GDAL_PREFIX in include/cpl_config.h.
+cpl_path = sdk / "include/cpl_config.h"
+cpl_text = cpl_path.read_text(encoding="utf-8")
+matches = re.findall(r'(?m)^#define\s+GDAL_PREFIX\s+"([^"]*)"\s*$', cpl_text)
+if len(matches) != 1:
+    raise SystemExit(
+        f"Expected exactly one #define GDAL_PREFIX in {cpl_path}, found {matches!r}. {remediation}"
+    )
+gdal_prefix = matches[0]
+bad_header = [m for m in host_markers() if m in gdal_prefix]
+if user and user in Path(gdal_prefix).parts and user not in bad_header:
+    bad_header.append(user)
+if bad_header:
+    raise SystemExit(
+        f"GDAL_PREFIX in {cpl_path} contains host path marker(s) {bad_header!r}: {gdal_prefix!r}. {remediation}"
+    )
+if gdal_prefix != expected_neutral:
+    raise SystemExit(
+        f"GDAL_PREFIX in {cpl_path} is {gdal_prefix!r}, expected neutral prefix {expected_neutral!r}. {remediation}"
+    )
+
+# 2. Check compiled-in fallback data path and absence of host paths in libgdal.so.
+libgdal_path = (sdk / "lib/libgdal.so").resolve(strict=True)
+libgdal_bytes = libgdal_path.read_bytes()
+expected_data = f"{expected_neutral}/share/gdal"
+data_paths = [
+    m.decode("utf-8", errors="replace")
+    for m in re.findall(rb"[^\x00\r\n\"'<> ]+/share/gdal(?:/[^\x00\r\n\"'<> ]*)?", libgdal_bytes)
+]
+if data_paths != [expected_data]:
+    raise SystemExit(
+        f"Compiled GDAL data paths in {libgdal_path.name} are {data_paths!r}, "
+        f"expected {[expected_data]!r}. {remediation}"
+    )
+bad_lib = [m for m in host_markers(binary=True) if m.encode("utf-8") in libgdal_bytes]
+if bad_lib:
+    raise SystemExit(
+        f"{libgdal_path.name} contains host path marker(s) {bad_lib!r}. {remediation}"
+    )
+
+# 3. Check bin/gdal-config contains no embedded host paths.
+gdal_config_path = sdk / "bin/gdal-config"
+gdal_config_text = gdal_config_path.read_text(encoding="utf-8")
+bad_cfg = [m for m in host_markers() if m in gdal_config_text]
+if bad_cfg:
+    raise SystemExit(
+        f"{gdal_config_path} contains host path marker(s) {bad_cfg!r}. {remediation}"
+    )
+if 'CONFIG_PREFIX="${prefix}"' not in gdal_config_text:
+    raise SystemExit(
+        f'{gdal_config_path} is missing dynamic CONFIG_PREFIX="${{prefix}}". {remediation}'
+    )
+PY
 }
 
 case "$pkg" in
@@ -233,6 +338,7 @@ sdl.SDL_Quit()
 PYSDL
         ;;
     ffmpeg-lgpl)
+        check_pkg_config zlib liblzma openh264 libavcodec libavdevice libavfilter libavformat libavutil libswresample libswscale
         "$bin/ffmpeg" -v error -f lavfi -i testsrc2=size=128x96:rate=5 -frames:v 5 \
             -c:v libopenh264 -b:v 100k test.h264
         "$bin/ffmpeg" -v error -xerror -c:v libopenh264 -i test.h264 -f rawvideo -pix_fmt yuv420p test.yuv
@@ -283,11 +389,12 @@ PY
         for bad in "$tmp/setup_ocio.sh" "$tmp/ocio-renamed/share/ocio/setup_ocio_copy.sh"; do
             (
                 unset DYLD_LIBRARY_PATH PYTHONPATH
+                old_path="$PATH"
                 if source "$bad" 2>"$tmp/ocio-bad.err"; then
                     echo "Expected sourcing $bad to fail" >&2
                     exit 1
                 fi
-                if [[ -n "${LD_LIBRARY_PATH:-}" || -n "${DYLD_LIBRARY_PATH:-}" || -n "${PYTHONPATH:-}" ]]; then
+                if [[ "$PATH" != "$old_path" || -n "${LD_LIBRARY_PATH:-}" || -n "${DYLD_LIBRARY_PATH:-}" || -n "${PYTHONPATH:-}" ]]; then
                     echo "Failed source of $bad modified environment" >&2
                     exit 1
                 fi
@@ -295,7 +402,7 @@ PY
                     echo "Failed source of $bad leaked helper variables" >&2
                     exit 1
                 fi
-                if ! grep -Fq "/share/ocio/setup_ocio.sh" "$tmp/ocio-bad.err"; then
+                if ! grep -Fq "expected resolved path to end with /share/ocio/setup_ocio.sh" "$tmp/ocio-bad.err"; then
                     echo "Expected clear suffix error from $bad, got: $(cat "$tmp/ocio-bad.err")" >&2
                     exit 1
                 fi
@@ -345,18 +452,9 @@ PY
         caller="$tmp/caller [2]"
         mv sdk "$moved"
         mkdir "$caller"
-        check_occt_env() (
-            cd "$caller"
-            # OCCT reads unset variables and changes the loader path.
-            unset CASROOT THIRDPARTY_DIR FREETYPE_DIR
-            if [[ $# == 2 ]]; then
-                export CASROOT="$1" THIRDPARTY_DIR="$2"
-            fi
-            set +u
-            source "$moved/bin/env.sh" ""
-            set -u
+        assert_occt_env() {
             # Check what a child process actually inherits.
-            python3 -I -B - "$caller" "${1:-$moved}" "${2:-$moved}" <<'PY'
+            python3 -I -B - "$@" <<'PY'
 import os
 import sys
 
@@ -380,6 +478,18 @@ for name, expected in {
     if actual != expected:
         raise SystemExit(f"Expected OCCT {name}={expected!r}, got {actual!r}")
 PY
+        }
+        check_occt_env() (
+            cd "$caller"
+            # OCCT reads unset variables and changes the loader path.
+            unset CASROOT THIRDPARTY_DIR FREETYPE_DIR
+            if [[ $# == 2 ]]; then
+                export CASROOT="$1" THIRDPARTY_DIR="$2"
+            fi
+            set +u
+            source "$moved/bin/env.sh" ""
+            set -u
+            assert_occt_env "$caller" "${1:-$moved}" "${2:-$moved}"
         )
         check_occt_env
         ln -s "$moved" "$tmp/root override"
@@ -401,24 +511,7 @@ PY
                 echo "OCCT env.sh altered CDPATH to '$CDPATH'" >&2
                 exit 1
             fi
-            python3 -I -B - "$tmp" "$moved" <<'PY'
-import os
-import sys
-
-caller, root = sys.argv[1:]
-if os.getcwd() != caller:
-    raise SystemExit(f"OCCT changed directory from {caller} to {os.getcwd()}")
-for name, expected in {
-    "CASROOT": root,
-    "THIRDPARTY_DIR": root,
-    "FREETYPE_DIR": root + "/lib",
-    "CSF_OCCTBinPath": root + "/bin",
-    "CSF_OCCTLibPath": root + "/lib",
-}.items():
-    actual = os.environ.get(name)
-    if actual != expected:
-        raise SystemExit(f"Expected OCCT {name}={expected!r} under CDPATH, got {actual!r}")
-PY
+            assert_occt_env "$tmp" "$moved" "$moved"
         )
         mv "$moved" sdk
         unset FC_DEBUG "${!FONTCONFIG_@}"
@@ -541,6 +634,7 @@ PY
     proj-gdal)
         check_pkg_config zlib liblzma expat libtiff-4 libzstd sqlite3 geos libcurl proj gdal
         check_gis_scripts
+        check_gdal_prefix
         check_cmake curl
         GDAL_DATA="$("$bin/gdal-config" --datadir)"
         export GDAL_DATA

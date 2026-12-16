@@ -1,0 +1,12 @@
+model_new
+model_set width 6.5
+model_subdivide 1
+query model
+graph_new
+graph_add image.gradient 0 0
+graph_add image.solid 0 90 0.25
+graph_add image.blend 150 40 0.75
+graph_connect 0 2 a
+graph_connect 1 2 b
+graph_assign 2 1
+query graph
