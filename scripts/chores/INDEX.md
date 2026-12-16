@@ -375,3 +375,21 @@ Executable `scripts/chores/bin/find-repeats`
 | `index` | `Location \| None` | `None` | Generated chore index. Defaults to the package INDEX.md. |
 | `output` | `Location \| None` | `None` | Markdown destination. Defaults to review_dir/feed/repeats.md. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
+
+## scoreboard
+
+Report runs, median seconds and tokens, and success rates before and after each module landed.
+
+Counts included runs, chore types, known landing dates and archived duplicates. Key lines give the report.
+
+CLI `python -m scripts.chores.scores`
+
+Executable `scripts/chores/bin/scoreboard`
+
+| Argument | Type | Default | Meaning |
+|---|---|---|---|
+| `target` | `Location` | `'~/Desktop/Broadsword/review/usage-log.jsonl'` | Usage JSONL. |
+| `repo` | `Location` | `'.'` | Broadsword checkout for git log. |
+| `landed` | `dict[str, str] \| Location \| None` | `None` | Override chore types with ISO dates or timestamps in a JSON object or JSON file. |
+| `output` | `Location` | `'~/Desktop/Broadsword/review/feed/scoreboard.md'` | Markdown destination. |
+| `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |

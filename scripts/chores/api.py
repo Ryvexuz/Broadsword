@@ -14,3 +14,4 @@ from .locking import bs_lock
 from .locks import lock_stats
 from .packet import make_review_packet
 from .repeats import find_repeats
+from .scores import scoreboard
