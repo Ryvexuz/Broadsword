@@ -297,3 +297,21 @@ Commands covered `git diff`, `git merge-base`
 | `result_json` | `Location \| None` | `None` | check_suite result JSON. |
 | `handoff` | `Location \| None` | `None` | Handoff path. Include its text and any check_suite summary. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
+
+## find_repeats
+
+Rank uncovered sequences of two to six commands shared by at least three jobs.
+
+Counts by source, qualifying sequences and reported sequences. Key lines give the Markdown path.
+
+CLI `python -m scripts.chores.repeats`
+
+Executable `scripts/chores/bin/find-repeats`
+
+| Argument | Type | Default | Meaning |
+|---|---|---|---|
+| `review_dir` | `Location` | `'~/Desktop/Broadsword/review'` | Root for Codex logs and chore-log.md. |
+| `claude_dir` | `Location` | `'~/.claude/projects'` | Read-only Claude transcript tree. |
+| `index` | `Location \| None` | `None` | Generated chore index. Defaults to the package INDEX.md. |
+| `output` | `Location \| None` | `None` | Markdown destination. Defaults to review_dir/feed/repeats.md. |
+| `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
