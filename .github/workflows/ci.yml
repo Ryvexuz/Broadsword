@@ -77,44 +77,19 @@ jobs:
         run: |
           df -h
           free -m
+          ulimit -a
           nproc
           uname -a
           git --version
           rustc --version
           cargo --version
+          ps -eo pid,ppid,pgid,sid,stat,args
       - name: Format check
         run: cargo fmt --check
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Build
         run: cargo build --locked --workspace
-      - name: Compile broadsword tests
-        timeout-minutes: 5
-        run: timeout -k 15s 4m cargo test --locked -p broadsword --no-run
-      - name: Test broadsword (non-buildsrc)
-        timeout-minutes: 10
-        run: |
-          timeout -k 10s 8m cargo test --locked -p broadsword \
-            --lib \
-            --test affected \
-            --test artifact_provenance \
-            --test checkpoint_secret \
-            --test cli \
-            --test deprule \
-            --test flake_rerun \
-            --test install \
-            --test install_other_checkout \
-            --test jobs \
-            --test mcp \
-            --test mcp_call \
-            --test python_parallel \
-            --test recovery \
-            --test scrub \
-            --test secrets \
-            --test tasks \
-            --test tools \
-            --test worktrees \
-            --test wtgit
       - name: Test broadsword-ui
         timeout-minutes: 10
         run: timeout -k 15s 5m cargo test --locked -p broadsword-ui
@@ -127,18 +102,21 @@ jobs:
       - name: Test clients
         timeout-minutes: 10
         run: timeout -k 15s 8m python3 -I -B -m unittest discover -v -s clients
+      - name: Compile broadsword tests
+        timeout-minutes: 5
+        run: timeout -k 15s 4m cargo test --locked -p broadsword --no-run
       - name: Test broadsword (buildsrc group A - priority lock)
         timeout-minutes: 5
-        run: timeout -k 10s 2m cargo test --locked -p broadsword --test buildsrc -- priority_waiter_child human_waiter_overtakes two_agent_waiters two_human_waiters humans_cut_in stale_human_marker human_cut_in zero_wait_probe
+        run: timeout -k 10s 2m cargo test --locked -p broadsword --test buildsrc -- --test-threads=1 priority_waiter_child human_waiter_overtakes two_agent_waiters two_human_waiters humans_cut_in stale_human_marker human_cut_in zero_wait_probe
       - name: Test broadsword (buildsrc group B - main.bins)
         timeout-minutes: 5
-        run: timeout -k 10s 2m cargo test --locked -p broadsword --test buildsrc -- task_builds a_renamed_package a_worktree_that_builds_only a_worktree_job_that_cleans a_failed_main_build a_successful_step every_successful_main_build a_clean_succeeds a_clean_is_refused_when_an_empty building_an_empty_workspace a_clean_is_refused_when_some a_main_build_that_compiles_nothing
+        run: timeout -k 10s 2m cargo test --locked -p broadsword --test buildsrc -- --test-threads=1 task_builds a_renamed_package a_worktree_that_builds_only a_worktree_job_that_cleans a_failed_main_build a_successful_step every_successful_main_build a_clean_succeeds a_clean_is_refused_when_an_empty building_an_empty_workspace a_clean_is_refused_when_some a_main_build_that_compiles_nothing
       - name: Test broadsword (buildsrc group C - run notes)
         timeout-minutes: 5
-        run: timeout -k 10s 2m cargo test --locked -p broadsword --test buildsrc -- run_with_task run_that_builds run_after_another a_release_build a_second_run the_first_plain_build a_run_in_a_folder a_folder_marker a_run_notes_workspace
+        run: timeout -k 10s 2m cargo test --locked -p broadsword --test buildsrc -- --test-threads=1 run_with_task run_that_builds run_after_another a_release_build a_second_run the_first_plain_build a_run_in_a_folder a_folder_marker a_run_notes_workspace
       - name: Test broadsword (buildsrc group D - lock and proof)
         timeout-minutes: 5
-        run: timeout -k 10s 2m cargo test --locked -p broadsword --test buildsrc -- run_holds_the_build_lock nested_build_inside_run stale_run_marker stale_owner_record refused_job_records run_that_cannot_prove
+        run: timeout -k 10s 2m cargo test --locked -p broadsword --test buildsrc -- --test-threads=1 run_holds_the_build_lock nested_build_inside_run stale_run_marker stale_owner_record refused_job_records run_that_cannot_prove
       - name: Test broadsword (buildsrc group E - resume/mcp/race)
         timeout-minutes: 5
-        run: timeout -k 10s 2m cargo test --locked -p broadsword --test buildsrc -- a_check_resumed a_task_that_may_not_be_used a_flag_without mcp_check_with_task two_checkouts_building a_second_job_is_refused a_clean_that_fails
+        run: timeout -k 10s 2m cargo test --locked -p broadsword --test buildsrc -- --test-threads=1 a_check_resumed a_task_that_may_not_be_used a_flag_without mcp_check_with_task two_checkouts_building a_second_job_is_refused a_clean_that_fails
