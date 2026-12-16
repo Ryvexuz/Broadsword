@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="Broadsword">
+ <defs>
+  <linearGradient id="steel" x2="0.16" y2="1">
+   <stop stop-color="#3a3d43"/><stop offset=".48" stop-color="#22242a"/><stop offset="1" stop-color="#101116"/>
+  </linearGradient>
+  <linearGradient id="rim" x2=".46" y2="1">
+   <stop stop-color="#85878c"/><stop offset=".5" stop-color="#43444a"/><stop offset="1" stop-color="#292931"/>
+  </linearGradient>
+  <linearGradient id="fire" x2=".25" y2="1">
+   <stop stop-color="#ffce82"/><stop offset=".55" stop-color="#ff853e"/><stop offset="1" stop-color="#fa4718"/>
+  </linearGradient>
+  <linearGradient id="edge" x2="0" y2="1">
+   <stop stop-color="#fff9e9"/><stop offset=".7" stop-color="#ffd389"/><stop offset="1" stop-color="#ff8c44"/>
+  </linearGradient>
+  <radialGradient id="coal">
+   <stop stop-color="#e54c16" stop-opacity=".32"/><stop offset="1" stop-color="#f04a18" stop-opacity="0"/>
+  </radialGradient>
+ </defs>
+ <rect x="16" y="20" width="480" height="484" rx="112" fill="#090a0e"/>
+ <rect x="18" y="12" width="476" height="478" rx="110" fill="url(#steel)" stroke="url(#rim)" stroke-width="5"/>
+ <circle cx="256" cy="265" r="235" fill="url(#coal)"/>
+ <path d="M89 183l69 54 9 49-58-39zm334 0-69 54-9 49 58-39z" fill="#ef5523"/>
+ <path d="M256 48l62 97-15 142-47 34-47-34-15-142z" fill="url(#fire)"/>
+ <path d="M256 48l-62 97 15 142 47 34z" fill="url(#edge)"/>
+ <path d="M256 48l62 97-26-12z" fill="#ffd08b"/>
+ <path d="M256 122l14 34-14 143-14-143z" fill="#813119"/>
+ <path d="M256 122l14 34-14 143z" fill="#b6461c"/>
+ <path d="M74 263l182 82 182-82-38 57-114 56-7 40-23 26-23-26-7-40-114-56z" fill="url(#fire)"/>
+ <path d="M74 263l182 82 182-82-27 26-155 76-155-76z" fill="#ffbd72"/>
+ <path d="M256 365l30 11-7 40-23 26z" fill="#cd3914"/>
+</svg>
