@@ -135,9 +135,7 @@ bs_parse_args() {
     NEUTRAL_INSTALL_PREFIX="${BS_NEUTRAL_SDK_PREFIX}/${PKG_ID}-${PKG_VERSION}-linux-x86_64"
     NEUTRAL_BUILD_ROOT="${BS_NEUTRAL_BUILD_ROOT}/${PKG_ID}-${PKG_VERSION}"
 
-    if (( ! BS_VERIFY_IDENTITY )); then
-        bs_init_prefix_maps
-    fi
+    bs_init_prefix_maps
 }
 
 # Map machine-specific build and install paths to neutral canonical prefixes in

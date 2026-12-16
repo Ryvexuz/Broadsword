@@ -11,9 +11,7 @@ DEFAULT_JOBS=4
 bs_parse_args "$@"
 INSTALL_PREFIX="$BS_TOOLS"
 NEUTRAL_INSTALL_PREFIX="$BS_NEUTRAL_TOOLS"
-if (( ! BS_VERIFY_IDENTITY )); then
-    bs_init_prefix_maps
-fi
+bs_init_prefix_maps
 
 nasm_flags=("--prefix=$INSTALL_PREFIX")
 cmake_flags=(-DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$INSTALL_PREFIX" -DCMAKE_INSTALL_LIBDIR=lib)
