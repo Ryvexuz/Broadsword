@@ -1,0 +1,19 @@
+{
+  "conclusion": "success",
+  "headSha": "6ef2ffe318455ebf1c8e22a06753bccb585a399f",
+  "jobs": [
+    {
+      "conclusion": "success",
+      "name": "python-scripts"
+    },
+    {
+      "conclusion": "success",
+      "name": "build-test"
+    },
+    {
+      "conclusion": "success",
+      "name": "python-clients"
+    }
+  ],
+  "url": "https://github.com/owner/project/actions/runs/49484002452"
+}

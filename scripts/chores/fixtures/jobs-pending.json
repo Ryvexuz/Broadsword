@@ -1,0 +1,21 @@
+{
+  "status": "in_progress",
+  "conclusion": "",
+  "jobs": [
+    {
+      "name": "build-test",
+      "status": "in_progress",
+      "conclusion": ""
+    },
+    {
+      "name": "python-scripts",
+      "status": "in_progress",
+      "conclusion": ""
+    },
+    {
+      "name": "python-clients",
+      "status": "in_progress",
+      "conclusion": ""
+    }
+  ]
+}
