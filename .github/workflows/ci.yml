@@ -91,81 +91,33 @@ jobs:
       - name: Compile broadsword tests
         timeout-minutes: 5
         run: timeout -k 15s 4m cargo test --locked -p broadsword --no-run
-      - name: Test broadsword (lib)
-        timeout-minutes: 5
-        run: timeout -k 10s 3m cargo test --locked -p broadsword --lib
-      - name: Test broadsword (affected)
-        timeout-minutes: 5
-        run: timeout -k 10s 3m cargo test --locked -p broadsword --test affected
-      - name: Test broadsword (artifact_provenance)
-        timeout-minutes: 5
-        run: timeout -k 10s 3m cargo test --locked -p broadsword --test artifact_provenance
-      - name: Test broadsword (buildsrc)
-        timeout-minutes: 5
-        run: timeout -k 10s 3m cargo test --locked -p broadsword --test buildsrc
-      - name: Test broadsword (checkpoint_secret)
-        timeout-minutes: 5
-        run: timeout -k 10s 3m cargo test --locked -p broadsword --test checkpoint_secret
-      - name: Test broadsword (cli)
-        timeout-minutes: 5
-        run: timeout -k 10s 3m cargo test --locked -p broadsword --test cli
-      - name: Test broadsword (deprule)
-        timeout-minutes: 5
-        run: timeout -k 10s 3m cargo test --locked -p broadsword --test deprule
-      - name: Test broadsword (flake_rerun)
-        timeout-minutes: 5
-        run: timeout -k 10s 3m cargo test --locked -p broadsword --test flake_rerun
-      - name: Test broadsword (install)
-        timeout-minutes: 5
-        run: timeout -k 10s 3m cargo test --locked -p broadsword --test install
-      - name: Test broadsword (install_other_checkout)
-        timeout-minutes: 5
-        run: timeout -k 10s 3m cargo test --locked -p broadsword --test install_other_checkout
-      - name: Test broadsword (jobs)
-        timeout-minutes: 5
-        run: timeout -k 10s 3m cargo test --locked -p broadsword --test jobs
-      - name: Test broadsword (mcp)
-        timeout-minutes: 5
-        run: timeout -k 10s 3m cargo test --locked -p broadsword --test mcp
-      - name: Test broadsword (mcp_call)
-        timeout-minutes: 5
-        run: timeout -k 10s 3m cargo test --locked -p broadsword --test mcp_call
-      - name: Test broadsword (python_parallel)
-        timeout-minutes: 5
-        run: timeout -k 10s 3m cargo test --locked -p broadsword --test python_parallel
-      - name: Test broadsword (recovery)
-        timeout-minutes: 5
-        run: timeout -k 10s 3m cargo test --locked -p broadsword --test recovery
-      - name: Test broadsword (scrub)
-        timeout-minutes: 5
-        run: timeout -k 10s 3m cargo test --locked -p broadsword --test scrub
-      - name: Test broadsword (secrets)
-        timeout-minutes: 5
-        run: timeout -k 10s 3m cargo test --locked -p broadsword --test secrets
-      - name: Test broadsword (tasks)
-        timeout-minutes: 5
-        run: timeout -k 10s 3m cargo test --locked -p broadsword --test tasks
-      - name: Test broadsword (tools)
-        timeout-minutes: 5
-        run: timeout -k 10s 3m cargo test --locked -p broadsword --test tools
-      - name: Test broadsword (worktrees)
-        timeout-minutes: 5
-        run: timeout -k 10s 3m cargo test --locked -p broadsword --test worktrees
-      - name: Test broadsword (wtgit)
-        timeout-minutes: 5
-        run: timeout -k 10s 3m cargo test --locked -p broadsword --test wtgit
-      - name: Test broadsword-ui
+      - name: Test broadsword (non-buildsrc)
         timeout-minutes: 10
         run: |
-          set +e
-          timeout -k 15s 5m cargo test --locked -p broadsword-ui > "$RUNNER_TEMP/broadsword-ui-test.log" 2>&1
-          rc=$?
-          cat "$RUNNER_TEMP/broadsword-ui-test.log"
-          if [ "$rc" -ne 0 ]; then
-            echo "=== Test broadsword-ui exited with status $rc ==="
-            ps -eo pid,ppid,pgid,sid,stat,etime,args
-            exit "$rc"
-          fi
+          timeout -k 10s 8m cargo test --locked -p broadsword \
+            --lib \
+            --test affected \
+            --test artifact_provenance \
+            --test checkpoint_secret \
+            --test cli \
+            --test deprule \
+            --test flake_rerun \
+            --test install \
+            --test install_other_checkout \
+            --test jobs \
+            --test mcp \
+            --test mcp_call \
+            --test python_parallel \
+            --test recovery \
+            --test scrub \
+            --test secrets \
+            --test tasks \
+            --test tools \
+            --test worktrees \
+            --test wtgit
+      - name: Test broadsword-ui
+        timeout-minutes: 10
+        run: timeout -k 15s 5m cargo test --locked -p broadsword-ui
       - name: Fetch locked dependencies for offline license checks
         run: cargo fetch --locked --manifest-path projects/forge/Cargo.toml
       # -v prints each skipped test with its reason (Windows-only features, missing optional tools).
@@ -175,3 +127,18 @@ jobs:
       - name: Test clients
         timeout-minutes: 10
         run: timeout -k 15s 8m python3 -I -B -m unittest discover -v -s clients
+      - name: Test broadsword (buildsrc group A - priority lock)
+        timeout-minutes: 5
+        run: timeout -k 10s 2m cargo test --locked -p broadsword --test buildsrc -- priority_waiter_child human_waiter_overtakes two_agent_waiters two_human_waiters humans_cut_in stale_human_marker human_cut_in zero_wait_probe
+      - name: Test broadsword (buildsrc group B - main.bins)
+        timeout-minutes: 5
+        run: timeout -k 10s 2m cargo test --locked -p broadsword --test buildsrc -- task_builds a_renamed_package a_worktree_that_builds_only a_worktree_job_that_cleans a_failed_main_build a_successful_step every_successful_main_build a_clean_succeeds a_clean_is_refused_when_an_empty building_an_empty_workspace a_clean_is_refused_when_some a_main_build_that_compiles_nothing
+      - name: Test broadsword (buildsrc group C - run notes)
+        timeout-minutes: 5
+        run: timeout -k 10s 2m cargo test --locked -p broadsword --test buildsrc -- run_with_task run_that_builds run_after_another a_release_build a_second_run the_first_plain_build a_run_in_a_folder a_folder_marker a_run_notes_workspace
+      - name: Test broadsword (buildsrc group D - lock and proof)
+        timeout-minutes: 5
+        run: timeout -k 10s 2m cargo test --locked -p broadsword --test buildsrc -- run_holds_the_build_lock nested_build_inside_run stale_run_marker stale_owner_record refused_job_records run_that_cannot_prove
+      - name: Test broadsword (buildsrc group E - resume/mcp/race)
+        timeout-minutes: 5
+        run: timeout -k 10s 2m cargo test --locked -p broadsword --test buildsrc -- a_check_resumed a_task_that_may_not_be_used a_flag_without mcp_check_with_task two_checkouts_building a_second_job_is_refused a_clean_that_fails
