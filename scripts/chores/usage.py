@@ -5,6 +5,7 @@ from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 import json
 import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -105,6 +106,26 @@ def _append(run: Run, target: Location | None, rows: list[dict[str, Any]]) -> No
     run.lines.append(str(path))
     for row in rows:
         run.write(json.dumps(row))
+
+
+LIVE_TARGET = "Usage JSONL. Defaults to BS_USAGE_LOG or " + DEFAULT_TARGET + "."
+
+
+def append_live(run: Run, target: Location | None, chore_type: str, command: str, code: int,
+                wall_s: float, *, agent: str = "", model: str = "", result: str | None = None,
+                cost: float | None = None, git_sha: str | None = None,
+                counts: dict[str, int] | None = None, **metrics: Any) -> None:
+    """Use the archive schema without parsing arbitrary command output as agent usage."""
+    data = dict(counts=counts or {}, finish=time.time(), total_cost_usd=cost)
+    row = job_row(run.path, data, job_id=os.getenv("BS_JOB_ID") or run.path.stem,
+                  agent=agent or os.getenv("BS_JOB_AGENT", ""), model=model or os.getenv("BS_JOB_MODEL", ""),
+                  chore_type=chore_type, commands=[command], git_sha=git_sha,
+                  result=result or ("fail" if code else "pass"))
+    row.update(exit_code=code, wall_s=round(wall_s, 6), **metrics)
+    try:
+        append_rows(Path(target or os.getenv("BS_USAGE_LOG") or DEFAULT_TARGET).expanduser(), [row])
+    except (OSError, ValueError) as exc:
+        run.fail("usage log", str(exc))
 
 
 @header("Appended and skipped rows. Key lines give the ledger path. " + _TOKENS,

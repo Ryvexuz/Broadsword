@@ -7,6 +7,7 @@ if TYPE_CHECKING:
 
 NAMES = ("usage_log", "usage_scan", "log_job", "backfill", "check_suite", "pre_push_report", "sdk_build",
          "safe_commit_push", "review_run", "ci_status", "merge_main", "nvidia_probe", "scratch_clean")
+         "safe_commit_push", "review_run", "ci_status", "bs_cargo", "bs_lock", "lock_stats")
 __all__ = ["ChoreResult", *NAMES]
 
 

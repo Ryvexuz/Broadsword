@@ -9,3 +9,6 @@ from .ci import ci_status
 from .merge import merge_main
 from .nvidia import nvidia_probe
 from .scratch import scratch_clean
+from .cargo import bs_cargo
+from .locking import bs_lock
+from .locks import lock_stats

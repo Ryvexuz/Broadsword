@@ -98,6 +98,8 @@ Rust passed/failed/ignored, Python ran/failures/errors/skipped (combined and per
 
 CLI `python -m scripts.chores.suite check_suite`
 
+Commands covered `cargo fmt`, `python -I -B -m unittest discover`
+
 | Argument | Type | Default | Meaning |
 |---|---|---|---|
 | `worktree` | `Location` | `required` | Broadsword checkout. |
@@ -115,6 +117,8 @@ Rust passed/failed/ignored, Python ran/failures/errors/skipped (combined and per
 
 CLI `python -m scripts.chores.suite pre_push_report`
 
+Commands covered `git status`
+
 | Argument | Type | Default | Meaning |
 |---|---|---|---|
 | `worktree` | `Location` | `required` | Broadsword checkout. |
@@ -131,6 +135,8 @@ Run a native recipe, audit with sdk_elf.py and test the relocated package.
 Counts missing packages, build_ms (including lock wait), ELF files and system libraries. Key lines show missing apt packages, receipt SHA-256 or first failure.
 
 CLI `python -m scripts.chores.sdk`
+
+Commands covered `native/build/build-*.sh`, `native/build/test-relocation.sh`, `readelf`, `ldd`
 
 | Argument | Type | Default | Meaning |
 |---|---|---|---|
@@ -150,6 +156,8 @@ Commit through a private index and push normally. The checkout index stays untou
 Number of path arguments and temporary_git_dir (0 or 1). First error, commit and verified tips in key_lines.
 
 CLI `python -m scripts.chores.publish`
+
+Commands covered `git add`, `git commit`, `git push`, `git ls-remote`, `git write-tree`, `git commit-tree`
 
 | Argument | Type | Default | Meaning |
 |---|---|---|---|
@@ -188,6 +196,8 @@ Jobs, failed jobs, first failed job and step, first panic or error, run URL. Fai
 
 CLI `python -m scripts.chores.ci`
 
+Commands covered `gh run list`, `gh run view`
+
 | Argument | Type | Default | Meaning |
 |---|---|---|---|
 | `repo` | `Location` | `required` | Local checkout for gh. |
@@ -196,62 +206,60 @@ CLI `python -m scripts.chores.ci`
 | `gh` | `Sequence[str]` | `('gh',)` | GitHub CLI argv prefix. Put last on CLI. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
 
-## merge_main
+## bs_cargo
 
-Compare a topic with remote main, report CI and optionally fast-forward the remote.
+bs-cargo runs cargo check, build, clippy or test. Only the test --no-run phase
+takes the lock. The unlocked run has null wait and hold times.
 
-Counts ahead/behind, overlapping_files when main is checked out, checks_passed/failed, main_ci_pending/missing and branch_ci_pending/missing, CI run IDs, ci_failed, pin_mirrors_matched, main_mirrors_matched and local mirrors_matched, verified pushes and post-push run ID when available. Key lines report CI for each commit, overlap, Forge pin and native mirrors.
+Phase count and final exit_code. Key lines show timings or the first failure. The ledger records cmd, wait_s, hold_s, peak_rss_mb (largest child RSS) and MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run.
 
-CLI `python -m scripts.chores.merge`
+CLI `python -m scripts.chores.cargo`
+
+Executable `scripts/chores/bin/bs-cargo`
+
+Commands covered `cargo test`, `cargo build`, `cargo check`, `cargo clippy`
 
 | Argument | Type | Default | Meaning |
 |---|---|---|---|
-| `repo` | `str` | `required` | root or forge. |
-| `worktree` | `Location` | `required` | Topic checkout for the selected repository. |
-| `head` | `str` | `'HEAD'` | Commit to compare and optionally publish. Checks run on the supplied worktree. |
-| `remote` | `str` | `'origin'` | Named Git remote. |
-| `push` | `bool` | `False` | Request a plain fast-forward push to main. |
-| `prepush` | `bool` | `True` | Run the selected repository's local checks. |
-| `main_checkout` | `Location \| None` | `None` | Override main worktree discovery. |
-| `gh` | `Sequence[str]` | `('gh',)` | GitHub CLI executable or argv prefix. Put last on CLI. |
+| `action` | `str` | `required` | Cargo subcommand. |
+| `args` | `Sequence[str]` | `()` | Remaining cargo arguments including test filters. |
 | `lock_path` | `Location` | `'~/.cache/bs-locks/heavy-build.lock'` | Path to the shared flock file. |
+| `target` | `Location \| None` | `None` | Usage JSONL. Defaults to BS_USAGE_LOG or ~/Desktop/Broadsword/review/usage-log.jsonl. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
 
-## nvidia_probe
+## bs_lock
 
-Run NVIDIA qualification, probe or parity, or parse a recording offline.
+bs-lock LABEL -- COMMAND holds the outer flock. Native build scripts also flock
+BROADSWORD_HEAVY_LOCK, so the child gets a private inner lock to avoid deadlock.
 
-Test counts, first nonzero rc, signal, peak RSS in KB, summed timed wall_ms, validation/sync evidence and guard kills. Key lines show adapter, compile times, RMSE, throughput and frame hashes.
+Phase count and final exit_code. Key lines show timings or the first failure. The ledger records cmd, wait_s, hold_s, peak_rss_mb (largest child RSS) and MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run.
 
-CLI `python -m scripts.chores.nvidia`
+CLI `python -m scripts.chores.locking`
+
+Executable `scripts/chores/bin/bs-lock`
+
+Commands covered `flock`
 
 | Argument | Type | Default | Meaning |
 |---|---|---|---|
-| `worktree` | `Location` | `required` | Forge checkout. |
-| `cargo_target_dir` | `Location` | `required` | Cargo target, relative to the checkout or absolute. |
-| `mode` | `str` | `'qualification'` | qualification, probe or parity. |
-| `timeout_s` | `int \| None` | `None` | Seconds per step, defaults to 1200/900/1500 by mode. |
-| `use_lock` | `bool` | `True` | Serialize heavy commands with flock. |
+| `label` | `str` | `required` | Chore type for this command. |
+| `command` | `Sequence[str]` | `required` | Command argv after --. |
 | `lock_path` | `Location` | `'~/.cache/bs-locks/heavy-build.lock'` | Path to the shared flock file. |
-| `sample` | `bool` | `False` | Sample nvidia-smi during runs. |
-| `memory_guard` | `bool` | `False` | Stop this run if RSS exceeds 7000 MiB or available RAM falls below 2500 MiB. |
-| `recording` | `Location \| None` | `None` | Replay a saved log without starting any commands. |
-| `cargo` | `Sequence[str]` | `('cargo',)` | Cargo executable or argv prefix. |
+| `target` | `Location \| None` | `None` | Usage JSONL. Defaults to BS_USAGE_LOG or ~/Desktop/Broadsword/review/usage-log.jsonl. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
 
-## scratch_clean
+## lock_stats
 
-List scratch candidates and items for Lazlo without changing the inspected files.
+Report the ten jobs holding the lock longest and wait times by chore.
 
-Counts candidates, candidate bytes, needs_lazlo and deleted (always zero). Key lines give build lock state and TSV and Markdown paths.
+Counts measured holds, distinct job IDs and chore types. Key lines give the Markdown path.
 
-CLI `python -m scripts.chores.scratch`
+CLI `python -m scripts.chores.locks`
+
+Executable `scripts/chores/bin/lock-stats`
 
 | Argument | Type | Default | Meaning |
 |---|---|---|---|
-| `root` | `Location` | `required` | Broadsword root. |
-| `worktree` | `Location \| None` | `None` | Optional explicit checkout for fixture inspection only. |
-| `fixture_pids` | `Sequence[int]` | `()` | Restrict PID-named fixtures to these process IDs. |
-| `groups` | `Sequence[str]` | `()` | Group codes S1-S9, L1-L5 and A1-A11. Empty selects all. |
-| `out_dir` | `Location \| None` | `None` | Report directory, defaults to a unique directory beside the log. |
+| `target` | `Location` | `'~/Desktop/Broadsword/review/usage-log.jsonl'` | Usage JSONL. |
+| `output` | `Location` | `'~/Desktop/Broadsword/review/feed/lock-stats.md'` | Markdown destination. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
