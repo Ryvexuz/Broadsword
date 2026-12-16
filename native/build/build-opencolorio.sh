@@ -153,6 +153,7 @@ bs_log "Building OpenColorIO 2.6.0 with -j${JOBS}..."
 bs_check_memory
 cmake --build "$BUILD_DIR" --parallel "$JOBS"
 cmake --install "$BUILD_DIR"
+bs_relocate_pkgconfig "$INSTALL_PREFIX" OpenColorIO zlib expat
 
 mkdir -p "${INSTALL_PREFIX}/share/licenses/opencolorio"
 cp "${SRC_DIR}/LICENSE" "${INSTALL_PREFIX}/share/licenses/opencolorio/LICENSE"

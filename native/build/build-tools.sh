@@ -75,6 +75,7 @@ bs_check_memory
 cmake -S oneTBB-2022.3.0 -B tbb-build "${tbb_flags[@]}"
 cmake --build tbb-build --parallel "$JOBS"
 DESTDIR="$stage" cmake --install tbb-build
+bs_relocate_pkgconfig "$BS_TOOLS" tbb
 cp nasm-2.16.03/LICENSE "$INSTALL_PREFIX/share/licenses/nasm.txt"
 cp ninja-1.13.1/COPYING "$INSTALL_PREFIX/share/licenses/ninja.txt"
 cp oneTBB-2022.3.0/LICENSE.txt "$INSTALL_PREFIX/share/licenses/oneTBB.txt"

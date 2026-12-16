@@ -215,6 +215,7 @@ bs_log "Building GDAL 3.13.3 with -j${JOBS}..."
 bs_check_memory
 cmake --build "$GDAL_BUILD" --parallel "$JOBS"
 cmake --install "$GDAL_BUILD"
+bs_relocate_pkgconfig "$INSTALL_PREFIX" proj gdal geos libcurl libtiff-4 libzstd sqlite3 zlib liblzma expat
 
 mkdir -p "${INSTALL_PREFIX}/share/gdal"
 cp "$GDAL_SRC/LICENSE.TXT" "$INSTALL_PREFIX/share/gdal/LICENSE.TXT"

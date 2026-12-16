@@ -604,6 +604,48 @@ bs_build_runtime() (
     install -Dm644 "$source/$license" "$prefix/share/licenses/$name.txt"
 )
 
+# Run after the last install so builds that consume their own dependencies
+# still see upstream metadata. DESTDIR can differ from the configured prefix.
+bs_relocate_pkgconfig() {
+    python3 -I -B - "$INSTALL_PREFIX/lib/pkgconfig" "$@" <<'PY'
+from pathlib import Path
+import sys
+
+directory, prefix, *modules = sys.argv[1:]
+for module in modules:
+    pc = Path(directory) / f"{module}.pc"
+    lines = pc.read_text().split("\n")
+
+    def assignment(key, value):
+        matches = [i for i, line in enumerate(lines) if line.startswith(key)]
+        if len(matches) != 1 or lines[matches[0]] != key + value:
+            sys.exit(f"Expected exactly one {key + value!r} in {pc}")
+        return matches[0]
+
+    relative = "prefix=${pcfiledir}/../.."
+    if module == "gdal":
+        # GDAL defines flags before prefix. Move prefix ahead of them so
+        # pkg-config can expand the references in declaration order.
+        del lines[assignment("prefix=", "${CONFIG_INST_PREFIX}")]
+        i = assignment("CONFIG_INST_PREFIX=", prefix)
+        lines[i:i + 1] = [relative, "CONFIG_INST_PREFIX=${prefix}"]
+        for key, value in (
+            ("CONFIG_INST_LIBS=", f"-L{prefix}/lib -lgdal"),
+            ("CONFIG_INST_CFLAGS=", f"-I{prefix}/include"),
+            ("CONFIG_INST_DATA=", f"{prefix}/share/gdal"),
+            ("Libs.private:", f" -ldl -L{prefix}/lib -lsqlite3 -lexpat -lgeos_c -lcurl -lproj -lz -lstdc++ -lm"),
+        ):
+            i = assignment(key, value)
+            lines[i] = lines[i].replace(prefix, "${prefix}")
+    else:
+        lines[assignment("prefix=", prefix)] = relative
+    text = "\n".join(lines)
+    if prefix in text:
+        sys.exit(f"Unexpected remaining install path in {pc}")
+    pc.write_text(text)
+PY
+}
+
 # Standalone entry point. SDKs also source the same recipes to build into
 # their own clean prefixes without relying on a previous package install.
 bs_runtime_main() {
@@ -628,5 +670,6 @@ bs_runtime_main() {
     started="$(bs_utc_now)"
     bs_clean_package
     "bs_build_$PKG_ID" "$INSTALL_PREFIX"
+    bs_relocate_pkgconfig "$INSTALL_PREFIX" "${PKG_ID/xz/liblzma}"
     bs_write_receipt "$started" "$(bs_utc_now)" "${CONFIGURE_FLAGS[@]}"
 }
