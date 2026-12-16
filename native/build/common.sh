@@ -356,8 +356,9 @@ bs_build_patchelf() (
 )
 
 bs_print_plan() {
-    # All recipes reach this point after declaring their complete set of sources.
+    # All recipes reach this point after declaring their sources and patches.
     if (( BS_VERIFY_IDENTITY )); then
+        BS_RCPT_PATCHES="$(printf '%s\n' "${BS_PATCHES[@]}")" \
         exec python3 -I -B "$BS_SCRIPT_DIR/sdk_identity.py" "$0" "$PKG_ID" "$PKG_VERSION" \
             "$INSTALL_PREFIX" "${BS_SOURCES_JSON_ITEMS[@]}"
     fi

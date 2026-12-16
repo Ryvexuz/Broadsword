@@ -90,7 +90,19 @@ def unique_fields(pairs):
     return result
 
 
-def verify(prefix: Path, script: Path, package: str, version: str, sources: list[dict]):
+def check_pins(field, recorded, pins):
+    if not isinstance(recorded, list):
+        raise ValueError(f"missing or invalid {field} list")
+    compare(f"{field} count", len(recorded), len(pins))
+    for i, pin in enumerate(pins):
+        label = f"{field}[{i}] ({pin['name']})"
+        if not isinstance(recorded[i], dict):
+            raise ValueError(f"invalid {label}")
+        for key, value in pin.items():
+            compare(f"{label} {key}", recorded[i].get(key), value)
+
+
+def verify(prefix: Path, script: Path, package: str, version: str, sources: list[dict], patches=()):
     compare("recipe package", package, script.stem.split("-", 1)[-1])
     dirname = "tools" if package == "tools" else f"{package}-{version}-{PLATFORM}"
     compare("install directory", prefix.name, dirname)
@@ -113,16 +125,13 @@ def verify(prefix: Path, script: Path, package: str, version: str, sources: list
         if key not in receipt:
             raise ValueError(f"missing {key} in {RECEIPT}")
         compare(key, receipt[key], value)
-    recorded = receipt.get("sources")
-    if not isinstance(recorded, list):
-        raise ValueError("missing or invalid sources list")
-    compare("sources count", len(recorded), len(sources))
-    for i, source in enumerate(sources):
-        label = f"sources[{i}] ({source['name']})"
-        if not isinstance(recorded[i], dict):
-            raise ValueError(f"invalid {label}")
-        for key, value in source.items():
-            compare(f"{label} {key}", recorded[i].get(key), value)
+    check_pins("sources", receipt.get("sources"), sources)
+    if patches or "patches" in receipt:
+        check_pins("patches", receipt.get("patches"), patches)
+    for patch in patches:
+        path = script.parent / patch["name"]
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        compare(f"patch file {path.name} SHA-256", digest, patch["sha256"])
 
     files = installed_files(prefix, package)
     recorded = receipt.get("files")
@@ -141,7 +150,11 @@ if __name__ == "__main__":
         for pin in pins:
             name, url, sha256 = pin.split("|", 2)
             sources.append({"name": name, "url": url, "sha256": sha256})
-        verify(Path(prefix), Path(script), package, version, sources)
+        patches = []
+        for pin in os.environ.get("BS_RCPT_PATCHES", "").splitlines():
+            name, sha256, archive = pin.split("|", 2)
+            patches.append({"name": name, "sha256": sha256, "applies_to": archive})
+        verify(Path(prefix), Path(script), package, version, sources, patches)
     except (OSError, ValueError, RecursionError) as exc:
         sys.exit(f"[{package}] FAIL {prefix}: {exc}")
     print(f"[{package}] PASS {prefix} ({len(sources)} pinned archive{'s' if len(sources) != 1 else ''})")
