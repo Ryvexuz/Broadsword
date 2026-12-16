@@ -79,13 +79,19 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Build
         run: cargo build --locked --workspace
+      # The suite takes about 2 minutes on a Linux dev box; a step timeout turns a hang into a failure with its log.
       - name: Test broadsword
+        timeout-minutes: 15
         run: cargo test --locked -p broadsword
       - name: Test broadsword-ui
+        timeout-minutes: 10
         run: cargo test --locked -p broadsword-ui
       - name: Fetch locked dependencies for offline license checks
         run: cargo fetch --locked --manifest-path projects/forge/Cargo.toml
+      # -v prints each skipped test with its reason (Windows-only features, missing optional tools).
       - name: Test scripts
-        run: python3 -I -B -m unittest discover -s scripts
+        timeout-minutes: 15
+        run: python3 -I -B -m unittest discover -v -s scripts
       - name: Test clients
-        run: python3 -I -B -m unittest discover -s clients
+        timeout-minutes: 10
+        run: python3 -I -B -m unittest discover -v -s clients
