@@ -6,7 +6,7 @@ if TYPE_CHECKING:
     from .api import *
 
 NAMES = ("usage_log", "usage_scan", "log_job", "backfill", "check_suite", "pre_push_report", "sdk_build",
-         "safe_commit_push", "review_run", "ci_status", "bs_cargo", "bs_lock", "lock_stats", "make_review_packet", "find_repeats")
+         "safe_commit_push", "review_run", "ci_status", "bs_cargo", "bs_lock", "lock_stats", "make_review_packet", "find_repeats", "scoreboard")
 __all__ = ["ChoreResult", *NAMES]
 
 
