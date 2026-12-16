@@ -22,6 +22,11 @@ result = check_suite(".", target_dir="build/chore-check")
 print(result["summary"], result["log_path"])
 ```
 
+For a quick local pass, `check_suite(".", light=True)` (CLI `--light`) runs fmt,
+Clippy and `cargo build`, then only the test suites touched by changes since the
+merge base with origin/main. It is an opt-in convenience, not a gate. The default
+full suite and CI are unchanged.
+
 Each call returns a `ChoreResult` dictionary with `ok` (bool), `summary` (str),
 `counts` (str to int), `key_lines` (list of str), `wall_s` (seconds elapsed)
 and `log_path` (full output). Locations accept strings and pathlib paths.

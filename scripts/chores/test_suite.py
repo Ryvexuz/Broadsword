@@ -1,3 +1,5 @@
+from contextlib import redirect_stdout
+import io
 import os
 from pathlib import Path
 import shutil
@@ -6,8 +8,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from . import suite
 from ._common import Run
-from .suite import _counts, _suite
+from .suite import _changed, _counts, _light_steps, _steps, _suite, check_suite
+from .test_publish import git, init
 
 
 class SuiteTests(unittest.TestCase):
@@ -71,3 +75,116 @@ class SuiteTests(unittest.TestCase):
             _counts(counts, suite, "Ran 262 tests in 84.192s\n\nOK (skipped=19)\n")
         self.assertEqual(counts["python_ran"], 524)
         self.assertEqual(counts["python_skipped"], 38)
+
+
+class LightModeTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.repo = self.root / "repo"
+        init(self.repo)
+        git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        for package in ("chores", "other"):
+            (self.repo / "scripts" / package).mkdir(parents=True)
+            (self.repo / "scripts" / package / "__init__.py").write_text("")
+        (self.repo / "scripts" / "plain").mkdir()
+
+    def names(self, paths):
+        return [(name, args[args.index("-s") + 1:] if "-s" in args else args[:2])
+                for name, args in _light_steps(self.repo, paths)]
+
+    def test_default_steps_unchanged(self):
+        self.assertEqual([name for name, _ in _steps()], ["fmt", "clippy", "rust", "scripts", "clients"])
+        self.assertEqual(_steps()[3][1][-3:], ["discover", "-s", "scripts"])
+        self.assertEqual(_steps()[4][1][-3:], ["discover", "-s", "clients"])
+
+    def test_lint_and_build_always(self):
+        lint = [("fmt", ["cargo", "fmt"]), ("clippy", ["cargo", "clippy"]), ("build", ["cargo", "build"])]
+        self.assertEqual(self.names([]), lint)
+        self.assertEqual(self.names(["docs/notes.md", "README.md"]), lint)
+
+    def test_affected_suites(self):
+        self.assertEqual(self.names(["crates/broadsword/src/main.rs"])[3:], [("rust", ["cargo", "test"])])
+        self.assertEqual(self.names(["Cargo.lock"])[3:], [("rust", ["cargo", "test"])])
+        self.assertEqual(self.names(["clients/openai_mcp.py"])[3:], [("clients", ["clients"])])
+        self.assertEqual(self.names(["scripts/chores/suite.py", "scripts/chores/INDEX.md"])[3:],
+                         [("scripts", ["scripts/chores", "-t", "scripts"])])
+        whole = [("scripts", ["scripts"])]
+        self.assertEqual(self.names(["scripts/chores/suite.py", "scripts/other/x.py"])[3:], whole)
+        self.assertEqual(self.names(["scripts/chores/suite.py", "scripts/hotspots.py"])[3:], whole)
+        self.assertEqual(self.names(["scripts/plain/tool.py"])[3:], whole)
+        self.assertEqual([name for name, _ in self.names(["crates/a.rs", "scripts/x.py", "clients/y.py"])],
+                         ["fmt", "clippy", "build", "rust", "scripts", "clients"])
+
+    def test_unknown_changes_select_every_suite(self):
+        self.assertEqual([name for name, _ in self.names(None)],
+                         ["fmt", "clippy", "build", "rust", "scripts", "clients"])
+
+    def test_changed_paths_from_git(self):
+        (self.repo / "crates").mkdir()
+        (self.repo / "crates" / "lib.rs").write_text("committed")
+        git(self.repo, "add", "crates/lib.rs")
+        git(self.repo, "commit", "-qm", "tip")
+        (self.repo / "file").write_text("dirty")
+        (self.repo / "clients").mkdir()
+        (self.repo / "clients" / "new file.py").write_text("untracked")
+        paths, base = _changed(self.repo, None)
+        self.assertEqual(base, git(self.repo, "rev-parse", "origin/main"))
+        self.assertEqual(paths, ["clients/new file.py", "crates/lib.rs", "file", "scripts/chores/__init__.py",
+                                 "scripts/other/__init__.py"])
+        self.assertEqual(_changed(self.repo, "HEAD")[0], ["clients/new file.py", "file",
+                                                         "scripts/chores/__init__.py", "scripts/other/__init__.py"])
+        git(self.repo, "update-ref", "-d", "refs/remotes/origin/main")
+        paths, detail = _changed(self.repo, None)
+        self.assertIsNone(paths)
+        self.assertTrue(detail)
+
+    def captured(self, **kwargs):
+        calls = []
+        with patch.object(suite, "_suite", lambda run, worktree, steps, *rest: calls.append((run, steps)) or {}):
+            check_suite(self.repo, log_dir=self.root / "logs", **kwargs)
+        return calls[0]
+
+    def test_check_suite_default_is_full(self):
+        run, steps = self.captured()
+        self.assertEqual(steps, _steps())
+        self.assertEqual(run.lines, [])
+        self.assertTrue(run.path.name.startswith("checks-") and not run.path.name.startswith("checks-light"))
+
+    def test_check_suite_light_selects_and_reports(self):
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", "packages")
+        git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        (self.repo / "scripts" / "chores" / "suite.py").write_text("")
+        run, steps = self.captured(light=True)
+        self.assertEqual([name for name, _ in steps], ["fmt", "clippy", "build", "scripts"])
+        self.assertEqual(run.counts, {"light_changed": 1})
+        self.assertRegex(run.lines[0], r"^light: fmt, clippy, build, scripts/chores \(base [0-9a-f]{12}\)$")
+        git(self.repo, "update-ref", "-d", "refs/remotes/origin/main")
+        run, steps = self.captured(light=True)
+        self.assertEqual([name for name, _ in steps], ["fmt", "clippy", "build", "rust", "scripts", "clients"])
+        self.assertTrue(run.lines[0].startswith("light: changed paths unknown"), run.lines)
+
+    def test_light_result_shape_and_failure(self):
+        steps = [("fmt", [sys.executable, "-c", "pass"]),
+                 ("build", [sys.executable, "-c", "raise SystemExit('error: build broke')"])]
+        result = _suite(Run("checks-light", self.root), self.repo, steps, None, False, False, "unused")
+        self.assertEqual(set(result), {"ok", "summary", "counts", "key_lines", "log_path", "wall_s"})
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["summary"], "build failed | 1/2 checks passed")
+        self.assertEqual(result["key_lines"], ["build: error: build broke"])
+
+    def test_cli_flag(self):
+        out = io.StringIO()
+        with patch.object(sys, "argv", ["suite", "check_suite", "--help"]), redirect_stdout(out), \
+                self.assertRaises(SystemExit):
+            suite.cli(suite.check_suite, suite.pre_push_report)
+        self.assertIn("--light", out.getvalue())
+        self.assertIn("--base", out.getvalue())
+        calls = []
+        argv = ["suite", "check_suite", str(self.repo), "--light", "--base", "HEAD", "--no-lock"]
+        with patch.object(sys, "argv", argv), redirect_stdout(io.StringIO()), \
+                patch.object(suite, "_suite", lambda run, worktree, steps, *rest: calls.append((steps, rest)) or {}):
+            suite.cli(suite.check_suite, suite.pre_push_report)
+        (steps, (target, stop, lock, _)), = calls
+        self.assertEqual([name for name, _ in steps][:3], ["fmt", "clippy", "build"])
+        self.assertEqual((target, stop, lock), (None, False, False))

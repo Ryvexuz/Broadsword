@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 from ._common import ChoreResult, Location, LOCK, LOG_HELP, LOCK_HELP, PATH_HELP, Run, cli, header, locked
@@ -20,9 +21,54 @@ def _steps() -> list[tuple[str, list[str]]]:
         ("fmt", ["cargo", "fmt", "--check"]),
         ("clippy", ["cargo", "clippy", "--locked", "--all-targets", "--", "-D", "warnings"]),
         ("rust", ["cargo", "test", "--locked", "--offline", "-p", "broadsword", "-j", "2"]),
-        *((name, [sys.executable, "-I", "-B", "-m", "unittest", "discover", "-s", name])
-          for name in ("scripts", "clients")),
+        *((name, _unittest(name)) for name in ("scripts", "clients")),
     ]
+
+
+_RUST_ROOTS = ("crates/", ".cargo/")
+_RUST_FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rust-toolchain")
+
+
+def _unittest(start: str, top: str | None = None) -> list[str]:
+    return [sys.executable, "-I", "-B", "-m", "unittest", "discover", "-s", start, *(["-t", top] if top else [])]
+
+
+def _changed(worktree: Location, base: str | None) -> tuple[list[str] | None, str]:
+    """Paths changed since base (default: merge base with origin/main), including untracked files."""
+    def git(*args: str) -> str:
+        return subprocess.run(["git", *args], cwd=worktree, capture_output=True, text=True, check=True).stdout
+    try:
+        start = base or git("merge-base", "origin/main", "HEAD").strip()
+        paths = git("diff", "--name-only", "-z", start, "--").split("\0")
+        paths += git("ls-files", "--others", "--exclude-standard", "-z").split("\0")
+    except (OSError, subprocess.CalledProcessError) as exc:
+        detail = getattr(exc, "stderr", "") or str(exc)
+        return None, (detail.strip().splitlines() or ["git failed"])[-1][:200]
+    return sorted({path for path in paths if path}), start
+
+
+def _light_steps(worktree: Location, paths: list[str] | None) -> list[tuple[str, list[str]]]:
+    """Lint, a fast build, then only the test suites that the changed paths touch.
+
+    Unknown changes (paths is None) select every suite. Scripts changes confined
+    to one package run that package's tests alone.
+    """
+    full = _steps()
+    steps = [*full[:2], ("build", ["cargo", "build", "--locked", "--offline", "-p", "broadsword", "-j", "2"])]
+    if paths is None:
+        return steps + full[2:]
+    if any(path.startswith(_RUST_ROOTS) or path in _RUST_FILES for path in paths):
+        steps.append(full[2])
+    # "" stands for a file directly under scripts/, which needs the whole suite.
+    packages = {path.split("/")[1] if path.count("/") > 1 else "" for path in paths if path.startswith("scripts/")}
+    package = next(iter(packages)) if len(packages) == 1 else ""
+    if package and (Path(worktree) / "scripts" / package / "__init__.py").is_file():
+        steps.append(("scripts", _unittest("scripts/" + package, "scripts")))
+    elif packages:
+        steps.append(full[3])
+    if any(path.startswith("clients/") for path in paths):
+        steps.append(full[4])
+    return steps
 
 
 def _counts(counts: dict[str, int], name: str, text: str) -> None:
@@ -75,11 +121,29 @@ def _suite(run: Run, worktree: Location, steps: list[tuple[str, list[str]]],
     return run.finish(summary)
 
 
-@header(_OUTPUT, covers=("cargo fmt", "python -I -B -m unittest discover"), **_PARAMS)
+@header(_OUTPUT + " Light mode adds light_changed and a key line naming the selected steps.",
+        covers=("cargo fmt", "cargo build", "python -I -B -m unittest discover", "git diff"), **_PARAMS,
+        light=("Opt-in quick subset: fmt, Clippy, cargo build and only the test suites touched by paths "
+               "changed since base, plus untracked files. Not a gate; the default runs the full suite."),
+        base="Light mode diff base. Defaults to the merge base with origin/main.")
 def check_suite(worktree: Location, *, target_dir: Location | None = None, stop_on_failure: bool = False,
-                lock: bool = True, lock_path: Location = LOCK, log_dir: Location | None = None) -> ChoreResult:
-    """Run fmt, Clippy, offline Rust tests and both isolated Python suites."""
-    return _suite(Run("checks", log_dir), worktree, _steps(), target_dir, stop_on_failure, lock, lock_path)
+                lock: bool = True, lock_path: Location = LOCK, log_dir: Location | None = None,
+                light: bool = False, base: str | None = None) -> ChoreResult:
+    """Run fmt, Clippy, offline Rust tests and both isolated Python suites, or a light subset."""
+    run = Run("checks-light" if light else "checks", log_dir)
+    if not light:
+        return _suite(run, worktree, _steps(), target_dir, stop_on_failure, lock, lock_path)
+    paths, start = _changed(worktree, base)
+    if paths is None:
+        run.lines.append(f"light: changed paths unknown ({start}), running every test suite")
+    else:
+        run.counts["light_changed"] = len(paths)
+    steps = _light_steps(worktree, paths)
+    selected = [args[args.index("-s") + 1] if "-s" in args else name for name, args in steps]
+    line = f"light: {', '.join(selected)}" + (f" (base {start[:12] if re.fullmatch('[0-9a-f]{40}', start) else start})" if paths is not None else "")
+    run.lines.append(line)
+    run.write(line)
+    return _suite(run, worktree, steps, target_dir, stop_on_failure, lock, lock_path)
 
 
 @header(_OUTPUT + " Adds branch, upstream, changed paths and ahead/behind when tracked.",
