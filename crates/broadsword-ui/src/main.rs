@@ -149,8 +149,35 @@ fn token() -> io::Result<String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-fn open_window(url: &str) -> io::Result<()> {
-    let mut firefox = Command::new("firefox").args(["--new-window", url]).spawn();
+/// Compares secrets without an early exit on the first differing byte.
+fn same_secret(given: &[u8], expected: &[u8]) -> bool {
+    if given.len() != expected.len() {
+        return false;
+    }
+    let diff = given
+        .iter()
+        .zip(expected)
+        .fold(0u8, |acc, (a, b)| acc | (a ^ b));
+    std::hint::black_box(diff) == 0
+}
+
+/// Browser commands for the one-time launch URL. Only this URL reaches a
+/// process command line; the session token never does.
+fn browser_commands(launch_url: &str) -> [Command; 2] {
+    let mut firefox = Command::new("firefox");
+    firefox.args(["--new-window", launch_url]);
+    let mut fallback = Command::new(if cfg!(windows) {
+        "explorer.exe"
+    } else {
+        "xdg-open"
+    });
+    fallback.arg(launch_url);
+    [firefox, fallback]
+}
+
+fn open_window(launch_url: &str) -> io::Result<()> {
+    let [mut firefox, mut fallback] = browser_commands(launch_url);
+    let mut firefox = firefox.spawn();
     if let Ok(child) = &mut firefox {
         // A running Firefox instance accepts the request and exits immediately.
         thread::sleep(Duration::from_millis(600));
@@ -165,13 +192,7 @@ fn open_window(url: &str) -> io::Result<()> {
             _ => {}
         }
     }
-    let status = Command::new(if cfg!(windows) {
-        "explorer.exe"
-    } else {
-        "xdg-open"
-    })
-    .arg(url)
-    .status()?;
+    let status = fallback.status()?;
     if status.success() {
         Ok(())
     } else {
@@ -205,7 +226,8 @@ fn main() -> io::Result<()> {
     }
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let key = token()?;
-    let url = format!("http://{}/#{}", listener.local_addr()?, key);
+    let code = token()?;
+    let url = format!("http://{}/launch/{}", listener.local_addr()?, code);
     let ci = Arc::new(Mutex::new(J::Null));
     let cache = Arc::clone(&ci);
     thread::spawn(move || loop {
@@ -215,10 +237,44 @@ fn main() -> io::Result<()> {
     });
     if open {
         if let Err(e) = open_window(&url) {
-            eprintln!("{e}. Open this local session manually:\n{url}");
+            eprintln!("{e}. Open this one-time launch link manually:\n{url}");
         }
     } else {
         println!("{url}");
     }
-    http::serve(listener, root, key, ci, open)
+    http::serve(listener, root, key, code, ci, open)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browser_argv_carries_only_the_launch_code() {
+        let (key, code) = (token().unwrap(), token().unwrap());
+        let url = format!("http://127.0.0.1:1/launch/{code}");
+        for cmd in browser_commands(&url) {
+            let argv: Vec<String> = std::iter::once(cmd.get_program())
+                .chain(cmd.get_args())
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            assert!(argv.iter().all(|a| !a.contains(&key)), "{argv:?}");
+            assert_eq!(argv.last().unwrap(), &url);
+        }
+    }
+
+    #[test]
+    fn secret_compare_is_exact() {
+        let key = token().unwrap();
+        assert!(same_secret(key.as_bytes(), key.clone().as_bytes()));
+        assert!(!same_secret(b"", key.as_bytes()));
+        assert!(!same_secret(&key.as_bytes()[..63], key.as_bytes()));
+        assert!(!same_secret(format!("{key}0").as_bytes(), key.as_bytes()));
+        for i in [0, 31, 63] {
+            let mut wrong = key.clone().into_bytes();
+            wrong[i] = if wrong[i] == b'0' { b'1' } else { b'0' };
+            assert!(!same_secret(&wrong, key.as_bytes()));
+        }
+        assert!(same_secret(b"", b""));
+    }
 }

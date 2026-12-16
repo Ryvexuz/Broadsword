@@ -53,7 +53,11 @@ cargo test --manifest-path projects/forge/Cargo.toml --offline --locked -p timel
 
 ## Broadsword UI
 
-On Linux run `scripts/broadsword-ui.sh`. It builds under the shared heavy-build lock when needed, copies the icon and launcher to `build/release/`, and opens a Firefox window with an `xdg-open` fallback. A linked worktree builds its own UI and reads the main checkout. Add `--no-open` for a private session URL.
+On Linux run `scripts/broadsword-ui.sh`. It builds under the shared heavy-build lock when needed, copies the icon and launcher to `build/release/`, and opens a Firefox window with an `xdg-open` fallback. A linked worktree builds its own UI and reads the main checkout. Add `--no-open` to print the launch link to stdout instead of opening a browser.
+
+The session key never appears on a command line, where other local users could read it through `/proc/<pid>/cmdline`. The browser is opened on a one-time link, `http://127.0.0.1:<port>/launch/<code>`. On first use the server replies with a redirect to `/#<key>`. The page moves the key into `sessionStorage` and removes it from the address bar. After that the code is dead, so a copy left in a process list, terminal scrollback or browser history can't start another session. On Linux the server also checks that the redeeming connection belongs to the same user, which closes the race against another user reading the browser's command line. `--no-open` prints only this one-time link, never the session key. Paste it into the browser yourself instead of passing it to a command, and run the command again if the link was already used. The key is compared in constant time.
+
+The server exits after 10 minutes without API traffic, for example after a suspend. An open page then shows a notice: "Refresh failed · <error> Reopen Broadsword if the session expired." Run the launcher again for a new session. With `--no-open` the server keeps running until you stop it. It handles at most 12 connections at once. Further connections are closed without a reply until one finishes, and the page shows a refresh error that clears on the next successful refresh.
 
 Run `scripts/install-ui-launcher.sh` once from the checkout you want to keep. It creates the executable, gitignored `Broadsword.desktop` here and installs the GNOME app entry and icon under `$XDG_DATA_HOME` (default `~/.local/share`). Use Activities → Broadsword or `gio launch ./Broadsword.desktop` if Files opens it in Text Editor. Rerun setup after moving the checkout.
 
