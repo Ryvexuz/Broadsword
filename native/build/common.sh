@@ -14,10 +14,8 @@ BROADSWORD_HEAVY_LOCK="${BROADSWORD_HEAVY_LOCK:-$HOME/.cache/bs-locks/heavy-buil
 BROADSWORD_MIN_MEM_MB="${BROADSWORD_MIN_MEM_MB:-3000}"
 
 BS_TOOLS="${BROADSWORD_SDK_PREFIX}/tools"
-export PATH="$BS_TOOLS/bin:$PATH"
-export CMAKE_PREFIX_PATH="$BS_TOOLS${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
-export PKG_CONFIG_PATH="$BS_TOOLS/lib/pkgconfig:$BS_TOOLS/share/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 
+BS_VERIFY_IDENTITY=0
 BS_CHECK_ONLY=0
 BS_NO_DOWNLOAD=0
 BS_FORCE_BUILD=0
@@ -48,6 +46,7 @@ Usage: $(basename "$0") [OPTIONS]
 Build or preflight-check ${PKG_ID:-sdk} ${PKG_VERSION:-} for Linux x86_64.
 
 Options:
+  --verify-identity  Check the installed receipt and files offline (use alone).
   --check         Preflight only: verify tools/libs, verify pinned source SHA-256,
                   print configure flags, and exit without compiling.
   --no-download   Do not download missing sources (fail if not already in cache).
@@ -67,6 +66,16 @@ EOF
 }
 
 bs_parse_args() {
+    if [[ $# -eq 1 && $1 == --verify-identity ]]; then
+        # Read pins from this recipe without putting the SDK under test on PATH.
+        BS_VERIFY_IDENTITY=1
+        BS_CHECK_ONLY=1
+        shift
+    else
+        export PATH="$BS_TOOLS/bin:$PATH"
+        export CMAKE_PREFIX_PATH="$BS_TOOLS${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
+        export PKG_CONFIG_PATH="$BS_TOOLS/lib/pkgconfig:$BS_TOOLS/share/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+    fi
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --check)
@@ -133,6 +142,7 @@ bs_require_cmd() {
 }
 
 bs_require_pkg_config() {
+    if (( BS_VERIFY_IDENTITY )); then return 0; fi
     local pc_name="$1"
     local apt_pkg="$2"
     local min_ver="${3:-}"
@@ -186,6 +196,7 @@ bs_require_cmake_or_header() {
 }
 
 bs_check_preflight_deps() {
+    if (( BS_VERIFY_IDENTITY )); then return 0; fi
     bs_require_cmd readelf binutils
     bs_require_cmd ldd libc-bin
     if [[ ${#BS_MISSING_ITEMS[@]} -eq 0 ]]; then
@@ -207,6 +218,7 @@ bs_available_mem_mb() {
 }
 
 bs_check_memory() {
+    if (( BS_VERIFY_IDENTITY )); then return 0; fi
     local avail
     while :; do
         avail="$(bs_available_mem_mb)"
@@ -268,6 +280,11 @@ bs_fetch_source() {
     local expected_sha="$3"
     local mirror_rel="${4:-}"
 
+    if (( BS_VERIFY_IDENTITY )); then
+        BS_SOURCES_JSON_ITEMS+=("${filename}|${url}|${expected_sha}")
+        return 0
+    fi
+
     mkdir -p "$BROADSWORD_SDK_CACHE"
     local dest="${BROADSWORD_SDK_CACHE}/${filename}"
 
@@ -317,6 +334,7 @@ bs_fetch_source() {
 # Private build tool only. Never install or link patchelf into an SDK.
 BS_PATCHELF="$BROADSWORD_SDK_BUILD/tools-1/patchelf-0.18.0/src/patchelf"
 bs_require_bootstrap() {
+    if (( BS_VERIFY_IDENTITY )); then return 0; fi
     [[ -x "$BS_PATCHELF" ]] || bs_die "Run build-tools.sh first to build private patchelf"
 }
 
@@ -337,6 +355,11 @@ bs_build_patchelf() (
 )
 
 bs_print_plan() {
+    # All recipes reach this point after declaring their complete set of sources.
+    if (( BS_VERIFY_IDENTITY )); then
+        exec python3 -I -B "$BS_SCRIPT_DIR/sdk_identity.py" "$0" "$PKG_ID" "$PKG_VERSION" \
+            "$INSTALL_PREFIX" "${BS_SOURCES_JSON_ITEMS[@]}"
+    fi
     bs_log "Package:        ${PKG_ID} ${PKG_VERSION} (${PKG_LICENSE}, ${PKG_LINKAGE})"
     bs_log "Install prefix: ${INSTALL_PREFIX}"
     bs_log "Build root:     ${BUILD_ROOT}"
@@ -429,13 +452,11 @@ bs_receipt() {
     BS_RCPT_SOURCES="$sources_serialized" \
     BS_RCPT_PATCHES="$(printf '%s\n' "${BS_PATCHES[@]}")" \
     BS_RCPT_FLAGS="$flags_serialized" \
-    python3 -I - <<'PY'
-import hashlib
+    python3 -I -B - <<'PY'
 import json
 import os
 import platform
 import shutil
-import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -470,50 +491,10 @@ configure_flags = [
     line for line in os.environ.get("BS_RCPT_FLAGS", "").splitlines() if line != ""
 ]
 
-files = []
-for root, dirs, filenames in os.walk(prefix, followlinks=False):
-    if os.environ["BS_RCPT_PKG_ID"] == "tools" and Path(root) == prefix:
-        dirs[:] = [d for d in dirs if d in ("bin", "include", "lib", "share")]
-        filenames.clear()
-    dirs.sort()
-    filenames.sort()
-    root_path = Path(root)
-    for dname in list(dirs):
-        p = root_path / dname
-        if p.is_symlink():
-            rel = p.relative_to(prefix).as_posix()
-            files.append({
-                "path": rel,
-                "kind": "symlink",
-                "target": os.readlink(p),
-            })
-            dirs.remove(dname)
-    for fname in filenames:
-        p = root_path / fname
-        if p == receipt_path:
-            continue
-        rel = p.relative_to(prefix).as_posix()
-        st = p.lstat()
-        if stat.S_ISLNK(st.st_mode):
-            files.append({
-                "path": rel,
-                "kind": "symlink",
-                "target": os.readlink(p),
-            })
-        elif stat.S_ISREG(st.st_mode):
-            h = hashlib.sha256()
-            with p.open("rb") as f:
-                for chunk in iter(lambda: f.read(1024 * 1024), b""):
-                    h.update(chunk)
-            files.append({
-                "path": rel,
-                "kind": "file",
-                "mode": f"{stat.S_IMODE(st.st_mode):04o}",
-                "size": st.st_size,
-                "sha256": h.hexdigest(),
-            })
+sys.path.insert(0, str(Path(os.environ["BS_RCPT_ELF_SCRIPT"]).parent))
+from sdk_identity import installed_files
 
-files.sort(key=lambda item: item["path"])
+files = installed_files(prefix, os.environ["BS_RCPT_PKG_ID"])
 
 app_inventory = {}
 if os.environ["BS_RCPT_PKG_ID"] == "opencolorio":

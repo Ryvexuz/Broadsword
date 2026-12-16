@@ -22,6 +22,7 @@ ALL_TARGETS=(
     "lldb-dap:fetch-lldb-dap.sh"
 )
 
+VERIFY_IDENTITY=0
 CHECK_ONLY=0
 NO_DOWNLOAD=0
 FORCE_BUILD=0
@@ -36,6 +37,7 @@ Usage: build-all.sh [OPTIONS]
 Build or preflight-check all Linux x86_64 native SDKs sequentially.
 
 Options:
+  --verify-identity   Verify installed receipts and files offline, continuing after failures.
   --check             Run preflight checks on every selected SDK (no compilation).
   --no-download       Pass --no-download to each SDK script.
   --force             Pass --force to each SDK script.
@@ -51,6 +53,11 @@ EOF
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --verify-identity)
+            VERIFY_IDENTITY=1
+            CHECK_ONLY=1
+            shift
+            ;;
         --check)
             CHECK_ONLY=1
             shift
@@ -109,6 +116,17 @@ if [[ ${#JOBS_ARG[@]} -gt 0 ]]; then
     PASS_ARGS+=("${JOBS_ARG[@]}")
 fi
 
+if (( VERIFY_IDENTITY )); then
+    PASS_ARGS=(--verify-identity)
+    IFS=, read -ra requested <<< "$ONLY_LIST"
+    for pkg in "${requested[@]}"; do
+        if [[ " ${ALL_TARGETS[*]} " != *" $pkg:"* ]]; then
+            echo "[build-all] No matching SDKs for '$pkg'." >&2
+            exit 1
+        fi
+    done
+fi
+
 PASSED=()
 FAILED=()
 
@@ -138,6 +156,10 @@ printf '\n==================== SUMMARY ====================\n'
 printf 'Passed (%d): %s\n' "${#PASSED[@]}" "${PASSED[*]:-none}"
 printf 'Failed (%d): %s\n' "${#FAILED[@]}" "${FAILED[*]:-none}"
 
+if (( VERIFY_IDENTITY && ${#PASSED[@]} + ${#FAILED[@]} == 0 )); then
+    echo "[build-all] No matching SDKs to verify." >&2
+    exit 1
+fi
 if [[ ${#FAILED[@]} -gt 0 ]]; then
     exit 1
 fi
