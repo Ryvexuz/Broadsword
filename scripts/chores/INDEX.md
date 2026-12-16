@@ -223,7 +223,7 @@ Counts ahead/behind, overlapping_files when main is checked out, checks_passed/f
 
 CLI `python -m scripts.chores.merge`
 
-Commands covered `git fetch`, `git rev-parse`, `git merge-base`, `git rev-list`, `git diff`, `git push`, `git ls-remote`, `git worktree list`, `git status`, `git --no-optional-locks status`, `git show`, `git cat-file`, `gh run list`, `gh run view`
+Commands covered `git fetch`, `git merge-base`, `git push`, `git ls-remote`, `gh run list`, `gh run view`
 
 | Argument | Type | Default | Meaning |
 |---|---|---|---|
@@ -246,7 +246,7 @@ Test counts, first nonzero rc, signal, peak RSS in KB, summed timed wall_ms, val
 
 CLI `python -m scripts.chores.nvidia`
 
-Commands covered `nvidia-smi`, `/usr/bin/time`, `timeout`, `cargo build`, `cargo test`, `flock`
+Commands covered `nvidia-smi`, `/usr/bin/time`
 
 | Argument | Type | Default | Meaning |
 |---|---|---|---|
@@ -270,7 +270,7 @@ Counts candidates, candidate bytes, needs_lazlo and deleted (always zero). Key l
 
 CLI `python -m scripts.chores.scratch`
 
-Commands covered `du -sb`, `git ls-files`, `git --literal-pathspecs ls-files`, `git check-ignore`
+Commands covered `du -sb`, `git check-ignore`
 
 | Argument | Type | Default | Meaning |
 |---|---|---|---|
@@ -287,9 +287,12 @@ bs-cargo takes the flock itself for check, build, clippy and test --no-run.
 Invoke directly. An outer bs-lock or flock holds through both test phases.
 Nested chores reuse BS_HEAVY_LOCK_FD. See bs_lock for Python pass_fds,
 Linux ancestor verification and stale markers. Plain flock nesting needs
-Linux fdinfo and a preserved exclusive descriptor. Only the outer holder
-records wait and hold. Daemons retaining the descriptor prolong the lock.
-Start them outside bs-cargo or close the fd and unset BS_HEAVY_LOCK_FD.
+Linux fdinfo and a preserved exclusive descriptor. After a descriptor is
+dropped, protection depends on the verified ancestor keeping its lock.
+Only the outer holder records wait and hold. Daemons retaining the fd
+prolong the lock and their descendants can reuse it concurrently. Start
+them outside bs-cargo or close the fd and unset BS_HEAVY_LOCK_FD and
+BS_HEAVY_LOCK_ID before launch.
 The standalone run phase is unlocked, including rustdoc compiling doctests.
 Only compilation sets a private BROADSWORD_HEAVY_LOCK, so build scripts
 watching that variable may trigger an unlocked rebuild in the run phase.
@@ -313,17 +316,21 @@ Commands covered `cargo test`, `cargo build`, `cargo check`, `cargo clippy`
 ## bs_lock
 
 bs-lock LABEL -- COMMAND takes the flock itself. Invoke it directly.
-The child inherits the descriptor via BS_HEAVY_LOCK_FD. Nested chores reuse
-the same lock and only the outer holder records wait and hold. On Linux a
-dropped descriptor can be verified on a live ancestor via /proc. Otherwise
-a stale marker or inherited shared flock uses a nonblocking acquisition.
+BS_HEAVY_LOCK_FD names the inherited descriptor and BS_HEAVY_LOCK_ID
+records device:inode@wrapper_pid. Only the outer holder records wait and hold.
+If a subprocess drops the descriptor, Linux can verify an ancestor's
+exclusive flock via /proc. Protection then lasts only while that ancestor
+keeps the lock. An unrelated marker or a completed search with no holder
+allows normal waiting. If inspection is unavailable for a matching marker
+or a shared lock is inherited, a nonblocking conflict returns 125.
 For portable nesting pass_fds=(int(os.environ["BS_HEAVY_LOCK_FD"]),)
 preserves the lock across Python subprocesses. Plain flock nesting needs
 Linux fdinfo and a preserved exclusive descriptor.
-Background processes retaining the descriptor keep the lock until close.
-Start daemons outside the wrapper or close the descriptor and unset
-BS_HEAVY_LOCK_FD in the daemon launcher. Native build scripts
-reopen BROADSWORD_HEAVY_LOCK, so the child gets a private inner lock.
+A daemon retaining the descriptor prolongs the lock and its descendants
+can reuse it without waiting for each other. Start daemons outside the
+wrapper or close the descriptor and unset both markers before launch.
+Native build scripts reopen BROADSWORD_HEAVY_LOCK, so the child gets
+a private inner lock.
 
 Phase count and final exit_code. Key lines show timings or the first failure. The ledger records cmd, wait_s, hold_s, peak_rss_mb (largest child RSS) and MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run. Without BS_JOB_ID each log is a separate holder. Setup errors exit 125, launch errors 126 or 127 (command missing). A started command supplies its own exit status.
 

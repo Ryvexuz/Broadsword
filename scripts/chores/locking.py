@@ -13,8 +13,8 @@ import sys
 import tempfile
 import time
 
-from ._common import (Chore, ChoreResult, LOCK, LOCK_FD, LOG_HELP, Location, PATH_HELP, Run,
-                      diagnostic, header, inherited_lock, local_lock_file)
+from ._common import (Chore, ChoreResult, LOCK, LOCK_CONFLICT, LOCK_FD, LOCK_ID, LOG_HELP, Location,
+                      PATH_HELP, Run, diagnostic, header, inherited_lock, local_lock_file, lock_id)
 from .usage import LIVE_TARGET, append_live
 
 OPTIONS = dict(lock_path=PATH_HELP, target=LIVE_TARGET, log_dir=LOG_HELP)
@@ -60,12 +60,16 @@ def phase(run: Run, label: str, argv: Sequence[str], lock_path: Location | None,
                 if not state.inherited:
                     lock = stack.enter_context(local_lock_file(path))
                     before = time.monotonic()
-                    fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if state.nonblocking else 0))
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if state.nonblocking else 0))
+                    except BlockingIOError as exc:
+                        raise OSError(LOCK_CONFLICT) from exc
                     acquired = time.monotonic()
                     wait = acquired - before
                     fd = lock.fileno()
                 if fd is not None:
                     env[LOCK_FD] = str(fd)
+                    env[LOCK_ID] = f"{lock_id(os.fstat(fd))}@{os.getpid()}"
                     pass_fds = (fd,)
             try:
                 memory = _available()
@@ -105,17 +109,21 @@ def phase(run: Run, label: str, argv: Sequence[str], lock_path: Location | None,
 def bs_lock(label: str, command: Sequence[str], *, lock_path: Location = LOCK,
             target: Location | None = None, log_dir: Location | None = None) -> ChoreResult:
     """bs-lock LABEL -- COMMAND takes the flock itself. Invoke it directly.
-    The child inherits the descriptor via BS_HEAVY_LOCK_FD. Nested chores reuse
-    the same lock and only the outer holder records wait and hold. On Linux a
-    dropped descriptor can be verified on a live ancestor via /proc. Otherwise
-    a stale marker or inherited shared flock uses a nonblocking acquisition.
+    BS_HEAVY_LOCK_FD names the inherited descriptor and BS_HEAVY_LOCK_ID
+    records device:inode@wrapper_pid. Only the outer holder records wait and hold.
+    If a subprocess drops the descriptor, Linux can verify an ancestor's
+    exclusive flock via /proc. Protection then lasts only while that ancestor
+    keeps the lock. An unrelated marker or a completed search with no holder
+    allows normal waiting. If inspection is unavailable for a matching marker
+    or a shared lock is inherited, a nonblocking conflict returns 125.
     For portable nesting pass_fds=(int(os.environ["BS_HEAVY_LOCK_FD"]),)
     preserves the lock across Python subprocesses. Plain flock nesting needs
     Linux fdinfo and a preserved exclusive descriptor.
-    Background processes retaining the descriptor keep the lock until close.
-    Start daemons outside the wrapper or close the descriptor and unset
-    BS_HEAVY_LOCK_FD in the daemon launcher. Native build scripts
-    reopen BROADSWORD_HEAVY_LOCK, so the child gets a private inner lock."""
+    A daemon retaining the descriptor prolongs the lock and its descendants
+    can reuse it without waiting for each other. Start daemons outside the
+    wrapper or close the descriptor and unset both markers before launch.
+    Native build scripts reopen BROADSWORD_HEAVY_LOCK, so the child gets
+    a private inner lock."""
     run = Run("bs-lock", log_dir)
     code = phase(run, label, command, lock_path, target, "locked")
     return run.finish(f"{label} | exit {code}")

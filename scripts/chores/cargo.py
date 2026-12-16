@@ -15,9 +15,12 @@ def bs_cargo(action: str, args: Sequence[str] = (), *, lock_path: Location = LOC
     Invoke directly. An outer bs-lock or flock holds through both test phases.
     Nested chores reuse BS_HEAVY_LOCK_FD. See bs_lock for Python pass_fds,
     Linux ancestor verification and stale markers. Plain flock nesting needs
-    Linux fdinfo and a preserved exclusive descriptor. Only the outer holder
-    records wait and hold. Daemons retaining the descriptor prolong the lock.
-    Start them outside bs-cargo or close the fd and unset BS_HEAVY_LOCK_FD.
+    Linux fdinfo and a preserved exclusive descriptor. After a descriptor is
+    dropped, protection depends on the verified ancestor keeping its lock.
+    Only the outer holder records wait and hold. Daemons retaining the fd
+    prolong the lock and their descendants can reuse it concurrently. Start
+    them outside bs-cargo or close the fd and unset BS_HEAVY_LOCK_FD and
+    BS_HEAVY_LOCK_ID before launch.
     The standalone run phase is unlocked, including rustdoc compiling doctests.
     Only compilation sets a private BROADSWORD_HEAVY_LOCK, so build scripts
     watching that variable may trigger an unlocked rebuild in the run phase."""

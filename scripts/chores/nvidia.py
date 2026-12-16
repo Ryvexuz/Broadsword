@@ -120,7 +120,7 @@ def _parse(run: Run, output: str) -> ChoreResult:
 
 @header("Test counts, first nonzero rc, signal, peak RSS in KB, summed timed wall_ms, validation/sync "
         "evidence and guard kills. Key lines show adapter, compile times, RMSE, throughput and frame hashes.",
-        covers=("nvidia-smi", "/usr/bin/time", "timeout", "cargo build", "cargo test", "flock"),
+        covers=("nvidia-smi", "/usr/bin/time"),
         worktree="Forge checkout.", cargo_target_dir="Cargo target, relative to the checkout or absolute.",
         mode="qualification, probe or parity.", timeout_s="Seconds per step, defaults to 1200/900/1500 by mode.",
         use_lock=LOCK_HELP, lock_path=PATH_HELP, sample="Sample nvidia-smi during runs.",

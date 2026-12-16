@@ -19,6 +19,9 @@ from typing import Any, BinaryIO, NamedTuple, TypedDict, TypeVar
 Location = str | Path
 LOCK = "~/.cache/bs-locks/heavy-build.lock"
 LOCK_FD = "BS_HEAVY_LOCK_FD"
+LOCK_ID = "BS_HEAVY_LOCK_ID"
+LOCK_CONFLICT = "flock conflict (stale or unverifiable BS_HEAVY_LOCK_FD or inherited shared lock)"
+_TRY_FLOCK = ["flock", "-n", "-E", "125"]
 
 
 class ChoreResult(TypedDict):
@@ -110,12 +113,16 @@ class LockState(NamedTuple):
     nonblocking: bool = False
 
 
+def lock_id(info: os.stat_result) -> str:
+    return f"{info.st_dev}:{info.st_ino}"
+
+
 def _flock_mode(entry: Path) -> str | None:
     match = re.search(r"(?m)^lock:\s+\d+: FLOCK\s+ADVISORY\s+(READ|WRITE)\b", entry.read_text())
     return match[1] if match else None
 
 
-def _ancestor_holds(fd: int, wanted: os.stat_result) -> bool:
+def _ancestor_holds(fd: int, wanted: os.stat_result, issuer: str) -> bool | None:
     # subprocess closes fds by default. Check the live parent's copy, then
     # its parents for deeper nesting. Never pass a remote fd number to Popen.
     pid = os.getppid()
@@ -125,12 +132,17 @@ def _ancestor_holds(fd: int, wanted: os.stat_result) -> bool:
             if (os.path.samestat(wanted, (proc / "fd" / str(fd)).stat())
                     and _flock_mode(proc / "fdinfo" / str(fd)) == "WRITE"):
                 return True
-        except OSError:
+        except FileNotFoundError:
             pass
+        except OSError:
+            # An unreadable system ancestor (e.g. init) need not prevent
+            # normal waiting after the wrapper that issued the marker exited.
+            if str(pid) == issuer:
+                return None
         try:
             pid = int((proc / "stat").read_bytes().rsplit(b")", 1)[1].split()[1])
         except (OSError, ValueError, IndexError):
-            break
+            return None
     return False
 
 
@@ -145,12 +157,14 @@ def inherited_lock(path: Path) -> LockState:
         marker = int(raw) if raw else None
     except ValueError:
         marker = None
+    identity, _, issuer = os.getenv(LOCK_ID, "").partition("@")
+    if marker is not None and (marker < 0 or (identity and identity != lock_id(wanted))):
+        marker = None
 
     with _fd_guard:
-        # A dropped descriptor may mean an outer wrapper is waiting for us.
-        # If we cannot verify that scope, try a fresh flock without waiting
-        # on it. A sibling's known local descriptor is ordinary contention.
-        nonblocking = raw is not None and marker not in _local_fds
+        # A number alone can still lead us to a verified older wrapper, but
+        # only a matching file identity justifies a nonblocking fallback.
+        nonblocking = marker is not None and bool(identity) and marker not in _local_fds
         try:
             entries = list(Path("/proc/self/fdinfo").iterdir())
         except OSError:
@@ -168,8 +182,6 @@ def inherited_lock(path: Path) -> LockState:
                 if fd in _local_fds:
                     continue
                 if not os.path.samestat(wanted, os.fstat(fd)):
-                    if fd == marker and _flock_mode(entry) == "WRITE":
-                        nonblocking = False  # A valid marker for a different lock.
                     continue
                 mode = _flock_mode(entry)
                 if mode == "WRITE":
@@ -178,9 +190,13 @@ def inherited_lock(path: Path) -> LockState:
                     return LockState(False, nonblocking=True)
             except (OSError, ValueError):
                 continue  # Unrelated descriptors can close during enumeration.
-    if marker is not None and _ancestor_holds(marker, wanted):
-        return LockState(True)
-    return LockState(False, nonblocking=nonblocking)
+    if marker is not None:
+        held = _ancestor_holds(marker, wanted, issuer)
+        if held:
+            return LockState(True)
+        if held is None:
+            return LockState(False, nonblocking=nonblocking)
+    return LockState(False)
 
 
 def locked(argv: list[str], lock: bool, lock_path: Location) -> list[str]:
@@ -191,8 +207,8 @@ def locked(argv: list[str], lock: bool, lock_path: Location) -> list[str]:
     if state.inherited:
         return argv
     path.parent.mkdir(parents=True, exist_ok=True)
-    options = ["-n"] if state.nonblocking else []
-    return ["flock", *options, str(path), *argv]
+    prefix = _TRY_FLOCK if state.nonblocking else ["flock"]
+    return [*prefix, str(path), *argv]
 
 
 def diagnostic(output: str) -> str:
@@ -254,7 +270,10 @@ class Run:
             self.write(str(exc))
         self.write(f"\n[{step}] exit {result.returncode} in {time.monotonic() - start:.3f}s")
         if result.returncode:
-            self.fail(step, diagnostic(result.stderr or result.stdout) or f"exit {result.returncode}")
+            detail = diagnostic(result.stderr or result.stdout)
+            if result.returncode == 125 and not detail and argv[:len(_TRY_FLOCK)] == _TRY_FLOCK:
+                detail = LOCK_CONFLICT
+            self.fail(step, detail or f"exit {result.returncode}")
         return result
 
     def finish(self, summary: str) -> ChoreResult:

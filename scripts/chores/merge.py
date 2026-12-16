@@ -220,9 +220,7 @@ def _publish(run: Run, root: Path, remote: str, tip: str, gh: Sequence[str]) -> 
         "pin_mirrors_matched, main_mirrors_matched and local mirrors_matched, "
         "verified pushes and post-push run ID when available. "
         "Key lines report CI for each commit, overlap, Forge pin and native mirrors.",
-        covers=("git fetch", "git rev-parse", "git merge-base", "git rev-list", "git diff", "git push",
-                "git ls-remote", "git worktree list", "git status", "git --no-optional-locks status",
-                "git show", "git cat-file", "gh run list", "gh run view"),
+        covers=("git fetch", "git merge-base", "git push", "git ls-remote", "gh run list", "gh run view"),
         repo="root or forge.", worktree="Topic checkout for the selected repository.",
         head="Commit to compare and optionally publish. Checks run on the supplied worktree.",
         remote="Named Git remote.", push="Request a plain fast-forward push to main.",
