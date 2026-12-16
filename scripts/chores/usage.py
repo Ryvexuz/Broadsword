@@ -99,8 +99,12 @@ def usage_scan(review_dir: Location, *, sessions: Location | None = None,
     return run.finish(f"{totals['runs']} runs | breakdown in JSONL")
 
 
+def ledger_path(target: Location | None) -> Path:
+    return Path(target if target is not None else os.getenv("BS_USAGE_LOG") or DEFAULT_TARGET).expanduser()
+
+
 def _append(run: Run, target: Location | None, rows: list[dict[str, Any]]) -> None:
-    path = Path(target if target is not None else os.getenv("BS_USAGE_LOG") or DEFAULT_TARGET).expanduser()
+    path = ledger_path(target)
     written = append_rows(path, rows)
     run.counts.update(appended=written, skipped=len(rows) - written)
     run.lines.append(str(path))
@@ -123,7 +127,7 @@ def append_live(run: Run, target: Location | None, chore_type: str, command: str
                   result=result or ("fail" if code else "pass"))
     row.update(exit_code=code, wall_s=round(wall_s, 6), **metrics)
     try:
-        append_rows(Path(target or os.getenv("BS_USAGE_LOG") or DEFAULT_TARGET).expanduser(), [row])
+        append_rows(ledger_path(target), [row])
     except (OSError, ValueError) as exc:
         run.fail("usage log", str(exc))
 
