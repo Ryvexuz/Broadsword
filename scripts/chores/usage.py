@@ -3,17 +3,17 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
-import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 
 from ._accounting import record
 from ._common import ChoreResult, Location, LOG_HELP, Run, cli, header
-from ._ledger import ARCHIVE, DEFAULT_TARGET, append_rows, job_row
+from ._ledger import ARCHIVE, DEFAULT_TARGET, append_rows, job_row, source_hash
 
 _SESSIONS = "Optional local Codex sessions directory to recover cache and output from plain logs by session ID."
-_TARGET = "Append-only JSONL destination. A feed link lives beside it in feed/."
+_TARGET = f"Append-only JSONL destination. Defaults to BS_USAGE_LOG or {DEFAULT_TARGET}. Feed link in feed/."
 _TOKENS = ("Input includes cache hits. Codex uses the last cumulative turn.completed input. "
            "Claude adds cache creation and reads to input. cached uses Codex cached_input_tokens, "
            "Claude cache_read_input_tokens or agy cache_read_tokens. agy adds cache reads to input "
@@ -48,21 +48,25 @@ def _records(run: Run, root: Path, paths: Iterable[Path],
         run.fail("scan", f"no directory {root}")
         return
     # Review packets can embed a previous job's response under another name.
-    # Visit parents first so the original owns the job ID and launch markers.
-    originals: set[tuple[Path, bytes]] = set()
-    for path in sorted(paths, key=lambda p: (len(p.parts), p)):
-        if path.suffix.lower() not in {".json", ".jsonl", ".log", ".txt", ".out"} or not path.is_file():
-            continue
+    # Prefer launch evidence, then shallower paths, even for sibling packets.
+    candidates = (p for p in paths if p.suffix.lower() in {".json", ".jsonl", ".log", ".txt", ".out"}
+                  and p.is_file())
+    def priority(path: Path) -> tuple[bool, bool, int, Path]:
+        return (not path.with_suffix(".exit").is_file(), not path.with_suffix(".start").is_file(),
+                len(path.parts), path)
+
+    originals: set[str] = set()
+    for path in sorted(candidates, key=priority):
         name = path.relative_to(root).as_posix()
         try:
             data = record(path, sessions=Path(sessions) if sessions else None)
             if not data:
                 continue
-            with path.open("rb") as src:
-                digest = hashlib.file_digest(src, "sha256").digest()
-            if any((ancestor, digest) in originals for ancestor in path.parent.parents):
+            digest = source_hash(path)
+            if digest in originals:
                 continue
-            originals.add((path.parent, digest))
+            originals.add(digest)
+            data["log_sha256"] = digest
         except (OSError, ValueError, TypeError) as exc:
             run.write(json.dumps(dict(path=name, error=str(exc))))
             run.failure = "scan"
@@ -94,8 +98,8 @@ def usage_scan(review_dir: Location, *, sessions: Location | None = None,
     return run.finish(f"{totals['runs']} runs | breakdown in JSONL")
 
 
-def _append(run: Run, target: Location, rows: list[dict[str, Any]]) -> None:
-    path = Path(target).expanduser()
+def _append(run: Run, target: Location | None, rows: list[dict[str, Any]]) -> None:
+    path = Path(target if target is not None else os.getenv("BS_USAGE_LOG") or DEFAULT_TARGET).expanduser()
     written = append_rows(path, rows)
     run.counts.update(appended=written, skipped=len(rows) - written)
     run.lines.append(str(path))
@@ -111,13 +115,14 @@ def _append(run: Run, target: Location, rows: list[dict[str, Any]]) -> None:
         "Defaults to the .exit sibling.", result="Override the verdict or exit-derived pass/fail.",
         git_sha="Tip revision if known.", commands="Short command descriptions. Defaults to provider command.",
         wait_s="Seconds waiting for a lock.", hold_s="Seconds holding the lock.", peak_rss_mb="Peak RSS in MB.",
-        backfilled="Historical job. Skip IDs already in the ledger.", target=_TARGET, sessions=_SESSIONS,
+        backfilled="Historical job. Skip an existing log_path or matching receipt SHA-256 (log_sha256).",
+        target=_TARGET, sessions=_SESSIONS,
         log_dir=LOG_HELP)
 def log_job(*, job_id: str, agent: str, model: str, chore_type: str, files: Sequence[Location],
             start_file: Location | None = None, exit_file: Location | None = None,
             result: str | None = None, git_sha: str | None = None, commands: Sequence[str] = (),
             wait_s: float | None = None, hold_s: float | None = None, peak_rss_mb: float | None = None,
-            backfilled: bool = False, target: Location = DEFAULT_TARGET,
+            backfilled: bool = False, target: Location | None = None,
             sessions: Location | None = None, log_dir: Location | None = None) -> ChoreResult:
     """Append a finished job to the usage ledger. ok describes logging, independent of the job verdict."""
     run = Run("log-job", log_dir)
@@ -151,9 +156,9 @@ def log_job(*, job_id: str, agent: str, model: str, chore_type: str, files: Sequ
 @header("Appended and skipped rows. Key lines give the ledger path. Same token definitions as log_job.",
         review_dir="Archive containing team-wave* and chores-wave1.", target=_TARGET,
         sessions=_SESSIONS, log_dir=LOG_HELP)
-def backfill(review_dir: Location, *, target: Location = DEFAULT_TARGET,
+def backfill(review_dir: Location, *, target: Location | None = None,
              sessions: Location | None = None, log_dir: Location | None = None) -> ChoreResult:
-    """Append team jobs, CH1 and OP-C1 once. Qualify repeated names by wave and ignore nested receipt copies."""
+    """Append team jobs, CH1 and OP-C1 once by log path or SHA-256. Qualify repeated names by wave."""
     run = Run("backfill", log_dir)
     root = Path(review_dir)
     paths = list(root.glob("team-wave*/**/*"))
