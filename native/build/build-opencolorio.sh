@@ -155,6 +155,39 @@ cmake --build "$BUILD_DIR" --parallel "$JOBS"
 cmake --install "$BUILD_DIR"
 bs_relocate_pkgconfig "$INSTALL_PREFIX" OpenColorIO zlib expat
 
+# The setup script is sourced, so $0 would identify the caller. Bash
+# supplies the file being sourced even when the caller is in another tree.
+python3 -I -B - "$INSTALL_PREFIX" <<'PY'
+from pathlib import Path
+import sys
+
+prefix = sys.argv[1]
+path = Path(prefix) / "share/ocio/setup_ocio.sh"
+text = path.read_text()
+header = """#!/usr/bin/env bash
+if [ -z "${BASH_VERSION:-}" ]; then
+    echo "Source setup_ocio.sh from Bash" >&2
+    return 1
+fi
+_ocio_root=$(realpath -e -- "${BASH_SOURCE[0]}") || return 1
+_ocio_root=${_ocio_root%/share/ocio/setup_ocio.sh}
+"""
+if not text.startswith("#!/bin/sh\n") or text.count("#!/bin/sh\n") != 1:
+    sys.exit(f"Unexpected shebang in {path}")
+text = text.replace("#!/bin/sh\n", header)
+for name, subdir in (("DYLD_LIBRARY_PATH", "lib"), ("LD_LIBRARY_PATH", "lib"),
+                     ("PATH", "bin"), ("PYTHONPATH", "")):
+    old = f'export {name}="{prefix}/{subdir}:${{{name}}}"'
+    if text.count(old) != 1:
+        sys.exit(f"Expected exactly one {old!r} in {path}")
+    # Do not add an empty element (current directory) for an unset variable.
+    new = f'export {name}="${{_ocio_root}}/{subdir}${{{name}:+:${name}}}"'
+    text = text.replace(old, new)
+if prefix in text:
+    sys.exit(f"Unexpected remaining install path in {path}")
+path.write_text(text + "unset _ocio_root\n")
+PY
+
 mkdir -p "${INSTALL_PREFIX}/share/licenses/opencolorio"
 cp "${SRC_DIR}/LICENSE" "${INSTALL_PREFIX}/share/licenses/opencolorio/LICENSE"
 

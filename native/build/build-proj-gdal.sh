@@ -217,6 +217,59 @@ cmake --build "$GDAL_BUILD" --parallel "$JOBS"
 cmake --install "$GDAL_BUILD"
 bs_relocate_pkgconfig "$INSTALL_PREFIX" proj gdal geos libcurl libtiff-4 libzstd sqlite3 zlib liblzma expat
 
+# Only adjust installed consumer metadata. In particular, keep libgeos
+# unmodified and leave GDAL_PREFIX consistent with libgdal's compiled fallback.
+python3 -I -B - "$INSTALL_PREFIX" <<'PY'
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+prefix = str(root)
+# Resolve the script itself first, including a symlink in a different bin/.
+locate = 'prefix=$(realpath -e -- "$0") || exit 1\nprefix=${prefix%/bin/*}'
+
+def edit(relative, replacements):
+    path = root / relative
+    text = path.read_text()
+    for old, new, expected in replacements:
+        if text.count(old) != expected:
+            sys.exit(f"Expected {expected} occurrences of {old!r} in {path}")
+        text = text.replace(old, new)
+    if prefix in text:
+        sys.exit(f"Unexpected remaining install path in {path}")
+    # GEOS installs its config script read-only. Preserve the installed mode.
+    updated = path.with_name(path.name + ".new")
+    updated.write_text(text)
+    updated.chmod(path.stat().st_mode)
+    updated.replace(path)
+
+edit("bin/curl-config", [(f"prefix='{prefix}'\n", locate + "\n", 1)])
+edit("bin/geos-config", [
+    (f"prefix={prefix}\n", locate + "\n", 1),
+    ("echo ${prefix}", 'echo "${prefix}"', 1),
+    ("echo ${includedir}", 'echo "${includedir}"', 1),
+    ("echo -I${includedir}", 'echo "-I${includedir}"', 1),
+    ("echo -L${libdir}", 'echo "-L${libdir}"', 6),
+])
+gdal = [("#!/bin/sh\n", "#!/bin/sh\n" + locate + "\n", 1)]
+for key, value in (
+    ("LIBS", "-L${prefix}/lib -lgdal"),
+    ("DEP_LIBS", "-ldl -L${prefix}/lib -lsqlite3 -lexpat -lgeos_c -lcurl -lproj -lz -lstdc++ -lm"),
+    ("PREFIX", "${prefix}"),
+    ("CFLAGS", "-I${prefix}/include"),
+    ("DATA", "${prefix}/share/gdal"),
+    ("PLUGINDIR", "${prefix}/lib/gdalplugins"),
+):
+    assignment = f'CONFIG_{key}="{value}"'
+    gdal.append((assignment.replace("${prefix}", prefix), assignment, 1))
+    gdal.append((f"echo $CONFIG_{key}\n", f'echo "$CONFIG_{key}"\n', 1))
+edit("bin/gdal-config", gdal)
+
+edit("lib/cmake/CURL/CURLConfig.cmake", [
+    (f"{prefix}/lib/libz.so", "${CMAKE_CURRENT_LIST_DIR}/../../../lib/libz.so", 2),
+])
+PY
+
 mkdir -p "${INSTALL_PREFIX}/share/gdal"
 cp "$GDAL_SRC/LICENSE.TXT" "$INSTALL_PREFIX/share/gdal/LICENSE.TXT"
 
