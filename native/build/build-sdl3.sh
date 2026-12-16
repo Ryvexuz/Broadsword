@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Direct runtime imports on Linux are libc and libm. SDL loads X11, Xext,
 # Xcursor, Xi, Xfixes, Xrandr, Wayland client/cursor/EGL and xkbcommon via
-# dlopen, plus the selected GL/EGL or Vulkan driver. The headers, link names
-# and Wayland protocol generator below are private build inputs.
+# dlopen, along with PipeWire, PulseAudio, ALSA and the selected graphics driver.
+# Headers, link names and the Wayland protocol generator are private build inputs.
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
 source "$BS_SCRIPT_DIR/build-expat.sh"
@@ -19,17 +19,26 @@ SDL_FLAGS=(-G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$INSTALL_
     -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST_LIBRARY=OFF
     -DSDL_X11=ON -DSDL_X11_SHARED=ON -DSDL_X11_XTEST=OFF -DSDL_X11_XSCRNSAVER=OFF
     -DSDL_WAYLAND=ON -DSDL_WAYLAND_SHARED=ON -DSDL_WAYLAND_LIBDECOR=OFF
-    -DSDL_KMSDRM=OFF -DSDL_ALSA=OFF -DSDL_PIPEWIRE=OFF -DSDL_PULSEAUDIO=OFF
+    -DSDL_KMSDRM=OFF -DSDL_ALSA=ON -DSDL_ALSA_SHARED=ON
+    -DSDL_PIPEWIRE=ON -DSDL_PIPEWIRE_SHARED=ON
+    -DSDL_PULSEAUDIO=ON -DSDL_PULSEAUDIO_SHARED=ON
     -DSDL_JACK=OFF -DSDL_SNDIO=OFF -DSDL_LIBUDEV=OFF -DSDL_DBUS=OFF -DSDL_IBUS=OFF)
 CONFIGURE_FLAGS=("${SDL_FLAGS[@]}" "--- scanner expat ---" "${EXPAT_FLAGS[@]}")
 bs_require_bootstrap
-for tool in cmake gcc g++ pkg-config tar xz python3; do bs_require_cmd "$tool" "$tool"; done
+for tool in cmake gcc g++ pkg-config tar xz bzip2 python3; do bs_require_cmd "$tool" "$tool"; done
 bs_require_cmd ninja ninja-build
 bs_check_preflight_deps
 bs_fetch_source SDL3-3.4.22.tar.gz \
     https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22.tar.gz \
     60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427
 bs_fetch_expat
+# Private ABI headers only. No audio libraries or plugins are built or bundled.
+bs_fetch_source pipewire-1.4.9.tar.gz https://gitlab.freedesktop.org/pipewire/pipewire/-/archive/1.4.9/pipewire-1.4.9.tar.gz \
+    8066a7b220069e4c6e3b02bd2b6ea303bba66df255023c07c99323449ba8fe3c
+bs_fetch_source pulseaudio-17.0.tar.xz https://freedesktop.org/software/pulseaudio/releases/pulseaudio-17.0.tar.xz \
+    053794d6671a3e397d849e478a80b82a63cb9d8ca296bd35b73317bb5ceb87b5
+bs_fetch_source alsa-lib-1.2.14.tar.bz2 https://www.alsa-project.org/files/pub/lib/alsa-lib-1.2.14.tar.bz2 \
+    be9c88a0b3604367dd74167a2b754a35e142f670292ae47a2fdef27a2ee97a32
 bs_fetch_source wayland-1.23.1.tar.xz \
     https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.23.1/downloads/wayland-1.23.1.tar.xz \
     864fb2a8399e2d0ec39d56e9d9b753c093775beadc6022ce81f441929a81e5ed
@@ -64,10 +73,11 @@ fetch_headers libXrender-0.9.12.tar.xz https://www.x.org/releases/individual/lib
     b832128da48b39c8d608224481743403ad1691bf4e554e4be9c174df171d1b97
 
 bs_print_plan
-display_libs=(X11.so.6 Xext.so.6 Xcursor.so.1 Xfixes.so.3 Xi.so.6 Xrandr.so.2 Xrender.so.1
-    GL.so.1 EGL.so.1 wayland-client.so.0 wayland-cursor.so.0 wayland-egl.so.1 xkbcommon.so.0)
-for lib in "${display_libs[@]}"; do
-    [[ -f "$(gcc -print-file-name="lib$lib")" ]] || bs_die "Missing display runtime lib$lib"
+runtime_libs=(X11.so.6 Xext.so.6 Xcursor.so.1 Xfixes.so.3 Xi.so.6 Xrandr.so.2 Xrender.so.1
+    GL.so.1 EGL.so.1 wayland-client.so.0 wayland-cursor.so.0 wayland-egl.so.1 xkbcommon.so.0
+    pipewire-0.3.so.0 pulse.so.0 asound.so.2)
+for lib in "${runtime_libs[@]}"; do
+    [[ -f "$(gcc -print-file-name="lib$lib")" ]] || bs_die "Missing build-host runtime lib$lib"
 done
 if (( BS_CHECK_ONLY )); then exit 0; fi
 bs_acquire_build_lock
@@ -85,9 +95,25 @@ done
 sed -e 's/^#undef XTHREADS$/#define XTHREADS 1/' \
     -e 's/^#undef XUSE_MTSAFE_API$/#define XUSE_MTSAFE_API 1/' \
     "$host/include/X11/XlibConf.h.in" > "$host/include/X11/XlibConf.h"
-for lib in "${display_libs[@]}"; do
+for lib in "${runtime_libs[@]}"; do
     ln -s "$(gcc -print-file-name="lib$lib")" "$host/lib/lib${lib%.*}"
 done
+
+# Extract only the client headers. Generate version.h from the same settings
+# as upstream Meson (PipeWire API 0.3, PulseAudio API 12, protocol 35).
+tar -xf "$BROADSWORD_SDK_CACHE/pipewire-1.4.9.tar.gz" -C "$host/include" --strip-components=2 \
+    --wildcards 'pipewire-1.4.9/src/pipewire/*.h' pipewire-1.4.9/src/pipewire/version.h.in
+tar -xf "$BROADSWORD_SDK_CACHE/pipewire-1.4.9.tar.gz" -C "$host/include" --strip-components=3 \
+    --wildcards 'pipewire-1.4.9/spa/include/spa/*.h'
+sed -e 's/@PIPEWIRE_VERSION_MAJOR@/1/g;s/@PIPEWIRE_VERSION_MINOR@/4/g;s/@PIPEWIRE_VERSION_MICRO@/9/g' \
+    -e 's/@PIPEWIRE_API_VERSION@/"0.3"/' "$host/include/pipewire/version.h.in" > "$host/include/pipewire/version.h"
+tar -xf "$BROADSWORD_SDK_CACHE/pulseaudio-17.0.tar.xz" -C "$host/include" --strip-components=2 \
+    --wildcards 'pulseaudio-17.0/src/pulse/*.h' pulseaudio-17.0/src/pulse/version.h.in
+sed -e 's/@PA_MAJOR@/17/g;s/@PA_MINOR@/0/g;s/@PA_API_VERSION@/12/;s/@PA_PROTOCOL_VERSION@/35/' \
+    "$host/include/pulse/version.h.in" > "$host/include/pulse/version.h"
+mkdir "$host/include/alsa"
+tar -xf "$BROADSWORD_SDK_CACHE/alsa-lib-1.2.14.tar.bz2" -C "$host/include/alsa" --strip-components=2 \
+    --wildcards 'alsa-lib-1.2.14/include/*.h'
 
 # Vulkan's XCB surface declarations include the generated X protocol types.
 tar -xf "$BROADSWORD_SDK_CACHE/libxcb-1.17.0.tar.xz"
@@ -110,15 +136,17 @@ tar -xf "$BROADSWORD_SDK_CACHE/wayland-1.23.1.tar.xz"
         -L"$host/lib" '-Wl,-rpath,$ORIGIN/../lib' -lexpat -o "$host/bin/wayland-scanner"
     "$host/bin/wayland-scanner" client-header protocol/wayland.xml "$host/include/wayland-client-protocol.h"
 )
-# Describe the upstream headers paired with the actual system display ABI
+# Describe the upstream headers paired with the actual system ABI
 # for SDL's pkg_check_modules probe, without installing development packages.
-for spec in wayland-client:1.23.1 wayland-cursor:1.23.1 wayland-egl:18.1.0 xkbcommon:1.8.1 egl:1.5; do
+for spec in wayland-client:1.23.1 wayland-cursor:1.23.1 wayland-egl:18.1.0 xkbcommon:1.8.1 egl:1.5 \
+    libpipewire-0.3:1.4.9 libpulse:17.0; do
     name="${spec%:*}"
+    link="${name#lib}"
     cat > "$host/lib/pkgconfig/$name.pc" <<PC
 Name: $name
-Description: $name display headers
+Description: $name headers
 Version: ${spec#*:}
-Libs: -L$host/lib -l${name/#egl/EGL}
+Libs: -L$host/lib -l${link/#egl/EGL}
 Cflags: -I$host/include
 PC
 done
