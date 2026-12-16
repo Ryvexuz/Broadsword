@@ -72,6 +72,18 @@ let data,
   filter = "all";
 const results = new Map();
 const date = (t) => (typeof t === "number" ? new Date(t * 1000) : new Date(t));
+const shortDate = (t) =>
+  t ? date(t).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "date unknown";
+const stamp = (t) =>
+  t
+    ? date(t).toLocaleString("en-US", {
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      })
+    : "unknown time";
 function age(t) {
   if (!t) return "unknown";
   const seconds = Math.max(0, Math.floor((Date.now() - date(t)) / 1000));
@@ -201,12 +213,26 @@ function terrain() {
 }
 const landscape = terrain();
 function hero() {
+  const latest = data.review.latest_test;
+  if (latest?.value) {
+    const v = latest.value,
+      total = v.passed + v.failed,
+      percent = total ? (100 * v.passed) / total : null,
+      jobDir = latest.source.split("/").slice(-2, -1)[0] ?? "",
+      job = jobDir.replace(/-evidence$/, "") || "evidence";
+    return `<section class="card hero">${landscape}<div class="hero-inner"><div class="ring">
+      <svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="53"/><circle class="arc" cx="60" cy="60" r="53" pathLength="100" stroke-dasharray="${percent || 0} 100"/></svg>
+      <strong>${percent == null ? "—" : percent.toFixed(1)}<small>%</small></strong><span>Pass rate</span></div>
+      <div class="reading"><div class="eyebrow">Linux port <i></i> Latest run · ${esc(job)}${v.exit == null ? " · unconfirmed" : ""}</div>
+      <h2>Desktop Studio</h2><div class="stats"><span>${icon("check", 16)}${num(v.passed)} passed</span><span>${icon("fail", 16)}${num(v.failed)} failed</span>${v.ignored ? `<span class="ignored">${icon("clock", 16)}${num(v.ignored)} ignored</span>` : ""}</div>
+      ${link("tests", "Inspect results")}</div></div><div class="source"><code title="${esc(latest.source)}">${esc(pathName(latest.source))}</code><span>recorded ${esc(stamp(latest.time))} · ${when(latest.time)}</span></div></section>`;
+  }
   const wave = latestWave();
   if (!wave)
     return panel(
       title("tests", "Linux port"),
-      missing("A measured desktop-studio survey with failure classes in a review wave is needed."),
-      source("review/*/STATE.md"),
+      missing("Need desktop-studio Cargo test logs under review/*/*-evidence/."),
+      source("review/*/*-evidence/*desktop-studio*.log"),
     );
   const v = wave.value.survey,
     total = v.passed + v.failed,
@@ -214,7 +240,7 @@ function hero() {
   return `<section class="card hero">${landscape}<div class="hero-inner"><div class="ring">
     <svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="53"/><circle class="arc" cx="60" cy="60" r="53" pathLength="100" stroke-dasharray="${percent || 0} 100"/></svg>
     <strong>${percent == null ? "—" : percent.toFixed(1)}<small>%</small></strong><span>Pass rate</span></div>
-    <div class="reading"><div class="eyebrow">Linux port <i></i> ${esc(wave.source.split("/")[1].replace("team-wave", "Wave "))} survey</div>
+    <div class="reading"><div class="eyebrow">Linux port <i></i> Historical ${esc(wave.source.split("/")[1].replace("team-wave", "Wave "))} survey · ${esc(shortDate(wave.time))}</div>
     <h2>Desktop Studio</h2><div class="stats"><span>${icon("check", 16)}${v.passed} passed</span><span>${icon("fail", 16)}${v.failed} failed</span></div>
     ${link("tests", "Inspect results")}</div></div>${file(wave)}</section>`;
 }
@@ -271,7 +297,8 @@ function priorities() {
         file(f),
       );
   }
-  if (wave)
+  if (wave) {
+    const surveyDate = shortDate(wave.time);
     for (const c of wave.value.survey.classes) {
       const name = c.label.startsWith("unstaged native")
         ? "Native SDK staging"
@@ -280,8 +307,15 @@ function priorities() {
           : c.label.includes("package-game")
             ? "Game packaging"
             : c.label;
-      add("red", name, `${c.count} failed in survey · ${c.label}`, "tests", file(wave));
+      add(
+        "amber",
+        `${name} · ${surveyDate} survey`,
+        `Historical (${surveyDate}): ${c.count} failed · ${c.label}`,
+        "tests",
+        file(wave),
+      );
     }
+  }
   if (!wave)
     add(
       "amber",
@@ -369,7 +403,7 @@ function overview() {
   return (
     page("Mission control", "", `<a class="primary" href="#play">${icon("play", 15)} Try a build</a>`) +
     hero() +
-    `<div class="grid three">${metric("play", "Linux builds", fraction(appsOk(), data.apps.length), "Runnable demos", source("build/ · ~/.cache/bs-target-*"), strip(data.apps.map((a) => (a.problem ? "muted" : "orange"))))}
+    `<div class="grid three">${metric("play", "Linux builds", fraction(appsOk(), data.apps.length), "Detected", source("build/ · ~/.cache/bs-target-*"), strip(data.apps.map((a) => (a.problem ? "muted" : "orange"))))}
     ${metric("sdks", "Native SDKs", fraction(sdkOk(), pkg.length), pkg.length ? "Installed with matching inventory" : "Not wired yet · need SDK recipes", source("native/build/ · receipts"), strip(pkg.map((p) => (p.problem ? "amber" : "green"))))}
     ${metric(
       "pipeline",
@@ -419,6 +453,24 @@ const demos = {
     "Follow the oval input script and report track geometry and final position.",
   ],
 };
+function originLine(origin) {
+  if (!origin || origin.kind === "build") return "";
+  const where = origin.branch
+    ? `Branch <code>${esc(origin.branch)}</code>` +
+      (origin.worktree ? ` · worktree <code>${esc(origin.worktree)}</code>` : "")
+    : origin.worktree
+      ? `Worktree <code>${esc(origin.worktree)}</code>`
+      : origin.tag
+        ? `Agent cache <code>${esc(origin.tag)}</code>`
+        : "External build";
+  const status =
+    origin.unmerged === true
+      ? badge("Unmerged · not in origin/main", "amber")
+      : origin.unmerged === false
+        ? badge("In origin/main", "green")
+        : badge("Merge status unknown", "amber");
+  return `<div class="origin"><span>${where}</span>${status}</div>`;
+}
 function play() {
   return (
     page("Try it", "Run a local build and inspect its output. Race demos simulate one second.") +
@@ -433,7 +485,7 @@ function play() {
             names[a.id],
             badge(ready ? (a.input ? "Headless" : "Linux ELF") : "Unavailable", ready ? "green" : "amber"),
           ),
-          `<p>${esc(desc)}</p>${a.problem ? `<p class="amber">${esc(a.problem)}</p>` : ""}
+          `<p>${esc(desc)}</p>${a.problem ? `<p class="amber">${esc(a.problem)}</p>` : ""}${originLine(a.origin)}
         ${detail(esc(a.id) + " · command", `<code>${esc(pathName(a.cwd))}</code><pre>${esc((pathName(a.path) ?? a.id) + " " + a.args)}</pre>${a.input ? `<pre>${esc(a.input)}</pre>` : ""}`)}
         <div class="controls"><button class="run" data-run="${a.id}" ${!ready || running ? "disabled" : ""}>${icon("play", 14)} ${running === a.id ? "Running…" : a.input ? "Run Studio script" : "Run"}</button>
         ${report ? `<button data-result="${a.id}" class="${report.exit === 0 ? "green" : "red"}">Last output ${icon("up", 14)}</button>` : ""}</div>`,
@@ -442,13 +494,13 @@ function play() {
         );
       })
       .join("")}</div>
-    <p class="note">Demos use the displayed local executable, including agent builds. Check the path and command before running. A Linux ELF file can still have missing runtime libraries.</p>` +
+    <p class="note">Demos use the displayed local executable, including agent builds. Check the path, branch and command before running. A Linux ELF file can still have missing runtime libraries.</p>` +
     panel(
       title("layers", "Other Forge targets"),
       data.other
         .map((t) =>
           row(
-            `<strong>${esc(t.id)}</strong><p>${esc(t.reason)}</p>${t.path ? source(t.path, t.time, "built") : ""}`,
+            `<strong>${esc(t.id)}</strong><p>${esc(t.reason)}</p>${originLine(t.origin)}${t.path ? source(t.path, t.time, "built") : ""}`,
           ),
         )
         .join(""),
@@ -577,9 +629,13 @@ function tests() {
     ) +
     (survey
       ? panel(
-          title("tests", "Desktop Studio · Linux", badge("Recorded survey")),
-          `<div class="numbers"><div>${num(survey.passed + survey.failed)}<p>Tests reported</p></div><div class="green">${num(survey.passed)}<p>Passed</p></div><div class="red">${num(survey.failed)}<p>Failed</p></div></div>
-      <p>${esc(survey.scope)}</p>${survey.classes.map((c) => row(esc(c.label), `<meter min="0" max="${survey.failed}" value="${c.count}" aria-label="Share of failures"></meter>${badge(c.count + " failed", "red")}`)).join("")}`,
+          title(
+            "tests",
+            "Desktop Studio · Historical survey",
+            badge("Historical · " + shortDate(wave.time), "amber"),
+          ),
+          `<div class="numbers"><div>${num(survey.passed + survey.failed)}<p>Tests reported</p></div><div class="green">${num(survey.passed)}<p>Passed</p></div><div class="amber">${num(survey.failed)}<p>Failed (${esc(shortDate(wave.time))})</p></div></div>
+      <p>${esc(survey.scope)}</p>${survey.classes.map((c) => row(esc(c.label), `<meter class="amber" min="0" max="${survey.failed}" value="${c.count}" aria-label="Share of historical failures"></meter>${badge(c.count + " failed · " + shortDate(wave.time), "amber")}`)).join("")}`,
           file(wave),
         )
       : hero()) +
@@ -922,8 +978,11 @@ async function refresh() {
 }
 function show(id) {
   const dlg = $("#output"),
-    report = results.get(id);
+    report = results.get(id),
+    app = data.apps.find((a) => a.id === id),
+    origin = report?.origin ?? app?.origin;
   dlg.innerHTML = `<div class="card-title">${icon("terminal")}<h2>${esc(names[id])}</h2><button id="close" aria-label="Close output">${icon("close")}</button></div>
+    ${originLine(origin)}
     ${
       running === id
         ? '<p role="status">Running locally…</p>'
@@ -940,12 +999,14 @@ async function launch(id) {
   render();
   show(id);
   try {
+    const res = await request("run/" + id, { method: "POST", headers: { "X-Build": app.stamp } });
     results.set(id, {
-      ...(await request("run/" + id, { method: "POST", headers: { "X-Build": app.stamp } })),
+      ...res,
       path: app.path,
+      origin: res.origin ?? app.origin,
     });
   } catch (e) {
-    results.set(id, { output: e.message, path: app.path, time: Date.now() / 1000 });
+    results.set(id, { output: e.message, path: app.path, origin: app.origin, time: Date.now() / 1000 });
   }
   running = null;
   if ($("#output").open) show(id);

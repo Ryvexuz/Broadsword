@@ -589,6 +589,9 @@ button.run:hover:not(:disabled) {
 .stats span + span svg {
   color: var(--red);
 }
+.stats span.ignored svg {
+  color: var(--soft);
+}
 .reading .link {
   margin-top: 14px;
 }
@@ -768,6 +771,18 @@ button.run:hover:not(:disabled) {
 .demo > p {
   min-height: 40px;
 }
+.origin {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--sub);
+  margin: 0 0 12px;
+}
+.row .origin {
+  margin: 6px 0 2px;
+}
 .demo details {
   margin-top: auto;
 }
@@ -945,6 +960,12 @@ meter::-moz-meter-bar {
 }
 meter::-webkit-meter-optimum-value {
   background: var(--red);
+}
+meter.amber::-moz-meter-bar {
+  background: var(--amber);
+}
+meter.amber::-webkit-meter-optimum-value {
+  background: var(--amber);
 }
 progress::-moz-progress-bar {
   background: var(--accent);
