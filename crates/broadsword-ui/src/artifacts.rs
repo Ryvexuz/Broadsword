@@ -570,7 +570,7 @@ pub(crate) fn other_targets_with_repos(root: &Path, repos: &mut [RepoIndex]) -> 
     let targets = [
         (
             "broadsword-game",
-            "The campaign and frame smoke path require Win32 windowing.",
+            "Not wired yet · interactive play uses Linux SDL3 windowing (FORGE_SDL3_DIR); --smoke-frames runs headlessly.",
         ),
         (
             "habit-player",
@@ -934,5 +934,44 @@ mod tests {
         assert_eq!(ev_merged.unmerged, Some(false));
 
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn linux_studio_and_game_wording_is_not_win32_only() {
+        let dir = std::env::temp_dir().join(format!("bs-ui-labels-{}", token().unwrap()));
+        let bin_dir = dir.join("build/bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            fs::copy(
+                std::env::current_exe().unwrap(),
+                bin_dir.join("broadsword-game"),
+            )
+            .unwrap();
+            let mut repos = Vec::new();
+            let other = other_targets_with_repos(&dir, &mut repos);
+            let J::Arr(items) = other else {
+                panic!("expected JSON array from other_targets_with_repos");
+            };
+            let game = items
+                .iter()
+                .find(|item| field(item, "id") == "broadsword-game")
+                .expect("broadsword-game entry present");
+            let reason = field(game, "reason");
+            assert!(
+                !reason.contains("Win32"),
+                "broadsword-game reason still claims Win32-only: {reason}"
+            );
+            assert!(
+                reason.contains("SDL3"),
+                "broadsword-game reason should mention Linux SDL3 windowing: {reason}"
+            );
+        }
+        let ui_js = include_str!("../assets/ui.js");
+        assert!(
+            !ui_js.contains("Interactive windows require the Win32 presenter"),
+            "ui.js Studio description still claims Win32-only interactive presenter"
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

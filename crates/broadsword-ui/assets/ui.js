@@ -477,7 +477,7 @@ const names = {
 const demos = {
   "broadsword-studio": [
     "layers",
-    "Build a model and blend a material graph in memory. Interactive windows require the Win32 presenter.",
+    "Build a model and blend a material graph in memory. Interactive Linux windows launch directly via SDL3 (set FORGE_SDL3_DIR; SDL software presenter, Vulkan GPU viewport).",
   ],
   broadsword: ["terminal", "Read disk, memory, CPU, build identity and pause status."],
   derby: ["gauge", "Drive against one AI car in the enclosed arena."],
