@@ -66,11 +66,14 @@ class LedgerTests(unittest.TestCase):
         self.assertIsNone(row["cost_usd"])
 
     def test_archive_and_retry(self):
-        for wave, names in [("team-wave1", ["W5B.jsonl", "NE-01.json"]), ("team-wave2", ["W5B.jsonl"])]:
-            directory = self.root / wave
+        # Different threads can report the same usage under the same job name.
+        turn = (FIXTURES / "W5B.jsonl").read_text()
+        for wave in (1, 2):
+            directory = self.root / f"team-wave{wave}"
             directory.mkdir()
-            for name in names:
-                shutil.copy(FIXTURES / name, directory)
+            thread = dict(type="thread.started", thread_id=f"00000000-0000-0000-0000-{wave:012d}")
+            (directory / "W5B.jsonl").write_text(json.dumps(thread) + "\n" + turn)
+        shutil.copy(FIXTURES / "NE-01.json", self.root / "team-wave1")
         (self.root / "team-wave2/W5B.exit").write_text("1")
         first = backfill(self.root, target=self.target, log_dir=self.logs)
         self.assertTrue(first["ok"], first)
@@ -106,9 +109,15 @@ class LedgerTests(unittest.TestCase):
         self.assertCountEqual([row["job_id"] for row in self.rows()], ["OP-47", "OP-48"])
 
     def test_concurrent_writers_and_backfill(self):
+        # Prepare one receipt per job before both attempts at "old" race.
+        turn = (FIXTURES / "W5B.jsonl").read_text()
+        for number, job in enumerate(("old", "new", "live"), start=1):
+            thread = dict(type="thread.started", thread_id=f"00000000-0000-0000-0000-{number:012d}")
+            (self.root / f"{job}.jsonl").write_text(json.dumps(thread) + "\n" + turn)
+
         def write(job):
             return log_job(job_id=job, agent="astra", model="astra", chore_type="test",
-                           files=[FIXTURES / "W5B.jsonl"], backfilled=job == "old",
+                           files=[self.root / f"{job}.jsonl"], backfilled=job == "old",
                            target=self.target, log_dir=self.logs)
         with ThreadPoolExecutor(max_workers=4) as pool:
             results = list(pool.map(write, ["old", "new", "old", "live"]))
