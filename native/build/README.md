@@ -71,8 +71,10 @@ recipes. Verification rejects unknown IDs and the build options `--force`,
 Both commands read `BROADSWORD_SDK_PREFIX` (default
 `~/.local/share/broadsword-sdk`) without downloading, building or running
 installed binaries. The check compares the directory name, package, version,
-platform, primary archive and full source list with the recipe. It checks
-Linux manifest pins where present and compares installed file hashes, modes
+platform, primary archive and full source list with the recipe. It compares
+patch names, SHA-256 values and target archives in declaration order and
+hashes each patch file beside the build script. It checks Linux manifest
+pins where present and compares installed file hashes, modes
 and symlink targets with the receipt. The shared `tools` receipt covers only
 `bin`, `include`, `lib` and `share`.
 
