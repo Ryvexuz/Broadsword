@@ -88,10 +88,63 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Build
         run: cargo build --locked --workspace
-      # Run with --test-threads=1 and timeout -k: parallel cargo/broadsword integration tests wedge the ubuntu-24.04 Azure runner past step/job timeouts.
-      - name: Test broadsword
-        timeout-minutes: 15
-        run: timeout -k 15s 12m cargo test --locked -p broadsword -- --test-threads=1
+      - name: Compile broadsword tests
+        timeout-minutes: 5
+        run: timeout -k 15s 4m cargo test --locked -p broadsword --no-run
+      - name: Test broadsword (buildsrc)
+        timeout-minutes: 5
+        run: timeout -k 10s 3m cargo test --locked -p broadsword --test buildsrc -- --test-threads=1
+      - name: Test broadsword (checkpoint_secret)
+        timeout-minutes: 5
+        run: timeout -k 10s 2m cargo test --locked -p broadsword --test checkpoint_secret -- --test-threads=1
+      - name: Test broadsword (cli)
+        timeout-minutes: 5
+        run: timeout -k 10s 2m cargo test --locked -p broadsword --test cli -- --test-threads=1
+      - name: Test broadsword (deprule)
+        timeout-minutes: 5
+        run: timeout -k 10s 2m cargo test --locked -p broadsword --test deprule -- --test-threads=1
+      - name: Test broadsword (flake_rerun)
+        timeout-minutes: 5
+        run: timeout -k 10s 2m cargo test --locked -p broadsword --test flake_rerun -- --test-threads=1
+      - name: Test broadsword (install)
+        timeout-minutes: 5
+        run: timeout -k 10s 2m cargo test --locked -p broadsword --test install -- --test-threads=1
+      - name: Test broadsword (install_other_checkout)
+        timeout-minutes: 5
+        run: timeout -k 10s 2m cargo test --locked -p broadsword --test install_other_checkout -- --test-threads=1
+      - name: Test broadsword (jobs)
+        timeout-minutes: 5
+        run: timeout -k 10s 3m cargo test --locked -p broadsword --test jobs -- --test-threads=1
+      - name: Test broadsword (mcp)
+        timeout-minutes: 5
+        run: timeout -k 10s 2m cargo test --locked -p broadsword --test mcp -- --test-threads=1
+      - name: Test broadsword (mcp_call)
+        timeout-minutes: 5
+        run: timeout -k 10s 2m cargo test --locked -p broadsword --test mcp_call -- --test-threads=1
+      - name: Test broadsword (python_parallel)
+        timeout-minutes: 5
+        run: timeout -k 10s 2m cargo test --locked -p broadsword --test python_parallel -- --test-threads=1
+      - name: Test broadsword (recovery)
+        timeout-minutes: 5
+        run: timeout -k 10s 3m cargo test --locked -p broadsword --test recovery -- --test-threads=1
+      - name: Test broadsword (scrub)
+        timeout-minutes: 5
+        run: timeout -k 10s 2m cargo test --locked -p broadsword --test scrub -- --test-threads=1
+      - name: Test broadsword (secrets)
+        timeout-minutes: 5
+        run: timeout -k 10s 2m cargo test --locked -p broadsword --test secrets -- --test-threads=1
+      - name: Test broadsword (tasks)
+        timeout-minutes: 5
+        run: timeout -k 10s 3m cargo test --locked -p broadsword --test tasks -- --test-threads=1
+      - name: Test broadsword (tools)
+        timeout-minutes: 5
+        run: timeout -k 10s 2m cargo test --locked -p broadsword --test tools -- --test-threads=1
+      - name: Test broadsword (worktrees)
+        timeout-minutes: 5
+        run: timeout -k 10s 2m cargo test --locked -p broadsword --test worktrees -- --test-threads=1
+      - name: Test broadsword (wtgit)
+        timeout-minutes: 5
+        run: timeout -k 10s 2m cargo test --locked -p broadsword --test wtgit -- --test-threads=1
       - name: Test broadsword-ui
         timeout-minutes: 10
         run: timeout -k 15s 5m cargo test --locked -p broadsword-ui -- --test-threads=1
