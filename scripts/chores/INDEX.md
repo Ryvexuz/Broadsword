@@ -194,7 +194,7 @@ Commands covered `claude -p`
 | `result_json` | `Location \| None` | `None` | check_suite result for indexed packets. |
 | `cache_ttl` | `str \| None` | `None` | Optional CLAUDE_CODE_PROMPT_CACHE_TTL in the child environment. |
 | `target` | `Location \| None` | `None` | Usage JSONL. Defaults to BS_USAGE_LOG or ~/Desktop/Broadsword/review/usage-log.jsonl. |
-| `claude` | `Sequence[str]` | `('claude',)` | Claude argv prefix. Put last on CLI. Legacy custom commands keep their flags unless using cache_ttl or build_packet. |
+| `claude` | `Sequence[str]` | `('claude',)` | Claude argv prefix. Put last on CLI. Claude and @anthropic-ai/claude-code get dynamic prompt exclusion. Other launchers keep their flags unless using cache_ttl or build_packet. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
 
 ## ci_status
@@ -277,10 +277,15 @@ CLI `python -m scripts.chores.scratch`
 
 ## bs_cargo
 
-bs-cargo runs cargo check, build, clippy or test. Only the test --no-run phase
-takes the lock. The unlocked run has null wait and hold times.
+bs-cargo takes the flock itself for check, build, clippy and test --no-run.
+Invoke directly. An outer bs-lock or flock holds through both test phases.
+Nested chores reuse BS_HEAVY_LOCK_FD. Plain flock nesting needs Linux fdinfo
+and a preserved descriptor. Only the outer holder records wait and hold.
+The standalone run phase is unlocked, including rustdoc compiling doctests.
+Only compilation sets a private BROADSWORD_HEAVY_LOCK, so build scripts
+watching that variable may trigger an unlocked rebuild in the run phase.
 
-Phase count and final exit_code. Key lines show timings or the first failure. The ledger records cmd, wait_s, hold_s, peak_rss_mb (largest child RSS) and MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run.
+Phase count and final exit_code. Key lines show timings or the first failure. The ledger records cmd, wait_s, hold_s, peak_rss_mb (largest child RSS) and MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run. Without BS_JOB_ID each log is a separate holder. Setup errors exit 125, launch errors 126 or 127 (command missing). A started command supplies its own exit status.
 
 CLI `python -m scripts.chores.cargo`
 
@@ -298,10 +303,13 @@ Commands covered `cargo test`, `cargo build`, `cargo check`, `cargo clippy`
 
 ## bs_lock
 
-bs-lock LABEL -- COMMAND holds the outer flock. Native build scripts also flock
-BROADSWORD_HEAVY_LOCK, so the child gets a private inner lock to avoid deadlock.
+bs-lock LABEL -- COMMAND takes the flock itself. Invoke it directly.
+The child inherits the descriptor via BS_HEAVY_LOCK_FD. Nested chores reuse
+the same lock and only the outer holder records wait and hold. Plain flock
+nesting needs Linux fdinfo and a preserved descriptor. Native build scripts
+reopen BROADSWORD_HEAVY_LOCK, so the child gets a private inner lock.
 
-Phase count and final exit_code. Key lines show timings or the first failure. The ledger records cmd, wait_s, hold_s, peak_rss_mb (largest child RSS) and MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run.
+Phase count and final exit_code. Key lines show timings or the first failure. The ledger records cmd, wait_s, hold_s, peak_rss_mb (largest child RSS) and MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run. Without BS_JOB_ID each log is a separate holder. Setup errors exit 125, launch errors 126 or 127 (command missing). A started command supplies its own exit status.
 
 CLI `python -m scripts.chores.locking`
 
