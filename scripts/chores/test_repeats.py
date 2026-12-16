@@ -53,3 +53,8 @@ class RepeatTests(unittest.TestCase):
         self.assertEqual(_normalize("cd worktrees/forge/AS-B5; CH4 1234"),
                          _normalize("cd worktrees/forge/W5C; W5L2 2"))
         self.assertEqual(_split("python() { /usr/bin/python3 \"$@\"; }\npwd && date"), ["pwd", "date"])
+
+    def test_pipeline_is_one_command(self):
+        self.assertEqual(_split("git status | grep src | head && date"), ["git status | grep src | head", "date"])
+        self.assertEqual(list(_windows([("cat file | head", 1, 5)], set())), [])
+        self.assertEqual(_split("pwd |& head || date"), ["pwd |& head", "date"])

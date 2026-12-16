@@ -16,3 +16,21 @@ def __getattr__(name: str) -> Chore:
         raise AttributeError(name)
     from . import api
     return getattr(api, name)
+
+
+def load_tests(loader, tests, pattern):
+    """Keep discovery and its child CLIs off the operator's usage ledger."""
+    import os
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from unittest import TestSuite
+    from unittest.mock import patch
+
+    class ChoreSuite(TestSuite):
+        def run(self, result, debug=False):
+            with TemporaryDirectory() as directory:
+                with patch.dict(os.environ, BS_USAGE_LOG=str(Path(directory) / "usage.jsonl")):
+                    return super().run(result, debug)
+
+    discovered = loader.discover(str(Path(__file__).parent), pattern=pattern or "test*.py")
+    return ChoreSuite([tests, discovered])
