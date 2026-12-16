@@ -152,12 +152,17 @@ PY
         # Each probe starts a fresh process so Fontconfig cannot reuse a
         # previous configuration. Require TKService to load the copied DSO.
         occt_font_configs() {
-            python3 -I -B - <<'PY'
+            python3 -I -B - "${1:-occt}" <<'PY'
 from ctypes import CDLL, c_char_p, c_void_p
 import os
+import sys
 
-service = CDLL("./sdk/lib/libTKService.so")
-fc = CDLL("./sdk/lib/libfontconfig.so.1", mode=os.RTLD_NOLOAD)
+if sys.argv[1] == "relative":
+    fc = CDLL("./sdk/lib/libfontconfig.so.1")
+    os.chdir("sdk/bin")
+else:
+    service = CDLL("./sdk/lib/libTKService.so")
+    fc = CDLL("./sdk/lib/libfontconfig.so.1", mode=os.RTLD_NOLOAD)
 fc.FcConfigGetConfigFiles.argtypes = [c_void_p]
 fc.FcConfigGetConfigFiles.restype = c_void_p
 fc.FcStrListNext.argtypes = [c_void_p]
@@ -177,6 +182,13 @@ PY
         if ! grep -Fx "$fonts" occt-configs.txt; then
             echo "OCCT did not load $fonts" >&2
             cat occt-configs.txt >&2
+            exit 1
+        fi
+        # A relative dlopen must survive chdir before the first config lookup.
+        occt_font_configs relative > relative-configs.txt
+        if ! grep -Fx "$fonts" relative-configs.txt; then
+            echo "Relative libfontconfig load lost $fonts after chdir" >&2
+            cat relative-configs.txt >&2
             exit 1
         fi
         # Removing only the file must not switch OCCT to the host config.

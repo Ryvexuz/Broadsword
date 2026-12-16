@@ -19,10 +19,12 @@ verification enabled.
 OCCT, direct users of the SDK's `libfontconfig` and the plain `bin/fc-*`
 executables use the moved SDK's `etc/fonts/fonts.conf` by default. The
 [Linux patch for Fontconfig 2.16.0](fontconfig-2.16.0-sdk.patch) uses
-`dladdr` to find the loaded library and searches `../etc/fonts` relative
-to its real directory. If that directory is missing, the compiled default
-is `/etc/fonts`. If only `fonts.conf` is missing, Fontconfig reports the
-missing file and its recovery configuration still reads the SDK's `conf.d`.
+`dladdr` and `realpath` at library load time to locate `../etc/fonts`.
+This keeps a relative `dlopen` or `LD_LIBRARY_PATH` working even if the
+process changes directory before initializing Fontconfig. If the directory
+is missing at lookup time, the compiled default is `/etc/fonts`. If only
+`fonts.conf` is missing, Fontconfig reports the missing file and its
+recovery configuration still reads the SDK's `conf.d`.
 
 Setting either `FONTCONFIG_FILE` or `FONTCONFIG_PATH` before initialization
 selects upstream lookup rules. `FONTCONFIG_FILE` names the main file
@@ -32,8 +34,11 @@ used directly.
 
 The SDK configuration reads system fonts from `/usr/share/fonts` and uses
 the user's XDG cache followed by `~/.fontconfig`. Its `fontconfig.pc`
-exports SDK-relative `sysconfdir` and `confdir` and omits `cachedir`
-because the cache location depends on the user.
+exports SDK-relative `sysconfdir` and `confdir` and omits `cachedir` and
+`localstatedir` because the SDK has no shared cache or `var` directory.
+
+The OCCT build receipt lists the patch name, SHA-256 and target archive
+under `patches`. The `sources` list identifies the pristine archives.
 
 ## OpenColorIO apps
 

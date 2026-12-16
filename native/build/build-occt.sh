@@ -19,6 +19,10 @@ DEFAULT_JOBS=2
 OCCT_ARCHIVE="OCCT-8.0.2.tar.gz"
 OCCT_URL="https://github.com/Open-Cascade-SAS/OCCT/archive/refs/tags/V8_0_2.tar.gz"
 OCCT_SHA256="4b3ecaa559cd4f772a8a763668ca692bf79a36b05c41e8871139eb8d4625de9c"
+FONTCONFIG_ARCHIVE="fontconfig-2.16.0.tar.xz"
+FONTCONFIG_PATCH="fontconfig-2.16.0-sdk.patch"
+FONTCONFIG_PATCH_SHA256="c0ae7cb57505dedaf96df0113c698eeb3ee9998c5127c7fc27499acc3935bd6c"
+BS_PATCHES+=("$FONTCONFIG_PATCH|$FONTCONFIG_PATCH_SHA256|$FONTCONFIG_ARCHIVE")
 
 bs_parse_args "$@"
 
@@ -33,7 +37,7 @@ export CXXFLAGS="${CXXFLAGS:+$CXXFLAGS }$prefix_maps"
 FT_FLAGS=(-G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$INSTALL_PREFIX"
     -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=ON -DFT_REQUIRE_ZLIB=ON "-DZLIB_ROOT=$INSTALL_PREFIX"
     -DFT_DISABLE_BZIP2=ON -DFT_DISABLE_PNG=ON -DFT_DISABLE_HARFBUZZ=ON -DFT_DISABLE_BROTLI=ON)
-FONTCONFIG_FLAGS=("--prefix=$INSTALL_PREFIX" --disable-static --enable-shared "LIBS=${LIBS:+$LIBS }-ldl"
+FONTCONFIG_FLAGS=("--prefix=$INSTALL_PREFIX" --disable-static --enable-shared
     "--with-expat=$INSTALL_PREFIX" --disable-docs --disable-cache-build --with-default-fonts=/usr/share/fonts)
 OCCT_FLAGS=(
     "-G" "Ninja"
@@ -89,8 +93,10 @@ bs_fetch_source freetype-2.14.2.tar.xz https://download.savannah.gnu.org/release
     4b62dcab4c920a1a860369933221814362e699e26f55792516d671e6ff55b5e1
 bs_fetch_source gperf-3.1.tar.gz https://mirrors.kernel.org/gnu/gperf/gperf-3.1.tar.gz \
     588546b945bba4b70b6a3a616e80b4ab466e3f33024a352fc2198112cdbb3ae2
-bs_fetch_source fontconfig-2.16.0.tar.xz https://www.freedesktop.org/software/fontconfig/release/fontconfig-2.16.0.tar.xz \
+bs_fetch_source "$FONTCONFIG_ARCHIVE" https://www.freedesktop.org/software/fontconfig/release/fontconfig-2.16.0.tar.xz \
     6a33dc555cc9ba8b10caf7695878ef134eeb36d0af366041f639b1da9b6ed220
+bs_verify_sha256 "$BS_SCRIPT_DIR/$FONTCONFIG_PATCH" "$FONTCONFIG_PATCH_SHA256" ||
+    bs_die "Unexpected Fontconfig SDK patch"
 bs_fetch_source xorgproto-2024.1.tar.xz https://www.x.org/releases/individual/proto/xorgproto-2024.1.tar.xz \
     372225fd40815b8423547f5d890c5debc72e88b91088fbfb13158c20495ccb59
 bs_fetch_source libX11-1.8.13.tar.xz https://www.x.org/releases/individual/lib/libX11-1.8.13.tar.xz \
@@ -146,7 +152,7 @@ export PKG_CONFIG_PATH="$INSTALL_PREFIX/lib/pkgconfig:$PKG_CONFIG_PATH"
     cd "$BUILD_ROOT"
     tar -xf "$BROADSWORD_SDK_CACHE/freetype-2.14.2.tar.xz"
     tar -xf "$BROADSWORD_SDK_CACHE/gperf-3.1.tar.gz"
-    tar -xf "$BROADSWORD_SDK_CACHE/fontconfig-2.16.0.tar.xz"
+    tar -xf "$BROADSWORD_SDK_CACHE/$FONTCONFIG_ARCHIVE"
     bs_check_memory
     cmake -S freetype-2.14.2 -B ft-build "${FT_FLAGS[@]}"
     cmake --build ft-build --parallel "$JOBS"
@@ -169,7 +175,7 @@ export PKG_CONFIG_PATH="$INSTALL_PREFIX/lib/pkgconfig:$PKG_CONFIG_PATH"
         # The in-memory recovery config also needs a relative conf.d include.
         bs_verify_sha256 src/fcinit.c 85099057a5b72a3b8dbcb8420954f74b8d9cebb347a8d255e2504e9b0b948e11 ||
             bs_die "Unexpected Fontconfig 2.16.0 fallback configuration source"
-        patch --batch --forward --fuzz=0 -p1 < "$BS_SCRIPT_DIR/fontconfig-2.16.0-sdk.patch" ||
+        patch --batch --forward --fuzz=0 -p1 < "$BS_SCRIPT_DIR/$FONTCONFIG_PATCH" ||
             bs_die "Fontconfig SDK config lookup patch did not apply"
         export PATH="$BUILD_ROOT/host/bin:$PATH"
         export LD_RUN_PATH='$ORIGIN:$ORIGIN/../lib'
@@ -212,10 +218,10 @@ for name in ("expat", "fontconfig", "freetype2", "zlib"):
     text = text.replace(f"prefix={prefix}\n", "prefix=${pcfiledir}/../..\n", 1)
     if name == "fontconfig":
         # The SDK config uses per-user caches, with no fixed cache directory.
-        cache = "cachedir=${localstatedir}/cache/${PACKAGE}\n"
-        if text.count(cache) != 1:
-            sys.exit(f"Unexpected cache directory in {pc}")
-        text = text.replace(cache, "")
+        for assignment in ("cachedir=${localstatedir}/cache/${PACKAGE}\n", "localstatedir=${prefix}/var\n"):
+            if text.count(assignment) != 1:
+                sys.exit(f"Unexpected {assignment.split('=')[0]} in {pc}")
+            text = text.replace(assignment, "")
     # fontconfig also records absolute -I and -L flags for Expat.
     pc.write_text(text.replace(prefix, "${prefix}"))
 

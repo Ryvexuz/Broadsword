@@ -6,47 +6,55 @@
 +#include <dlfcn.h>
 +#endif
  #include "fontconfig/fontconfig.h"
-@@ -2478,2 +2481,33 @@
+@@ -2478,2 +2481,39 @@
 +#ifdef __linux__
-+/* Broadsword SDK: locate this DSO even when loaded indirectly by OCCT.
-+ * Return an owned path for FcConfigFreePath. Testing the directory
-+ * keeps a missing fonts.conf from silently selecting the host file. */
-+static FcChar8 *
-+FcConfigSdkPath (void)
++/* dladdr can return a relative name. Resolve it at load time, before
++ * the caller can change directories between dlopen and config lookup. */
++static FcChar8 *fcSdkConfigDir;
++
++static void __attribute__((constructor))
++FcConfigInitSdkPath (void)
 +{
 +    Dl_info info;
 +    char *library;
-+    FcChar8 *libdir, *prefix, *dir;
++    FcChar8 *libdir, *prefix;
 +
-+    if (!dladdr (FcConfigSdkPath, &info) || !info.dli_fname)
-+        return NULL;
++    if (!dladdr (FcConfigInitSdkPath, &info) || !info.dli_fname)
++        return;
 +    library = realpath (info.dli_fname, NULL);
 +    if (!library)
-+        return NULL;
++        return;
 +    libdir = FcStrDirname ((FcChar8 *) library);
 +    free (library);
 +    if (!libdir)
-+        return NULL;
++        return;
 +    prefix = FcStrDirname (libdir);
 +    FcStrFree (libdir);
-+    dir = FcStrBuildFilename (prefix, (FcChar8 *) "etc/fonts", NULL);
++    if (!prefix)
++        return;
++    fcSdkConfigDir = FcStrBuildFilename (prefix, (FcChar8 *) "etc/fonts", NULL);
 +    FcStrFree (prefix);
-+    if (dir && FcFileIsDir (dir))
-+        return dir;
-+    FcStrFree (dir);
-+    return NULL;
++}
++
++static void __attribute__((destructor))
++FcConfigFiniSdkPath (void)
++{
++    FcStrFree (fcSdkConfigDir);
++    fcSdkConfigDir = NULL;
 +}
 +#endif
 +
  static FcChar8 **
  FcConfigGetPath (void)
-@@ -2533,2 +2567,11 @@
+@@ -2533,2 +2573,13 @@
  #endif
 +#ifdef __linux__
-+    /* Either override selects upstream's normal search rules in full. */
-+    if (!env && !getenv ("FONTCONFIG_FILE"))
++    /* Check overrides and directory existence at lookup time. A missing
++     * fonts.conf alone must still use the SDK's recovery configuration. */
++    if (!env && !getenv ("FONTCONFIG_FILE") &&
++        fcSdkConfigDir && FcFileIsDir (fcSdkConfigDir))
 +    {
-+        path[i] = FcConfigSdkPath ();
++        path[i] = FcStrCopy (fcSdkConfigDir);
 +        if (path[i])
 +            return path;
 +    }

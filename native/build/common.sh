@@ -26,6 +26,7 @@ BS_JOBS_OVERRIDE=""
 BS_MISSING_ITEMS=()
 BS_MISSING_APT=()
 BS_SOURCES_JSON_ITEMS=()
+BS_PATCHES=()
 
 bs_log() {
     printf '[%s] %s\n' "${PKG_ID:-broadsword-sdk}" "$*"
@@ -426,6 +427,7 @@ bs_receipt() {
     BS_RCPT_STARTED_AT="$started_at" \
     BS_RCPT_FINISHED_AT="$finished_at" \
     BS_RCPT_SOURCES="$sources_serialized" \
+    BS_RCPT_PATCHES="$(printf '%s\n' "${BS_PATCHES[@]}")" \
     BS_RCPT_FLAGS="$flags_serialized" \
     python3 -I - <<'PY'
 import hashlib
@@ -457,6 +459,12 @@ for line in os.environ.get("BS_RCPT_SOURCES", "").splitlines():
         continue
     name, url, sha256 = line.split("|", 2)
     sources.append({"name": name, "url": url, "sha256": sha256})
+
+patches = []
+for line in os.environ["BS_RCPT_PATCHES"].splitlines():
+    name, sha256, archive = line.split("|", 2)
+    patches.append({"name": name, "sha256": sha256, "applies_to": archive})
+patch_info = {"patches": patches} if patches else {}
 
 configure_flags = [
     line for line in os.environ.get("BS_RCPT_FLAGS", "").splitlines() if line != ""
@@ -526,6 +534,7 @@ if os.environ["BS_RCPT_ACTION"] == "verify":
         "linkage": os.environ["BS_RCPT_PKG_LINKAGE"],
         "configure_flags": configure_flags,
         "sources": sources,
+        **patch_info,
         "files": files,
         "file_count": len(files),
         **app_inventory,
@@ -550,6 +559,7 @@ receipt = {
     "source_url": primary["url"],
     "sha256": primary["sha256"],
     "sources": sources,
+    **patch_info,
     "configure_flags": configure_flags,
     "toolchain": {
         "cc": tool_version(["gcc", "--version"]),
