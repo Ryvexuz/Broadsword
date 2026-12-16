@@ -23,15 +23,15 @@ class MergeTests(unittest.TestCase):
         (self.repo / "file").write_text("topic")
         git(self.repo, "commit", "-am", "topic")
         self.tip = git(self.repo, "rev-parse", "HEAD")
-        self.gh = [sys.executable, "-c", """import json, sys
-args = sys.argv[1:]
-if args[:2] != ["run", "list"]:
-    sys.exit("unexpected gh call")
-if "--commit" in args:
-    print(json.dumps([dict(headSha=args[args.index("--commit")+1], databaseId=2468)]))
+        self.gh = [sys.executable, "-c", """import json, pathlib, sys
+fixtures, tip, *args = sys.argv[1:]
+if args[:2] == ["run", "list"]:
+    print(json.dumps([dict(headSha=tip, databaseId=2468)] if tip in args else []))
+elif args[:3] == ["run", "view", "2468"]:
+    print((pathlib.Path(fixtures) / "jobs-pending.json").read_text())
 else:
-    print("[]")
-"""]
+    sys.exit("unexpected gh call")
+""", str(FIXTURES), self.tip]
 
     def report(self, repo="forge", **kwargs):
         return merge_main(repo, self.repo, gh=self.gh, log_dir=self.tmp, prepush=False, **kwargs)
@@ -132,9 +132,9 @@ else:
     def test_failed_branch_ci_is_visible(self):
         self.gh = [sys.executable, "-c", """import json, pathlib, sys
 fixtures = pathlib.Path(sys.argv[1])
-args = sys.argv[2:]
+tip, *args = sys.argv[2:]
 if args[:2] == ['run', 'list']:
-    print('[]' if 'main' in args else json.dumps([dict(databaseId=49478411107)]))
+    print('[]' if 'main' in args else json.dumps([dict(databaseId=49478411107, headSha=tip)]))
 elif args[:3] == ['run', 'view', '49478411107']:
     if '--exit-status' in args:
         sys.exit(1)
@@ -142,7 +142,7 @@ elif args[:3] == ['run', 'view', '49478411107']:
     print((fixtures / name).read_text())
 else:
     sys.exit('unexpected command')
-""", str(FIXTURES)]
+""", str(FIXTURES), self.tip]
         result = self.report()
         self.assertFalse(result["ok"])
         self.assertIn("work: python-scripts / Test scripts", result["key_lines"][0])

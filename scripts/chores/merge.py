@@ -94,14 +94,18 @@ def _mirrors(run: Run, root: Path, tip: str) -> None:
             if not sha:
                 continue
             actual = mirrors[sha]
-            state = "unavailable" if actual is None else "matches" if actual == expected else "differs from"
+            state = "unavailable at" if actual is None else "matches" if actual == expected else "differs from"
             run.lines.append(f"{path} {state} Forge {label}")
             key = f"{label}_mirrors_matched"
             run.counts[key] = run.counts.get(key, 0) + int(actual == expected)
 
         # Keep the original local diagnostic independent of both revision counts.
         local = forge / path
-        same = local.is_file() and local.read_text(encoding="utf-8", errors="replace") == expected
+        try:
+            same = local.is_file() and local.read_text(encoding="utf-8", errors="replace") == expected
+        except OSError as exc:
+            run.lines.append(f"Forge local checkout unavailable for {path}: {exc}")
+            continue
         run.counts["mirrors_matched"] = run.counts.get("mirrors_matched", 0) + int(same)
     run.lines.append(f"Forge local checkout matches {run.counts.get('mirrors_matched', 0)}/2 files")
 
@@ -174,7 +178,7 @@ def _run_id(run: Run, root: Path, gh: Sequence[str], tip: str, branch: str | Non
         run.lines.append(f"CI lookup failed for {tip}")
         return None
     runs = json.loads(listing.stdout)
-    if runs and runs[0]["headSha"] == tip:
+    if runs and runs[0].get("headSha") == tip:
         return int(runs[0]["databaseId"])
     run.lines.append(f"{branch or 'detached'} · no CI run for {tip}")
     return None
