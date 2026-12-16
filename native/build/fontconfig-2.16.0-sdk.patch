@@ -41,7 +41,7 @@
  static FcChar8 **
 -FcConfigGetPath (void)
 +FcConfigGetPath (const FcChar8 *sysroot)
-@@ -2533,2 +2567,14 @@
+@@ -2533,2 +2567,16 @@
  #endif
 +#ifdef __linux__
 +    /* Check overrides and directory existence at lookup time. A missing
@@ -54,9 +54,11 @@
 +        if (path[i])
 +            return path;
 +    }
++#else
++    (void) sysroot;
 +#endif
      dir = (FcChar8 *) FONTCONFIG_PATH;
-@@ -2782 +2828 @@
+@@ -2782 +2830 @@
 -	path = FcConfigGetPath ();
 +	path = FcConfigGetPath (sysroot);
 --- a/src/fcinit.c

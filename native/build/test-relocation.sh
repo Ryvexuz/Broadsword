@@ -148,7 +148,7 @@ PY
                 exit 1
             fi
         )
-        unset "${!FONTCONFIG_@}"
+        unset FC_DEBUG "${!FONTCONFIG_@}"
         # Each probe starts a fresh process so Fontconfig cannot reuse a
         # previous configuration. Only the bare SONAME probe needs a loader path.
         cc -Isdk/include "$script_dir/test-occt-fontconfig.c" -ldl -o occt-font-configs
@@ -173,6 +173,7 @@ PY
         fonts="$tmp/sdk/etc/fonts/fonts.conf"
         lib=./sdk/lib/libfontconfig.so.1
         expect_font_config "$fonts"
+        expect_font_config "$fonts" "$(realpath "$lib")"
         expect_font_config "$fonts" "$lib"
         expect_font_config "$fonts" libfontconfig.so.1
         ln -s sdk/lib linked-lib
@@ -180,6 +181,19 @@ PY
         mkdir sibling
         ln -s "$(realpath "$lib")" sibling/libfontconfig.so.1
         expect_font_config "$fonts" ./sibling/libfontconfig.so.1
+        if [[ -n "${OCCT_FONTCONFIG_CONTROL:-}" ]]; then
+            # W5C2 resolved dladdr's relative filename too late, after chdir.
+            # Check the control works by absolute path before testing the link.
+            cp -- "$OCCT_FONTCONFIG_CONTROL" sdk/lib/control.so
+            expect_font_config "$fonts" "$tmp/sdk/lib/control.so"
+            ln -s "$tmp/sdk/lib/control.so" sibling/control.so
+            ./occt-font-configs ./sibling/control.so > control-configs.txt
+            if grep -Fx "$fonts" control-configs.txt || ! grep -Fx /etc/fonts/fonts.conf control-configs.txt; then
+                echo "Expected the W5C2 file symlink to fall back to the host" >&2
+                cat control-configs.txt >&2
+                exit 1
+            fi
+        fi
 
         root="$tmp/sysroot"
         mkdir -p "$root"/{etc,opt}/fonts
@@ -191,6 +205,29 @@ PY
         # An API sysroot must work with no environment override.
         expect_font_config "$root/etc/fonts/fonts.conf" "$lib" "$root"
         FONTCONFIG_SYSROOT="$tmp/sdk" expect_font_config "$root/etc/fonts/fonts.conf" "$lib" "$root"
+
+        # Both configs are live during both rounds. Clearing the first root
+        # must restore normal lookup without changing the second config.
+        other="$tmp/other-root"
+        mkdir -p "$other/etc/fonts" "$other/probe-fonts"
+        printf '%s\n' '<fontconfig><dir>/probe-fonts</dir><cachedir>/cache</cachedir></fontconfig>' \
+            > "$other/etc/fonts/fonts.conf"
+        expect_config_roots() {
+            ./occt-font-configs "$lib" "$root" "$other" > roots.txt
+            sed -Ei 's|/+|/|g' roots.txt
+            printf '%s\n' "$root/etc/fonts/fonts.conf" "$other/etc/fonts/fonts.conf" \
+                "$1" "$other/etc/fonts/fonts.conf" | diff -u - roots.txt
+        }
+        expect_config_roots "$fonts"
+        # The search directory exists only when no sysroot is prepended.
+        FONTCONFIG_PATH="$root/opt/fonts" expect_config_roots "$root/opt/fonts/fonts.conf"
+
+        # fc-cache can exit successfully after falling back. FC_DBG_CONFIG
+        # reports the exact file whose parse completed, even for an empty cache.
+        FC_DEBUG=1024 "$bin/fc-cache" --sysroot "$other" > fc-cache.log
+        sed -nE 's|/+|/|g; s|^\tLoading config file from (.*) done$|\1|p' fc-cache.log > fc-cache-configs.txt
+        printf '%s\n' "$other/etc/fonts/fonts.conf" | diff -u - fc-cache-configs.txt
+
         (
             export FONTCONFIG_SYSROOT="$root"
             expect_font_config "$root/etc/fonts/fonts.conf"
@@ -201,6 +238,7 @@ PY
             # An absolute filename bypasses the competing copy on the search path.
             FONTCONFIG_PATH=/opt/fonts FONTCONFIG_FILE=/etc/fonts/custom.conf \
                 expect_font_config "$root/etc/fonts/custom.conf"
+            FONTCONFIG_FILE="$root/etc/fonts/custom.conf" expect_font_config "$root/etc/fonts/custom.conf"
         )
         # Removing only the file must not switch OCCT to the host config.
         mv "$fonts" "$fonts.aside"

@@ -1,4 +1,4 @@
-// Usage: occt-font-configs [library [sysroot]]
+// Usage: occt-font-configs [library [sysroot [second-sysroot]]]
 // Load through TKService by default. Direct loads must survive a change of
 // working directory before the first Fontconfig lookup.
 #include <dlfcn.h>
@@ -17,6 +17,20 @@ static void *require(void *ptr)
     return ptr;
 }
 
+// Changing a root affects future lookups without reparsing existing files.
+static void print_default(void *fc, FcConfig *config)
+{
+    __typeof__(&FcConfigGetFilename) filename = require(dlsym(fc, "FcConfigGetFilename"));
+    __typeof__(&FcStrFree) release = require(dlsym(fc, "FcStrFree"));
+    FcChar8 *path = filename(config, NULL);
+    if (!path) {
+        fputs("Cannot resolve default Fontconfig filename\n", stderr);
+        exit(1);
+    }
+    puts((const char *)path);
+    release(path);
+}
+
 int main(int argc, char **argv)
 {
     void *fc;
@@ -32,15 +46,31 @@ int main(int argc, char **argv)
     }
 
     // Resolve the API from this handle so linking the probe cannot preload it.
-    __typeof__(&FcConfigGetConfigFiles) files = require(dlsym(fc, "FcConfigGetConfigFiles"));
-    __typeof__(&FcStrListNext) next = require(dlsym(fc, "FcStrListNext"));
-    __typeof__(&FcStrListDone) done = require(dlsym(fc, "FcStrListDone"));
+    __typeof__(&FcConfigSetSysRoot) set_root = require(dlsym(fc, "FcConfigSetSysRoot"));
+    if (argc == 4) {
+        __typeof__(&FcConfigCreate) create = require(dlsym(fc, "FcConfigCreate"));
+        __typeof__(&FcConfigDestroy) destroy = require(dlsym(fc, "FcConfigDestroy"));
+        FcConfig *first = require(create());
+        FcConfig *second = require(create());
+        set_root(first, (const FcChar8 *)argv[2]);
+        set_root(second, (const FcChar8 *)argv[3]);
+        print_default(fc, first);
+        print_default(fc, second);
+        set_root(first, NULL);
+        print_default(fc, first);
+        print_default(fc, second);
+        destroy(first);
+        destroy(second);
+        return 0;
+    }
     if (argc == 3) {
         // Same initialization order as fc-cache --sysroot.
-        __typeof__(&FcConfigSetSysRoot) set_root = require(dlsym(fc, "FcConfigSetSysRoot"));
         set_root(NULL, (const FcChar8 *)argv[2]);
     }
 
+    __typeof__(&FcConfigGetConfigFiles) files = require(dlsym(fc, "FcConfigGetConfigFiles"));
+    __typeof__(&FcStrListNext) next = require(dlsym(fc, "FcStrListNext"));
+    __typeof__(&FcStrListDone) done = require(dlsym(fc, "FcStrListDone"));
     FcStrList *list = files(NULL);
     if (!list) {
         fputs("Cannot read OCCT's Fontconfig file list\n", stderr);

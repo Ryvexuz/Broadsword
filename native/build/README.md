@@ -38,9 +38,12 @@ Absolute filenames bypass the search path.
 
 `FONTCONFIG_SYSROOT` supplies the initial root for a configuration.
 `FcConfigSetSysRoot` replaces that root, as used by `fc-cache --sysroot`.
-Either way, Fontconfig resolves search directories and absolute filenames
-under the active root, bypassing the SDK directory. With no file or path
-override, it loads `<sysroot>/etc/fonts/fonts.conf`.
+An active root bypasses the SDK directory. Fontconfig prepends the root to
+search directories and absolute filenames, except when an absolute filename
+already starts with the sysroot string. With no file or path override, it
+loads `<sysroot>/etc/fonts/fonts.conf`. Clearing the root with
+`FcConfigSetSysRoot(config, NULL)` restores the SDK default for subsequent
+lookups unless one of the environment variables above is set.
 
 The SDK configuration reads system fonts from `/usr/share/fonts` and uses
 the user's XDG cache followed by `~/.fontconfig`. Its `fontconfig.pc`
@@ -51,6 +54,12 @@ The OCCT build receipt lists the patch name, SHA-256 and target archive
 under `patches`. The `sources` list identifies the pristine archives.
 The OCCT relocation test uses `cc` to build a temporary
 [Fontconfig probe](test-occt-fontconfig.c) against the moved SDK headers.
+For an optional negative control on a host with `/etc/fonts/fonts.conf`,
+set `OCCT_FONTCONFIG_CONTROL` to the absolute path of the saved W5C2
+`libfontconfig.so.1.15.0` (commit `0ec3fca`). The test copies it into the
+temporary SDK. That version finds the SDK config by absolute library path
+but falls back to the host when loaded through a relative file symlink
+before a directory change. The installed library must pass both lookups.
 
 ## OpenColorIO apps
 
