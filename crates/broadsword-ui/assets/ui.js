@@ -1014,7 +1014,11 @@ $("#search").onclick = () => {
 $("#query").oninput = find;
 $("#finder").onkeydown = (e) => {
   const options = Array.from(document.querySelectorAll("#query,#matches button"));
-  if (e.key === "Enter" && e.target === $("#query")) options[1]?.click();
+  if (e.key === "Enter" && e.target === $("#query")) {
+    // Firefox otherwise activates the newly focused summary and collapses it again.
+    e.preventDefault();
+    options[1]?.click();
+  }
   if (["ArrowDown", "ArrowUp"].includes(e.key)) {
     e.preventDefault();
     const idx = options.indexOf(e.target) + (e.key === "ArrowUp" ? -1 : 1);
