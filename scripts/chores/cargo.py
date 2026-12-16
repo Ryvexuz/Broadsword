@@ -11,8 +11,13 @@ from .locking import OPTIONS, OUTPUT, command_cli, phase
         action="Cargo subcommand.", args="Remaining cargo arguments including test filters.", **OPTIONS)
 def bs_cargo(action: str, args: Sequence[str] = (), *, lock_path: Location = LOCK,
              target: Location | None = None, log_dir: Location | None = None) -> ChoreResult:
-    """bs-cargo runs cargo check, build, clippy or test. Only the test --no-run phase
-    takes the lock. The unlocked run has null wait and hold times."""
+    """bs-cargo takes the flock itself for check, build, clippy and test --no-run.
+    Invoke directly. An outer bs-lock or flock holds through both test phases.
+    Nested chores reuse BS_HEAVY_LOCK_FD. Plain flock nesting needs Linux fdinfo
+    and a preserved descriptor. Only the outer holder records wait and hold.
+    The standalone run phase is unlocked, including rustdoc compiling doctests.
+    Only compilation sets a private BROADSWORD_HEAVY_LOCK, so build scripts
+    watching that variable may trigger an unlocked rebuild in the run phase."""
     run = Run("bs-cargo", log_dir)
     argv = ["cargo", action, *args]
     label = "cargo-" + action

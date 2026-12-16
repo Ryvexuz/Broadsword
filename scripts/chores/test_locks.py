@@ -118,6 +118,64 @@ with open(os.environ['OUTER']) as f:
         self.assertEqual(row["exit_code"], 101)
         self.assertEqual(proc.returncode, row["exit_code"])
 
+    @unittest.skipUnless(os.name == "posix" and shutil.which("flock"), "needs POSIX flock CLI")
+    def test_nested_wrapper_and_sdk_reuse_only_the_matching_lock(self):
+        outer = [*self.wrapper("bs-lock"), "outer", "--"]
+        nested = [*self.wrapper("bs-lock"), "inner", "--"]
+        probe = """import os, subprocess
+from scripts.chores._common import locked
+assert locked(['true'], True, os.environ['OUTER']) == ['true']
+assert locked(['true'], True, os.environ['OUTER'] + '.other')[0] == 'flock'
+assert subprocess.run(['flock', '-n', os.environ['OUTER'], 'true']).returncode == 1
+"""
+        subprocess.run([*outer, *nested, sys.executable, "-B", "-c", probe],
+                       cwd=Path(__file__).resolve().parents[2], env=self.env,
+                       timeout=10, check=True, capture_output=True)
+        inside, outside = self.rows()
+        self.assertIsNone(inside["hold_s"])
+        self.assertIsNone(inside["wait_s"])
+        self.assertGreater(outside["hold_s"], 0)
+
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("flock"), "needs Linux flock fdinfo")
+    def test_plain_flock_inheritance(self):
+        cmd = ["flock", "-F", str(self.lock), *self.wrapper("bs-lock"), "inner", "--",
+               "flock", "-n", str(self.lock), "true"]
+        proc = subprocess.run(cmd, env=self.env, capture_output=True, timeout=10)
+        self.assertEqual(proc.returncode, 1)
+        row, = self.rows()
+        self.assertIsNone(row["hold_s"])
+        self.assertEqual(row["exit_code"], 1)
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("flock"), "needs POSIX flock CLI")
+    def test_child_holds_lock_after_wrapper_is_killed(self):
+        ready = self.root / "ready"
+        script = "import pathlib, sys; pathlib.Path(sys.argv[1]).touch(); input()"
+        with subprocess.Popen([*self.wrapper("bs-lock"), "outer", "--", sys.executable, "-c",
+                               script, str(ready)], env=dict(self.env, TMPDIR=str(self.root)),
+                              stdin=subprocess.PIPE) as wrapper:
+            try:
+                deadline = time.monotonic() + 10
+                while not ready.exists() and time.monotonic() < deadline:
+                    time.sleep(.01)
+                self.assertTrue(ready.exists())
+                wrapper.kill()
+                wrapper.wait(timeout=5)
+                self.assertEqual(subprocess.run(["flock", "-n", str(self.lock), "true"]).returncode, 1)
+            finally:
+                wrapper.stdin.close()
+        subprocess.run(["flock", "-w", "5", str(self.lock), "true"], check=True)
+
+    @unittest.skipUnless(os.name == "posix", "needs POSIX flock")
+    def test_setup_error_and_missing_command_have_distinct_codes(self):
+        cmd = [*self.wrapper("bs-lock"), "check", "--", str(self.root / "missing")]
+        for expected in (127, 125):
+            proc = subprocess.run(cmd, capture_output=True, env=self.env)
+            self.assertEqual(proc.returncode, expected)
+            self.assertEqual(self.rows()[-1]["exit_code"], expected)
+            if expected == 127:
+                self.lock.unlink()
+                self.lock.mkdir()
+
     def test_stats(self):
         rows = [dict(job_id=str(i), chore_type="check", wait_s=i, hold_s=i) for i in range(11)]
         rows.extend([dict(job_id="1", chore_type="build", wait_s=5, hold_s=20), dict(hold_s=None)])

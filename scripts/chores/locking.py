@@ -13,13 +13,15 @@ import sys
 import tempfile
 import time
 
-from ._common import Chore, ChoreResult, LOCK, LOG_HELP, Location, PATH_HELP, Run, diagnostic, header
+from ._common import Chore, ChoreResult, LOCK, LOCK_FD, LOG_HELP, Location, PATH_HELP, Run, diagnostic, header, inherited_lock
 from .usage import LIVE_TARGET, append_live
 
 OPTIONS = dict(lock_path=PATH_HELP, target=LIVE_TARGET, log_dir=LOG_HELP)
 OUTPUT = ("Phase count and final exit_code. Key lines show timings or the first failure. "
           "The ledger records cmd, wait_s, hold_s, peak_rss_mb (largest child RSS) and "
-          "MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run.")
+          "MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run. "
+          "Without BS_JOB_ID each log is a separate holder. Setup errors exit 125, launch errors 126 "
+          "or 127 (command missing). A started command supplies its own exit status.")
 
 
 def _available() -> float | None:
@@ -40,25 +42,37 @@ def phase(run: Run, label: str, argv: Sequence[str], lock_path: Location | None,
     run.write(f"[{name}] $ {cmd}")
     start = time.monotonic()
     wait = hold = rss = memory = acquired = None
-    code = 127
+    code = 125
     try:
         with ExitStack() as stack:
             log = stack.enter_context(run.path.open("a+b"))
             offset = log.tell()
             env = os.environ.copy()
+            pass_fds = ()
             if lock_path is not None:
                 path = Path(lock_path).expanduser()
                 path.parent.mkdir(parents=True, exist_ok=True)
-                lock = stack.enter_context(path.open("ab"))
+                fd = inherited_lock(path)
                 inner = stack.enter_context(tempfile.TemporaryDirectory())
                 env["BROADSWORD_HEAVY_LOCK"] = str(Path(inner) / "native.lock")
-                before = time.monotonic()
-                fcntl.flock(lock, fcntl.LOCK_EX)
-                acquired = time.monotonic()
-                wait = acquired - before
+                if fd is None:
+                    lock = stack.enter_context(path.open("ab"))
+                    before = time.monotonic()
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    acquired = time.monotonic()
+                    wait = acquired - before
+                    fd = lock.fileno()
+                env[LOCK_FD] = str(fd)
+                pass_fds = (fd,)
             try:
                 memory = _available()
-                with subprocess.Popen(argv, env=env, stdout=log, stderr=subprocess.STDOUT) as proc:
+                try:
+                    child = subprocess.Popen(argv, env=env, pass_fds=pass_fds,
+                                             stdout=log, stderr=subprocess.STDOUT)
+                except OSError as exc:
+                    code = 127 if isinstance(exc, FileNotFoundError) else 126
+                    raise
+                with child as proc:
                     # wait4 isolates this phase from earlier high-water marks in the calling agent.
                     _, status, usage = os.wait4(proc.pid, 0)
                     proc.returncode = os.waitstatus_to_exitcode(status)
@@ -66,7 +80,8 @@ def phase(run: Run, label: str, argv: Sequence[str], lock_path: Location | None,
                     rss = usage.ru_maxrss / (1024**2 if sys.platform == "darwin" else 1024)
             finally:
                 if acquired is not None:
-                    fcntl.flock(lock, fcntl.LOCK_UN)
+                    # LOCK_UN would also unlock the child's inherited descriptor.
+                    lock.close()
                     hold = time.monotonic() - acquired
             if code:
                 log.seek(offset)
@@ -88,8 +103,11 @@ def phase(run: Run, label: str, argv: Sequence[str], lock_path: Location | None,
 @header(OUTPUT, covers=("flock",), label="Chore type for this command.", command="Command argv after --.", **OPTIONS)
 def bs_lock(label: str, command: Sequence[str], *, lock_path: Location = LOCK,
             target: Location | None = None, log_dir: Location | None = None) -> ChoreResult:
-    """bs-lock LABEL -- COMMAND holds the outer flock. Native build scripts also flock
-    BROADSWORD_HEAVY_LOCK, so the child gets a private inner lock to avoid deadlock."""
+    """bs-lock LABEL -- COMMAND takes the flock itself. Invoke it directly.
+    The child inherits the descriptor via BS_HEAVY_LOCK_FD. Nested chores reuse
+    the same lock and only the outer holder records wait and hold. Plain flock
+    nesting needs Linux fdinfo and a preserved descriptor. Native build scripts
+    reopen BROADSWORD_HEAVY_LOCK, so the child gets a private inner lock."""
     run = Run("bs-lock", log_dir)
     code = phase(run, label, command, lock_path, target, "locked")
     return run.finish(f"{label} | exit {code}")

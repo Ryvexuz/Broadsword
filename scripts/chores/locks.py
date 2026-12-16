@@ -39,7 +39,8 @@ def lock_stats(*, target: Location | None = None, output: Location = REVIEW + "/
             types[row["chore_type"]].append(pair)
             all_pairs.append(pair)
         top = sorted(jobs, key=lambda j: (-sum(h for _, h in jobs[j]), j))[:10]
-        lines = ["# Heavy build lock", "", "Measured holds only. P90 uses nearest rank.", ""]
+        lines = ["# Heavy build lock", "", "Measured holds only. P90 uses nearest rank.",
+                 "Set BS_JOB_ID to group commands by job. Otherwise each wrapper log counts separately.", ""]
         if all_pairs:
             lines += _table("Overall", {"All": all_pairs})
         lines += _table("Top 10 holders by job", {j: jobs[j] for j in top})
