@@ -245,14 +245,24 @@ text = (text[:start] + text[end:]).replace(maps, "")
 if prefix in text or build in text:
     sys.exit(f"Unexpected absolute SDK path in {config}")
 config.write_text(text)
+
+# OCCT restores the caller's directory twice. Quote both paths to prevent
+# word splitting and glob expansion when env.sh is sourced.
+env = root / "bin/env.sh"
+text = env.read_text()
+restore = 'cd ${aCurrentPath}'
+if sum(line.strip() == restore for line in text.splitlines()) != 2:
+    sys.exit(f"Expected two unquoted directory restores in {env}")
+text = text.replace(restore, 'cd "${aCurrentPath}"')
+
+# FreeType is relative to THIRDPARTY_DIR. Change only the default so
+# callers can still override either root.
+default = f'  export THIRDPARTY_DIR="{prefix}"\n'
+if text.count(default) != 1:
+    sys.exit(f"Expected OCCT THIRDPARTY_DIR default not found in {env}")
+env.write_text(text.replace(default, '  export THIRDPARTY_DIR="${CASROOT}"\n'))
 PY
 
-# OCCT makes FreeType relative to THIRDPARTY_DIR in custom_*.sh. Default
-# that root to the relocated SDK, preserving env.sh's caller override.
-env_script="$INSTALL_PREFIX/bin/env.sh"
-grep -Fxq "  export THIRDPARTY_DIR=\"$INSTALL_PREFIX\"" "$env_script" ||
-    bs_die "Expected OCCT THIRDPARTY_DIR default not found in $env_script"
-sed -i 's|^  export THIRDPARTY_DIR=.*|  export THIRDPARTY_DIR="${CASROOT}"|' "$env_script"
 if grep -Fn -- "$INSTALL_PREFIX" "$INSTALL_PREFIX"/bin/*.sh; then
     bs_die "OCCT shell scripts still contain the install prefix"
 else

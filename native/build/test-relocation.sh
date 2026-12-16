@@ -137,17 +137,50 @@ else:
 PY
         ;;
     occt)
-        (
+        moved="$tmp/OCCT SDK [1]"
+        caller="$tmp/caller [2]"
+        mv sdk "$moved"
+        mkdir "$caller"
+        check_occt_env() (
+            cd "$caller"
             # OCCT reads unset variables and changes the loader path.
             unset CASROOT THIRDPARTY_DIR FREETYPE_DIR
-            set +u
-            source "$bin/env.sh" ""
-            set -u
-            if [[ "$THIRDPARTY_DIR" != "$tmp/sdk" || "$FREETYPE_DIR" != "$tmp/sdk/lib" ]]; then
-                echo "Unexpected OCCT paths for $tmp/sdk: THIRDPARTY_DIR=$THIRDPARTY_DIR FREETYPE_DIR=$FREETYPE_DIR" >&2
-                exit 1
+            if [[ $# == 2 ]]; then
+                export CASROOT="$1" THIRDPARTY_DIR="$2"
             fi
+            set +u
+            source "$moved/bin/env.sh" ""
+            set -u
+            # Check what a child process actually inherits.
+            python3 -I -B - "$caller" "${1:-$moved}" "${2:-$moved}" <<'PY'
+import os
+import sys
+
+caller, root, third_party = sys.argv[1:]
+if os.getcwd() != caller:
+    raise SystemExit(f"OCCT changed directory from {caller} to {os.getcwd()}")
+for name, expected in {
+    "CASROOT": root,
+    "THIRDPARTY_DIR": third_party,
+    "FREETYPE_DIR": third_party + "/lib",
+    "CSF_OCCTBinPath": root + "/bin",
+    "CSF_OCCTLibPath": root + "/lib",
+    "CSF_OCCTIncludePath": root + "/include/opencascade",
+    "CSF_OCCTResourcePath": root + "/share/opencascade/resources",
+    "PATH": root + "/bin",
+    "LD_LIBRARY_PATH": root + "/lib",
+}.items():
+    actual = os.environ.get(name)
+    if actual and name in ("PATH", "LD_LIBRARY_PATH"):
+        actual = actual.split(os.pathsep, 1)[0]
+    if actual != expected:
+        raise SystemExit(f"Expected OCCT {name}={expected!r}, got {actual!r}")
+PY
         )
+        check_occt_env
+        ln -s "$moved" "$tmp/root override"
+        check_occt_env "$tmp/root override" "$tmp/third party"
+        mv "$moved" sdk
         unset FC_DEBUG "${!FONTCONFIG_@}"
         # Each probe starts a fresh process so Fontconfig cannot reuse a
         # previous configuration. Only the bare SONAME probe needs a loader path.
@@ -268,6 +301,9 @@ PY
         for module in expat fontconfig freetype2 zlib; do
             prefix="$(pkg-config --dont-define-prefix --variable=prefix "$module")"
             libdir="$(pkg-config --dont-define-prefix --variable=libdir "$module")"
+            # pkgconf escapes spaces in pcfiledir even for --variable.
+            prefix="${prefix//\\ / }"
+            libdir="${libdir//\\ / }"
             if [[ "$(realpath -e "$prefix")" != "$tmp/sdk" || "$(realpath -e "$libdir")" != "$tmp/sdk/lib" ]]; then
                 echo "Unexpected $module paths for $tmp/sdk: prefix=$prefix libdir=$libdir" >&2
                 exit 1
