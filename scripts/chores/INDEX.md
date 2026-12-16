@@ -206,6 +206,66 @@ Commands covered `gh run list`, `gh run view`
 | `gh` | `Sequence[str]` | `('gh',)` | GitHub CLI argv prefix. Put last on CLI. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
 
+## merge_main
+
+Compare a topic with remote main, report CI and optionally fast-forward the remote.
+
+Counts ahead/behind, overlapping_files when main is checked out, checks_passed/failed, main_ci_pending/missing and branch_ci_pending/missing, CI run IDs, ci_failed, pin_mirrors_matched, main_mirrors_matched and local mirrors_matched, verified pushes and post-push run ID when available. Key lines report CI for each commit, overlap, Forge pin and native mirrors.
+
+CLI `python -m scripts.chores.merge`
+
+| Argument | Type | Default | Meaning |
+|---|---|---|---|
+| `repo` | `str` | `required` | root or forge. |
+| `worktree` | `Location` | `required` | Topic checkout for the selected repository. |
+| `head` | `str` | `'HEAD'` | Commit to compare and optionally publish. Checks run on the supplied worktree. |
+| `remote` | `str` | `'origin'` | Named Git remote. |
+| `push` | `bool` | `False` | Request a plain fast-forward push to main. |
+| `prepush` | `bool` | `True` | Run the selected repository's local checks. |
+| `main_checkout` | `Location \| None` | `None` | Override main worktree discovery. |
+| `gh` | `Sequence[str]` | `('gh',)` | GitHub CLI executable or argv prefix. Put last on CLI. |
+| `lock_path` | `Location` | `'~/.cache/bs-locks/heavy-build.lock'` | Path to the shared flock file. |
+| `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
+
+## nvidia_probe
+
+Run NVIDIA qualification, probe or parity, or parse a recording offline.
+
+Test counts, first nonzero rc, signal, peak RSS in KB, summed timed wall_ms, validation/sync evidence and guard kills. Key lines show adapter, compile times, RMSE, throughput and frame hashes.
+
+CLI `python -m scripts.chores.nvidia`
+
+| Argument | Type | Default | Meaning |
+|---|---|---|---|
+| `worktree` | `Location` | `required` | Forge checkout. |
+| `cargo_target_dir` | `Location` | `required` | Cargo target, relative to the checkout or absolute. |
+| `mode` | `str` | `'qualification'` | qualification, probe or parity. |
+| `timeout_s` | `int \| None` | `None` | Seconds per step, defaults to 1200/900/1500 by mode. |
+| `use_lock` | `bool` | `True` | Serialize heavy commands with flock. |
+| `lock_path` | `Location` | `'~/.cache/bs-locks/heavy-build.lock'` | Path to the shared flock file. |
+| `sample` | `bool` | `False` | Sample nvidia-smi during runs. |
+| `memory_guard` | `bool` | `False` | Stop this run if RSS exceeds 7000 MiB or available RAM falls below 2500 MiB. |
+| `recording` | `Location \| None` | `None` | Replay a saved log without starting any commands. |
+| `cargo` | `Sequence[str]` | `('cargo',)` | Cargo executable or argv prefix. |
+| `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
+
+## scratch_clean
+
+List scratch candidates and items for Lazlo without changing the inspected files.
+
+Counts candidates, candidate bytes, needs_lazlo and deleted (always zero). Key lines give build lock state and TSV and Markdown paths.
+
+CLI `python -m scripts.chores.scratch`
+
+| Argument | Type | Default | Meaning |
+|---|---|---|---|
+| `root` | `Location` | `required` | Broadsword root. |
+| `worktree` | `Location \| None` | `None` | Optional explicit checkout for fixture inspection only. |
+| `fixture_pids` | `Sequence[int]` | `()` | Restrict PID-named fixtures to these process IDs. |
+| `groups` | `Sequence[str]` | `()` | Group codes S1-S9, L1-L5 and A1-A11. Empty selects all. |
+| `out_dir` | `Location \| None` | `None` | Report directory, defaults to a unique directory beside the log. |
+| `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
+
 ## bs_cargo
 
 bs-cargo runs cargo check, build, clippy or test. Only the test --no-run phase
