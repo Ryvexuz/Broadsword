@@ -7,7 +7,8 @@ from ._common import ChoreResult, LOCK, Location, Run, header
 from .locking import OPTIONS, OUTPUT, command_cli, phase
 
 
-@header(OUTPUT, covers=("cargo test", "cargo build", "cargo check", "cargo clippy"), action="Cargo subcommand.", args="Remaining cargo arguments including test filters.", **OPTIONS)
+@header(OUTPUT, covers=("cargo test", "cargo build", "cargo check", "cargo clippy"),
+        action="Cargo subcommand.", args="Remaining cargo arguments including test filters.", **OPTIONS)
 def bs_cargo(action: str, args: Sequence[str] = (), *, lock_path: Location = LOCK,
              target: Location | None = None, log_dir: Location | None = None) -> ChoreResult:
     """bs-cargo runs cargo check, build, clippy or test. Only the test --no-run phase

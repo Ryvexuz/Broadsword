@@ -194,7 +194,7 @@ Commands covered `claude -p`
 | `result_json` | `Location \| None` | `None` | check_suite result for indexed packets. |
 | `cache_ttl` | `str \| None` | `None` | Optional CLAUDE_CODE_PROMPT_CACHE_TTL in the child environment. |
 | `target` | `Location \| None` | `None` | Usage JSONL. Defaults to BS_USAGE_LOG or ~/Desktop/Broadsword/review/usage-log.jsonl. |
-| `claude` | `Sequence[str]` | `('claude',)` | Claude argv prefix. Put last on CLI. Custom executables retain their own flag conventions. |
+| `claude` | `Sequence[str]` | `('claude',)` | Claude argv prefix. Put last on CLI. Legacy custom commands keep their flags unless using cache_ttl or build_packet. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
 
 ## ci_status
@@ -329,7 +329,7 @@ Executable `scripts/chores/bin/lock-stats`
 
 | Argument | Type | Default | Meaning |
 |---|---|---|---|
-| `target` | `Location` | `'~/Desktop/Broadsword/review/usage-log.jsonl'` | Usage JSONL. |
+| `target` | `Location \| None` | `None` | Read Usage JSONL. Defaults to BS_USAGE_LOG or ~/Desktop/Broadsword/review/usage-log.jsonl. |
 | `output` | `Location` | `'~/Desktop/Broadsword/review/feed/lock-stats.md'` | Markdown destination. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
 
@@ -388,7 +388,7 @@ Executable `scripts/chores/bin/scoreboard`
 
 | Argument | Type | Default | Meaning |
 |---|---|---|---|
-| `target` | `Location` | `'~/Desktop/Broadsword/review/usage-log.jsonl'` | Usage JSONL. |
+| `target` | `Location \| None` | `None` | Read Usage JSONL. Defaults to BS_USAGE_LOG or ~/Desktop/Broadsword/review/usage-log.jsonl. |
 | `repo` | `Location` | `'.'` | Broadsword checkout for git log. |
 | `landed` | `dict[str, str] \| Location \| None` | `None` | Override chore types with ISO dates or timestamps in a JSON object or JSON file. |
 | `output` | `Location` | `'~/Desktop/Broadsword/review/feed/scoreboard.md'` | Markdown destination. |
