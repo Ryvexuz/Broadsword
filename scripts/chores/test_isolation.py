@@ -1,4 +1,4 @@
-"""Exercise actual discovery, including the review CLI subprocess."""
+"""Exercise discovery and direct module runs, including the review CLI subprocess."""
 import os
 from pathlib import Path
 import subprocess
@@ -11,6 +11,13 @@ from ._ledger import DEFAULT_TARGET
 
 class IsolationTests(unittest.TestCase):
     def test_review_discovery_leaves_default_and_caller_ledgers_alone(self):
+        self.check_isolation("-I", "-B", "-m", "unittest", "discover", "-s", "scripts",
+                             "-p", "test_review.py", "-v")
+
+    def test_direct_review_module_leaves_default_and_caller_ledgers_alone(self):
+        self.check_isolation("-B", "-m", "unittest", "-v", "scripts.chores.test_review")
+
+    def check_isolation(self, *args):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             default = home / Path(DEFAULT_TARGET).relative_to("~")
@@ -23,9 +30,8 @@ class IsolationTests(unittest.TestCase):
                     else:
                         env["BS_USAGE_LOG"] = str(target)
                     proc = subprocess.run(
-                        [sys.executable, "-I", "-B", "-m", "unittest", "discover", "-s", "scripts",
-                         "-p", "test_review.py", "-v"], cwd=Path(__file__).resolve().parents[2],
-                        env=env, capture_output=True, text=True)
+                        [sys.executable, *args], cwd=Path(__file__).resolve().parents[2],
+                        env=env, capture_output=True, text=True, timeout=60)
                     self.assertEqual(proc.returncode, 0, proc.stderr)
                     self.assertIn("test_packet_and_opus_response", proc.stderr)
                     self.assertIn("test_failed_cli_retains_usage", proc.stderr)

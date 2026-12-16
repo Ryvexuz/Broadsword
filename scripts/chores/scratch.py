@@ -216,6 +216,7 @@ def _inventory(run: Run, root: Path, worktree: Path | None, pids: set[str],
 
 @header("Counts candidates, candidate bytes, needs_lazlo and deleted (always zero). "
         "Key lines give build lock state and TSV and Markdown paths.",
+        covers=("du -sb", "git ls-files", "git --literal-pathspecs ls-files", "git check-ignore"),
         root="Broadsword root.", worktree="Optional explicit checkout for fixture inspection only.",
         fixture_pids="Restrict PID-named fixtures to these process IDs.",
         groups="Group codes S1-S9, L1-L5 and A1-A11. Empty selects all.",

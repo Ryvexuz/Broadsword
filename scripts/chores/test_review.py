@@ -14,6 +14,7 @@ from .test_usage import FIXTURES
 class ReviewTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.target = self.root / "usage.jsonl"
 
     def test_packet_and_opus_response(self):
         repo = self.root / "work"
@@ -30,7 +31,7 @@ print('review stderr', file=sys.stderr)
 print(pathlib.Path(sys.argv[1]).read_text())
 """, str(FIXTURES / "OP-47.json")]
         result = review_run(packet, "inspect me", worktree=repo, base="HEAD~", handoff=handoff,
-                            extra_files=[repo / "file"], claude=command, log_dir=self.root)
+                            extra_files=[repo / "file"], claude=command, log_dir=self.root, target=self.target)
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["key_lines"][0], "verdict CHANGES")
         self.assertEqual(result["counts"]["duration_ms"], 160025)
@@ -48,7 +49,7 @@ print(pathlib.Path(sys.argv[1]).read_text())
         self.assertEqual(json.loads(log.with_suffix(".json").read_text())["total_cost_usd"], 1.0573034)
 
     def test_existing_packet_and_error(self):
-        result = review_run(self.root, "review", log_dir=self.root,
+        result = review_run(self.root, "review", log_dir=self.root, target=self.target,
                             claude=[sys.executable, "-c", "raise SystemExit('review unavailable')"])
         self.assertFalse(result["ok"])
         self.assertIn("claude: review unavailable", result["key_lines"][0])
@@ -56,7 +57,7 @@ print(pathlib.Path(sys.argv[1]).read_text())
     def test_failed_cli_retains_usage(self):
         result = subprocess.run(
             [sys.executable, "-B", "-m", "scripts.chores.review", "--packet-dir", str(self.root),
-             "--log-dir", str(self.root), "--claude", sys.executable, "-c",
+             "--log-dir", str(self.root), "--target", str(self.target), "--claude", sys.executable, "-c",
              "import sys, pathlib; print(pathlib.Path(sys.argv[1]).read_text()); sys.exit(1)",
              str(FIXTURES / "OP-47.json")],
             cwd=FIXTURES.parents[2], capture_output=True, check=True, text=True)
