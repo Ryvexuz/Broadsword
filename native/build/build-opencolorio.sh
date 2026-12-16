@@ -13,6 +13,7 @@ PKG_ID="opencolorio"
 PKG_VERSION="2.6.0"
 PKG_LICENSE="BSD-3-Clause AND MIT AND Zlib"
 PKG_LINKAGE="dynamic-permissive"
+BS_RECEIPT_APPS=1
 DEFAULT_JOBS=4
 
 OCIO_ARCHIVE="OpenColorIO-2.6.0.tar.gz"

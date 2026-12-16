@@ -52,9 +52,10 @@ GLUT even on hosts with their development headers. This omits the optional
 Those modes would add display libraries outside OpenColorIO's ELF allow-list.
 Forge's color bridge loads `libOpenColorIO` directly.
 
-The `apps` array in `build-receipt.json` lists the executables installed in
-`bin/`. The three `CMAKE_DISABLE_FIND_PACKAGE_*` entries in `configure_flags`
-record how the build disabled GL support.
+Only OpenColorIO records an `apps` array in `build-receipt.json`. It lists
+regular executable files in `bin/` and excludes symlinks. The three
+`CMAKE_DISABLE_FIND_PACKAGE_*` entries in `configure_flags` record how the
+build disabled GL support.
 
 ## Checking an installed SDK
 
@@ -66,13 +67,22 @@ native/build/build-all.sh --verify-identity
 ```
 
 The second command checks every recipe and returns nonzero if any check
-fails. Both commands read `BROADSWORD_SDK_PREFIX` (default
+fails. Use `--only` and `--skip` with comma-separated package IDs to select
+recipes. Verification rejects unknown IDs and the build options `--force`,
+`--no-download` and `-j`/`--jobs`.
+
+Both commands read `BROADSWORD_SDK_PREFIX` (default
 `~/.local/share/broadsword-sdk`) without downloading, building or running
 installed binaries. The check compares the directory name, package, version,
 platform, primary archive and full source list with the recipe. It checks
 Linux manifest pins where present and compares installed file hashes, modes
 and symlink targets with the receipt. The shared `tools` receipt covers only
 `bin`, `include`, `lib` and `share`.
+
+The identity check leaves `license`, `linkage`, `configure_flags`, `apps` and
+`elf` to the build reuse check. Before reusing an install, `bs_receipt verify`
+compares the first three fields and any opted-in app list. It requires a
+nonempty ELF result without rerunning the audit.
 
 This detects stale installs and accidental substitutions. The receipt is
 unsigned, so someone who can replace both the files and the receipt can

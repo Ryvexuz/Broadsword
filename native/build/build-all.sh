@@ -117,13 +117,19 @@ if [[ ${#JOBS_ARG[@]} -gt 0 ]]; then
 fi
 
 if (( VERIFY_IDENTITY )); then
+    if (( FORCE_BUILD || NO_DOWNLOAD || ${#JOBS_ARG[@]} )); then
+        echo "[build-all] --verify-identity cannot be combined with --force, --no-download or -j/--jobs." >&2
+        exit 1
+    fi
     PASS_ARGS=(--verify-identity)
-    IFS=, read -ra requested <<< "$ONLY_LIST"
-    for pkg in "${requested[@]}"; do
-        if [[ " ${ALL_TARGETS[*]} " != *" $pkg:"* ]]; then
-            echo "[build-all] No matching SDKs for '$pkg'." >&2
-            exit 1
-        fi
+    for list in "$ONLY_LIST" "$SKIP_LIST"; do
+        IFS=, read -ra requested <<< "$list"
+        for pkg in "${requested[@]}"; do
+            if [[ " ${ALL_TARGETS[*]} " != *" $pkg:"* ]]; then
+                echo "[build-all] No matching SDKs for '$pkg'." >&2
+                exit 1
+            fi
+        done
     done
 fi
 

@@ -155,7 +155,8 @@ $PKG_LICENSE
 
 FFmpeg configure arguments (one per line)
 EOF
-    printf '%s\n' "${FFMPEG_FLAGS[@]}"
+    notice_prefix='${PREFIX}'
+    printf '%s\n' "${FFMPEG_FLAGS[@]//"$INSTALL_PREFIX"/$notice_prefix}"
     printf '\nVerified source archives\n'
     for entry in "${BS_SOURCES_JSON_ITEMS[@]}"; do
         IFS='|' read -r archive url sha256 <<< "$entry"
@@ -189,12 +190,12 @@ from pathlib import Path
 import re
 
 sources = {Path(name) for dep in Path().glob("lib*/**/*.d")
-           for name in dep.read_text().split() if name.startswith("src/")}
+           for name in dep.read_text(encoding="utf-8").split() if name.startswith("src/")}
 notice = re.compile(r"redistributions in binary|permission is hereby granted|"
                     r"permission to use, copy|copyright notice must be maintained|"
                     r"based on BSD licensed|distributed under the \(new\) BSD", re.I)
 for source in sorted(sources):
-    text = source.read_text()
+    text = source.read_text(encoding="utf-8")
     if not notice.search(text):
         continue
     for block in re.findall(r"/\*.*?\*/|(?:^;[^\n]*\n)+", text, re.S | re.M):
