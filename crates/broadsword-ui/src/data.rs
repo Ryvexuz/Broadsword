@@ -1227,7 +1227,8 @@ mod tests {
             1_700_000_970_000_000_000,
             "running 4 tests\n  process didn't exit successfully: `live_material` (signal: 11, SIGSEGV)\nexit=101",
         );
-        let picked_crash = pick_newest_test(&[newer_empty.clone(), crashed_only]).unwrap();
+        let crash_candidates = [newer_empty.clone(), crashed_only];
+        let picked_crash = pick_newest_test(&crash_candidates).unwrap();
         assert_eq!(
             field(picked_crash, "source"),
             "review/team-wave5/W5R-evidence/crashed-desktop-studio.log"
