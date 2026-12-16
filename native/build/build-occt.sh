@@ -25,13 +25,15 @@ bs_parse_args "$@"
 # Map both __FILE__ and debug paths in every bundled build. Keep Autoconf's
 # usual optimization and debug defaults when supplying flags ourselves.
 prefix_maps="-ffile-prefix-map=$BUILD_ROOT=. -ffile-prefix-map=$INSTALL_PREFIX=."
+autoconf_cflags="${CFLAGS:--g -O2} $prefix_maps"
+autoconf_cxxflags="${CXXFLAGS:--g -O2} $prefix_maps"
 export CFLAGS="${CFLAGS:+$CFLAGS }$prefix_maps"
 export CXXFLAGS="${CXXFLAGS:+$CXXFLAGS }$prefix_maps"
 
 FT_FLAGS=(-G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$INSTALL_PREFIX"
     -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=ON -DFT_REQUIRE_ZLIB=ON "-DZLIB_ROOT=$INSTALL_PREFIX"
     -DFT_DISABLE_BZIP2=ON -DFT_DISABLE_PNG=ON -DFT_DISABLE_HARFBUZZ=ON -DFT_DISABLE_BROTLI=ON)
-FONTCONFIG_FLAGS=("--prefix=$INSTALL_PREFIX" --disable-static --enable-shared
+FONTCONFIG_FLAGS=("--prefix=$INSTALL_PREFIX" --disable-static --enable-shared "LIBS=${LIBS:+$LIBS }-ldl"
     "--with-expat=$INSTALL_PREFIX" --disable-docs --disable-cache-build --with-default-fonts=/usr/share/fonts)
 OCCT_FLAGS=(
     "-G" "Ninja"
@@ -58,7 +60,7 @@ OCCT_FLAGS=(
 FONTCONFIG_DEFAULTS=(sysconfdir=/etc localstatedir=/var datadir=/usr/share)
 CONFIGURE_FLAGS=("CFLAGS=$CFLAGS" "CXXFLAGS=$CXXFLAGS" "${OCCT_FLAGS[@]}"
     "--- FreeType ---" "${FT_FLAGS[@]}" "--- fontconfig ---" "${FONTCONFIG_FLAGS[@]}"
-    "${FONTCONFIG_DEFAULTS[@]}")
+    "CFLAGS=$autoconf_cflags" "CXXFLAGS=$autoconf_cxxflags" "${FONTCONFIG_DEFAULTS[@]}")
 
 bs_require_bootstrap
 bs_require_cmd cmake cmake
@@ -70,6 +72,7 @@ bs_require_cmd curl curl
 bs_require_cmd python3 python3
 bs_require_cmd gcc build-essential
 bs_require_cmd make build-essential
+bs_require_cmd patch patch
 bs_require_cmd xz xz-utils
 for pair in libX11.so.6:libx11-6 libGL.so.1:libgl1 libEGL.so.1:libegl1; do
     soname="${pair%:*}"
@@ -148,8 +151,7 @@ export PKG_CONFIG_PATH="$INSTALL_PREFIX/lib/pkgconfig:$PKG_CONFIG_PATH"
     cmake -S freetype-2.14.2 -B ft-build "${FT_FLAGS[@]}"
     cmake --build ft-build --parallel "$JOBS"
     cmake --install ft-build
-    [[ "$CFLAGS" != "$prefix_maps" ]] || export CFLAGS="-g -O2 $CFLAGS"
-    [[ "$CXXFLAGS" != "$prefix_maps" ]] || export CXXFLAGS="-g -O2 $CXXFLAGS"
+    export CFLAGS="$autoconf_cflags" CXXFLAGS="$autoconf_cxxflags"
     bs_check_memory
     (
         cd gperf-3.1
@@ -160,6 +162,15 @@ export PKG_CONFIG_PATH="$INSTALL_PREFIX/lib/pkgconfig:$PKG_CONFIG_PATH"
     bs_check_memory
     (
         cd fontconfig-2.16.0
+        # Resolve etc/fonts from libfontconfig itself, including for OCCT.
+        # Pin the pristine source and require exact context for every hunk.
+        bs_verify_sha256 src/fccfg.c ed00d6c1ef8f67e190650bb09047b18b7e7e27f842d9ace6c616dc4ef74bf082 ||
+            bs_die "Unexpected Fontconfig 2.16.0 config lookup source"
+        # The in-memory recovery config also needs a relative conf.d include.
+        bs_verify_sha256 src/fcinit.c 85099057a5b72a3b8dbcb8420954f74b8d9cebb347a8d255e2504e9b0b948e11 ||
+            bs_die "Unexpected Fontconfig 2.16.0 fallback configuration source"
+        patch --batch --forward --fuzz=0 -p1 < "$BS_SCRIPT_DIR/fontconfig-2.16.0-sdk.patch" ||
+            bs_die "Fontconfig SDK config lookup patch did not apply"
         export PATH="$BUILD_ROOT/host/bin:$PATH"
         export LD_RUN_PATH='$ORIGIN:$ORIGIN/../lib'
         ./configure "${FONTCONFIG_FLAGS[@]}"
@@ -186,21 +197,6 @@ cmake --install "$BUILD_DIR"
 # archive hardcodes both libdir and Expat's link directory.
 rm -- "$INSTALL_PREFIX/lib/libfontconfig.la"
 
-# Keep the real executables beside the launchers for $ORIGIN/../lib.
-for tool in "$INSTALL_PREFIX"/bin/fc-*; do
-    mv -- "$tool" "$tool.bin"
-    cat > "$tool" <<'LAUNCHER'
-#!/bin/sh
-set -eu
-tool=$(realpath "$0")
-fonts=${tool%/bin/*}/etc/fonts
-export FONTCONFIG_PATH="${FONTCONFIG_PATH:-$fonts}"
-export FONTCONFIG_FILE="${FONTCONFIG_FILE:-$fonts/fonts.conf}"
-exec "$tool.bin" "$@"
-LAUNCHER
-    chmod 755 "$tool"
-done
-
 python3 -I -B - "$INSTALL_PREFIX" "$BUILD_ROOT" "$prefix_maps" <<'PY'
 from pathlib import Path
 import sys
@@ -214,6 +210,12 @@ for name in ("expat", "fontconfig", "freetype2", "zlib"):
     if not text.startswith(f"prefix={prefix}\n") or text.count("\nprefix="):
         sys.exit(f"Unexpected prefix in {pc}")
     text = text.replace(f"prefix={prefix}\n", "prefix=${pcfiledir}/../..\n", 1)
+    if name == "fontconfig":
+        # The SDK config uses per-user caches, with no fixed cache directory.
+        cache = "cachedir=${localstatedir}/cache/${PACKAGE}\n"
+        if text.count(cache) != 1:
+            sys.exit(f"Unexpected cache directory in {pc}")
+        text = text.replace(cache, "")
     # fontconfig also records absolute -I and -L flags for Expat.
     pc.write_text(text.replace(prefix, "${prefix}"))
 

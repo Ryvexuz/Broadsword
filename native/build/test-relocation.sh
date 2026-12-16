@@ -148,7 +148,52 @@ PY
                 exit 1
             fi
         )
-        unset FONTCONFIG_FILE FONTCONFIG_PATH FONTCONFIG_SYSROOT
+        unset "${!FONTCONFIG_@}"
+        # Each probe starts a fresh process so Fontconfig cannot reuse a
+        # previous configuration. Require TKService to load the copied DSO.
+        occt_font_configs() {
+            python3 -I -B - <<'PY'
+from ctypes import CDLL, c_char_p, c_void_p
+import os
+
+service = CDLL("./sdk/lib/libTKService.so")
+fc = CDLL("./sdk/lib/libfontconfig.so.1", mode=os.RTLD_NOLOAD)
+fc.FcConfigGetConfigFiles.argtypes = [c_void_p]
+fc.FcConfigGetConfigFiles.restype = c_void_p
+fc.FcStrListNext.argtypes = [c_void_p]
+fc.FcStrListNext.restype = c_char_p
+fc.FcStrListDone.argtypes = [c_void_p]
+fc.FcStrListDone.restype = None
+files = fc.FcConfigGetConfigFiles(None)
+if not files:
+    raise SystemExit("Cannot read OCCT's Fontconfig file list")
+while path := fc.FcStrListNext(files):
+    print(os.fsdecode(path))
+fc.FcStrListDone(files)
+PY
+        }
+        fonts="$tmp/sdk/etc/fonts/fonts.conf"
+        occt_font_configs > occt-configs.txt
+        if ! grep -Fx "$fonts" occt-configs.txt; then
+            echo "OCCT did not load $fonts" >&2
+            cat occt-configs.txt >&2
+            exit 1
+        fi
+        # Removing only the file must not switch OCCT to the host config.
+        mv "$fonts" "$fonts.aside"
+        if ! occt_font_configs > missing-configs.txt 2> missing-configs.err; then
+            cat missing-configs.err >&2
+            exit 1
+        fi
+        if grep -Fx "$fonts" missing-configs.txt || grep '^/etc/fonts/' missing-configs.txt; then
+            echo "OCCT loaded the missing file or switched to host configuration" >&2
+            exit 1
+        fi
+        if ! grep -Fx "$tmp/sdk/etc/fonts/conf.d" missing-configs.txt; then
+            echo "Fontconfig recovery did not use the SDK's conf.d" >&2
+            exit 1
+        fi
+        mv "$fonts.aside" "$fonts"
         # fc-match can succeed using fallback fonts even when fonts.conf is missing.
         "$bin/fc-conflist" > configs.txt
         if ! grep -F "+ $tmp/sdk/etc/fonts/fonts.conf:" configs.txt; then
@@ -167,6 +212,25 @@ PY
                 exit 1
             fi
         done
+        python3 -I -B - <<'PY'
+from pathlib import Path
+import shlex
+import subprocess
+
+sdk = Path("sdk").resolve()
+for module in ("fontconfig", "expat"):
+    # Include system paths normally stripped by pkg-config. Also exercise
+    # Libs.private, where Fontconfig records Expat's link directory.
+    for extra in ([], ["--static"]):
+        flags = subprocess.check_output([
+            "pkg-config", "--dont-define-prefix", "--keep-system-cflags", "--keep-system-libs",
+            "--cflags", "--libs", *extra, module,
+        ], text=True)
+        for option in ("-I", "-L"):
+            paths = [Path(f[2:]) for f in shlex.split(flags) if f.startswith(option)]
+            if not paths or any(not p.resolve(strict=True).is_relative_to(sdk) for p in paths):
+                raise SystemExit(f"Unexpected {module} {option} paths for {sdk}: {flags}")
+PY
         python3 -I -B -c 'import ctypes; ctypes.CDLL("./sdk/lib/libTKOpenGl.so")'
         ;;
     proj-gdal)

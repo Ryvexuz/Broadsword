@@ -16,21 +16,24 @@ verification enabled.
 
 ## OCCT fonts after relocation
 
-Run the SDK's `bin/fc-*` launchers. They resolve their own location and
-default to the adjacent SDK's `etc/fonts/fonts.conf` and `etc/fonts` search
-directory. The `.bin` files beside them are the underlying executables.
-The configuration uses the user's XDG font cache and reads system fonts
-from `/usr/share/fonts`.
+OCCT, direct users of the SDK's `libfontconfig` and the plain `bin/fc-*`
+executables use the moved SDK's `etc/fonts/fonts.conf` by default. The
+[Linux patch for Fontconfig 2.16.0](fontconfig-2.16.0-sdk.patch) uses
+`dladdr` to find the loaded library and searches `../etc/fonts` relative
+to its real directory. If that directory is missing, the compiled default
+is `/etc/fonts`. If only `fonts.conf` is missing, Fontconfig reports the
+missing file and its recovery configuration still reads the SDK's `conf.d`.
 
-Fontconfig 2.16 on Linux uses compiled fallback directories. Applications
-loading `libfontconfig` directly (including through OCCT) must set both
-variables before Fontconfig initializes to use the SDK configuration.
-For example, with `sdk` set to the absolute path of the moved installation,
-launch the application with
+Setting either `FONTCONFIG_FILE` or `FONTCONFIG_PATH` before initialization
+selects upstream lookup rules. `FONTCONFIG_FILE` names the main file
+(default `fonts.conf`). Relative names and includes are searched in
+`FONTCONFIG_PATH` first, then in `/etc/fonts`. An absolute filename is
+used directly.
 
-```sh
-FONTCONFIG_FILE="$sdk/etc/fonts/fonts.conf" FONTCONFIG_PATH="$sdk/etc/fonts" ./app
-```
+The SDK configuration reads system fonts from `/usr/share/fonts` and uses
+the user's XDG cache followed by `~/.fontconfig`. Its `fontconfig.pc`
+exports SDK-relative `sysconfdir` and `confdir` and omits `cachedir`
+because the cache location depends on the user.
 
 ## Checking an installed SDK
 

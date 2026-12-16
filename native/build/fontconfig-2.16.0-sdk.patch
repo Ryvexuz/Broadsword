@@ -1,0 +1,59 @@
+--- a/src/fccfg.c
++++ b/src/fccfg.c
+@@ -27,2 +27,5 @@
+ #include "fcint.h"
++#ifdef __linux__
++#include <dlfcn.h>
++#endif
+ #include "fontconfig/fontconfig.h"
+@@ -2478,2 +2481,33 @@
++#ifdef __linux__
++/* Broadsword SDK: locate this DSO even when loaded indirectly by OCCT.
++ * Return an owned path for FcConfigFreePath. Testing the directory
++ * keeps a missing fonts.conf from silently selecting the host file. */
++static FcChar8 *
++FcConfigSdkPath (void)
++{
++    Dl_info info;
++    char *library;
++    FcChar8 *libdir, *prefix, *dir;
++
++    if (!dladdr (FcConfigSdkPath, &info) || !info.dli_fname)
++        return NULL;
++    library = realpath (info.dli_fname, NULL);
++    if (!library)
++        return NULL;
++    libdir = FcStrDirname ((FcChar8 *) library);
++    free (library);
++    if (!libdir)
++        return NULL;
++    prefix = FcStrDirname (libdir);
++    FcStrFree (libdir);
++    dir = FcStrBuildFilename (prefix, (FcChar8 *) "etc/fonts", NULL);
++    FcStrFree (prefix);
++    if (dir && FcFileIsDir (dir))
++        return dir;
++    FcStrFree (dir);
++    return NULL;
++}
++#endif
++
+ static FcChar8 **
+ FcConfigGetPath (void)
+@@ -2533,2 +2567,11 @@
+ #endif
++#ifdef __linux__
++    /* Either override selects upstream's normal search rules in full. */
++    if (!env && !getenv ("FONTCONFIG_FILE"))
++    {
++        path[i] = FcConfigSdkPath ();
++        if (path[i])
++            return path;
++    }
++#endif
+     dir = (FcChar8 *) FONTCONFIG_PATH;
+--- a/src/fcinit.c
++++ b/src/fcinit.c
+@@ -48 +48 @@
+-	"  <include ignore_missing=\"yes\">" CONFIGDIR "</include>" \
++	"  <include ignore_missing=\"yes\">conf.d</include>" \
