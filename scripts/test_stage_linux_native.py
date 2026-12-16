@@ -295,6 +295,190 @@ class StageLinuxNative(unittest.TestCase):
         path.write_bytes(ELF)
         self.assertFalse(sln.is_pe(path))
 
+    def test_neutral_source_marker_is_excluded_and_stays_idempotent(self):
+        # Stage once into self.fx.forge so it now holds a neutral package with STAGE_MARKER.
+        code, _, err = self.fx.run("--package", "clap")
+        self.assertEqual(code, 0, err)
+        src_marker = self.fx.native / "clap-1.2.11" / sln.STAGE_MARKER
+        original_text = src_marker.read_text(encoding="utf-8")
+        original_ino = src_marker.stat().st_ino
+
+        # Stage a second Forge checkout using the first staged native root as --neutral-source.
+        forge2 = self.fx.base / "forge2"
+        forge2.mkdir()
+        (forge2 / "forge.toml").write_text(FORGE_TOML, encoding="utf-8")
+        out, err_buf = io.StringIO(), io.StringIO()
+        argv = ["--forge", str(forge2), "--sdk-root", str(self.fx.sdk),
+                "--neutral-source", str(self.fx.native), "--manifest", str(self.fx.manifest),
+                "--package", "clap"]
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err_buf):
+            code = sln.main(argv)
+        self.assertEqual(code, 0, err_buf.getvalue())
+        dst_marker = forge2 / "shared" / "native" / "clap-1.2.11" / sln.STAGE_MARKER
+        # Source marker must not be overwritten through a hardlink.
+        self.assertEqual(src_marker.read_text(encoding="utf-8"), original_text)
+        self.assertEqual(src_marker.stat().st_ino, original_ino)
+        self.assertNotEqual(dst_marker.stat().st_ino, original_ino)
+
+        # Second run into forge2 must be idempotent.
+        out2, err_buf2 = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out2), contextlib.redirect_stderr(err_buf2):
+            code2 = sln.main(argv)
+        self.assertEqual(code2, 0, err_buf2.getvalue())
+        self.assertIn("up to date", out2.getvalue())
+
+    def test_refuses_when_source_equals_dest(self):
+        # Neutral source == native root (with and without --replace, and via a symlinked parent).
+        clap_h = self.fx.neutral / "clap-1.2.11" / "include" / "clap" / "clap.h"
+        for extra in ((), ("--replace",), ("--dry-run",)):
+            out, err_buf = io.StringIO(), io.StringIO()
+            argv = ["--native-root", str(self.fx.neutral), "--sdk-root", str(self.fx.sdk),
+                    "--neutral-source", str(self.fx.neutral), "--manifest", str(self.fx.manifest),
+                    "--package", "clap", *extra]
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err_buf):
+                code = sln.main(argv)
+            self.assertEqual(code, 1, f"expected refusal for {extra}, got stdout={out.getvalue()!r}")
+            self.assertIn("same directory", err_buf.getvalue())
+            self.assertTrue(clap_h.is_file())
+
+        # Symlinked parent dir resolving to the same directory is also refused.
+        alias = self.fx.base / "neutral-alias"
+        os.symlink(self.fx.neutral, alias)
+        out, err_buf = io.StringIO(), io.StringIO()
+        argv = ["--native-root", str(alias), "--sdk-root", str(self.fx.sdk),
+                "--neutral-source", str(self.fx.neutral), "--manifest", str(self.fx.manifest),
+                "--package", "clap", "--replace"]
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err_buf):
+            code = sln.main(argv)
+        self.assertEqual(code, 1)
+        self.assertIn("same directory", err_buf.getvalue())
+        self.assertTrue(clap_h.is_file())
+
+    def test_invalid_receipt_elf_entries_give_fix_hint(self):
+        prefix = self.fx.sdk / "ffmpeg-lgpl-9.1-linux-x86_64"
+        receipt_path = prefix / "build-receipt.json"
+        base_receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+
+        cases = [
+            ("non-dict int", 123),
+            ("non-dict list", ["lib/libavcodec.so.63"]),
+            ("absolute path", {"/bin/sh": {}}),
+            ("parent traversal", {"../outside": {}}),
+            ("unlisted file", {"lib/missing.so": {}}),
+            ("listed symlink", {"lib/libavcodec.so": {}}),
+        ]
+        for label, bad_elf in cases:
+            with self.subTest(label):
+                bad = dict(base_receipt, elf=bad_elf)
+                receipt_path.write_text(json.dumps(bad), encoding="utf-8")
+                code, _, err = self.fx.run("--package", "ffmpeg-lgpl")
+                self.assertEqual(code, 1, f"{label}: expected exit 1, stderr={err!r}")
+                self.assertIn("native/build/build-ffmpeg-lgpl.sh", err, label)
+                self.assertFalse((self.fx.native / "ffmpeg-lgpl-9.1").exists(), label)
+
+    def test_replace_handles_non_directory_dest_and_file_leftovers(self):
+        self.fx.native.mkdir(parents=True, exist_ok=True)
+        dest = self.fx.native / "lldb-dap-23.1.7"
+        dest.write_text("not a directory\n", encoding="utf-8")
+
+        # Without --replace, regular file dest is refused and preserved.
+        code, _, err = self.fx.run("--package", "lldb-dap")
+        self.assertEqual(code, 1)
+        self.assertIn("--replace", err)
+        self.assertTrue(dest.is_file())
+
+        # File leftovers matching this pid's staging/old names are also cleaned up.
+        pid = os.getpid()
+        stale_tmp = self.fx.native / f".lldb-dap-23.1.7.staging-{pid}"
+        stale_old = self.fx.native / f".lldb-dap-23.1.7.old-{pid}"
+        stale_tmp.write_text("stale tmp\n", encoding="utf-8")
+        stale_old.write_text("stale old\n", encoding="utf-8")
+
+        code, out, err = self.fx.run("--package", "lldb-dap", "--replace")
+        self.assertEqual(code, 0, err)
+        self.assertIn("lldb-dap: replaced", out)
+        self.assertTrue((dest / "bin" / "lldb-dap").is_file())
+        self.assertFalse(stale_tmp.exists())
+        self.assertFalse(stale_old.exists())
+
+    def test_neutral_escaping_symlink_hint_names_native_deps_fetch(self):
+        clap = self.fx.neutral / "clap-1.2.11"
+        for name, target in (("escape", "../../outside"), ("abs", "/etc/hosts")):
+            link = clap / "include" / name
+            os.symlink(target, link)
+            try:
+                code, _, err = self.fx.run("--package", "clap")
+                self.assertEqual(code, 1)
+                self.assertIn("native_deps.py fetch clap", err)
+                self.assertIn("--neutral-source", err)
+                self.assertNotIn("build-all.sh", err)
+            finally:
+                link.unlink()
+
+    def test_extra_non_sdk_bridge_file_is_detected_and_not_deleted_silently(self):
+        code, _, err = self.fx.run("--package", "ffmpeg-lgpl")
+        self.assertEqual(code, 0, err)
+        bridge = self.fx.native / "ffmpeg-lgpl-9.1" / "lib" / "libocio_c_bridge.so"
+        bridge.write_bytes(ELF)
+
+        # Rerun without --replace must refuse and keep the bridge file intact.
+        code, _, err = self.fx.run("--package", "ffmpeg-lgpl")
+        self.assertEqual(code, 1)
+        self.assertIn("lib/libocio_c_bridge.so", err)
+        self.assertIn("FORGE_OCIO_BRIDGE_DIR", err)
+        self.assertIn("--replace", err)
+        self.assertEqual(bridge.read_bytes(), ELF)
+
+        # --dry-run without --replace also refuses and leaves the file alone.
+        code, _, err = self.fx.run("--package", "ffmpeg-lgpl", "--dry-run")
+        self.assertEqual(code, 1)
+        self.assertIn("lib/libocio_c_bridge.so", err)
+        self.assertTrue(bridge.is_file())
+
+        # --dry-run --replace reports what would be discarded without deleting it.
+        code, out, err = self.fx.run("--package", "ffmpeg-lgpl", "--dry-run", "--replace")
+        self.assertEqual(code, 0, err)
+        self.assertIn("would replace", out)
+        self.assertIn("lib/libocio_c_bridge.so", out)
+        self.assertTrue(bridge.is_file())
+
+        # Explicit --replace succeeds and names the discarded extra file.
+        code, out, err = self.fx.run("--package", "ffmpeg-lgpl", "--replace")
+        self.assertEqual(code, 0, err)
+        self.assertIn("replaced", out)
+        self.assertIn("lib/libocio_c_bridge.so", out)
+        self.assertFalse(bridge.exists())
+
+    def test_sdk_upgrade_removing_old_file_restages_cleanly_while_guarding_extra_files(self):
+        code, _, err = self.fx.run("--package", "ffmpeg-lgpl")
+        self.assertEqual(code, 0, err)
+
+        # Rebuild SDK removing include/libavcodec/avcodec.h and adding lib/libswscale.so.10.
+        prefix = self.fx.sdk / "ffmpeg-lgpl-9.1-linux-x86_64"
+        (prefix / "include" / "libavcodec" / "avcodec.h").unlink()
+        (prefix / "lib" / "libswscale.so.10").write_bytes(ELF)
+        receipt = json.loads((prefix / "build-receipt.json").read_text(encoding="utf-8"))
+        receipt["files"] = [e for e in receipt["files"] if e["path"] != "include/libavcodec/avcodec.h"]
+        receipt["files"].append({"path": "lib/libswscale.so.10", "kind": "file", "size": len(ELF)})
+        (prefix / "build-receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
+
+        # First, plant an extra bridge file: upgrade must refuse and report only the extra bridge file.
+        bridge = self.fx.native / "ffmpeg-lgpl-9.1" / "lib" / "libcustom_bridge.so"
+        bridge.write_bytes(ELF)
+        code, _, err = self.fx.run("--package", "ffmpeg-lgpl")
+        self.assertEqual(code, 1)
+        self.assertIn("lib/libcustom_bridge.so", err)
+        self.assertNotIn("avcodec.h", err)
+        self.assertTrue(bridge.is_file())
+
+        # Remove the bridge file: now the SDK upgrade (with a removed old SDK file) restages without --replace.
+        bridge.unlink()
+        code, out, err = self.fx.run("--package", "ffmpeg-lgpl")
+        self.assertEqual(code, 0, err)
+        self.assertIn("ffmpeg-lgpl: replaced", out)
+        self.assertFalse((self.fx.native / "ffmpeg-lgpl-9.1" / "include" / "libavcodec" / "avcodec.h").exists())
+        self.assertTrue((self.fx.native / "ffmpeg-lgpl-9.1" / "lib" / "libswscale.so.10").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

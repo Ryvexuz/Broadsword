@@ -138,6 +138,8 @@ def forge_rel_dirs(forge_toml: Path) -> set[str]:
 
 
 def _hint(pkg: Package) -> str:
+    if pkg.neutral:
+        return f"run `python3 -I scripts/native_deps.py fetch {pkg.id}` or pass --neutral-source"
     script = pkg.build_script or BUILD_ALL
     if script == BUILD_ALL:
         return f"run `{BUILD_ALL}`"
@@ -243,11 +245,27 @@ def plan_linux(pkg: Package, sdk_root: Path) -> Plan:
     extra = sorted(set(actual) - set(listed))
     if extra:
         raise StageError(f"{pkg.id}: {source} has files outside its receipt (e.g. {extra[0]}); {_hint(pkg)}")
-    for rel in receipt.get("elf", {}) or {}:
+    elf_entries = receipt.get("elf", {})
+    if not isinstance(elf_entries, dict):
+        raise StageError(f"{pkg.id}: {receipt_path} `elf` must be a JSON object; {_hint(pkg)}")
+    for rel in elf_entries:
+        try:
+            rel = _safe_rel(f"{pkg.id}: receipt elf path", rel)
+        except StageError as exc:
+            raise StageError(f"{exc}; {_hint(pkg)}") from exc
+        entry = listed.get(rel)
+        if entry is None or entry.get("kind") != "file":
+            raise StageError(
+                f"{pkg.id}: {receipt_path} lists ELF {rel!r} which is not a listed file in `files`; {_hint(pkg)}"
+            )
         full = source / rel
-        with full.open("rb") as fh:
-            if fh.read(4) != ELF_MAGIC:
-                raise StageError(f"{pkg.id}: {full} is listed as ELF but is not an ELF file; {_hint(pkg)}")
+        try:
+            with full.open("rb") as fh:
+                magic = fh.read(4)
+        except OSError as exc:
+            raise StageError(f"{pkg.id}: cannot read ELF {full}: {exc}; {_hint(pkg)}") from exc
+        if magic != ELF_MAGIC:
+            raise StageError(f"{pkg.id}: {full} is listed as ELF but is not an ELF file; {_hint(pkg)}")
     _refuse_pe(pkg, source, listed)
     staged = tuple(listed.values()) + ({"path": BUILD_RECEIPT, "kind": "file"},)
     return Plan(pkg, source, hashlib.sha256(raw).hexdigest(), staged)
@@ -255,7 +273,7 @@ def plan_linux(pkg: Package, sdk_root: Path) -> Plan:
 
 def plan_neutral(pkg: Package, neutral_root: Path) -> Plan:
     source = neutral_root / pkg.pkg_dir
-    fix = f"stage it there with `python3 -I scripts/native_deps.py fetch {pkg.id}` or pass --neutral-source"
+    fix = _hint(pkg)
     if source.is_symlink() or not source.is_dir():
         raise StageError(f"{pkg.id}: platform-neutral package {source} not found; {fix}")
     receipt_path = source / NEUTRAL_RECEIPT
@@ -271,6 +289,7 @@ def plan_neutral(pkg: Package, neutral_root: Path) -> Plan:
     if receipt.get("platform", "any") != "any":
         raise StageError(f"{pkg.id}: {receipt_path} platform is {receipt.get('platform')!r}, not 'any'; {fix}")
     actual = _walk(source)
+    actual.pop(STAGE_MARKER, None)
     entries = []
     for rel, full in sorted(actual.items()):
         if full.is_symlink():
@@ -283,12 +302,22 @@ def plan_neutral(pkg: Package, neutral_root: Path) -> Plan:
     return Plan(pkg, source, hashlib.sha256(raw).hexdigest(), tuple(entries))
 
 
+def _marker_core(data: dict) -> dict:
+    return {
+        "package": data.get("package"),
+        "platform": data.get("platform"),
+        "source": data.get("source"),
+        "receipt_sha256": data.get("receipt_sha256"),
+    }
+
+
 def _marker(plan: Plan) -> dict:
     return {
         "package": plan.package.id,
         "platform": "any" if plan.package.neutral else TARGET,
         "source": str(plan.source),
         "receipt_sha256": plan.receipt_sha256,
+        "files": sorted(entry["path"] for entry in plan.entries),
     }
 
 
@@ -303,7 +332,8 @@ def _read_marker(dest: Path) -> dict | None:
 
 def _matches(plan: Plan, dest: Path) -> bool:
     """True when dest was staged from this exact source and receipt and still holds every entry."""
-    if _read_marker(dest) != _marker(plan):
+    marker = _read_marker(dest)
+    if marker is None or _marker_core(marker) != _marker_core(_marker(plan)):
         return False
     expected = {entry["path"] for entry in plan.entries}
     found = _walk(dest)
@@ -346,6 +376,55 @@ def _materialize(plan: Plan, tmp: Path) -> tuple[int, int]:
     return linked, copied
 
 
+def _remove_path(path: Path) -> None:
+    """Remove a file, symlink, or directory tree if present."""
+    if path.is_symlink() or (path.exists() and not path.is_dir()):
+        path.unlink()
+    elif path.exists():
+        shutil.rmtree(path)
+
+
+def _prev_staged_paths(dest: Path, marker: dict) -> set[str]:
+    """Return paths previously staged into dest, from the stage marker or prior build-receipt.json."""
+    recorded = marker.get("files")
+    if isinstance(recorded, list) and all(isinstance(p, str) for p in recorded):
+        return set(recorded)
+    receipt_path = dest / BUILD_RECEIPT
+    if receipt_path.is_symlink() or not receipt_path.is_file():
+        return set()
+    try:
+        raw = receipt_path.read_bytes()
+    except OSError:
+        return set()
+    if hashlib.sha256(raw).hexdigest() != marker.get("receipt_sha256"):
+        return set()
+    try:
+        receipt = json.loads(raw)
+    except ValueError:
+        return set()
+    if not isinstance(receipt, dict) or not isinstance(receipt.get("files"), list):
+        return set()
+    paths = {BUILD_RECEIPT}
+    for entry in receipt["files"]:
+        if isinstance(entry, dict) and isinstance(entry.get("path"), str):
+            paths.add(entry["path"])
+    return paths
+
+
+def _extra_files(plan: Plan, dest: Path, marker: dict) -> list[str]:
+    """Return files/symlinks in dest that belong to neither plan nor dest's prior staged files."""
+    if not dest.is_dir():
+        return []
+    found = _walk(dest)
+    found.pop(STAGE_MARKER, None)
+    known = {entry["path"] for entry in plan.entries} | _prev_staged_paths(dest, marker)
+    return sorted(set(found) - known)
+
+
+def _format_extra(extra: list[str]) -> str:
+    return ", ".join(extra[:3]) + (f" (+{len(extra) - 3} more)" if len(extra) > 3 else "")
+
+
 def stage(plan: Plan, native_root: Path, *, replace: bool, dry_run: bool) -> str:
     dest = native_root / plan.package.pkg_dir
     if dest.is_symlink():
@@ -353,38 +432,64 @@ def stage(plan: Plan, native_root: Path, *, replace: bool, dry_run: bool) -> str
             f"{plan.package.id}: {dest} is a symlink; Forge rejects links that leave its root. "
             "Remove the link and rerun this tool."
         )
+    if plan.source.resolve() == dest.resolve():
+        flag = "--neutral-source" if plan.package.neutral else "--sdk-root"
+        raise StageError(
+            f"{plan.package.id}: source {plan.source} and destination {dest} are the same directory; "
+            f"pass a different {flag} or target root"
+        )
     exists = dest.exists()
     if exists and _matches(plan, dest):
         return f"{plan.package.id}: up to date at {dest}"
-    if exists and _read_marker(dest) is None and not replace:
+    marker = _read_marker(dest) if exists else None
+    if exists and marker is None and not replace:
         raise StageError(
             f"{plan.package.id}: {dest} exists and was not staged by this tool (it may be a Windows build); "
             "move it aside or rerun with --replace"
         )
+    extra = _extra_files(plan, dest, marker) if exists and marker is not None else []
+    if extra and not replace:
+        raise StageError(
+            f"{plan.package.id}: {dest} has extra non-SDK file(s) ({_format_extra(extra)}); "
+            "refusing to replace and delete them. Move them aside "
+            "(build Forge bridges out-of-tree via FORGE_OCIO_BRIDGE_DIR or "
+            f"`python3 -I scripts/native_deps.py bridge-dir {plan.package.id}`) "
+            "or rerun with --replace to discard them"
+        )
     action = "replace" if exists else "stage"
+    extra_note = ""
+    if extra:
+        verb = "would discard" if dry_run else "discarded"
+        extra_note = f"; {verb} {len(extra)} extra non-SDK file(s): {_format_extra(extra)}"
     if dry_run:
-        return f"{plan.package.id}: would {action} {dest} from {plan.source} ({len(plan.entries)} entries)"
+        return (
+            f"{plan.package.id}: would {action} {dest} from {plan.source} "
+            f"({len(plan.entries)} entries){extra_note}"
+        )
     native_root.mkdir(parents=True, exist_ok=True)
     tmp = native_root / f".{plan.package.pkg_dir}.staging-{os.getpid()}"
     old = native_root / f".{plan.package.pkg_dir}.old-{os.getpid()}"
     for leftover in (tmp, old):
-        if leftover.is_symlink():
-            leftover.unlink()
-        elif leftover.exists():
-            shutil.rmtree(leftover)
+        _remove_path(leftover)
     try:
         linked, copied = _materialize(plan, tmp)
         if exists:
             dest.rename(old)
         tmp.rename(dest)
     except BaseException:
-        shutil.rmtree(tmp, ignore_errors=True)
-        if old.exists() and not dest.exists():
+        try:
+            _remove_path(tmp)
+        except OSError:
+            pass
+        if (old.is_symlink() or old.exists()) and not dest.exists():
             old.rename(dest)
         raise
     if exists:
-        shutil.rmtree(old)
-    return f"{plan.package.id}: {action}d {dest} from {plan.source} ({linked} hardlinked, {copied} copied)"
+        _remove_path(old)
+    return (
+        f"{plan.package.id}: {action}d {dest} from {plan.source} "
+        f"({linked} hardlinked, {copied} copied){extra_note}"
+    )
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -37,9 +37,15 @@ python3 -I -B scripts/stage_linux_native.py --native-root <FORGE_NATIVE_ROOT>/sh
   build script.
 - The platform-neutral `clap` and `openusd-fixtures` packages are copied from
   the main checkout's `shared/native` (or `--neutral-source`). The tool only
-  reads that directory.
-- Reruns skip up-to-date packages. A package directory the tool did not stage,
-  such as a Windows build, is replaced only with `--replace`.
+  reads that directory and refuses to stage when source and destination resolve
+  to the same directory.
+- Reruns skip up-to-date packages. A package directory the tool did not stage
+  (such as a Windows build), or a staged directory with extra non-SDK files
+  (such as a bridge `.so` written into `shared/native/<pkg>/lib` by
+  `build_bridge.py`), is not deleted silently: the tool refuses and lists the
+  extra files unless `--replace` is passed. Build Forge bridges out-of-tree
+  (for example via `FORGE_OCIO_BRIDGE_DIR` or
+  `python3 -I scripts/native_deps.py bridge-dir <id>`).
 - The staged files are hardlinks to the SDK install, so don't edit them in
   place.
 - Tests: `test_stage_linux_native.py`.
