@@ -50,3 +50,42 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Test clients
         run: python -I -B -m unittest discover -s clients
+
+  # One Linux runner for every suite the Windows jobs run, plus broadsword-ui, so the extra minutes stay at one job.
+  # No path filters: every suite reads paths across the repo, so none is safe to skip.
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      # Roadmap evidence in the scripts suite includes tags and ancestor commits in both histories.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+      - name: Check out Forge for workspace integration tests
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: Ryvexuz/forge
+          ref: 8108fb8e9b5250050e32598978292827b266be91
+          path: projects/forge
+          fetch-depth: 0
+          persist-credentials: false
+      # Keyed on Cargo.lock and rust-toolchain.toml; .cargo/config.toml puts the target dir at build/.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: ". -> build"
+      - name: Format check
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Build
+        run: cargo build --locked --workspace
+      - name: Test broadsword
+        run: cargo test --locked -p broadsword
+      - name: Test broadsword-ui
+        run: cargo test --locked -p broadsword-ui
+      - name: Fetch locked dependencies for offline license checks
+        run: cargo fetch --locked --manifest-path projects/forge/Cargo.toml
+      - name: Test scripts
+        run: python3 -I -B -m unittest discover -s scripts
+      - name: Test clients
+        run: python3 -I -B -m unittest discover -s clients
