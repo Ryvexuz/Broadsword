@@ -14,6 +14,20 @@ If the trust store is elsewhere, point the client at the maintained bundle
 (for example, use `CURLOPT_CAINFO` with libcurl) and keep peer and hostname
 verification enabled.
 
+## pkg-config after relocation
+
+Point `PKG_CONFIG_PATH` at the moved SDK's `lib/pkgconfig` directory.
+The zlib, XZ, Expat, tools, PROJ/GDAL, OpenColorIO, SDL3 and OCCT modules
+derive their prefix from `${pcfiledir}`. Rebuild with `--force` if a matching
+receipt would otherwise reuse an older install with absolute prefixes.
+
+For `proj` and `libcurl`, pkgconf also reads the system OpenSSL development
+metadata through curl's `Requires.private`, even for shared compiler flags.
+When isolating the search with `PKG_CONFIG_LIBDIR`, keep `openssl.pc`,
+`libssl.pc` and `libcrypto.pc` available. The [relocation test](test-relocation.sh)
+copies just those three files from the host into its temporary PROJ/GDAL
+copy so the host cannot supply a missing SDK module.
+
 ## OCCT fonts after relocation
 
 OCCT, direct users of the SDK's `libfontconfig` and the plain `bin/fc-*`

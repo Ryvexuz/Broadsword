@@ -35,12 +35,63 @@ print(receipt["package"])
 PY
 )"
 bin="$tmp/sdk/bin"
+
+check_pkg_config() (
+    # Exclude host SDK modules and pkg-config's automatic prefix guessing.
+    unset PKG_CONFIG_PATH PKG_CONFIG_LIBDIR PKG_CONFIG_SYSROOT_DIR
+    unset PKG_CONFIG_ALLOW_SYSTEM_CFLAGS PKG_CONFIG_ALLOW_SYSTEM_LIBS
+    local pcdir="$tmp/sdk/lib/pkgconfig" dep
+    if [[ "$pkg" == proj-gdal ]]; then
+        # pkgconf traverses curl's Requires.private even for shared Cflags.
+        # Supply only the real system OpenSSL metadata in this disposable copy.
+        for dep in openssl libssl libcrypto; do
+            cp -- "$(pkg-config --path "$dep")" "$pcdir/$dep.pc"
+        done
+    fi
+    export PKG_CONFIG_LIBDIR="$pcdir"
+    python3 -I -B - "$@" <<'PY'
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+
+sdk = Path("sdk").resolve()
+
+def query(module, *options):
+    return subprocess.check_output(
+        ["pkg-config", "--dont-define-prefix", *options, module], text=True
+    ).strip()
+
+for module in sys.argv[1:]:
+    expected = {"prefix": sdk, "libdir": sdk / "lib"}
+    if module in ("proj", "gdal"):
+        expected["datadir"] = sdk / "share" / module
+    for key, path in expected.items():
+        # pkgconf escapes spaces in pcfiledir even for --variable.
+        actual = query(module, f"--variable={key}").replace("\\ ", " ")
+        if not Path(actual).is_dir() or Path(actual).resolve(strict=True) != path:
+            raise SystemExit(f"Expected {module} {key}={path}, got {actual!r}")
+
+    # Include system directories to catch accidental host paths, except for
+    # the two modules that legitimately inherit system OpenSSL flags.
+    keep = [] if module in ("proj", "libcurl") else ["--keep-system-cflags", "--keep-system-libs"]
+    for extra in ([], ["--static"]):
+        flags = query(module, "--cflags", "--libs", *keep, *extra)
+        for option in ("-I", "-L"):
+            paths = [Path(f[2:]) for f in shlex.split(flags) if f.startswith(option)]
+            if not paths or any(not p.is_dir() or not p.resolve(strict=True).is_relative_to(sdk) for p in paths):
+                raise SystemExit(f"Unexpected {module} {option} paths for {sdk}: {flags}")
+PY
+)
+
 case "$pkg" in
     tools)
+        check_pkg_config tbb
         "$bin/nasm" -v
         "$bin/ninja" --version
         ;;
     zlib|xz|expat)
+        check_pkg_config "${pkg/xz/liblzma}"
         python3 -I -B - "$pkg" <<'PYRUNTIME'
 import ctypes as c
 import json
@@ -97,6 +148,7 @@ PYSDL
         [[ "$(stat -c %s test.yuv)" -eq $((128*96*3/2*5)) ]]
         ;;
     opencolorio)
+        check_pkg_config OpenColorIO zlib expat
         "$bin/ociocpuinfo"
         ;;
     embree|oidn)
@@ -295,42 +347,11 @@ PY
             exit 1
         fi
         "$bin/fc-match" sans
-        # Exclude host .pc files and pkg-config's automatic prefix guessing.
-        unset PKG_CONFIG_PATH PKG_CONFIG_SYSROOT_DIR
-        export PKG_CONFIG_LIBDIR="$tmp/sdk/lib/pkgconfig"
-        for module in expat fontconfig freetype2 zlib; do
-            prefix="$(pkg-config --dont-define-prefix --variable=prefix "$module")"
-            libdir="$(pkg-config --dont-define-prefix --variable=libdir "$module")"
-            # pkgconf escapes spaces in pcfiledir even for --variable.
-            prefix="${prefix//\\ / }"
-            libdir="${libdir//\\ / }"
-            if [[ "$(realpath -e "$prefix")" != "$tmp/sdk" || "$(realpath -e "$libdir")" != "$tmp/sdk/lib" ]]; then
-                echo "Unexpected $module paths for $tmp/sdk: prefix=$prefix libdir=$libdir" >&2
-                exit 1
-            fi
-        done
-        python3 -I -B - <<'PY'
-from pathlib import Path
-import shlex
-import subprocess
-
-sdk = Path("sdk").resolve()
-for module in ("fontconfig", "expat"):
-    # Include system paths normally stripped by pkg-config. Also exercise
-    # Libs.private, where Fontconfig records Expat's link directory.
-    for extra in ([], ["--static"]):
-        flags = subprocess.check_output([
-            "pkg-config", "--dont-define-prefix", "--keep-system-cflags", "--keep-system-libs",
-            "--cflags", "--libs", *extra, module,
-        ], text=True)
-        for option in ("-I", "-L"):
-            paths = [Path(f[2:]) for f in shlex.split(flags) if f.startswith(option)]
-            if not paths or any(not p.resolve(strict=True).is_relative_to(sdk) for p in paths):
-                raise SystemExit(f"Unexpected {module} {option} paths for {sdk}: {flags}")
-PY
+        check_pkg_config expat fontconfig freetype2 zlib
         python3 -I -B -c 'import ctypes; ctypes.CDLL("./sdk/lib/libTKOpenGl.so")'
         ;;
     proj-gdal)
+        check_pkg_config zlib liblzma expat libtiff-4 libzstd sqlite3 geos libcurl proj gdal
         export GDAL_DATA="$tmp/sdk/share/gdal"
         "$bin/projinfo" --searchpaths
         "$bin/projinfo" EPSG:3857 >/dev/null
