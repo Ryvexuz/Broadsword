@@ -34,30 +34,56 @@ def _landing(run: Run, repo: Location, kind: str, overrides: dict[str, str]) -> 
         return overrides[kind]
     path = "scripts/chores/" + _module(kind) + ".py"
     result = run.command("landing", ["git", "--literal-pathspecs", "log", "--diff-filter=A",
-                                     "--format=%cI", "--", path], repo, separate=True)
+                                     "--format=%aI", "--", path], repo, separate=True)
     dates = result.stdout.splitlines()
     return dates[-1] if dates else None
 
 
 def _deduplicate(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    # Match the backfill writer's receipt identity. Prefer archived launch
-    # evidence over copies embedded in a subsequent review packet.
-    originals = set()
+    # Live jobs may share a log. Prefer them over archived copies, then
+    # prefer launch evidence and shallower paths over embedded receipts.
+    paths, digests = set(), set()
     unique = []
-    for row in sorted(rows, key=lambda r: (r.get("exit_code") is None, len(Path(r.get("log_path") or "").parts))):
-        if row.get("backfilled"):
-            digest = row.get("log_sha256")
-            if not digest and row.get("log_path"):
-                try:
-                    digest = source_hash(Path(row["log_path"]))
-                except OSError:
-                    pass  # old receipts may no longer exist
-            if digest:
-                if digest in originals:
-                    continue
-                originals.add(digest)
+    def priority(row):
+        return (bool(row.get("backfilled")), row.get("exit_code") is None,
+                len(Path(row.get("log_path") or "").parts))
+
+    for row in sorted(rows, key=priority):
+        path = Path(row["log_path"]).absolute() if row.get("log_path") else None
+        digest = row.get("log_sha256")
+        if path and not digest:
+            try:
+                digest = source_hash(path)
+            except OSError:
+                pass  # old receipts may no longer exist
+        if row.get("backfilled") and (path in paths or digest in digests):
+            continue
+        if path:
+            paths.add(path)
+        if digest:
+            digests.add(digest)
         unique.append(row)
     return unique
+
+
+def _runs(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each bs-cargo invocation creates one unique log shared by both phases."""
+    runs = []
+    phases = defaultdict(dict)
+    for row in rows:
+        if (row.get("chore_type") == "cargo-test" and row.get("log_path")
+                and row.get("phase") in {"compile", "run"}):
+            phases[row["log_path"]][row["phase"]] = row
+        else:
+            runs.append(row)
+    for pair in phases.values():
+        if len(pair) == 1:  # failed compilation or a partial ledger
+            runs.extend(pair.values())
+            continue
+        build, test = pair["compile"], pair["run"]
+        seconds = [build.get("wall_s"), test.get("wall_s")]
+        runs.append(dict(test, wall_s=sum(seconds) if None not in seconds else None))
+    return runs
 
 
 def _stats(kind: str, landed: str | None, period: str, rows: list[dict[str, Any]]) -> str:
@@ -99,18 +125,19 @@ def scoreboard(*, target: Location | None = None, repo: Location = ".",
             if not isinstance(landed, dict):
                 raise ValueError("expected a chore-to-date map")
         raw = ledger(run, target)
-        rows = _deduplicate(raw)
+        receipts = _deduplicate(raw)
+        rows = _runs(receipts)
         groups = defaultdict(list)
         for row in rows:
             groups[row.get("chore_type") or "unknown"].append(row)
-        duplicates = len(raw) - len(rows)
+        duplicates = len(raw) - len(receipts)
         run.counts.update(runs=len(rows), types=len(groups), landed=0, duplicates=duplicates)
         lines = ["# Chore scoreboard", "",
-                 "After includes the first module commit or supplied landing timestamp. Naive dates use UTC. "
-                 "Unsplit means no known landing date. Each row in the ledger counts as a run, including phases.",
+                 "After includes the first module commit’s author date or supplied landing timestamp. Naive dates use UTC. "
+                 "Unsplit means no known landing date. Cargo test phases sharing a log count once with combined wall time.",
                  "Tokens are input plus output. Medians omit missing measurements. Success counts pass, success or ok "
                  "with no failing exit. CHANGES and BLOCKED count as unsuccessful. Unknown outcomes are omitted.",
-                 f"Excluded {duplicates} byte-identical backfill copies. The ledger is unchanged.", "",
+                 f"Excluded {duplicates} backfill copies by path or SHA-256. The ledger is unchanged.", "",
                  "| Chore | Landed | Period | Runs | Median wall (s) | Median tokens | Success |",
                  "|---|---|---|---:|---:|---:|---:|"]
         for kind, jobs in sorted(groups.items()):
