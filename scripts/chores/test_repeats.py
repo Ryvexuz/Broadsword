@@ -3,6 +3,9 @@ from pathlib import Path
 import tempfile
 import unittest
 
+if not __package__:  # `discover -s scripts/chores` without `-t scripts`; see _discover.py
+    __import__("_discover").adopt(globals())
+
 from . import find_repeats
 from .repeats import _normalize, _split, _windows
 

@@ -4,6 +4,9 @@ import sys
 import tempfile
 import unittest
 
+if not __package__:  # `discover -s scripts/chores` without `-t scripts`; see _discover.py
+    __import__("_discover").adopt(globals())
+
 from .nvidia import _environment, _steps, nvidia_probe
 from .test_usage import FIXTURES
 

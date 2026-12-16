@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Broadsword · Mission control</title>
+    <link rel="icon" href="/icon.svg" />
+    <link rel="stylesheet" href="/ui.css" />
+    <script src="/ui.js" defer></script>
+  </head>
+  <body>
+    <a href="#content" id="skip">Skip to content</a>
+    <aside id="sidebar">
+      <a class="brand" href="#overview"><img width="42" height="42" src="/icon.svg" alt="" />Broadsword</a>
+      <nav aria-label="Workspace"></nav>
+      <div id="workspace"></div>
+    </aside>
+    <button id="shade" aria-label="Close navigation" hidden></button>
+    <div id="shell">
+      <header>
+        <button id="menu" aria-label="Toggle navigation" aria-controls="sidebar"></button>
+        <div id="crumb"></div>
+        <button id="search" aria-label="Find view, build or node"></button>
+        <span id="fresh">Connecting…</span>
+        <button id="refresh" title="Refresh local data" aria-label="Refresh local data"></button>
+      </header>
+      <div id="notice" role="alert" hidden></div>
+      <main id="content" tabindex="-1"><p>Reading workspace…</p></main>
+    </div>
+    <dialog id="finder" aria-label="Find in workspace">
+      <input
+        type="search"
+        id="query"
+        autocomplete="off"
+        aria-label="Search"
+        placeholder="Find a view, build, SDK or roadmap node…"
+      />
+      <div id="matches"></div>
+    </dialog>
+    <dialog id="output" aria-label="Run output"></dialog>
+  </body>
+</html>

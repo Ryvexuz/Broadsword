@@ -10,7 +10,8 @@ from .locking import OPTIONS, OUTPUT, command_cli, phase
 @header(OUTPUT, covers=("cargo test", "cargo build", "cargo check", "cargo clippy"),
         action="Cargo subcommand.", args="Remaining cargo arguments including test filters.", **OPTIONS)
 def bs_cargo(action: str, args: Sequence[str] = (), *, lock_path: Location = LOCK,
-             target: Location | None = None, log_dir: Location | None = None) -> ChoreResult:
+             target: Location | None = None, log_dir: Location | None = None,
+             lock_wait_s: float | None = None) -> ChoreResult:
     """bs-cargo takes the flock itself for check, build, clippy and test --no-run.
     Invoke directly. An outer bs-lock or flock holds through both test phases.
     Nested chores reuse BS_HEAVY_LOCK_FD. See bs_lock for Python pass_fds,
@@ -29,11 +30,11 @@ def bs_cargo(action: str, args: Sequence[str] = (), *, lock_path: Location = LOC
     label = "cargo-" + action
     options = argv[:argv.index("--")] if "--" in argv else argv
     if action == "test" and "--no-run" not in options:
-        code = phase(run, label, ["cargo", "test", "--no-run", *args], lock_path, target, "compile")
+        code = phase(run, label, ["cargo", "test", "--no-run", *args], lock_path, target, "compile", lock_wait_s)
         if not code:
             code = phase(run, label, argv, None, target, "run")
     else:
-        code = phase(run, label, argv, lock_path, target, "locked")
+        code = phase(run, label, argv, lock_path, target, "locked", lock_wait_s)
     return run.finish(f"{label} | exit {code}")
 
 

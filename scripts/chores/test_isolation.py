@@ -7,6 +7,9 @@ import sys
 import tempfile
 import unittest
 
+if not __package__:  # `discover -s scripts/chores` without `-t scripts`; see _discover.py
+    __import__("_discover").adopt(globals())
+
 from ._ledger import DEFAULT_TARGET
 
 
@@ -14,12 +17,21 @@ class IsolationTests(unittest.TestCase):
     def test_discovery_redirects_writer_without_explicit_target(self):
         # Only the temporary package gets an untargeted writer. Even without
         # load_tests, both possible destinations are inside the temporary home.
+        # "-s chores" alone imports test files as top-level modules, which
+        # bypasses the package load_tests; _discover.adopt must isolate them.
+        for args in ((), ("-s", "chores"), ("-s", "chores", "-t", ".")):
+            with self.subTest(args=args):
+                self.check_writer(args)
+
+    def check_writer(self, args):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             package = home / "chores"
             shutil.copytree(Path(__file__).parent, package)
             (package / "test_writer.py").write_text("""import json, unittest
 from pathlib import Path
+if not __package__:
+    __import__("_discover").adopt(globals())
 from .usage import log_job
 
 class Writer(unittest.TestCase):
@@ -33,7 +45,7 @@ class Writer(unittest.TestCase):
 """)
             caller = home / "caller.jsonl"
             proc = subprocess.run(
-                [sys.executable, "-I", "-B", "-m", "unittest", "discover", "-p", "test_writer.py", "-v"],
+                [sys.executable, "-I", "-B", "-m", "unittest", "discover", *args, "-p", "test_writer.py", "-v"],
                 cwd=home, env=dict(os.environ, HOME=tmp, USERPROFILE=tmp, BS_USAGE_LOG=str(caller)),
                 capture_output=True, text=True, timeout=60)
             self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -44,6 +56,18 @@ class Writer(unittest.TestCase):
     def test_review_discovery_leaves_default_and_caller_ledgers_alone(self):
         self.check_isolation("-I", "-B", "-m", "unittest", "discover", "-s", "scripts",
                              "-p", "test_review.py", "-v")
+
+    def test_chores_discovery_with_or_without_top_level(self):
+        # The command several briefs give. Without -t scripts unittest imports
+        # each test file as a top-level module; _discover.adopt must resolve
+        # the relative imports without import or deprecation warnings.
+        for top in ((), ("-t", "scripts")):
+            with self.subTest(top=top):
+                stderr = self.check_isolation("-I", "-B", "-W", "error::ImportWarning", "-W",
+                                              "error::DeprecationWarning", "-m", "unittest", "discover", "-s",
+                                              "scripts/chores", *top, "-p", "test_review.py", "-v")
+                self.assertNotIn("ImportError", stderr)
+                self.assertRegex(stderr, r"\nOK\n?$")
 
     def test_direct_review_module_leaves_default_and_caller_ledgers_alone(self):
         self.check_isolation("-B", "-m", "unittest", "-v", "scripts.chores.test_review")
@@ -68,3 +92,4 @@ class Writer(unittest.TestCase):
                     self.assertIn("test_failed_cli_retains_usage", proc.stderr)
                     self.assertFalse(default.exists())
                     self.assertFalse(caller.exists())
+        return proc.stderr

@@ -51,6 +51,16 @@ python -I -B scripts/verify_swarm.py
 cargo test --manifest-path projects/forge/Cargo.toml --offline --locked -p timeline -p desktop-studio
 ```
 
+## Broadsword UI
+
+On Linux run `scripts/broadsword-ui.sh`. It builds under the shared heavy-build lock when needed, copies the icon and launcher to `build/release/`, and opens a Firefox window with an `xdg-open` fallback. A linked worktree builds its own UI and reads the main checkout. Add `--no-open` for a private session URL.
+
+Run `scripts/install-ui-launcher.sh` once from the checkout you want to keep. It creates the executable, gitignored `Broadsword.desktop` here and installs the GNOME app entry and icon under `$XDG_DATA_HOME` (default `~/.local/share`). Use Activities → Broadsword or `gio launch ./Broadsword.desktop` if Files opens it in Text Editor. Rerun setup after moving the checkout.
+
+Forge’s interactive presenter still requires Win32. This Rust binary reuses the harness JSON parser and embeds its own web assets, so Linux works independently of Studio development. The session listens on loopback only. Local evidence refreshes every 30 seconds and `gh run list` every two minutes. **Try it** runs fixed commands on trusted local builds, preferring `build/` over agent caches in `~/.cache/bs-target-*/`. Studio runs a headless model and material script. The survey and roadmap describe recorded results.
+
+The 256 and 512 PNGs in `crates/broadsword-ui/assets/icon/` were rendered from `broadsword.svg` with the installed PyGObject GdkPixbuf 2.0 API, using `Pixbuf.new_from_file_at_scale(path, n, n, True)` then `savev(output, "png", [], [])` for each size.
+
 ---
 
 ## Authoritative Documentation

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/broadsword"]
+members = ["crates/broadsword", "crates/broadsword-ui"]
 
 [workspace.package]
 rust-version = "1.89"

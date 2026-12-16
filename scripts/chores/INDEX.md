@@ -117,6 +117,7 @@ Commands covered `cargo fmt`, `cargo build`, `python -I -B -m unittest discover`
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
 | `light` | `bool` | `False` | Opt-in quick subset: fmt, Clippy, cargo build and only the test suites touched by paths changed since base (both sides of renames), plus untracked files. Unclassified paths select the full scripts suite. Not a gate; the default runs the full suite. |
 | `base` | `str \| None` | `None` | Light mode diff base. Defaults to the merge base with origin/main. |
+| `lock_wait_s` | `float \| None` | `None` | Give up after this many seconds if the lock stays busy, exit 125 naming the holder. Defaults to BS_LOCK_WAIT_S, else wait forever. |
 
 ## pre_push_report
 
@@ -136,6 +137,7 @@ Commands covered `git status`
 | `lock` | `bool` | `True` | Serialize heavy commands with flock. |
 | `lock_path` | `Location` | `'~/.cache/bs-locks/heavy-build.lock'` | Path to the shared flock file. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
+| `lock_wait_s` | `float \| None` | `None` | Give up after this many seconds if the lock stays busy, exit 125 naming the holder. Defaults to BS_LOCK_WAIT_S, else wait forever. |
 
 ## sdk_build
 
@@ -321,6 +323,7 @@ Commands covered `cargo test`, `cargo build`, `cargo check`, `cargo clippy`
 | `lock_path` | `Location` | `'~/.cache/bs-locks/heavy-build.lock'` | Path to the shared flock file. |
 | `target` | `Location \| None` | `None` | Usage JSONL. Defaults to BS_USAGE_LOG or ~/Desktop/Broadsword/review/usage-log.jsonl. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
+| `lock_wait_s` | `float \| None` | `None` | Give up after this many seconds if the lock stays busy, exit 125 naming the holder. Defaults to BS_LOCK_WAIT_S, else wait forever. |
 
 ## bs_lock
 
@@ -340,6 +343,10 @@ can reuse it without waiting for each other. Start daemons outside the
 wrapper or close the descriptor and unset both markers before launch.
 Native build scripts reopen BROADSWORD_HEAVY_LOCK, so the child gets
 a private inner lock.
+While the lock is busy stderr names the holder (pid and command line)
+and repeats a "still waiting" line every BS_LOCK_REPORT_S seconds (30).
+The default waits forever. --lock-wait-s or BS_LOCK_WAIT_S gives up with
+exit 125 and says how to proceed.
 
 Phase count and final exit_code. Key lines show timings or the first failure. The ledger records cmd, wait_s, hold_s, peak_rss_mb (largest child RSS) and MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run. Without BS_JOB_ID each log is a separate holder. Setup errors exit 125, launch errors 126 or 127 (command missing). A started command supplies its own exit status.
 
@@ -356,6 +363,7 @@ Commands covered `flock`
 | `lock_path` | `Location` | `'~/.cache/bs-locks/heavy-build.lock'` | Path to the shared flock file. |
 | `target` | `Location \| None` | `None` | Usage JSONL. Defaults to BS_USAGE_LOG or ~/Desktop/Broadsword/review/usage-log.jsonl. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
+| `lock_wait_s` | `float \| None` | `None` | Give up after this many seconds if the lock stays busy, exit 125 naming the holder. Defaults to BS_LOCK_WAIT_S, else wait forever. |
 
 ## lock_stats
 

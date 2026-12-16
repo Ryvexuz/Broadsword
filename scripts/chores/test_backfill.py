@@ -7,6 +7,9 @@ import sys
 import tempfile
 import unittest
 
+if not __package__:  # `discover -s scripts/chores` without `-t scripts`; see _discover.py
+    __import__("_discover").adopt(globals())
+
 from . import backfill, log_job, usage_scan
 from .test_usage import FIXTURES
 
