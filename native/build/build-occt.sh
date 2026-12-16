@@ -26,13 +26,11 @@ BS_PATCHES+=("$FONTCONFIG_PATCH|$FONTCONFIG_PATCH_SHA256|$FONTCONFIG_ARCHIVE")
 
 bs_parse_args "$@"
 
-# Map both __FILE__ and debug paths in every bundled build. Keep Autoconf's
-# usual optimization and debug defaults when supplying flags ourselves.
-prefix_maps="-ffile-prefix-map=$BUILD_ROOT=. -ffile-prefix-map=$INSTALL_PREFIX=."
-autoconf_cflags="${CFLAGS:--g -O2} $prefix_maps"
-autoconf_cxxflags="${CXXFLAGS:--g -O2} $prefix_maps"
-export CFLAGS="${CFLAGS:+$CFLAGS }$prefix_maps"
-export CXXFLAGS="${CXXFLAGS:+$CXXFLAGS }$prefix_maps"
+# common.sh exports -ffile-prefix-map flags in CFLAGS/CXXFLAGS and preserves
+# Autoconf's usual optimization and debug defaults in BS_AUTOCONF_*.
+prefix_maps="$BS_PREFIX_MAPS"
+autoconf_cflags="$BS_AUTOCONF_CFLAGS"
+autoconf_cxxflags="$BS_AUTOCONF_CXXFLAGS"
 
 FT_FLAGS=(-G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$INSTALL_PREFIX"
     -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=ON -DFT_REQUIRE_ZLIB=ON "-DZLIB_ROOT=$INSTALL_PREFIX"
