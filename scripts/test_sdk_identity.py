@@ -3,9 +3,13 @@
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
+import shlex
 import shutil
 import stat
+import subprocess
+import sys
 import tempfile
 import tomllib
 import unittest
@@ -130,6 +134,70 @@ class SdkIdentityTests(unittest.TestCase):
 
         path.write_bytes(b"locally edited")
         self.reject(receipt, r"patch file sample\.patch SHA-256 mismatch")
+
+    def patched_recipe(self):
+        _, script, package, version, sources = self.args
+        # Keep the real verifier and manifest reader together, with LF even on Windows.
+        for name in ("native/build/common.sh", "native/build/sdk_identity.py", "scripts/native_deps.py",
+                     "native/manifest.toml", "broadsword.toml"):
+            dest = self.root / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text((ROOT / name).read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
+
+        recipe = self.root / "native/build" / script.name
+        # Resolve python3 to the test interpreter even if it is named python.exe.
+        lines = [shlex.join(["hash", "-p", Path(sys.executable).as_posix(), "python3"]),
+                 "source native/build/common.sh", f"PKG_ID={package}", f"PKG_VERSION={version}",
+                 'bs_parse_args "$@"']
+        for source in sources:
+            lines.append(shlex.join(["bs_fetch_source", source["name"], source["url"], source["sha256"]]))
+        patches = []
+        for name, source in zip(("first.patch", "second.patch"), sources):
+            path = recipe.with_name(name)
+            path.write_bytes(f"@@ -1 +1 @@\n-before\n+{name}\n".encode())
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            patches.append({"name": name, "sha256": digest, "applies_to": source["name"]})
+            lines.append(f"BS_PATCHES+=('{name}|{digest}|{source['name']}')")
+        lines.append("bs_print_plan")
+        recipe.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+        self.path.write_text(json.dumps({**json.loads(self.original), "patches": patches}), encoding="utf-8")
+        return recipe, patches
+
+    def check_recipe(self, recipe, *errors):
+        # Use Git Bash on Windows, where bash on PATH may launch WSL.
+        bash = Path(shutil.which("git")).parents[1] / "bin/bash.exe" if os.name == "nt" else "bash"
+        result = subprocess.run(
+            [bash, recipe.relative_to(self.root).as_posix(), "--verify-identity"],
+            cwd=self.root, env={**os.environ, "BROADSWORD_SDK_PREFIX": ".", "BS_RCPT_PATCHES": ""},
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 1 if errors else 0, result.stderr + result.stdout)
+        if errors:
+            self.assertIn("[ffmpeg-lgpl] FAIL", result.stderr)
+            for error in errors:
+                self.assertIn(error, result.stderr)
+        else:
+            self.assertIn("[ffmpeg-lgpl] PASS", result.stdout)
+
+    def test_missing_patch_file(self):
+        recipe, patches = self.patched_recipe()
+        path = recipe.with_name("second.patch")
+        path.unlink()
+        with self.assertRaises(FileNotFoundError) as caught:
+            identity.verify(self.prefix, recipe, *self.args[2:], patches)
+        self.assertEqual(Path(caught.exception.filename), path)
+        self.check_recipe(recipe, f"[Errno {caught.exception.errno}]", path.name)
+
+    def test_bash_forwards_declared_patches(self):
+        recipe, patches = self.patched_recipe()
+        self.check_recipe(recipe)
+        receipt = self.path.read_text(encoding="utf-8")
+        reversed_pins = {**json.loads(receipt), "patches": patches[::-1]}
+        self.path.write_text(json.dumps(reversed_pins), encoding="utf-8")
+        self.check_recipe(recipe, "patches[0] (first.patch) name mismatch")
+        self.path.write_text(receipt, encoding="utf-8")
+        recipe.with_name("second.patch").write_bytes(b"locally edited")
+        self.check_recipe(recipe, "patch file second.patch SHA-256 mismatch")
 
     def test_no_declared_patches(self):
         receipt = json.loads(self.original)
