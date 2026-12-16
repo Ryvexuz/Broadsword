@@ -25,7 +25,9 @@ Ids are unique ignoring case (output files share a case-insensitive folder) and 
 Refused (exit 2, nothing run):
   - inside a Broadsword job (BROADSWORD_JOB is set, or CARGO_TARGET_DIR is: jobs set it for every child), because
     a nested broadsword run deadlocks on the build lock;
-  - any command that is not `build/bin/broadsword.exe ...`, `broadsword ...` or `python -I ...`;
+  - any command that is not `build/bin/broadsword[.exe] ...`, `broadsword ...` or `python -I ...`; the binary runs as
+    the installed build/bin/broadsword.exe on Windows and build/bin/broadsword elsewhere, whichever spelling the plan uses
+    (a bare `broadsword` falls back to PATH when none is installed);
   - shell syntax: only a trailing `> file` and `2>&1` are accepted (the output is captured anyway); `;`, `&`, `|`,
     `<`, backticks and `$` are refused.
 No network, no model calls.
@@ -45,6 +47,8 @@ FENCE_RE = re.compile(r"^(\s*)(`{3,})\s*(.*?)\s*$")
 NODE_RE = re.compile(r"\d+\.\d+|[a-z][a-z0-9_-]*")  # N.M, or a name; used with fullmatch
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 BAD_CHARS = set(";&|<`$()")
+# Plans may name the binary either way; it resolves to build/bin/broadsword.exe on Windows, build/bin/broadsword elsewhere.
+BROADSWORD_WORDS = ("broadsword", "build/bin/broadsword", "build/bin/broadsword.exe")
 RESERVED = {"con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
             "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9"}  # Windows device names
 
@@ -97,6 +101,11 @@ def in_job(env):
     return bool(env.get("BROADSWORD_JOB") or env.get("CARGO_TARGET_DIR"))
 
 
+def exe_name():
+    """The installed Broadsword binary's file name on this OS."""
+    return "broadsword.exe" if sys.platform == "win32" else "broadsword"
+
+
 def build_argv(command, root):
     """The argv to run for `command`, or raise Refused."""
     try:
@@ -117,12 +126,15 @@ def build_argv(command, root):
     toks = [t[1:-1] if len(t) > 1 and t[0] == t[-1] and t[0] in "\"'" else t for t in toks]
     if not toks:
         raise Refused("empty command")
-    exe = pathlib.Path(root) / "build" / "bin" / "broadsword.exe"
-    if toks[0] in ("build/bin/broadsword.exe", "broadsword"):
-        return [str(exe) if exe.exists() else toks[0]] + toks[1:]
+    installed = f"build/bin/{exe_name()}"
+    if toks[0] in BROADSWORD_WORDS:
+        exe = pathlib.Path(root) / installed
+        if toks[0] == "broadsword" and not exe.exists():
+            return toks  # not installed: the one on PATH
+        return [str(exe)] + toks[1:]  # absolute, so it runs from any cwd; a missing one fails as "could not start"
     if toks[0] == "python" and len(toks) >= 2 and toks[1] == "-I":
         return [sys.executable] + toks[1:]
-    raise Refused(f"only build/bin/broadsword.exe, broadsword and 'python -I' commands run, not {toks[0]!r}")
+    raise Refused(f"only {installed}, broadsword and 'python -I' commands run, not {toks[0]!r}")
 
 
 def judge(rule, output):

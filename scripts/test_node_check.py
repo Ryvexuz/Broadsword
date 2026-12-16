@@ -19,6 +19,7 @@ import tempfile
 import time
 import unittest
 from contextlib import redirect_stdout
+from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 SCRIPT = pathlib.Path(os.environ.get("BS_NODE_CHECK_SCRIPT") or HERE / "node_check.py")
@@ -161,6 +162,72 @@ class Refusals(unittest.TestCase):
         self.assertTrue(nc.in_job({"BROADSWORD_JOB": "20261120-1"}))
         self.assertTrue(nc.in_job({"CARGO_TARGET_DIR": "build"}))
         self.assertFalse(nc.in_job({"PATH": "x"}))
+
+
+class PlatformBinary(unittest.TestCase):
+    """The binary resolves per OS (sys.platform patched), whichever spelling the plan uses."""
+    SPELLINGS = ("broadsword", "build/bin/broadsword", "build/bin/broadsword.exe")
+    PLATFORMS = (("linux", "broadsword"), ("darwin", "broadsword"), ("win32", "broadsword.exe"))
+
+    def setUp(self):
+        SCRATCH.mkdir(exist_ok=True)
+        self.root = pathlib.Path(tempfile.mkdtemp(prefix="test-node-check-bin-", dir=SCRATCH))
+        self.addCleanup(shutil.rmtree, self.root)
+        (self.root / "build" / "bin").mkdir(parents=True)
+
+    def test_every_spelling_runs_the_installed_binary_for_the_os(self):
+        for plat, name in self.PLATFORMS:
+            exe = self.root / "build" / "bin" / name
+            exe.write_bytes(b"x")
+            try:
+                with mock.patch.object(nc.sys, "platform", plat):
+                    self.assertEqual(nc.exe_name(), name)
+                    for spelling in self.SPELLINGS:
+                        with self.subTest(plat=plat, spelling=spelling):
+                            self.assertEqual(nc.build_argv(f"{spelling} test p 2>&1", self.root), [str(exe), "test", "p"])
+            finally:
+                exe.unlink()
+
+    def test_other_os_binary_is_not_used(self):
+        """Only a Windows binary installed: Linux does not run it, and the reverse."""
+        for plat, other in (("linux", "broadsword.exe"), ("win32", "broadsword")):
+            (self.root / "build" / "bin" / other).write_bytes(b"x")
+            try:
+                with mock.patch.object(nc.sys, "platform", plat):
+                    with self.subTest(plat=plat):
+                        native = str(self.root / "build" / "bin" / nc.exe_name())
+                        self.assertEqual(nc.build_argv("build/bin/broadsword.exe x", self.root), [native, "x"])
+                        self.assertEqual(nc.build_argv("broadsword x", self.root), ["broadsword", "x"])  # PATH
+            finally:
+                (self.root / "build" / "bin" / other).unlink()
+
+    def test_refusal_names_the_platform_command(self):
+        for plat, name in self.PLATFORMS:
+            with mock.patch.object(nc.sys, "platform", plat):
+                for cmd in ("cargo test", "bin/broadsword x", "./broadsword x", "build/bin/broadsword2 x", "broadsword.exe x"):
+                    with self.subTest(plat=plat, cmd=cmd):
+                        with self.assertRaises(nc.Refused) as cm:
+                            nc.build_argv(cmd, self.root)
+                        msg = str(cm.exception)
+                        self.assertIn(f"only build/bin/{name}, broadsword and 'python -I' commands run", msg)
+                        allowed = msg.split(" commands run")[0]  # the refused word is quoted after this
+                        self.assertEqual(".exe" in allowed, name.endswith(".exe"), msg)
+
+    @unittest.skipIf(os.name == "nt", "needs a POSIX shebang to fake the installed binary")
+    def test_cli_runs_a_windows_spelled_plan_with_the_posix_binary(self):
+        """A plan written as build/bin/broadsword.exe really runs build/bin/broadsword here, end to end."""
+        exe = self.root / "build" / "bin" / "broadsword"
+        exe.write_text(f"#!{sys.executable} -I\nimport sys\nprint('fake broadsword', *sys.argv[1:])\n", encoding="utf-8")
+        exe.chmod(0o755)
+        (self.root / "docs" / "nodes").mkdir(parents=True)
+        (self.root / "docs" / "nodes" / "1.2.md").write_text(
+            block("win", "build/bin/broadsword.exe check p > scratch/o.txt 2>&1", "last line == fake broadsword check p")
+            + block("posix", "build/bin/broadsword check q", "last line == fake broadsword check q"), encoding="utf-8")
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = nc.main(["1.2", "--root", str(self.root), "--run", "--all"], env={})
+        self.assertEqual(code, 0, buf.getvalue())
+        self.assertEqual(buf.getvalue().count("result: PASS"), 2, buf.getvalue())
 
 
 class Cli(unittest.TestCase):
