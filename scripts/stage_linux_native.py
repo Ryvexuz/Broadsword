@@ -228,6 +228,10 @@ def plan_linux(pkg: Package, sdk_root: Path) -> Plan:
     listed = {}
     for entry in entries:
         rel = _safe_rel(f"{pkg.id}: receipt path", entry.get("path") if isinstance(entry, dict) else None)
+        if PurePosixPath(rel).parts[:1] == (STAGE_MARKER,):
+            raise StageError(
+                f"{pkg.id}: receipt path {rel!r} collides with stage marker {STAGE_MARKER}; {_hint(pkg)}"
+            )
         full = source / rel
         kind = entry.get("kind")
         if kind == "symlink":
@@ -352,6 +356,25 @@ def _matches(plan: Plan, dest: Path) -> bool:
     return True
 
 
+def _write_marker(path: Path, data: dict) -> None:
+    """Create the stage marker exclusively without following symlinks."""
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    fd = os.open(path, flags, 0o644)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fd = -1
+            fh.write((json.dumps(data, indent=2) + "\n").encode("utf-8"))
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
 def _materialize(plan: Plan, tmp: Path) -> tuple[int, int]:
     """Build the package in tmp; return (hardlinked, copied) file counts."""
     linked = copied = 0
@@ -372,7 +395,7 @@ def _materialize(plan: Plan, tmp: Path) -> tuple[int, int]:
                 raise
             shutil.copy2(src, dst, follow_symlinks=False)
             copied += 1
-    (tmp / STAGE_MARKER).write_text(json.dumps(_marker(plan), indent=2) + "\n", encoding="utf-8")
+    _write_marker(tmp / STAGE_MARKER, _marker(plan))
     return linked, copied
 
 

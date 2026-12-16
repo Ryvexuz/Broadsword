@@ -11,6 +11,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest import mock
@@ -478,6 +479,122 @@ class StageLinuxNative(unittest.TestCase):
         self.assertIn("ffmpeg-lgpl: replaced", out)
         self.assertFalse((self.fx.native / "ffmpeg-lgpl-9.1" / "include" / "libavcodec" / "avcodec.h").exists())
         self.assertTrue((self.fx.native / "ffmpeg-lgpl-9.1" / "lib" / "libswscale.so.10").is_file())
+
+    def test_receipt_marker_symlink_or_file_is_refused_without_touching_sdk(self):
+        prefix = self.fx.sdk / "ffmpeg-lgpl-9.1-linux-x86_64"
+        elf_path = prefix / "lib" / "libavcodec.so.63"
+        receipt_path = prefix / "build-receipt.json"
+        base_receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        staged_dir = self.fx.native / "ffmpeg-lgpl-9.1"
+
+        # Case 1: receipt lists STAGE_MARKER as an in-tree symlink to the SDK ELF.
+        with self.subTest("receipt symlink to ELF"):
+            marker_link = prefix / sln.STAGE_MARKER
+            os.symlink("lib/libavcodec.so.63", marker_link)
+            try:
+                bad = dict(base_receipt, files=list(base_receipt["files"]) + [
+                    {"path": sln.STAGE_MARKER, "kind": "symlink", "target": "lib/libavcodec.so.63"},
+                ])
+                receipt_path.write_text(json.dumps(bad), encoding="utf-8")
+                code, _, err = self.fx.run("--package", "ffmpeg-lgpl")
+                self.assertEqual(elf_path.read_bytes(), ELF)
+                self.assertEqual(code, 1, f"expected refusal, stderr={err!r}")
+                self.assertIn("native/build/build-ffmpeg-lgpl.sh", err)
+                self.assertIn(sln.STAGE_MARKER, err)
+                self.assertFalse(staged_dir.exists())
+            finally:
+                if staged_dir.exists():
+                    shutil.rmtree(staged_dir)
+                marker_link.unlink()
+                elf_path.write_bytes(ELF)
+                receipt_path.write_text(json.dumps(base_receipt), encoding="utf-8")
+
+        # Case 2: receipt lists STAGE_MARKER (plain or ./-prefixed) as a regular file.
+        sentinel = b"sdk-marker-sentinel\n"
+        for rel in (sln.STAGE_MARKER, f"./{sln.STAGE_MARKER}"):
+            with self.subTest(f"receipt file {rel}"):
+                (prefix / sln.STAGE_MARKER).write_bytes(sentinel)
+                try:
+                    bad = dict(base_receipt, files=list(base_receipt["files"]) + [
+                        {"path": rel, "kind": "file", "size": len(sentinel)},
+                    ])
+                    receipt_path.write_text(json.dumps(bad), encoding="utf-8")
+                    code, _, err = self.fx.run("--package", "ffmpeg-lgpl")
+                    self.assertEqual((prefix / sln.STAGE_MARKER).read_bytes(), sentinel)
+                    self.assertEqual(code, 1, f"{rel}: expected refusal, stderr={err!r}")
+                    self.assertIn("native/build/build-ffmpeg-lgpl.sh", err)
+                    self.assertFalse(staged_dir.exists())
+                finally:
+                    if staged_dir.exists():
+                        shutil.rmtree(staged_dir)
+                    (prefix / sln.STAGE_MARKER).unlink()
+                    receipt_path.write_text(json.dumps(base_receipt), encoding="utf-8")
+
+        # Case 3: _materialize itself refuses to write the marker through an existing symlink or file.
+        with self.subTest("materialize symlink defense-in-depth"):
+            pkg = next(p for p in sln.load_packages(self.fx.manifest) if p.id == "ffmpeg-lgpl")
+            plan = sln.Plan(
+                package=pkg,
+                source=prefix,
+                receipt_sha256="0" * 64,
+                entries=(
+                    {"path": "lib/libavcodec.so.63", "kind": "file", "size": len(ELF)},
+                    {"path": sln.STAGE_MARKER, "kind": "symlink", "target": "lib/libavcodec.so.63"},
+                ),
+            )
+            tmp = self.fx.base / "materialize-probe"
+            try:
+                with self.assertRaises(OSError):
+                    sln._materialize(plan, tmp)
+                self.assertEqual(elf_path.read_bytes(), ELF)
+            finally:
+                elf_path.write_bytes(ELF)
+
+    def test_legacy_four_key_marker_upgrade_uses_prior_receipt(self):
+        code, _, err = self.fx.run("--package", "ffmpeg-lgpl")
+        self.assertEqual(code, 0, err)
+
+        # Rewrite stage marker to the legacy 4-key format (no "files" key).
+        dest = self.fx.native / "ffmpeg-lgpl-9.1"
+        marker_path = dest / sln.STAGE_MARKER
+        marker = json.loads(marker_path.read_text(encoding="utf-8"))
+        marker.pop("files", None)
+        marker_path.write_text(json.dumps(marker, indent=2) + "\n", encoding="utf-8")
+
+        # Rerun before SDK change is still up to date.
+        code, out, err = self.fx.run("--package", "ffmpeg-lgpl")
+        self.assertEqual(code, 0, err)
+        self.assertIn("up to date", out)
+
+        # Upgrade SDK via atomic replacement (unlink/replace receipt so dest's prior receipt inode stays intact).
+        prefix = self.fx.sdk / "ffmpeg-lgpl-9.1-linux-x86_64"
+        (prefix / "include" / "libavcodec" / "avcodec.h").unlink()
+        (prefix / "lib" / "libswscale.so.10").write_bytes(ELF)
+        receipt_path = prefix / "build-receipt.json"
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        receipt["files"] = [e for e in receipt["files"] if e["path"] != "include/libavcodec/avcodec.h"]
+        receipt["files"].append({"path": "lib/libswscale.so.10", "kind": "file", "size": len(ELF)})
+        receipt_path.unlink()
+        receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+
+        # With an extra bridge file, legacy fallback reads the prior receipt: reports only the bridge file.
+        bridge = dest / "lib" / "liblegacy_bridge.so"
+        bridge.write_bytes(ELF)
+        code, _, err = self.fx.run("--package", "ffmpeg-lgpl")
+        self.assertEqual(code, 1)
+        self.assertIn("lib/liblegacy_bridge.so", err)
+        self.assertNotIn("avcodec.h", err)
+        self.assertTrue(bridge.is_file())
+
+        # Remove bridge file: upgrade restages cleanly using the prior receipt and writes "files" into marker.
+        bridge.unlink()
+        code, out, err = self.fx.run("--package", "ffmpeg-lgpl")
+        self.assertEqual(code, 0, err)
+        self.assertIn("ffmpeg-lgpl: replaced", out)
+        self.assertFalse((dest / "include" / "libavcodec" / "avcodec.h").exists())
+        self.assertTrue((dest / "lib" / "libswscale.so.10").is_file())
+        upgraded_marker = json.loads(marker_path.read_text(encoding="utf-8"))
+        self.assertIn("lib/libswscale.so.10", upgraded_marker["files"])
 
 
 if __name__ == "__main__":
