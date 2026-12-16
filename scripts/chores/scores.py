@@ -3,13 +3,13 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import datetime, timezone
-import hashlib
 import json
 from pathlib import Path
 from statistics import median
 from typing import Any
 
 from ._common import ChoreResult, LOG_HELP, Location, Run, cli, header
+from ._ledger import source_hash
 from .usage import LIVE_TARGET
 from ._reports import REVIEW, ledger, report
 
@@ -40,22 +40,22 @@ def _landing(run: Run, repo: Location, kind: str, overrides: dict[str, str]) -> 
 
 
 def _deduplicate(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    # Older backfills could count a review packet's embedded verdict again.
-    # Only discard a nested copy verified against an ancestor's archived bytes.
+    # Match the backfill writer's receipt identity. Prefer archived launch
+    # evidence over copies embedded in a subsequent review packet.
     originals = set()
     unique = []
-    for row in sorted(rows, key=lambda r: len(Path(r.get("log_path") or "").parts)):
-        if row.get("backfilled") and row.get("log_path"):
-            path = Path(row["log_path"])
-            try:
-                with path.open("rb") as f:
-                    digest = hashlib.file_digest(f, "sha256").digest()
-            except OSError:
-                pass
-            else:
-                if any((base, digest) in originals for base in path.parent.parents):
+    for row in sorted(rows, key=lambda r: (r.get("exit_code") is None, len(Path(r.get("log_path") or "").parts))):
+        if row.get("backfilled"):
+            digest = row.get("log_sha256")
+            if not digest and row.get("log_path"):
+                try:
+                    digest = source_hash(Path(row["log_path"]))
+                except OSError:
+                    pass  # old receipts may no longer exist
+            if digest:
+                if digest in originals:
                     continue
-                originals.add((path.parent, digest))
+                originals.add(digest)
         unique.append(row)
     return unique
 
@@ -110,7 +110,7 @@ def scoreboard(*, target: Location | None = None, repo: Location = ".",
                  "Unsplit means no known landing date. Each row in the ledger counts as a run, including phases.",
                  "Tokens are input plus output. Medians omit missing measurements. Success counts pass, success or ok "
                  "with no failing exit. CHANGES and BLOCKED count as unsuccessful. Unknown outcomes are omitted.",
-                 f"Excluded {duplicates} byte-identical nested backfill copies. The ledger is unchanged.", "",
+                 f"Excluded {duplicates} byte-identical backfill copies. The ledger is unchanged.", "",
                  "| Chore | Landed | Period | Runs | Median wall (s) | Median tokens | Success |",
                  "|---|---|---|---:|---:|---:|---:|"]
         for kind, jobs in sorted(groups.items()):

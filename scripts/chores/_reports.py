@@ -2,18 +2,18 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 from typing import Any
 
 from ._common import Location, Run
 from ._ledger import DEFAULT_TARGET
+from .usage import ledger_path
 
 REVIEW = str(Path(DEFAULT_TARGET).parent)
 
 
 def ledger(run: Run, target: Location | None) -> list[dict[str, Any]]:
-    path = Path(target or os.getenv("BS_USAGE_LOG") or DEFAULT_TARGET).expanduser()
+    path = ledger_path(target)
     rows = []
     with path.open("rb") as src:
         for number, line in enumerate(src, 1):
