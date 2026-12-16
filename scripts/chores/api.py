@@ -6,3 +6,6 @@ from .sdk import sdk_build
 from .publish import safe_commit_push
 from .review import review_run
 from .ci import ci_status
+from .merge import merge_main
+from .nvidia import nvidia_probe
+from .scratch import scratch_clean

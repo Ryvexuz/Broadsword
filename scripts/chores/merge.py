@@ -44,6 +44,17 @@ def _overlap(run: Run, root: Path, changed: set[str], main_checkout: Location | 
         run.write("overlap\n" + "\n".join(overlap))
 
 
+def _forge_file(run: Run, forge: Path, sha: str, path: str) -> str | None:
+    # --batch distinguishes a missing path from an empty blob without treating
+    # a file absent at one revision as a Git command failure.
+    obj = run.command("Forge mirror", ["git", "cat-file", "--batch=%(objecttype)"], forge,
+                      env=_checkout_env(), separate=True, stdin=f"{sha}:{path}\n")
+    kind, _, content = obj.stdout.partition("\n")
+    if obj.returncode or kind != "blob":
+        return None
+    return content.removesuffix("\n").replace("\r\n", "\n")
+
+
 def _mirrors(run: Run, root: Path, tip: str) -> None:
     forge = root / "projects/forge"
     if not (forge / ".git").exists():
@@ -51,19 +62,48 @@ def _mirrors(run: Run, root: Path, tip: str) -> None:
         return
     workflow = run.command("workflow", ["git", "show", f"{tip}:.github/workflows/ci.yml"], root)
     match = re.search(r"repository:\s*\S+/forge\s+ref:\s*['\"]?([0-9a-f]{40})", workflow.stdout, re.I)
-    pin = match[1] if match else "unknown"
+    pin = match[1].lower() if match else None
+    env = _checkout_env()
     remote = run.command("Forge main", ["git", "ls-remote", "origin", "refs/heads/main"], forge,
-                         env=_checkout_env(), separate=True)
-    main = remote.stdout.split()[0] if remote.stdout else "unavailable"
-    run.lines.append(f"Forge pin {pin}, origin/main {main} ({'match' if pin == main else 'different'})")
-    run.counts["pin_match"] = int(pin == main)
+                         env=env, separate=True)
+    main = remote.stdout.split()[0] if remote.stdout else None
+    run.lines.append(f"Forge pin {pin or 'unknown'}, origin/main {main or 'unavailable'}")
+    if pin and main:
+        run.counts["pin_match"] = int(pin == main)
+        run.lines[-1] += " (match)" if pin == main else " (different)"
+
+    # A pinned checkout may lack newer commits. Fetch only missing objects,
+    # leaving the checkout, its tracking refs and FETCH_HEAD alone.
+    revisions = {"pin": pin, "main": main}
+    commits = {sha for sha in revisions.values() if sha}
+    if commits:
+        objects = run.command("Forge commits", ["git", "cat-file", "--batch-check=%(objectname)"], forge,
+                              env=env, separate=True, stdin="\n".join(sorted(commits)) + "\n")
+        missing = commits.difference(objects.stdout.splitlines())
+        if missing:
+            run.command("Forge fetch", ["git", "fetch", "--no-tags", "--no-write-fetch-head", "--refmap=",
+                        "origin", *sorted(missing)], forge, env=env)
+
     for path in ("scripts/native_deps.py", "native/manifest.toml"):
         source = run.command(path, ["git", "show", f"{tip}:{path}"], root, separate=True)
-        mirror = forge / path
-        same = (not source.returncode and mirror.is_file()
-                and source.stdout.replace("\r\n", "\n") == mirror.read_text(encoding="utf-8"))
-        run.lines.append(f"{path} {'matches' if same else 'differs from'} Forge checkout")
+        if source.returncode:
+            continue
+        expected = source.stdout.replace("\r\n", "\n")
+        mirrors = {sha: _forge_file(run, forge, sha, path) for sha in commits}
+        for label, sha in revisions.items():
+            if not sha:
+                continue
+            actual = mirrors[sha]
+            state = "unavailable" if actual is None else "matches" if actual == expected else "differs from"
+            run.lines.append(f"{path} {state} Forge {label}")
+            key = f"{label}_mirrors_matched"
+            run.counts[key] = run.counts.get(key, 0) + int(actual == expected)
+
+        # Keep the original local diagnostic independent of both revision counts.
+        local = forge / path
+        same = local.is_file() and local.read_text(encoding="utf-8", errors="replace") == expected
         run.counts["mirrors_matched"] = run.counts.get("mirrors_matched", 0) + int(same)
+    run.lines.append(f"Forge local checkout matches {run.counts.get('mirrors_matched', 0)}/2 files")
 
 
 def _include(run: Run, label: str, result: ChoreResult) -> None:
@@ -127,13 +167,31 @@ def _prepush(run: Run, repo: str, root: Path, changed: set[str], lock_path: Loca
 def _run_id(run: Run, root: Path, gh: Sequence[str], tip: str, branch: str | None = None) -> int | None:
     # A newly pushed commit may not yet have a run. Do not attribute an older run to it.
     selector = ["-b", branch] if branch else []
-    listing = run.command("commit CI", [*gh, "run", "list", *selector, "--commit", tip, "--limit", "1",
+    listing = run.command("commit CI", [*gh, "run", "list", *selector, "--workflow", "ci.yml",
+                          "--commit", tip, "--limit", "1",
                           "--json", "databaseId,headSha"], root, separate=True)
-    if not listing.returncode:
-        runs = json.loads(listing.stdout)
-        if runs and runs[0]["headSha"] == tip:
-            return int(runs[0]["databaseId"])
+    if listing.returncode:
+        run.lines.append(f"CI lookup failed for {tip}")
+        return None
+    runs = json.loads(listing.stdout)
+    if runs and runs[0]["headSha"] == tip:
+        return int(runs[0]["databaseId"])
+    run.lines.append(f"{branch or 'detached'} · no CI run for {tip}")
     return None
+
+
+def _report_ci(run: Run, root: Path, gh: Sequence[str], scope: str, label: str,
+               tip: str, branch: str | None) -> None:
+    run_id = _run_id(run, root, gh, tip, branch)
+    run.counts[f"{scope}_ci_missing"] = int(run_id is None)
+    run.counts[f"{scope}_ci_pending"] = 0
+    if run_id is None:
+        return
+    result = ci_status(root, run_id=run_id, gh=gh, log_dir=run.path.parent)
+    run.counts[f"{scope}_ci_run_id"] = run_id
+    run.counts[f"{scope}_ci_pending"] = result["counts"].get("pending", 0)
+    run.counts["ci_failed"] += int(not result["ok"])
+    _include(run, label, result)
 
 
 def _publish(run: Run, root: Path, remote: str, tip: str, gh: Sequence[str]) -> None:
@@ -151,12 +209,13 @@ def _publish(run: Run, root: Path, remote: str, tip: str, gh: Sequence[str]) -> 
     if run_id is not None:
         run.counts["run_id"] = run_id
         run.lines.append(f"main run {run_id}")
-    else:
-        run.lines.append("main run not yet listed for this commit")
 
 
 @header("Counts ahead/behind, overlapping_files when main is checked out, checks_passed/failed, "
-        "verified pushes and run ID when available. Key lines report CI, overlap, pin and native mirrors.",
+        "main_ci_pending/missing and branch_ci_pending/missing, CI run IDs, ci_failed, "
+        "pin_mirrors_matched, main_mirrors_matched and local mirrors_matched, "
+        "verified pushes and post-push run ID when available. "
+        "Key lines report CI for each commit, overlap, Forge pin and native mirrors.",
         repo="root or forge.", worktree="Topic checkout for the selected repository.",
         head="Commit to compare and optionally publish. Checks run on the supplied worktree.",
         remote="Named Git remote.", push="Request a plain fast-forward push to main.",
@@ -169,7 +228,7 @@ def merge_main(repo: str, worktree: Location, head: str = "HEAD", remote: str = 
     """Compare a topic with remote main, report CI and optionally fast-forward the remote."""
     run = Run("merge", log_dir)
     root = Path(worktree).expanduser().absolute()
-    run.counts.update(checks_passed=0, checks_failed=0, pushed=0)
+    run.counts.update(checks_passed=0, checks_failed=0, pushed=0, ci_failed=0)
     if repo not in ("root", "forge"):
         run.fail("repo", "expected root or forge")
         return run.finish("merge")
@@ -199,15 +258,9 @@ def merge_main(repo: str, worktree: Location, head: str = "HEAD", remote: str = 
         _overlap(run, root, changed, main_checkout)
         branch = run.command("branch", ["git", "rev-parse", "--verify", "--abbrev-ref", "--end-of-options", head], root)
         name = branch.stdout.strip().removeprefix(remote + "/")
-        _include(run, f"{remote}/main", ci_status(root, "main", gh=gh, log_dir=run.path.parent))
-        if name and name != "HEAD":
-            _include(run, name, ci_status(root, name, gh=gh, log_dir=run.path.parent))
-        else:
-            run_id = _run_id(run, root, gh, tip)
-            if run_id is None:
-                run.lines.append(f"no CI run found for {tip}")
-            else:
-                _include(run, tip[:12], ci_status(root, run_id=run_id, gh=gh, log_dir=run.path.parent))
+        _report_ci(run, root, gh, "main", f"{remote}/main", main, "main")
+        topic = name if name and name != "HEAD" else None
+        _report_ci(run, root, gh, "branch", topic or tip[:12], tip, topic)
         if repo == "root":
             _mirrors(run, root, tip)
         if prepush:

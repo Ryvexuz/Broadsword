@@ -80,12 +80,19 @@ def _parse(run: Run, output: str) -> ChoreResult:
     errors = re.findall(r"(?im)^.*(?:VALIDATION \[ERROR|Validation Error:|VUID-).*", output)
     if errors:
         run.lines.append(errors[0][:300])
-    pipeline = [float(x) for x in re.findall(r"create_compute_pipeline[= ]([\d.]+) ms", output)]
-    if pipeline:
-        times = []
-        for ms in pipeline:
-            label = " (driver shader-cache hit)" if 34 <= ms < 36 else " (cold compile)" if 55000 <= ms <= 65000 else ""
-            times.append(f"{ms:.1f}{label}")
+    # The parity tests identify the pipeline by tag, the probe by WGSL filename.
+    compiled: set[str] = set()
+    times = []
+    for pipeline, value in re.findall(r"(?:(\S+)[ \t]+)?create_compute_pipeline[= ]([\d.]+) ms", output):
+        ms = float(value)
+        label = ""
+        if pipeline and 55000 <= ms <= 65000:
+            compiled.add(pipeline)
+            label = " (cold compile)"
+        elif pipeline in compiled and 34 <= ms < 36:
+            label = " (driver shader-cache hit)"
+        times.append(f"{ms:.1f}{label}")
+    if times:
         run.lines.append("create_compute_pipeline ms: " + ", ".join(times))
     for field, pattern in (("hdr_rmse", r"hdr_rmse=([\d.eE+-]+)"), ("Mrays/s", r"([\d.]+) Mrays/s")):
         values = re.findall(pattern, output)

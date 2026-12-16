@@ -200,7 +200,7 @@ CLI `python -m scripts.chores.ci`
 
 Compare a topic with remote main, report CI and optionally fast-forward the remote.
 
-Counts ahead/behind, overlapping_files when main is checked out, checks_passed/failed, verified pushes and run ID when available. Key lines report CI, overlap, pin and native mirrors.
+Counts ahead/behind, overlapping_files when main is checked out, checks_passed/failed, main_ci_pending/missing and branch_ci_pending/missing, CI run IDs, ci_failed, pin_mirrors_matched, main_mirrors_matched and local mirrors_matched, verified pushes and post-push run ID when available. Key lines report CI for each commit, overlap, Forge pin and native mirrors.
 
 CLI `python -m scripts.chores.merge`
 

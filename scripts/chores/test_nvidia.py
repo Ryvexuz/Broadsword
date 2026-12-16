@@ -15,6 +15,19 @@ class NvidiaTests(unittest.TestCase):
     def replay(self, name):
         return nvidia_probe(self.root, "target", recording=FIXTURES / name, log_dir=self.root)
 
+    def test_cache_hit_requires_the_same_pipeline_in_this_recording(self):
+        path = self.root / "timings"
+        path.write_text("first.wgsl create_compute_pipeline 34.1 ms\n"
+                        "first.wgsl create_compute_pipeline 60000.0 ms\n"
+                        "other.wgsl create_compute_pipeline 34.2 ms\n"
+                        "first.wgsl create_compute_pipeline 35.0 ms\nrc=0\n")
+        result = self.replay(path)
+        self.assertTrue(result["ok"], result)
+        self.assertIn("create_compute_pipeline ms: 34.1, 60000.0 (cold compile), 34.2, "
+                      "35.0 (driver shader-cache hit)", result["key_lines"])
+        path.write_text("first.wgsl create_compute_pipeline 35.0 ms\nrc=0\n")
+        self.assertIn("create_compute_pipeline ms: 35.0", self.replay(path)["key_lines"])
+
     def test_parity_recording(self):
         result = self.replay("NV1-tests.txt")
         self.assertTrue(result["ok"])

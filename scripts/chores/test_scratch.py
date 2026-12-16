@@ -33,6 +33,14 @@ class ScratchTests(unittest.TestCase):
         with Path(result["key_lines"][-2]).open(encoding="utf-8", newline="") as stream:
             return {Path(row["path"]).name: row for row in csv.DictReader(stream, delimiter="\t")}
 
+    def test_empty_driver_directory_survives_inventory(self):
+        logs = self.root / "projects/forge/host/desktop-studio/NVIDIA Corporation/umdlogs"
+        logs.mkdir(parents=True)
+        rows = self.inventory()
+        self.assertEqual(rows["NVIDIA Corporation"]["group"], "S8")
+        self.assertTrue(logs.is_dir())
+        self.assertEqual(list(logs.iterdir()), [])
+
     def test_inventory_and_keep_list(self):
         self.plant(".gitignore", b"/scratch/\n/build/\n")
         self.plant("state/build.lock", b"")
