@@ -9,7 +9,7 @@ from statistics import median
 from typing import Any
 
 from ._common import ChoreResult, LOG_HELP, Location, Run, cli, header
-from ._ledger import source_hash
+from ._ledger import receipt_key, source_hash
 from .usage import LIVE_TARGET
 from ._reports import REVIEW, ledger, report
 
@@ -53,9 +53,10 @@ def _deduplicate(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 except OSError:
                     pass  # old receipts may no longer exist
             if digest:
-                if digest in originals:
+                key = receipt_key(Path(row["log_path"]), digest) if row.get("log_path") else digest
+                if key in originals:
                     continue
-                originals.add(digest)
+                originals.add(key)
         unique.append(row)
     return unique
 

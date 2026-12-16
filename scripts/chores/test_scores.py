@@ -4,7 +4,8 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta
 
-from . import scoreboard
+from . import log_job, scoreboard
+from .test_usage import FIXTURES
 from .test_publish import git, init
 
 
@@ -41,6 +42,20 @@ class ScoreTests(unittest.TestCase):
             overrides.write_text(json.dumps({"cargo-test": "2000-01-01"}))
             self.assertTrue(scoreboard(**params, landed=overrides)["ok"])
             self.assertIn("After | 3 | 3.000 | 105 | 66.7%", out.read_text(encoding="utf-8"))
+
+    def test_live_then_historical_receipt_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            params = dict(agent="agent", model="model", chore_type="implementation",
+                          target=root / "ledger", log_dir=root)
+            for name, appended in [("W5B.jsonl", 1), ("OP-47.json", 0)]:
+                files = [FIXTURES / name]
+                live = log_job(job_id="live", files=files, **params)
+                self.assertTrue(live["ok"], live)
+                old = log_job(job_id="old", files=files, backfilled=True, **params)
+                self.assertEqual(old["counts"]["appended"], appended)
+                retry = log_job(job_id="old", files=files, backfilled=True, **params)
+                self.assertEqual(retry["counts"]["skipped"], 1)
 
     def test_incomplete_append_preserves_finished_jobs(self):
         with tempfile.TemporaryDirectory() as tmp:

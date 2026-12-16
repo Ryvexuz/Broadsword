@@ -11,7 +11,7 @@ from typing import Any
 
 from ._accounting import record
 from ._common import ChoreResult, Location, LOG_HELP, Run, cli, header
-from ._ledger import ARCHIVE, DEFAULT_TARGET, append_rows, job_row, source_hash
+from ._ledger import ARCHIVE, DEFAULT_TARGET, append_rows, job_row, receipt_key, source_hash
 
 _SESSIONS = "Optional local Codex sessions directory to recover cache and output from plain logs by session ID."
 _TARGET = f"Append-only JSONL destination. Defaults to BS_USAGE_LOG or {DEFAULT_TARGET}. Feed link in feed/."
@@ -64,9 +64,10 @@ def _records(run: Run, root: Path, paths: Iterable[Path],
             if not data:
                 continue
             digest = source_hash(path)
-            if digest in originals:
+            key = receipt_key(path, digest)
+            if key in originals:
                 continue
-            originals.add(digest)
+            originals.add(key)
             data["log_sha256"] = digest
         except (OSError, ValueError, TypeError) as exc:
             run.write(json.dumps(dict(path=name, error=str(exc))))
@@ -103,9 +104,10 @@ def ledger_path(target: Location | None) -> Path:
     return Path(target if target is not None else os.getenv("BS_USAGE_LOG") or DEFAULT_TARGET).expanduser()
 
 
-def _append(run: Run, target: Location | None, rows: list[dict[str, Any]]) -> None:
+def _append(run: Run, target: Location | None, rows: list[dict[str, Any]],
+            *, explicit_job: str | None = None) -> None:
     path = ledger_path(target)
-    written = append_rows(path, rows)
+    written = append_rows(path, rows, explicit_job=explicit_job)
     run.counts.update(appended=written, skipped=len(rows) - written)
     run.lines.append(str(path))
     for row in rows:
@@ -140,7 +142,7 @@ def append_live(run: Run, target: Location | None, chore_type: str, command: str
         "Defaults to the .exit sibling.", result="Override the verdict or exit-derived pass/fail.",
         git_sha="Tip revision if known.", commands="Short command descriptions. Defaults to provider command.",
         wait_s="Seconds waiting for a lock.", hold_s="Seconds holding the lock.", peak_rss_mb="Peak RSS in MB.",
-        backfilled="Historical job. Skip an existing log_path or matching receipt SHA-256 (log_sha256).",
+        backfilled="Historical job. Skip a previously logged receipt. Different live jobs may share a log.",
         target=_TARGET, sessions=_SESSIONS,
         log_dir=LOG_HELP)
 def log_job(*, job_id: str, agent: str, model: str, chore_type: str, files: Sequence[Location],
@@ -171,7 +173,7 @@ def log_job(*, job_id: str, agent: str, model: str, chore_type: str, files: Sequ
         row = job_row(path, data, job_id=job_id, agent=agent, model=model, chore_type=chore_type,
                       commands=commands, exit_file=exit_file, result=result, git_sha=git_sha, wait_s=wait_s,
                       hold_s=hold_s, peak_rss_mb=peak_rss_mb, backfilled=backfilled)
-        _append(run, target, [row])
+        _append(run, target, [row], explicit_job=job_id)
         return run.finish(f"{job_id} | {row['result']} | {run.counts['appended']} appended")
     except (OSError, ValueError, TypeError) as exc:
         run.fail("log job", str(exc))
@@ -183,7 +185,7 @@ def log_job(*, job_id: str, agent: str, model: str, chore_type: str, files: Sequ
         sessions=_SESSIONS, log_dir=LOG_HELP)
 def backfill(review_dir: Location, *, target: Location | None = None,
              sessions: Location | None = None, log_dir: Location | None = None) -> ChoreResult:
-    """Append team jobs, CH1 and OP-C1 once by log path or SHA-256. Qualify repeated names by wave."""
+    """Append team jobs, CH1 and OP-C1 once by path or SHA-256. Anonymous token summaries use path identity."""
     run = Run("backfill", log_dir)
     root = Path(review_dir)
     paths = list(root.glob("team-wave*/**/*"))

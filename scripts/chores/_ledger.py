@@ -23,6 +23,26 @@ def source_hash(path: Path) -> str:
         return hashlib.file_digest(src, "sha256").hexdigest()
 
 
+def receipt_key(path: Path, digest: str) -> str:
+    """A counter summary alone cannot identify a run across different sources.
+
+    Full transcripts and provider responses retain their content identity even
+    if moved. A stream of anonymous token totals only identifies its own file.
+    """
+    try:
+        with path.open("rb") as src:
+            for line in src:
+                if not line.strip():
+                    continue
+                event = json.loads(line)
+                if (not isinstance(event, dict) or event.get("type") != "turn.completed"
+                        or set(event) - {"type", "usage"}):
+                    return digest
+    except (OSError, ValueError):
+        return digest
+    return str(path.absolute())
+
+
 def job_row(path: Path, data: dict[str, Any], *, job_id: str, agent: str, model: str,
             chore_type: str, commands: Sequence[str] = (), exit_file: Location | None = None,
             result: str | None = None, git_sha: str | None = None, wait_s: float | None = None,
@@ -67,7 +87,7 @@ def _feed(target: Path) -> None:
             raise
 
 
-def _sources(lines: bytes, hashes: dict[Path, str]) -> tuple[set[Path], set[str]]:
+def _sources(lines: bytes, hashes: dict[Path, str], explicit_job: str | None) -> tuple[set[Path], set[str]]:
     paths: set[Path] = set()
     digests: set[str] = set()
     for line in lines.splitlines():
@@ -78,23 +98,28 @@ def _sources(lines: bytes, hashes: dict[Path, str]) -> tuple[set[Path], set[str]
         if not isinstance(row, dict) or not isinstance(row.get("log_path"), str) or not row["log_path"]:
             continue
         path = Path(row["log_path"]).absolute()
-        paths.add(path)
         digest = row.get("log_sha256")
-        if isinstance(digest, str):
-            digests.add(digest)
-        else:
+        if not isinstance(digest, str):
             # Live and older rows have only a path. Reuse hashes from this scan.
             try:
                 if path not in hashes and path.is_file():
                     hashes[path] = source_hash(path)
             except (OSError, ValueError):
+                pass
+            digest = hashes.get(path)
+        if digest:
+            key = receipt_key(path, digest)
+            # A pooled counter log may be cited by different live jobs. Only
+            # explicit attribution distinguishes them. Scans check every row.
+            if (key != digest and explicit_job and row.get("backfilled") is False
+                    and row.get("job_id") and row["job_id"] != explicit_job):
                 continue
-            if path in hashes:
-                digests.add(hashes[path])
+            digests.add(key)
+        paths.add(path)
     return paths, digests
 
 
-def append_rows(target: Path, rows: Sequence[dict[str, Any]]) -> int:
+def append_rows(target: Path, rows: Sequence[dict[str, Any]], *, explicit_job: str | None = None) -> int:
     """One O_APPEND write per row. Closing the handle releases the lock."""
     target.parent.mkdir(parents=True, exist_ok=True)
     written = 0
@@ -108,7 +133,7 @@ def append_rows(target: Path, rows: Sequence[dict[str, Any]]) -> int:
             import fcntl
             fcntl.flock(file, fcntl.LOCK_EX)
         hashes = {Path(row["log_path"]): row["log_sha256"] for row in rows if row["backfilled"]}
-        paths, digests = _sources(file.read(), hashes) if hashes else (set(), set())
+        paths, digests = _sources(file.read(), hashes, explicit_job) if hashes else (set(), set())
         prefix = b""
         if file.seek(0, os.SEEK_END):
             file.seek(-1, os.SEEK_END)
@@ -117,10 +142,11 @@ def append_rows(target: Path, rows: Sequence[dict[str, Any]]) -> int:
         for row in rows:
             if row["backfilled"]:
                 path, digest = Path(row["log_path"]), row["log_sha256"]
-                if path in paths or digest in digests:
+                key = receipt_key(path, digest)
+                if path in paths or key in digests:
                     continue
                 paths.add(path)
-                digests.add(digest)
+                digests.add(key)
             payload = prefix + (json.dumps(row, allow_nan=False) + "\n").encode()
             if file.write(payload) != len(payload):
                 raise OSError("short usage log write")

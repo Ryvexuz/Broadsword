@@ -70,14 +70,14 @@ CLI `python -m scripts.chores.usage log_job`
 | `wait_s` | `float \| None` | `None` | Seconds waiting for a lock. |
 | `hold_s` | `float \| None` | `None` | Seconds holding the lock. |
 | `peak_rss_mb` | `float \| None` | `None` | Peak RSS in MB. |
-| `backfilled` | `bool` | `False` | Historical job. Skip an existing log_path or matching receipt SHA-256 (log_sha256). |
+| `backfilled` | `bool` | `False` | Historical job. Skip a previously logged receipt. Different live jobs may share a log. |
 | `target` | `Location \| None` | `None` | Append-only JSONL destination. Defaults to BS_USAGE_LOG or ~/Desktop/Broadsword/review/usage-log.jsonl. Feed link in feed/. |
 | `sessions` | `Location \| None` | `None` | Optional local Codex sessions directory to recover cache and output from plain logs by session ID. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
 
 ## backfill
 
-Append team jobs, CH1 and OP-C1 once by log path or SHA-256. Qualify repeated names by wave.
+Append team jobs, CH1 and OP-C1 once by path or SHA-256. Anonymous token summaries use path identity.
 
 Appended and skipped rows. Key lines give the ledger path. Same token definitions as log_job.
 
