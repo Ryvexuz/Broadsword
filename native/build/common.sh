@@ -19,6 +19,7 @@ BS_VERIFY_IDENTITY=0
 BS_CHECK_ONLY=0
 BS_NO_DOWNLOAD=0
 BS_FORCE_BUILD=0
+BS_RECEIPT_APPS=0
 BS_JOBS_OVERRIDE=""
 
 BS_MISSING_ITEMS=()
@@ -447,6 +448,7 @@ bs_receipt() {
     BS_RCPT_PKG_LICENSE="$PKG_LICENSE" \
     BS_RCPT_PKG_LINKAGE="$PKG_LINKAGE" \
     BS_RCPT_INSTALL_PREFIX="$INSTALL_PREFIX" \
+    BS_RCPT_APPS="$BS_RECEIPT_APPS" \
     BS_RCPT_STARTED_AT="$started_at" \
     BS_RCPT_FINISHED_AT="$finished_at" \
     BS_RCPT_SOURCES="$sources_serialized" \
@@ -497,10 +499,10 @@ from sdk_identity import installed_files
 files = installed_files(prefix, os.environ["BS_RCPT_PKG_ID"])
 
 app_inventory = {}
-if os.environ["BS_RCPT_PKG_ID"] == "opencolorio":
+if os.environ["BS_RCPT_APPS"] == "1":
     app_inventory["apps"] = sorted(
         path.name for path in (prefix / "bin").glob("*")
-        if path.is_file() and path.stat().st_mode & 0o111
+        if not path.is_symlink() and path.is_file() and path.stat().st_mode & 0o111
     )
 
 if os.environ["BS_RCPT_ACTION"] == "verify":

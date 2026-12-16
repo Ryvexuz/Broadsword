@@ -49,9 +49,10 @@ GLUT even on hosts with their development headers. This omits the optional
 Those modes would add display libraries outside OpenColorIO's ELF allow-list.
 Forge's color bridge loads `libOpenColorIO` directly.
 
-The `apps` array in `build-receipt.json` lists the executables installed in
-`bin/`. The three `CMAKE_DISABLE_FIND_PACKAGE_*` entries in `configure_flags`
-record how the build disabled GL support.
+Only OpenColorIO records an `apps` array in `build-receipt.json`. It lists
+regular executable files in `bin/` and excludes symlinks. The three
+`CMAKE_DISABLE_FIND_PACKAGE_*` entries in `configure_flags` record how the
+build disabled GL support.
 
 ## Checking an installed SDK
 
