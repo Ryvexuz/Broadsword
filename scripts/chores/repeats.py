@@ -128,7 +128,9 @@ def _split(raw: str) -> list[str]:
         lex.whitespace = " \t\r"
         parts, words = [], []
         for token in lex:
-            if re.fullmatch(r"[;&|\n]+", token):
+            if token in ("|", "|&"):
+                words.append(token)  # a pipeline is one command for ranking
+            elif re.fullmatch(r"[;&|\n]+", token):
                 if words:
                     parts.append(" ".join(words))
                     words = []
@@ -226,7 +228,8 @@ def find_repeats(*, review_dir: Location = REVIEW, claude_dir: Location = "~/.cl
                  "Ranked by occurrences × median sequence seconds × median output bytes, across ≥3 job IDs.",
                  "Claude uses Bash result duration or elapsed timestamps. Codex uses completed items. "
                  "Shared measurements are divided across shell commands. Missing durations and sizes "
-                 "use unit weights per command, so scores estimate priority, not measured savings.",
+                 "use unit weights per command. With equal time weights the ranking depends on "
+                 "frequency and output size. Each pipeline counts as one command.",
                  "Covered commands break sequences. Markdown needs a job ID. Claude falls back to session IDs.", ""]
         for i, (score, seq, count, wall, size, jobs) in enumerate(ranked[:15], 1):
             lines += [f"## {i}. {count} occurrences in {len(jobs)} jobs", "",

@@ -25,8 +25,8 @@ from ._accounting import _verdict, model_counts
         prompt="Prompt passed to claude -p.", worktree="Source checkout and Claude --add-dir.",
         base="Base revision for the three-dot diff.", tip="Tip revision.",
         handoff="Handoff file to copy.", extra_files="Additional files to copy.",
-        claude="Claude argv prefix. Put last on CLI. Legacy custom commands keep their flags unless using "
-        "cache_ttl or build_packet.", log_dir=LOG_HELP)
+        claude="Claude argv prefix. Put last on CLI. Claude and @anthropic-ai/claude-code get dynamic "
+        "prompt exclusion. Other launchers keep their flags unless using cache_ttl or build_packet.", log_dir=LOG_HELP)
 def review_run(packet_dir: Location | None = None, prompt: str = "Review this packet. Return PASS, CHANGES or BLOCKED.",
                *, worktree: Location | None = None, base: str | None = None, tip: str = "HEAD",
                handoff: Location | None = None, extra_files: Sequence[Location] = (),
@@ -77,7 +77,8 @@ def review_run(packet_dir: Location | None = None, prompt: str = "Review this pa
         tools = "Read,Grep,Glob"
         # Existing custom launchers can implement a strict subset of the Claude CLI.
         argv = [claude] if isinstance(claude, str) else list(claude)
-        claude_cli = any(Path(part).stem == "claude" for part in argv)
+        claude_cli = any(Path(part).stem == "claude" or
+                         re.fullmatch(r"@anthropic-ai/claude-code(?:@.+)?", part) for part in argv)
         argv.extend(["-p", prompt, "--model", "opus", "--permission-mode", "dontAsk",
                      "--tools", tools, "--allowedTools", tools])
         if worktree is not None:

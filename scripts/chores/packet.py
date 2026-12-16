@@ -24,7 +24,12 @@ def _marked(repo: Path, oid: str) -> bool:
         proc.stdout.close()
         if len(header) < 4096 and proc.wait():
             raise ValueError(proc.stderr.read().decode(errors="replace"))
-    return bool(_GENERATED.search(header.decode("utf-8-sig", "replace")))
+    for line in header.decode("utf-8-sig", "replace").splitlines()[:5]:
+        if _GENERATED.search(line):
+            return True
+        if line.strip() and not line.lstrip().startswith(("#", "//", "/*", "*", ";", "--", "<!--")):
+            break
+    return False
 
 
 def _section(run: Run, packet: Path, repo: Path, revision: str, base: str | None,
