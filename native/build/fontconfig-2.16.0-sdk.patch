@@ -6,10 +6,11 @@
 +#include <dlfcn.h>
 +#endif
  #include "fontconfig/fontconfig.h"
-@@ -2478,2 +2481,39 @@
+@@ -2478,2 +2481,33 @@
 +#ifdef __linux__
 +/* dladdr can return a relative name. Resolve it at load time, before
 + * the caller can change directories between dlopen and config lookup. */
++/* Keep the cached directory alive for late lookups during process exit. */
 +static FcChar8 *fcSdkConfigDir;
 +
 +static void __attribute__((constructor))
@@ -35,23 +36,17 @@
 +    fcSdkConfigDir = FcStrBuildFilename (prefix, (FcChar8 *) "etc/fonts", NULL);
 +    FcStrFree (prefix);
 +}
-+
-+static void __attribute__((destructor))
-+FcConfigFiniSdkPath (void)
-+{
-+    FcStrFree (fcSdkConfigDir);
-+    fcSdkConfigDir = NULL;
-+}
 +#endif
 +
  static FcChar8 **
  FcConfigGetPath (void)
-@@ -2533,2 +2573,13 @@
+@@ -2533,2 +2567,14 @@
  #endif
 +#ifdef __linux__
 +    /* Check overrides and directory existence at lookup time. A missing
 +     * fonts.conf alone must still use the SDK's recovery configuration. */
 +    if (!env && !getenv ("FONTCONFIG_FILE") &&
++        !getenv ("FONTCONFIG_SYSROOT") &&
 +        fcSdkConfigDir && FcFileIsDir (fcSdkConfigDir))
 +    {
 +        path[i] = FcStrCopy (fcSdkConfigDir);

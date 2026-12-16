@@ -152,13 +152,13 @@ PY
         # Each probe starts a fresh process so Fontconfig cannot reuse a
         # previous configuration. Require TKService to load the copied DSO.
         occt_font_configs() {
-            python3 -I -B - "${1:-occt}" <<'PY'
+            python3 -I -B - "$@" <<'PY'
 from ctypes import CDLL, c_char_p, c_void_p
 import os
 import sys
 
-if sys.argv[1] == "relative":
-    fc = CDLL("./sdk/lib/libfontconfig.so.1")
+if len(sys.argv) > 1:
+    fc = CDLL(sys.argv[1])
     os.chdir("sdk/bin")
 else:
     service = CDLL("./sdk/lib/libTKService.so")
@@ -173,24 +173,35 @@ files = fc.FcConfigGetConfigFiles(None)
 if not files:
     raise SystemExit("Cannot read OCCT's Fontconfig file list")
 while path := fc.FcStrListNext(files):
+    # Fontconfig can join the sysroot and /etc/fonts with a double slash.
+    if "FONTCONFIG_SYSROOT" in os.environ:
+        path = os.path.normpath(path)
     print(os.fsdecode(path))
 fc.FcStrListDone(files)
 PY
         }
+        expect_font_config() {
+            local expected="$1"
+            shift
+            occt_font_configs "$@" > occt-configs.txt
+            if ! grep -Fx "$expected" occt-configs.txt; then
+                echo "${1:-TKService} did not load $expected" >&2
+                cat occt-configs.txt >&2
+                exit 1
+            fi
+        }
         fonts="$tmp/sdk/etc/fonts/fonts.conf"
-        occt_font_configs > occt-configs.txt
-        if ! grep -Fx "$fonts" occt-configs.txt; then
-            echo "OCCT did not load $fonts" >&2
-            cat occt-configs.txt >&2
-            exit 1
-        fi
-        # A relative dlopen must survive chdir before the first config lookup.
-        occt_font_configs relative > relative-configs.txt
-        if ! grep -Fx "$fonts" relative-configs.txt; then
-            echo "Relative libfontconfig load lost $fonts after chdir" >&2
-            cat relative-configs.txt >&2
-            exit 1
-        fi
+        expect_font_config "$fonts"
+        # Each direct load must survive chdir before the first config lookup.
+        expect_font_config "$fonts" ./sdk/lib/libfontconfig.so.1
+        LD_LIBRARY_PATH=./sdk/lib expect_font_config "$fonts" libfontconfig.so.1
+        ln -s sdk/lib linked-lib
+        expect_font_config "$fonts" ./linked-lib/libfontconfig.so.1
+        # With SYSROOT alone, search /etc/fonts inside that root.
+        mkdir -p sysroot/etc/fonts
+        printf '%s\n' '<fontconfig><cachedir prefix="xdg">fontconfig</cachedir></fontconfig>' \
+            > sysroot/etc/fonts/fonts.conf
+        FONTCONFIG_SYSROOT="$tmp/sysroot" expect_font_config "$tmp/sysroot/etc/fonts/fonts.conf"
         # Removing only the file must not switch OCCT to the host config.
         mv "$fonts" "$fonts.aside"
         if ! occt_font_configs > missing-configs.txt 2> missing-configs.err; then

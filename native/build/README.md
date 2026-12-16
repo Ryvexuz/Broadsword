@@ -20,17 +20,20 @@ OCCT, direct users of the SDK's `libfontconfig` and the plain `bin/fc-*`
 executables use the moved SDK's `etc/fonts/fonts.conf` by default. The
 [Linux patch for Fontconfig 2.16.0](fontconfig-2.16.0-sdk.patch) uses
 `dladdr` and `realpath` at library load time to locate `../etc/fonts`.
-This keeps a relative `dlopen` or `LD_LIBRARY_PATH` working even if the
-process changes directory before initializing Fontconfig. If the directory
+This resolves symlinks and keeps a relative `dlopen` or `LD_LIBRARY_PATH`
+working even if the process changes directory before initializing Fontconfig.
+The cached path stays valid for late lookups during exit. If the directory
 is missing at lookup time, the compiled default is `/etc/fonts`. If only
 `fonts.conf` is missing, Fontconfig reports the missing file and its
 recovery configuration still reads the SDK's `conf.d`.
 
-Setting either `FONTCONFIG_FILE` or `FONTCONFIG_PATH` before initialization
-selects upstream lookup rules. `FONTCONFIG_FILE` names the main file
-(default `fonts.conf`). Relative names and includes are searched in
-`FONTCONFIG_PATH` first, then in `/etc/fonts`. An absolute filename is
-used directly.
+Setting any of `FONTCONFIG_FILE`, `FONTCONFIG_PATH` or `FONTCONFIG_SYSROOT`
+before initialization bypasses the SDK directory and restores upstream lookup.
+`FONTCONFIG_FILE` names the main file (default `fonts.conf`). Relative names
+and includes are searched in `FONTCONFIG_PATH` first, then in `/etc/fonts`.
+Absolute filenames bypass the search path. With `FONTCONFIG_SYSROOT` set,
+Fontconfig resolves paths under the specified directory. Setting only
+`FONTCONFIG_SYSROOT` selects `$FONTCONFIG_SYSROOT/etc/fonts/fonts.conf`.
 
 The SDK configuration reads system fonts from `/usr/share/fonts` and uses
 the user's XDG cache followed by `~/.fontconfig`. Its `fontconfig.pc`
