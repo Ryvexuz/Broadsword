@@ -19,6 +19,7 @@ def _error(text: str) -> str:
 
 @header("Jobs, failed jobs, first failed job and step, first panic or error, run URL. "
         "Failed runs use gh's --exit-status. Pending runs set pending=1 and return immediately.",
+        covers=("gh run list", "gh run view"),
         repo="Local checkout for gh.", branch="Branch to query, defaults to the current branch.",
         run_id="Explicit run ID instead of branch lookup.", gh="GitHub CLI argv prefix. Put last on CLI.",
         log_dir=LOG_HELP)

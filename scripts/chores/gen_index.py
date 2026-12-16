@@ -44,7 +44,13 @@ from ._common import ChoreResult as ChoreResult, Location
         if module in ("usage", "suite"):
             command += " " + name
         docs.extend([f"## {h['name']}", "", h["description"], "", h["output"], "",
-                     f"CLI `{command}`", "", "| Argument | Type | Default | Meaning |", "|---|---|---|---|"])
+                     f"CLI `{command}`", ""])
+        wrapper = Path(__file__).with_name("bin") / name.replace("_", "-")
+        if wrapper.is_file():
+            docs.extend([f"Executable `scripts/chores/bin/{wrapper.name}`", ""])
+        if h["covers"]:
+            docs.extend(["Commands covered " + ", ".join(f"`{cmd}`" for cmd in h["covers"]), ""])
+        docs.extend(["| Argument | Type | Default | Meaning |", "|---|---|---|---|"])
         args = []
         for p in h["parameters"]:
             if p["keyword_only"] and "*" not in args:

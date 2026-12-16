@@ -16,6 +16,7 @@ from typing import Any, TypedDict, TypeVar
 
 Location = str | Path
 LOCK = "~/.cache/bs-locks/heavy-build.lock"
+LOCK_FD = "BS_HEAVY_LOCK_FD"
 
 
 class ChoreResult(TypedDict):
@@ -32,7 +33,7 @@ _F = TypeVar("_F", bound=Chore)
 CHORE: dict[str, dict[str, Any]] = {}
 
 
-def header(output: str, **meanings: str) -> Callable[[_F], _F]:
+def header(output: str, /, *, covers: tuple[str, ...] = (), **meanings: str) -> Callable[[_F], _F]:
     """Keep names, types and defaults in one place, the callable signature."""
     def describe(fn: _F) -> _F:
         params = []
@@ -42,7 +43,7 @@ def header(output: str, **meanings: str) -> Callable[[_F], _F]:
                                keyword_only=p.kind is p.KEYWORD_ONLY,
                                default=None if required else p.default, meaning=meanings[p.name]))
         CHORE[fn.__name__] = dict(name=fn.__name__, description=inspect.getdoc(fn),
-                                  parameters=params, output=output)
+                                  parameters=params, output=output, covers=covers)
         setattr(fn, "CHORE", CHORE[fn.__name__])
         return fn
     return describe
@@ -81,10 +82,43 @@ def cli(*functions: Chore) -> None:
     print(json.dumps(fn(**args), ensure_ascii=True))
 
 
+def inherited_lock(path: Path) -> int | None:
+    """Reuse only a descriptor for this lock, never a marker for another path."""
+    try:
+        wanted = path.stat()
+    except FileNotFoundError:
+        return None
+    marker = os.getenv(LOCK_FD)
+    if marker:
+        try:
+            fd = int(marker)
+            if os.path.samestat(wanted, os.fstat(fd)):
+                return fd
+        except (OSError, ValueError, OverflowError):
+            pass
+    # Plain flock(1) passes its descriptor without setting our marker. On
+    # Linux fdinfo distinguishes an exclusive flock from an ordinary open.
+    try:
+        entries = list(Path("/proc/self/fdinfo").iterdir())
+    except OSError:
+        return None
+    for entry in entries:
+        try:
+            fd = int(entry.name)
+            if os.path.samestat(wanted, os.fstat(fd)) and re.search(
+                    r"(?m)^lock:\s+\d+: FLOCK\s+ADVISORY\s+WRITE\b", entry.read_text()):
+                return fd
+        except (OSError, ValueError):
+            continue  # descriptors can close during enumeration
+    return None
+
+
 def locked(argv: list[str], lock: bool, lock_path: Location) -> list[str]:
     if not lock:
         return argv
     path = Path(lock_path).expanduser().absolute()
+    if inherited_lock(path) is not None:
+        return argv
     path.parent.mkdir(parents=True, exist_ok=True)
     return ["flock", str(path), *argv]
 

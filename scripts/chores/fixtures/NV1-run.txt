@@ -1,0 +1,74 @@
+start 03:12:30 PST f39e2a4b
+    Finished `release` profile [optimized] target(s) in 0.11s
+=== probe-debug0 03:25:23
+FORGE_ADAPTER	vulkan	false	NVIDIA GeForce RTX 4050 Laptop GPU
+adapter="NVIDIA GeForce RTX 4050 Laptop GPU" backend=Vulkan driver=NVIDIA version=595.112.07 flags=InstanceFlags(VALIDATION)
+compute_rt.wgsl create_shader_module start VmRSS=294896 kB
+compute_rt.wgsl create_shader_module 5.952 ms VmRSS=296480 kB
+compute_rt.wgsl create_compute_pipeline start VmRSS=296480 kB
+compute_rt.wgsl create_compute_pipeline 580.701 ms VmRSS=308320 kB
+hw_ray_query.wgsl create_shader_module start VmRSS=308320 kB
+hw_ray_query.wgsl create_shader_module 4.311 ms VmRSS=308560 kB
+hw_ray_query.wgsl create_compute_pipeline start VmRSS=308560 kB
+hw_ray_query.wgsl create_compute_pipeline 60577.229 ms VmRSS=476832 kB
+time: wall 61.88 s, maxrss 1984312 KB, exit 0
+rc=0
+=== probe-debug1 03:39:30
+FORGE_ADAPTER	vulkan	false	NVIDIA GeForce RTX 4050 Laptop GPU
+adapter="NVIDIA GeForce RTX 4050 Laptop GPU" backend=Vulkan driver=NVIDIA version=595.112.07 flags=InstanceFlags(DEBUG | VALIDATION)
+compute_rt.wgsl create_shader_module start VmRSS=293604 kB
+compute_rt.wgsl create_shader_module 4.446 ms VmRSS=295248 kB
+compute_rt.wgsl create_compute_pipeline start VmRSS=295248 kB
+compute_rt.wgsl create_compute_pipeline 596.301 ms VmRSS=337548 kB
+hw_ray_query.wgsl create_shader_module start VmRSS=337548 kB
+hw_ray_query.wgsl create_shader_module 4.239 ms VmRSS=337596 kB
+hw_ray_query.wgsl create_compute_pipeline start VmRSS=337596 kB
+hw_ray_query.wgsl create_compute_pipeline 61034.650 ms VmRSS=477700 kB
+time: wall 62.26 s, maxrss 1985424 KB, exit 0
+rc=0
+=== mixed-compute-only 04:08:14
+VALIDATION [WARNING-CreateInstance-status-message (0x23dfd876)]
+	vkCreateInstance(): Khronos Validation Layer Active:
+    Current Enables: VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT.
+    Current Disables: None.
+FORGE_ADAPTER	vulkan	false	NVIDIA GeForce RTX 4050 Laptop GPU
+adapter="NVIDIA GeForce RTX 4050 Laptop GPU" backend=Vulkan software_fallback=false driver=NVIDIA version=595.112.07
+cpu flat hdr_fnv1a64=88320f4b59364168 left=[0.0, 1.0, 0.0, 1.0] right=[1.0, 0.0, 0.0, 1.0] gap=[0.0, 0.0, 0.0, 1.0]
+cpu first hdr_fnv1a64=88320f4b59364168 left=[0.0, 1.0, 0.0, 1.0] right=[1.0, 0.0, 0.0, 1.0] gap=[0.0, 0.0, 0.0, 1.0]
+cpu last hdr_fnv1a64=88320f4b59364168 left=[0.0, 1.0, 0.0, 1.0] right=[1.0, 0.0, 0.0, 1.0] gap=[0.0, 0.0, 0.0, 1.0]
+cpu instances hdr_fnv1a64=88320f4b59364168 left=[0.0, 1.0, 0.0, 1.0] right=[1.0, 0.0, 0.0, 1.0] gap=[0.0, 0.0, 0.0, 1.0]
+cpu updated hdr_fnv1a64=2e1bfec4f79e1858 left=[1.0, 0.0, 0.0, 1.0] right=[0.0, 1.0, 0.0, 1.0] gap=[0.0, 0.0, 0.0, 1.0]
+compute flat hdr_fnv1a64=88320f4b59364168 left=[0.0, 1.0, 0.0, 1.0] right=[1.0, 0.0, 0.0, 1.0] gap=[0.0, 0.0, 0.0, 1.0]
+compute first hdr_fnv1a64=88320f4b59364168 left=[0.0, 1.0, 0.0, 1.0] right=[1.0, 0.0, 0.0, 1.0] gap=[0.0, 0.0, 0.0, 1.0]
+compute last hdr_fnv1a64=88320f4b59364168 left=[0.0, 1.0, 0.0, 1.0] right=[1.0, 0.0, 0.0, 1.0] gap=[0.0, 0.0, 0.0, 1.0]
+compute instances hdr_fnv1a64=88320f4b59364168 left=[0.0, 1.0, 0.0, 1.0] right=[1.0, 0.0, 0.0, 1.0] gap=[0.0, 0.0, 0.0, 1.0]
+compute updated hdr_fnv1a64=2e1bfec4f79e1858 left=[1.0, 0.0, 0.0, 1.0] right=[0.0, 1.0, 0.0, 1.0] gap=[0.0, 0.0, 0.0, 1.0]
+time: wall 0.54 s, maxrss 407468 KB, exit 0
+rc=0
+=== mixed-default 04:34:34
+VALIDATION [WARNING-CreateInstance-status-message (0x23dfd876)]
+	vkCreateInstance(): Khronos Validation Layer Active:
+    Current Enables: VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT.
+    Current Disables: None.
+FORGE_ADAPTER	vulkan	false	NVIDIA GeForce RTX 4050 Laptop GPU
+adapter="NVIDIA GeForce RTX 4050 Laptop GPU" backend=Vulkan software_fallback=false driver=NVIDIA version=595.112.07
+cpu flat hdr_fnv1a64=88320f4b59364168 left=[0.0, 1.0, 0.0, 1.0] right=[1.0, 0.0, 0.0, 1.0] gap=[0.0, 0.0, 0.0, 1.0]
+cpu first hdr_fnv1a64=88320f4b59364168 left=[0.0, 1.0, 0.0, 1.0] right=[1.0, 0.0, 0.0, 1.0] gap=[0.0, 0.0, 0.0, 1.0]
+cpu last hdr_fnv1a64=88320f4b59364168 left=[0.0, 1.0, 0.0, 1.0] right=[1.0, 0.0, 0.0, 1.0] gap=[0.0, 0.0, 0.0, 1.0]
+cpu instances hdr_fnv1a64=88320f4b59364168 left=[0.0, 1.0, 0.0, 1.0] right=[1.0, 0.0, 0.0, 1.0] gap=[0.0, 0.0, 0.0, 1.0]
+cpu updated hdr_fnv1a64=2e1bfec4f79e1858 left=[1.0, 0.0, 0.0, 1.0] right=[0.0, 1.0, 0.0, 1.0] gap=[0.0, 0.0, 0.0, 1.0]
+compute flat hdr_fnv1a64=88320f4b59364168 left=[0.0, 1.0, 0.0, 1.0] right=[1.0, 0.0, 0.0, 1.0] gap=[0.0, 0.0, 0.0, 1.0]
+compute first hdr_fnv1a64=88320f4b59364168 left=[0.0, 1.0, 0.0, 1.0] right=[1.0, 0.0, 0.0, 1.0] gap=[0.0, 0.0, 0.0, 1.0]
+compute last hdr_fnv1a64=88320f4b59364168 left=[0.0, 1.0, 0.0, 1.0] right=[1.0, 0.0, 0.0, 1.0] gap=[0.0, 0.0, 0.0, 1.0]
+compute instances hdr_fnv1a64=88320f4b59364168 left=[0.0, 1.0, 0.0, 1.0] right=[1.0, 0.0, 0.0, 1.0] gap=[0.0, 0.0, 0.0, 1.0]
+compute updated hdr_fnv1a64=2e1bfec4f79e1858 left=[1.0, 0.0, 0.0, 1.0] right=[0.0, 1.0, 0.0, 1.0] gap=[0.0, 0.0, 0.0, 1.0]
+rt-hw-pipeline: creating hardware ray-query shader and pipeline
+rt-hw-pipeline: create_compute_pipeline=61331.640 ms total=61336.637 ms
+hardware flat hdr_fnv1a64=88320f4b59364168 left=[0.0, 1.0, 0.0, 1.0] right=[1.0, 0.0, 0.0, 1.0] gap=[0.0, 0.0, 0.0, 1.0]
+hardware first hdr_fnv1a64=88320f4b59364168 left=[0.0, 1.0, 0.0, 1.0] right=[1.0, 0.0, 0.0, 1.0] gap=[0.0, 0.0, 0.0, 1.0]
+hardware last hdr_fnv1a64=88320f4b59364168 left=[0.0, 1.0, 0.0, 1.0] right=[1.0, 0.0, 0.0, 1.0] gap=[0.0, 0.0, 0.0, 1.0]
+hardware instances hdr_fnv1a64=88320f4b59364168 left=[0.0, 1.0, 0.0, 1.0] right=[1.0, 0.0, 0.0, 1.0] gap=[0.0, 0.0, 0.0, 1.0]
+hardware updated hdr_fnv1a64=2e1bfec4f79e1858 left=[1.0, 0.0, 0.0, 1.0] right=[0.0, 1.0, 0.0, 1.0] gap=[0.0, 0.0, 0.0, 1.0]
+time: wall 61.94 s, maxrss 2112600 KB, exit 0
+rc=0
+end 04:35:54 PST
