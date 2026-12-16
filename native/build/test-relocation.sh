@@ -84,6 +84,74 @@ for module in sys.argv[1:]:
 PY
 )
 
+check_cmake() (
+    unset CMAKE_PREFIX_PATH TBB_DIR ZLIB_ROOT CURL_ROOT
+    unset PKG_CONFIG_PATH PKG_CONFIG_LIBDIR PKG_CONFIG_SYSROOT_DIR
+    cat > CMakeLists.txt <<'CMAKE'
+cmake_minimum_required(VERSION 3.19)
+project(relocation LANGUAGES CXX)
+set(sdk "${CMAKE_CURRENT_SOURCE_DIR}/sdk")
+set(tools "${CMAKE_CURRENT_SOURCE_DIR}/tools")
+
+function(expect_path actual expected)
+    file(REAL_PATH "${actual}" resolved)
+    file(REAL_PATH "${expected}" wanted)
+    if(NOT EXISTS "${actual}" OR NOT resolved STREQUAL wanted)
+        message(FATAL_ERROR "Expected ${expected}, got ${actual}")
+    endif()
+endfunction()
+
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/main.cpp" "int main() {}\n")
+add_executable(consumer "${CMAKE_CURRENT_BINARY_DIR}/main.cpp")
+if(package STREQUAL "openusd-native")
+    find_package(pxr CONFIG REQUIRED PATHS "${sdk}" NO_DEFAULT_PATH)
+    target_link_libraries(consumer PRIVATE usd TBB::tbb)
+    expect_path("${PXR_INCLUDE_DIRS}" "${sdk}/include")
+    expect_path("${PXR_usd_LIBRARY}" "${sdk}/lib/libusd_usd.so")
+    get_target_property(headers TBB::tbb INTERFACE_INCLUDE_DIRECTORIES)
+    get_target_property(runtime TBB::tbb LOCATION)
+    expect_path("${headers}" "${tools}/include")
+    if(PXR_FIND_TBB_IN_CONFIG)
+        expect_path("${runtime}" "${tools}/lib/libtbb.so.12")
+    else()
+        expect_path("${runtime}" "${sdk}/lib/libtbb.so.12")
+    endif()
+else()
+    find_package(CURL CONFIG REQUIRED PATHS "${sdk}" NO_DEFAULT_PATH)
+    target_link_libraries(consumer PRIVATE CURL::libcurl)
+    expect_path("${CURL_INCLUDE_DIRS}" "${sdk}/include")
+    get_target_property(runtime CURL::libcurl LOCATION)
+    expect_path("${runtime}" "${sdk}/lib/libcurl.so")
+    get_target_property(zlib ZLIB::ZLIB LOCATION)
+    expect_path("${zlib}" "${sdk}/lib/libz.so")
+    # OpenSSL is a host dependency. Both zlib entries must be local.
+    list(FILTER CURL_LIBRARIES_PRIVATE INCLUDE REGEX "/libz[.]so$")
+    list(LENGTH CURL_LIBRARIES_PRIVATE count)
+    if(NOT count EQUAL 2)
+        message(FATAL_ERROR "Expected two private zlib paths, got ${CURL_LIBRARIES_PRIVATE}")
+    endif()
+    foreach(lib IN LISTS CURL_LIBRARIES_PRIVATE)
+        expect_path("${lib}" "${sdk}/lib/libz.so")
+    endforeach()
+endif()
+CMAKE
+    cmake -S . -B "$1" -Dpackage="$pkg" -DCMAKE_PREFIX_PATH="$tmp/sdk" "${@:2}"
+)
+
+check_gis_scripts() {
+    local name
+    for name in gdal curl geos; do
+        "$bin/$name-config" --prefix | diff -u <(echo "$tmp/sdk") -
+        "$bin/$name-config" --cflags | sed 's/^ *//' | diff -u <(echo "-I$tmp/sdk/include") -
+        "$bin/$name-config" --libs | diff -u <(echo "-L$tmp/sdk/lib -l$name") -
+    done
+    "$bin/gdal-config" --dep-libs | grep -F -- "-L$tmp/sdk/lib "
+    "$bin/gdal-config" --datadir | grep -Fx "$tmp/sdk/share/gdal"
+    "$bin/gdal-config" --plugindir | grep -Fx "$tmp/sdk/lib/gdalplugins"
+    "$bin/geos-config" --includes | grep -Fx "$tmp/sdk/include"
+    "$bin/geos-config" --ldflags | grep -Fx -- "-L$tmp/sdk/lib"
+}
+
 case "$pkg" in
     tools)
         check_pkg_config tbb
@@ -149,6 +217,32 @@ PYSDL
         ;;
     opencolorio)
         check_pkg_config OpenColorIO zlib expat
+        (
+            export LD_LIBRARY_PATH="$tmp/previous" DYLD_LIBRARY_PATH="$tmp/previous" PYTHONPATH="$tmp/previous"
+            old_path="$PATH"
+            source "$tmp/sdk/share/ocio/setup_ocio.sh"
+            python3 -I -B - "$tmp" "$old_path" <<'PY'
+import os
+import sys
+
+tmp, old_path = sys.argv[1:]
+for name, expected in {
+    "PATH": f"{tmp}/sdk/bin:{old_path}",
+    "LD_LIBRARY_PATH": f"{tmp}/sdk/lib:{tmp}/previous",
+    "DYLD_LIBRARY_PATH": f"{tmp}/sdk/lib:{tmp}/previous",
+    "PYTHONPATH": f"{tmp}/sdk/:{tmp}/previous",
+}.items():
+    actual = os.environ.get(name)
+    if actual != expected:
+        raise SystemExit(f"Expected OCIO {name}={expected!r}, got {actual!r}")
+PY
+        )
+        (
+            unset DYLD_LIBRARY_PATH PYTHONPATH
+            source "$tmp/sdk/share/ocio/setup_ocio.sh"
+            [[ "$LD_LIBRARY_PATH" == "$tmp/sdk/lib" && "$DYLD_LIBRARY_PATH" == "$tmp/sdk/lib" ]]
+            [[ "$PYTHONPATH" == "$tmp/sdk/" && "$(command -v ociocpuinfo)" == "$bin/ociocpuinfo" ]]
+        )
         "$bin/ociocpuinfo"
         ;;
     embree|oidn)
@@ -352,7 +446,22 @@ PY
         ;;
     proj-gdal)
         check_pkg_config zlib liblzma expat libtiff-4 libzstd sqlite3 geos libcurl proj gdal
-        export GDAL_DATA="$tmp/sdk/share/gdal"
+        check_gis_scripts
+        check_cmake curl
+        GDAL_DATA="$("$bin/gdal-config" --datadir)"
+        export GDAL_DATA
+        python3 -I -B - <<'PY'
+import ctypes as c
+from pathlib import Path
+
+sdk = Path("sdk").resolve()
+find = c.CDLL(str(sdk / "lib/libgdal.so")).CPLFindFile
+find.argtypes = [c.c_char_p, c.c_char_p]
+find.restype = c.c_char_p
+actual = find(b"gdal", b"header.dxf")
+if not actual or Path(actual.decode()).resolve(strict=True) != sdk / "share/gdal/header.dxf":
+    raise SystemExit(f"GDAL_DATA did not select the moved header.dxf: {actual!r}")
+PY
         "$bin/projinfo" --searchpaths
         "$bin/projinfo" EPSG:3857 >/dev/null
         echo '{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":{}}' > point.geojson
@@ -360,6 +469,10 @@ PY
         [[ "$("$bin/sqlite3" point.gpkg 'SELECT count(*) FROM rtree_point_geom WHERE minx BETWEEN 111319 AND 111320 AND miny BETWEEN 222684 AND 222685')" == 1 ]]
         ;;
     openusd-native)
+        mkdir tools
+        cp -a "${original%/*}/tools/"{include,lib} tools/
+        check_cmake fallback -DPXR_FIND_TBB_IN_CONFIG=OFF
+        check_cmake discovery
         printf '#usda 1.0\ndef Xform "World" {}\n' > test.usda
         "$bin/usdcat" test.usda -o test.usdc
         "$bin/usdcat" test.usdc -o roundtrip.usda

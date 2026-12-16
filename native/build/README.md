@@ -28,6 +28,37 @@ When isolating the search with `PKG_CONFIG_LIBDIR`, keep `openssl.pc`,
 copies just those three files from the host into its temporary PROJ/GDAL
 copy so the host cannot supply a missing SDK module.
 
+## CMake and shell consumers after relocation
+
+Move OpenUSD and `tools` together as siblings. Point `pxr_DIR` at the
+directory containing `pxrConfig.cmake`. The config hints at the sibling
+TBB package during normal discovery. With `PXR_FIND_TBB_IN_CONFIG=OFF`,
+it uses `../tools/include` and OpenUSD's bundled `lib/libtbb.so.12`.
+For curl, use `find_package(CURL CONFIG REQUIRED)` with the moved GIS
+prefix on `CMAKE_PREFIX_PATH`. Both private zlib paths follow the config.
+Avoid literal square brackets in CMake installation paths. The generated
+target files use globs to locate their release imports.
+
+Run `bin/gdal-config`, `bin/curl-config` and `bin/geos-config` from the
+moved GIS install. For GDAL, set the data path before starting the consumer.
+
+```bash
+export GDAL_DATA="$("$gis/bin/gdal-config" --datadir)"
+```
+
+Here `gis` is the moved PROJ/GDAL prefix. [GDAL_DATA](https://gdal.org/en/stable/user/configoptions.html#general-options)
+takes precedence over the fallback compiled into libgdal. The installed
+`include/cpl_config.h` retains that same `GDAL_PREFIX` string literal.
+Editing the header alone would leave the binary pointing to the old tree.
+PROJ finds its sibling data directory automatically in this build.
+[PROJ_DATA](https://proj.org/en/stable/usage/environmentvars.html#proj-data)
+can select a different resource directory.
+
+In Bash, run `source "$ocio/share/ocio/setup_ocio.sh"` with `ocio` set to
+the moved OpenColorIO prefix. Bash's `BASH_SOURCE` identifies the sourced
+file independently of the working directory. Rebuild these packages with
+`--force` to replace old generated files.
+
 ## OCCT fonts after relocation
 
 OCCT, direct users of the SDK's `libfontconfig` and the plain `bin/fc-*`
