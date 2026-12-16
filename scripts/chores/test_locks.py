@@ -357,6 +357,14 @@ f = open(sys.argv[1], 'ab'); fcntl.flock(f, fcntl.LOCK_EX)
 print('held', flush=True); sys.stdin.read()
 """
 
+# The acquirer takes the lock, starts a child that inherits it, then exits. The
+# /proc/locks row keeps the dead acquirer's pid; only fdinfo finds the child.
+ORPHAN = """import fcntl, subprocess, sys
+f = open(sys.argv[1], 'ab'); fcntl.flock(f, fcntl.LOCK_EX)
+child = 'import os, sys; print(os.getpid(), flush=True); sys.stdin.read()'
+subprocess.Popen([sys.executable, '-c', child, sys.argv[2]], pass_fds=[f.fileno()])
+"""
+
 
 @unittest.skipUnless(sys.platform == "linux" and shutil.which("flock"), "holder lookup reads Linux /proc")
 class LockWaitTests(unittest.TestCase):
@@ -491,6 +499,40 @@ class LockWaitTests(unittest.TestCase):
                 self.assertIn(f"held by pid {holder.pid}", detail)
                 self.assertIn("Never delete the lock file", detail)
                 self.assert_names_holder(err.getvalue(), holder)
+
+    def test_flock_cli_path_gives_up_when_acquirer_left_lock_to_child(self):
+        # /proc/locks names the exited acquirer; the lock is still held by its child.
+        for value, lock in (("0", "orphan0.lock"), ("0.2", "orphan02.lock"), ("0.8", "orphan08.lock")):
+            with self.subTest(BS_LOCK_WAIT_S=value):
+                self.lock = self.root / lock
+                acquirer = subprocess.Popen([sys.executable, "-c", ORPHAN, str(self.lock), "W5P-orphan-marker"],
+                                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                child = int(acquirer.stdout.readline())
+                def stop(child=child, acquirer=acquirer):
+                    acquirer.stdin.close()  # The child shares this pipe and exits on EOF.
+                    try:
+                        os.kill(child, 9)
+                    except ProcessLookupError:
+                        pass
+                    acquirer.stdout.close()
+                self.addCleanup(stop)
+                acquirer.wait(timeout=10)
+                self.assertFalse(Path(f"/proc/{acquirer.pid}").exists())
+                self.assertEqual(subprocess.run(["flock", "-n", str(self.lock), "true"]).returncode, 1)
+                os.environ["BS_LOCK_WAIT_S"] = value
+                run = Run("wait", self.root)
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    result = run.command("touch", locked(self.touch(), True, self.lock), self.root)
+                self.assertEqual(result.returncode, 125)
+                self.assertFalse(self.ran.exists())
+                detail = run.finish("x")["key_lines"][0]
+                self.assertTrue(detail.startswith("touch: gave up after "), detail)
+                self.assertIn(f"held by pid {child}", detail)
+                self.assertNotIn(f"pid {acquirer.pid}", detail)
+                self.assertIn("Never delete the lock file", detail)
+                gave_up, = [line for line in err.getvalue().splitlines() if line.startswith("gave up after ")]
+                self.assertIn("W5P-orphan-marker", gave_up)
 
     def test_flock_cli_path_child_exit_125_is_not_a_lock_timeout(self):
         # The lock is free: a 125 comes from the command itself, even with a limit of 0.

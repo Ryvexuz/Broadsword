@@ -222,14 +222,21 @@ def _parent(pid: int) -> int:
         return 0
 
 
-def _proc_locks_holders(info: os.stat_result) -> list[int]:
+def _proc_locks_rows(info: os.stat_result) -> list[str]:
     # "1: FLOCK  ADVISORY  WRITE 1234 08:02:5678 0 EOF"; waiters carry "->".
+    # The row stays while any descriptor holds the lock, and keeps the pid of
+    # the acquirer even after it exited and left the lock to a child.
     wanted = f"{os.major(info.st_dev):02x}:{os.minor(info.st_dev):02x}:{info.st_ino}"
-    pids = []
+    rows = []
     for line in Path("/proc/locks").read_text().splitlines():
         fields = line.split()
-        if len(fields) >= 6 and fields[1] == "FLOCK" and fields[5] == wanted and fields[4].isdigit():
-            pids.append(int(fields[4]))
+        if len(fields) >= 6 and fields[1] == "FLOCK" and fields[5] == wanted:
+            rows.append(fields[4])
+    return rows
+
+
+def _proc_locks_holders(info: os.stat_result) -> list[int]:
+    pids = [int(pid) for pid in _proc_locks_rows(info) if pid.isdigit()]
     return [pid for pid in pids if (Path("/proc") / str(pid)).exists()]
 
 
@@ -264,7 +271,9 @@ def _lock_held(path: Path) -> bool | None:
         info = path.stat()
     except OSError:
         return None
-    for finder in (_proc_locks_holders, _fdinfo_holders):
+    # Any active row counts, even one naming an acquirer that has exited: a child
+    # may still hold the inherited lock. fdinfo is only the fallback without /proc/locks.
+    for finder in (_proc_locks_rows, _fdinfo_holders):
         try:
             return bool(finder(info))
         except (OSError, ValueError):
