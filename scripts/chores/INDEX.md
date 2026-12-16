@@ -77,7 +77,7 @@ CLI `python -m scripts.chores.usage log_job`
 
 ## backfill
 
-Append historical team jobs, CH1 and OP-C1 once. Qualify repeated names by wave.
+Append team jobs, CH1 and OP-C1 once. Qualify repeated names by wave and ignore nested receipt copies.
 
 Appended and skipped rows. Key lines give the ledger path. Same token definitions as log_job.
 

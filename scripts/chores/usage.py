@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -46,20 +47,29 @@ def _records(run: Run, root: Path, paths: Iterable[Path],
     if not root.is_dir():
         run.fail("scan", f"no directory {root}")
         return
-    for path in sorted(paths):
+    # Review packets can embed a previous job's response under another name.
+    # Visit parents first so the original owns the job ID and launch markers.
+    originals: set[tuple[Path, bytes]] = set()
+    for path in sorted(paths, key=lambda p: (len(p.parts), p)):
         if path.suffix.lower() not in {".json", ".jsonl", ".log", ".txt", ".out"} or not path.is_file():
             continue
         name = path.relative_to(root).as_posix()
         try:
             data = record(path, sessions=Path(sessions) if sessions else None)
+            if not data:
+                continue
+            with path.open("rb") as src:
+                digest = hashlib.file_digest(src, "sha256").digest()
+            if any((ancestor, digest) in originals for ancestor in path.parent.parents):
+                continue
+            originals.add((path.parent, digest))
         except (OSError, ValueError, TypeError) as exc:
             run.write(json.dumps(dict(path=name, error=str(exc))))
             run.failure = "scan"
             if not run.lines:
                 run.lines.append(f"{name}: {exc}")
             continue
-        if data:
-            yield path, data
+        yield path, data
 
 
 @header("Runs and total_tokens (all input plus output). Unresolved plain Codex totals appear separately "
@@ -143,7 +153,7 @@ def log_job(*, job_id: str, agent: str, model: str, chore_type: str, files: Sequ
         sessions=_SESSIONS, log_dir=LOG_HELP)
 def backfill(review_dir: Location, *, target: Location = DEFAULT_TARGET,
              sessions: Location | None = None, log_dir: Location | None = None) -> ChoreResult:
-    """Append historical team jobs, CH1 and OP-C1 once. Qualify repeated names by wave."""
+    """Append team jobs, CH1 and OP-C1 once. Qualify repeated names by wave and ignore nested receipt copies."""
     run = Run("backfill", log_dir)
     root = Path(review_dir)
     paths = list(root.glob("team-wave*/**/*"))
