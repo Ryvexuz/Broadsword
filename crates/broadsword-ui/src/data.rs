@@ -58,7 +58,188 @@ fn usage(raw: &str) -> J {
     object! {"rows":J::Arr(rows),"invalid":n(invalid)}
 }
 
-fn survey(line: &str) -> Option<J> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WaveDate {
+    year: Option<u32>,
+    month: u8,
+    day: u8,
+    tz: Option<String>,
+}
+
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+fn parse_month(token: &str) -> Option<u8> {
+    MONTHS
+        .iter()
+        .position(|&m| m.eq_ignore_ascii_case(token))
+        .map(|i| (i + 1) as u8)
+}
+
+fn days_in_month(year: Option<u32>, month: u8) -> u8 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            let leap = year.is_some_and(|y| (y % 4 == 0 && y % 100 != 0) || y % 400 == 0);
+            if leap {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 30,
+    }
+}
+
+impl WaveDate {
+    fn advance_days(&mut self, days: u32) {
+        for _ in 0..days {
+            self.day += 1;
+            if self.day > days_in_month(self.year, self.month) {
+                self.day = 1;
+                self.month += 1;
+                if self.month > 12 {
+                    self.month = 1;
+                    if let Some(y) = &mut self.year {
+                        *y += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    fn format(&self, hhmm: Option<&str>) -> String {
+        let mon = MONTHS[(self.month.saturating_sub(1) as usize).min(11)];
+        let day = match self.year {
+            Some(y) => format!("{mon} {}, {y}", self.day),
+            None => format!("{mon} {}", self.day),
+        };
+        match (hhmm, self.tz.as_deref()) {
+            (Some(t), Some(tz)) => format!("{day}, {t} {tz}"),
+            (Some(t), None) => format!("{day}, {t}"),
+            (None, _) => day,
+        }
+    }
+}
+
+fn parse_hhmm(token: &str) -> Option<(u32, String)> {
+    let clean = token.trim_end_matches([',', ';', ')', ':']);
+    let (h, m) = clean.split_once(':')?;
+    if h.len() != 2 || m.len() != 2 {
+        return None;
+    }
+    let h = h.parse::<u32>().ok()?;
+    let m = m.parse::<u32>().ok()?;
+    if h >= 24 || m >= 60 {
+        return None;
+    }
+    Some((h * 60 + m, format!("{h:02}:{m:02}")))
+}
+
+fn parse_iso_date(token: &str) -> Option<(WaveDate, Option<u32>)> {
+    let bytes = token.as_bytes();
+    if bytes.len() < 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let year = token[0..4].parse::<u32>().ok()?;
+    let month = token[5..7].parse::<u8>().ok()?;
+    let day = token[8..10].parse::<u8>().ok()?;
+    if !(1..=12).contains(&month) || day == 0 || day > days_in_month(Some(year), month) {
+        return None;
+    }
+    let (mins, tz) = if bytes.len() >= 16 && bytes[10] == b'T' {
+        let m = parse_hhmm(&token[11..16]).map(|(mins, _)| mins);
+        let tz = token
+            .trim_end_matches([')', ';', ','])
+            .ends_with('Z')
+            .then(|| "UTC".to_owned());
+        (m, tz)
+    } else {
+        (None, None)
+    };
+    Some((
+        WaveDate {
+            year: Some(year),
+            month,
+            day,
+            tz,
+        },
+        mins,
+    ))
+}
+
+fn parse_started_header(line: &str) -> Option<(WaveDate, Option<u32>)> {
+    let rest = line.split_once("started ")?.1;
+    let clause = rest.split([';', ')']).next().unwrap_or(rest).trim();
+    let tokens: Vec<&str> = clause.split_whitespace().collect();
+    for &tok in &tokens {
+        if let Some(parsed) = parse_iso_date(tok) {
+            return Some(parsed);
+        }
+    }
+    let mut start_mins = None;
+    let mut tz = None;
+    for (idx, &tok) in tokens.iter().enumerate() {
+        if start_mins.is_none() {
+            if let Some((mins, _)) = parse_hhmm(tok) {
+                start_mins = Some(mins);
+                if let Some(&next) = tokens.get(idx + 1) {
+                    let clean = next.trim_matches([',', ')']);
+                    if (2..=4).contains(&clean.len())
+                        && clean.bytes().all(|b| b.is_ascii_uppercase())
+                    {
+                        tz = Some(clean.to_owned());
+                    }
+                }
+            }
+        }
+        if let Some(month) = parse_month(tok) {
+            let day_tok = tokens.get(idx + 1)?.trim_end_matches([',', ')']);
+            let day = day_tok.parse::<u8>().ok()?;
+            let year = tokens
+                .get(idx + 2)
+                .and_then(|y| y.trim_end_matches([',', ')']).parse::<u32>().ok())
+                .filter(|&y| (2000..=2100).contains(&y));
+            if day == 0 || day > days_in_month(year, month) {
+                return None;
+            }
+            return Some((
+                WaveDate {
+                    year,
+                    month,
+                    day,
+                    tz,
+                },
+                start_mins,
+            ));
+        }
+    }
+    None
+}
+
+fn line_clock(line: &str) -> Option<(u32, String)> {
+    let trimmed = line
+        .trim_start()
+        .trim_start_matches(['-', '*'])
+        .trim_start();
+    let first = trimmed.split_whitespace().next()?;
+    parse_hhmm(first)
+}
+
+fn inline_survey_date(line: &str) -> Option<String> {
+    let clock = line_clock(line).map(|(_, s)| s);
+    for tok in line.split_whitespace() {
+        let clean = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != ':');
+        if let Some((date, _)) = parse_iso_date(clean) {
+            return Some(date.format(clock.as_deref()));
+        }
+    }
+    None
+}
+
+fn survey(line: &str, date: Option<&str>) -> Option<J> {
     let (scope, tail) = line.rsplit_once("desktop-studio ")?;
     if !scope.contains("Survey") {
         return None;
@@ -94,16 +275,43 @@ fn survey(line: &str) -> Option<J> {
     if total != failed {
         return None;
     }
-    Some(
-        object! {"passed":n(ok),"failed":n(failed),"classes":J::Arr(classes),
-        "scope":s(scope.rsplit_once("Survey").map_or("",|(_,b)|b).trim_matches([' ',':']))},
-    )
+    Some(object! {
+        "passed": n(ok),
+        "failed": n(failed),
+        "classes": J::Arr(classes),
+        "scope": s(scope.rsplit_once("Survey").map_or("", |(_, b)| b).trim_matches([' ', ':'])),
+        "date": date.map(s).unwrap_or(J::Null),
+    })
 }
+
 fn state(raw: &str) -> J {
     let mut lines = Vec::new();
     let mut measured = J::Null;
+    let mut wave_date: Option<WaveDate> = None;
+    let mut last_mins: Option<u32> = None;
+    let mut day_offset = 0u32;
     for line in raw.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        if let Some(v) = survey(line) {
+        if line.starts_with('#') {
+            if let Some((parsed_date, start_mins)) = parse_started_header(line) {
+                wave_date = Some(parsed_date);
+                last_mins = start_mins;
+                day_offset = 0;
+            }
+        } else if let Some((mins, _)) = line_clock(line) {
+            if let Some(prev) = last_mins {
+                if mins < prev {
+                    day_offset += 1;
+                }
+            }
+            last_mins = Some(mins);
+        }
+        let resolved_date = inline_survey_date(line).or_else(|| {
+            let mut d = wave_date.clone()?;
+            d.advance_days(day_offset);
+            let hhmm = line_clock(line).map(|(_, t)| t);
+            Some(d.format(hhmm.as_deref()))
+        });
+        if let Some(v) = survey(line, resolved_date.as_deref()) {
             measured = v;
         }
         lines.push(s(broadsword::scrub::redact_patterns(line)));
@@ -126,23 +334,183 @@ fn u64_field(v: &J, key: &str) -> Option<u64> {
     }
 }
 
+#[derive(Default)]
+struct TargetSection {
+    name: Option<String>,
+    expected_tests: Option<u64>,
+    has_result: bool,
+    has_failed_result: bool,
+    has_rerun: bool,
+    rerun_target: Option<String>,
+    proc_target: Option<String>,
+    proc_crash: Option<String>,
+}
+
+fn parse_target_banner(line: &str) -> Option<String> {
+    let trimmed_end = line.trim_end();
+    let stripped = trimmed_end.trim_start();
+    if stripped.len() == trimmed_end.len() {
+        return None;
+    }
+    if let Some(rest) = stripped.strip_prefix("Running ") {
+        if rest.contains(" (") && rest.ends_with(')') {
+            return Some(rest.split(" (").next().unwrap_or(rest).trim().to_owned());
+        }
+    }
+    if stripped.starts_with("Doc-tests ") {
+        return Some(stripped.to_owned());
+    }
+    None
+}
+
+fn parse_running_header(trimmed: &str) -> Option<u64> {
+    let rest = trimmed.strip_prefix("running ")?;
+    let count = rest
+        .strip_suffix(" tests")
+        .or_else(|| rest.strip_suffix(" test"))?;
+    count.parse::<u64>().ok()
+}
+
+fn parse_rerun_target(trimmed: &str) -> Option<String> {
+    let rest = trimmed.strip_prefix("error: test failed, to rerun pass ")?;
+    let target = rest.trim().trim_matches('`');
+    (!target.is_empty()).then(|| target.to_owned())
+}
+
+fn parse_process_crash(trimmed: &str) -> Option<(Option<String>, String)> {
+    let rest = trimmed
+        .trim_start()
+        .strip_prefix("process didn't exit successfully: ")?;
+    if let Some(after_open) = rest.strip_prefix('`') {
+        if let Some((cmd, tail)) = after_open.split_once('`') {
+            let bin = cmd
+                .split_whitespace()
+                .next()
+                .and_then(|p| Path::new(p).file_name())
+                .map(|n| n.to_string_lossy().into_owned());
+            let detail = tail
+                .trim()
+                .trim_start_matches('(')
+                .trim_end_matches(')')
+                .trim();
+            let detail = if detail.is_empty() {
+                "process didn't exit successfully".to_owned()
+            } else {
+                detail.to_owned()
+            };
+            return Some((bin, detail));
+        }
+    }
+    Some((None, rest.trim().to_owned()))
+}
+
+fn parse_targets_failed(trimmed: &str) -> Option<u64> {
+    let rest = trimmed.strip_prefix("error: ")?;
+    let count = rest
+        .strip_suffix(" targets failed:")
+        .or_else(|| rest.strip_suffix(" target failed:"))
+        .or_else(|| rest.strip_suffix(" targets failed"))
+        .or_else(|| rest.strip_suffix(" target failed"))?;
+    count.parse::<u64>().ok()
+}
+
 fn test_log(raw: &str) -> J {
     let mut passed = 0u64;
     let mut failed = 0u64;
     let mut ignored = 0u64;
     let mut cases = Vec::new();
     let mut summaries = 0u64;
+    let mut seen_banner = false;
+    let mut current: Option<TargetSection> = None;
+    let mut accounted_failed_targets = 0u64;
+    let mut crashed_targets = 0u64;
+    let mut unaccounted = 0u64;
+    let mut crashed = Vec::new();
+    let mut targets_failed: Option<u64> = None;
+
+    let mut finish = |sec: TargetSection| {
+        let is_crashed = sec.proc_crash.is_some()
+            || (sec.expected_tests.is_some() && !sec.has_result)
+            || (sec.has_rerun && !sec.has_failed_result);
+        if sec.has_failed_result || is_crashed {
+            accounted_failed_targets += 1;
+        }
+        if is_crashed {
+            crashed_targets += 1;
+            let missing_tests = if sec.has_result {
+                None
+            } else {
+                sec.expected_tests
+            };
+            if let Some(count) = missing_tests {
+                unaccounted += count;
+            }
+            let target = sec
+                .name
+                .or(sec.rerun_target)
+                .or(sec.proc_target)
+                .unwrap_or_else(|| "unknown target".to_owned());
+            let detail = sec.proc_crash.unwrap_or_else(|| {
+                if !sec.has_result {
+                    "no test result summary".to_owned()
+                } else {
+                    "target failed without failing test summary".to_owned()
+                }
+            });
+            crashed.push(object! {
+                "target": s(target),
+                "tests": missing_tests.map(n).unwrap_or(J::Null),
+                "detail": s(detail),
+            });
+        }
+    };
+
     for line in raw.lines() {
         let trimmed = line.trim_end();
+        if let Some(name) = parse_target_banner(line) {
+            if let Some(prev) = current.take() {
+                finish(prev);
+            }
+            seen_banner = true;
+            current = Some(TargetSection {
+                name: Some(name),
+                ..TargetSection::default()
+            });
+            continue;
+        }
+        if let Some(count) = parse_targets_failed(trimmed) {
+            if let Some(prev) = current.take() {
+                finish(prev);
+            }
+            targets_failed = Some(count);
+            continue;
+        }
         if let Some(case) = trimmed
             .strip_prefix("test ")
             .and_then(|v| v.strip_suffix(" ... FAILED"))
         {
             cases.push(s(case));
         }
+        if let Some(count) = parse_running_header(trimmed) {
+            if seen_banner {
+                let sec = current.get_or_insert_with(TargetSection::default);
+                if sec.expected_tests.is_none() {
+                    sec.expected_tests = Some(count);
+                }
+            } else {
+                if let Some(prev) = current.take() {
+                    finish(prev);
+                }
+                current = Some(TargetSection {
+                    expected_tests: Some(count),
+                    ..TargetSection::default()
+                });
+            }
+            continue;
+        }
         if let Some(result) = trimmed.strip_prefix("test result: ") {
             let mut fields = result.split_whitespace();
-            let Some("ok." | "FAILED.") = fields.next() else {
+            let Some(outcome @ ("ok." | "FAILED.")) = fields.next() else {
                 return J::Null;
             };
             for (label, total) in [
@@ -159,6 +527,61 @@ fn test_log(raw: &str) -> J {
                 *total += u64::from(value);
             }
             summaries += 1;
+            if !seen_banner && current.as_ref().is_some_and(|c| c.has_result) {
+                if let Some(prev) = current.take() {
+                    finish(prev);
+                }
+            }
+            let sec = current.get_or_insert_with(TargetSection::default);
+            sec.has_result = true;
+            if outcome == "FAILED." {
+                sec.has_failed_result = true;
+            }
+            continue;
+        }
+        if let Some(target) = parse_rerun_target(trimmed) {
+            if !seen_banner
+                && current
+                    .as_ref()
+                    .is_some_and(|c| c.has_result && !c.has_failed_result)
+            {
+                if let Some(prev) = current.take() {
+                    finish(prev);
+                }
+            }
+            let sec = current.get_or_insert_with(TargetSection::default);
+            sec.has_rerun = true;
+            if sec.rerun_target.is_none() {
+                sec.rerun_target = Some(target);
+            }
+            continue;
+        }
+        if let Some((proc_target, detail)) = parse_process_crash(trimmed) {
+            let sec = current.get_or_insert_with(TargetSection::default);
+            sec.proc_crash = Some(detail);
+            if sec.proc_target.is_none() {
+                sec.proc_target = proc_target;
+            }
+        }
+    }
+    if let Some(prev) = current.take() {
+        finish(prev);
+    }
+    if let Some(reported) = targets_failed {
+        if reported > accounted_failed_targets {
+            let extra = reported - accounted_failed_targets;
+            crashed_targets += extra;
+            crashed.push(object! {
+                "target": s(if extra == 1 {
+                    "1 unreported failed target"
+                } else {
+                    "unreported failed targets"
+                }),
+                "tests": J::Null,
+                "detail": s(format!(
+                    "Cargo reported {reported} failed target(s); {accounted_failed_targets} accounted in log"
+                )),
+            });
         }
     }
     let last = raw
@@ -171,15 +594,25 @@ fn test_log(raw: &str) -> J {
         .strip_prefix("exit=")
         .or_else(|| last.strip_prefix("EXIT="))
         .and_then(|v| v.parse::<i32>().ok());
-    object! {"passed":n(passed),"failed":n(failed),"ignored":n(ignored),"summaries":n(summaries),
-    "cases":J::Arr(cases),"exit":exit.map(|v|J::Num(v.to_string())).unwrap_or(J::Null)}
+    object! {
+        "passed": n(passed),
+        "failed": n(failed),
+        "ignored": n(ignored),
+        "summaries": n(summaries),
+        "crashed_targets": n(crashed_targets),
+        "unaccounted": n(unaccounted),
+        "targets_failed": targets_failed.map(n).unwrap_or(J::Null),
+        "crashed": J::Arr(crashed),
+        "cases": J::Arr(cases),
+        "exit": exit.map(|v| J::Num(v.to_string())).unwrap_or(J::Null),
+    }
 }
 
 /// Pick the newest usable desktop-studio Linux test log from evidence entries.
 ///
 /// Selection rule:
-/// 1. Eligible logs have a parsed `value` with `summaries > 0` and `passed + failed > 0`
-///    (skipping empty, compile-failed, or unparseable logs).
+/// 1. Eligible logs have a parsed `value` with either (`summaries > 0` and `passed + failed > 0`)
+///    or `crashed_targets > 0` (skipping empty, compile-failed, zero-test, or unparseable logs).
 /// 2. Confirmed runs (carrying an explicit `exit=`/`EXIT=` marker) take precedence over
 ///    unconfirmed/in-progress logs without an exit marker; if none are confirmed, fall
 ///    back to the newest eligible unconfirmed log.
@@ -196,7 +629,8 @@ fn pick_newest_test(candidates: &[(u128, J)]) -> Option<&J> {
             let summaries = u64_field(value, "summaries")?;
             let passed = u64_field(value, "passed")?;
             let failed = u64_field(value, "failed")?;
-            if summaries == 0 || passed.saturating_add(failed) == 0 {
+            let crashed_targets = u64_field(value, "crashed_targets").unwrap_or(0);
+            if (summaries == 0 || passed.saturating_add(failed) == 0) && crashed_targets == 0 {
                 return None;
             }
             let confirmed = matches!(value.get("exit"), Some(J::Num(_)));
@@ -225,7 +659,7 @@ fn python_log(raw: &str) -> J {
     object! {"ran":n(count), "verdict":s(verdict),"result":s(result)}
 }
 
-fn review(root: &Path) -> J {
+fn review(root: &Path, repos: &mut [artifacts::RepoIndex]) -> J {
     let mut waves = Vec::new();
     let mut test_entries = Vec::new();
     let mut history = Vec::new();
@@ -240,10 +674,23 @@ fn review(root: &Path) -> J {
                 .into_iter()
                 .filter(|p| p.to_string_lossy().ends_with("-evidence"))
             {
+                let job_tag = job
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(|n| n.strip_suffix("-evidence"))
+                    .filter(|t| !t.is_empty());
+                let job_origin = job_tag
+                    .and_then(|tag| artifacts::resolve_tag_origin("evidence", tag, "Forge", repos))
+                    .map(|o| o.to_json())
+                    .unwrap_or(J::Null);
                 for path in entries(&job) {
                     let name = path.file_name().unwrap().to_string_lossy();
                     if name.contains("desktop-studio") && name.ends_with(".log") {
-                        test_entries.push((mtime_ns(&path), source(root, &path, test_log)));
+                        let mut record = source(root, &path, test_log);
+                        if let J::Obj(fields) = &mut record {
+                            fields.push(("origin".into(), job_origin.clone()));
+                        }
+                        test_entries.push((mtime_ns(&path), record));
                     }
                     if matches!(
                         name.as_ref(),
@@ -425,13 +872,17 @@ pub fn snapshot(root: &Path) -> J {
         "decisions":source(root,&root.join("ROADMAP.md"),|raw|J::Arr(raw.split_once("## Open decisions").map_or("",|(_,t)|t).lines().skip(1).filter(|l|!l.is_empty()).map(s).collect())),
         "progress":source(root,&root.join("PROGRESS.md"),|raw|J::Arr(raw.split("\n## ").skip(1).take(8).map(|v|s(v.trim())).collect()))
     };
+    let mut repo_index = artifacts::load_repos(root);
+    let rev = review(root, &mut repo_index);
+    let apps = artifacts::catalog_with_repos(root, &mut repo_index);
+    let other = artifacts::other_targets_with_repos(root, &mut repo_index);
     object! {
         "time":n(now()),"root":s(root.display()),"home":s(home().display()),
-        "docs":docs,"review":review(root),
+        "docs":docs,"review":rev,
         "usage":source(root,&root.join("review/usage-log.jsonl"),usage),
         "chores":source(root,&root.join("review/chore-log.md"),|raw|J::Arr(raw.rsplit("\n### ").take(8).map(|v|s(broadsword::scrub::redact_patterns(v.trim()))).collect())),
         "repos":object!{"Broadsword":repo(root),"Forge":repo(&root.join("projects/forge"))},
-        "apps":artifacts::catalog(root),"other":artifacts::other_targets(root),"native":sdk::inventory(root)
+        "apps":apps,"other":other,"native":sdk::inventory(root)
     }
 }
 
@@ -441,15 +892,46 @@ mod tests {
     #[test]
     fn wave_classes_are_measured_and_balanced() {
         let line="22:45 W5N desktop-studio tests. Survey (measured, W5K tree, forge 8108fb8e): desktop-studio 342 ok / 28 failed on Linux; classes = 21 unstaged native SDK (ffmpeg/OCIO/lldb), 4 OffScreen/Win32, 3 package-game .exe name. W5M done.";
-        let wave = state(&format!("# Wave\n{line}\nLater entry"));
+        let wave = state(&format!(
+            "# Wave 5 state (started 12:55 PST Dec 15)\n{line}\nLater entry"
+        ));
         let v = wave.get("survey").unwrap();
         assert_eq!(v.get("passed"), Some(&n(342)));
         assert_eq!(v.get("failed"), Some(&n(28)));
+        assert_eq!(field(v, "date"), "Dec 15, 22:45 PST");
         assert!(
             matches!(v.get("classes"),Some(J::Arr(a)) if a.len()==3 && field(&a[2],"label")=="package-game .exe name")
         );
-        assert!(survey(&line.replace("28 failed", "29 failed")).is_none());
-        assert!(survey("desktop-studio planned").is_none());
+        assert!(survey(&line.replace("28 failed", "29 failed"), None).is_none());
+        assert!(survey("desktop-studio planned", None).is_none());
+
+        // Midnight rollover advances the date rather than reusing the header day or STATE.md mtime.
+        let rolled = state(&format!(
+            "# Wave 5 state (started 23:20 PST Dec 15)\n- 23:50 prep\n- 00:15 {}",
+            line.trim_start_matches("22:45 ")
+        ));
+        assert_eq!(
+            field(rolled.get("survey").unwrap(), "date"),
+            "Dec 16, 00:15 PST"
+        );
+
+        // ISO started header and missing date cases.
+        let iso = state(&format!(
+            "# followups state (started 2026-12-15T23:29:06Z ; box clock)\n{line}"
+        ));
+        assert_eq!(
+            field(iso.get("survey").unwrap(), "date"),
+            "Dec 16, 2026, 22:45 UTC"
+        );
+
+        // Inline ISO date on the survey line itself takes precedence.
+        let inline = state(
+            "# Wave\n2026-12-14 22:45 Survey (measured): desktop-studio 342 ok / 28 failed on Linux; classes = 21 unstaged native SDK (ffmpeg/OCIO/lldb), 4 OffScreen/Win32, 3 package-game .exe name.",
+        );
+        assert_eq!(field(inline.get("survey").unwrap(), "date"), "Dec 14, 2026");
+
+        let nodate = state(&format!("# Wave\n{line}"));
+        assert_eq!(nodate.get("survey").unwrap().get("date"), Some(&J::Null));
     }
     #[test]
     fn usage_keeps_missing_tokens_and_counts_damaged_lines() {
@@ -508,39 +990,156 @@ mod tests {
     }
 
     #[test]
-    fn cargo_test_log_parses_real_multi_target_and_rejects_malformed() {
-        let real = concat!(
-            "running 31 tests\r\n",
-            "test smoke_session_covers_all_9_studios_zero_copy_win32 ... FAILED\r\n",
-            "test win32_window_records_explicit_presenter_mode ... FAILED\r\n",
-            "test result: FAILED. 29 passed; 2 failed; 1 ignored; 0 measured; 0 filtered out; finished in 30.28s\r\n",
-            "error: test failed, to rerun pass `-p desktop-studio --test live_material`\r\n",
-            "  process didn't exit successfully: `live_material` (signal: 11, SIGSEGV)\r\n",
-            "test result: ok. 330 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 12.10s\r\n",
-            "   Doc-tests desktop_studio\r\n",
-            "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\r\n",
-            "error: 2 targets failed:\r\n",
-            "exit=101  \r\n"
+    fn cargo_test_log_counts_crashed_targets_from_verbatim_after2_excerpt() {
+        // Verbatim excerpt from review/team-wave5/W5N-evidence/after2-desktop-studio-test.log
+        // (lines 428-473): passing hero_workflow, SIGSEGV-crashed live_material with no
+        // `test result:` summary, and failing live_viewport.
+        let verbatim_excerpt = concat!(
+            "     Running tests/hero_workflow.rs (/home/theobeast/.cache/bs-target-W5N/debug/build/desktop-studio/bdba1dee08ca78b0/out/hero_workflow-bdba1dee08ca78b0)\n",
+            "\n",
+            "running 5 tests\n",
+            "test invalid_drafts_and_stale_sources_do_not_change_the_live_material ... ok\n",
+            "test saved_roles_and_shape_are_validated_before_loading ... ok\n",
+            "test node_budget_and_recreated_asset_are_enforced_before_an_edit ... ok\n",
+            "test equal_color_paint_is_an_override_after_reload_and_parameter_edits ... ok\n",
+            "test rewire_paint_reopen_edit_and_undo_reach_both_views_and_glb ... ok\n",
+            "\n",
+            "test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.42s\n",
+            "\n",
+            "     Running tests/live_material.rs (/home/theobeast/.cache/bs-target-W5N/debug/build/desktop-studio/4672d1885d88c577/out/live_material-4672d1885d88c577)\n",
+            "\n",
+            "running 4 tests\n",
+            "error: test failed, to rerun pass `-p desktop-studio --test live_material`\n",
+            "\n",
+            "Caused by:\n",
+            "  process didn't exit successfully: `/home/theobeast/.cache/bs-target-W5N/debug/build/desktop-studio/4672d1885d88c577/out/live_material-4672d1885d88c577` (signal: 11, SIGSEGV: invalid memory reference)\n",
+            "     Running tests/live_viewport.rs (/home/theobeast/.cache/bs-target-W5N/debug/build/desktop-studio/aeca7ac51fc4ab96/out/live_viewport-aeca7ac51fc4ab96)\n",
+            "\n",
+            "running 6 tests\n",
+            "test watched_cache::watched_cache_lock_failure_does_not_consume_an_edit ... ok\n",
+            "test watched_cache::watched_cache_preserves_a_shared_digest_until_the_last_file_is_gone ... ok\n",
+            "test watched_cache::watched_cache_retires_only_the_outgoing_revision ... ok\n",
+            "test section17_decoupled_background_jobs_survive_window_minimize_and_close ... FAILED\n",
+            "test section17_asset_watcher_live_reload_derived_cache_and_persistence has been running for over 60 seconds\n",
+            "test section17_camera_nav_ray_pick_gizmo_material_and_aovs has been running for over 60 seconds\n",
+            "test section17_asset_watcher_live_reload_derived_cache_and_persistence ... ok\n",
+            "test section17_camera_nav_ray_pick_gizmo_material_and_aovs ... ok\n",
+            "\n",
+            "failures:\n",
+            "\n",
+            "---- section17_decoupled_background_jobs_survive_window_minimize_and_close stdout ----\n",
+            "FORGE_ADAPTER\tvulkan\tfalse\tNVIDIA GeForce RTX 4050 Laptop GPU\n",
+            "\n",
+            "thread 'section17_decoupled_background_jobs_survive_window_minimize_and_close' (3782868) panicked at host/desktop-studio/tests/live_viewport.rs:226:6:\n",
+            "open offscreen window: \"OffScreen is unsupported on Linux; use a headless host\"\n",
+            "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n",
+            "\n",
+            "\n",
+            "failures:\n",
+            "    section17_decoupled_background_jobs_survive_window_minimize_and_close\n",
+            "\n",
+            "test result: FAILED. 5 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 95.43s\n",
+            "\n",
+            "error: test failed, to rerun pass `-p desktop-studio --test live_viewport`\n",
         );
-        let parsed = test_log(real);
-        assert_eq!(parsed.get("passed"), Some(&n(359)));
-        assert_eq!(parsed.get("failed"), Some(&n(2)));
-        assert_eq!(parsed.get("ignored"), Some(&n(2)));
-        assert_eq!(parsed.get("summaries"), Some(&n(3)));
-        assert_eq!(parsed.get("exit"), Some(&n(101)));
+        let parsed = test_log(verbatim_excerpt);
+        assert_eq!(parsed.get("passed"), Some(&n(10)));
+        assert_eq!(parsed.get("failed"), Some(&n(1)));
+        assert_eq!(parsed.get("ignored"), Some(&n(0)));
+        assert_eq!(parsed.get("summaries"), Some(&n(2)));
+        assert_eq!(parsed.get("crashed_targets"), Some(&n(1)));
+        assert_eq!(parsed.get("unaccounted"), Some(&n(4)));
         assert_eq!(
             parsed.get("cases"),
-            Some(&J::Arr(vec![
-                s("smoke_session_covers_all_9_studios_zero_copy_win32"),
-                s("win32_window_records_explicit_presenter_mode"),
-            ]))
+            Some(&J::Arr(vec![s(
+                "section17_decoupled_background_jobs_survive_window_minimize_and_close"
+            )]))
         );
+        let Some(J::Arr(crashed)) = parsed.get("crashed") else {
+            panic!("expected crashed target list");
+        };
+        assert_eq!(crashed.len(), 1);
+        assert_eq!(field(&crashed[0], "target"), "tests/live_material.rs");
+        assert_eq!(crashed[0].get("tests"), Some(&n(4)));
+        assert!(field(&crashed[0], "detail").contains("SIGSEGV"));
 
         assert_eq!(test_log("test result: bogus"), J::Null);
         assert_eq!(test_log("test result: ok. nope passed;"), J::Null);
         let empty = test_log("error: could not compile `desktop-studio`\nexit=101");
         assert_eq!(empty.get("summaries"), Some(&n(0)));
+        assert_eq!(empty.get("crashed_targets"), Some(&n(0)));
+        assert_eq!(empty.get("unaccounted"), Some(&n(0)));
         assert_eq!(empty.get("exit"), Some(&n(101)));
+    }
+
+    #[test]
+    fn cargo_test_log_crosschecks_targets_failed_and_handles_nested_children() {
+        // 1. Unmatched `running N tests` header with no `test result:` and no signal line.
+        let truncated = concat!(
+            "     Running tests/live_material.rs (/tmp/out/live_material)\n",
+            "\n",
+            "running 4 tests\n",
+            "     Running tests/wear_material.rs (/tmp/out/wear_material)\n",
+            "\n",
+            "running 2 tests\n",
+            "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s\n",
+            "exit=101\n",
+        );
+        let r = test_log(truncated);
+        assert_eq!(r.get("passed"), Some(&n(2)));
+        assert_eq!(r.get("crashed_targets"), Some(&n(1)));
+        assert_eq!(r.get("unaccounted"), Some(&n(4)));
+
+        // 2. Cross-check against `error: N targets failed:` catches unreported failed targets.
+        let mismatch = concat!(
+            "     Running tests/live_viewport.rs (/tmp/out/live_viewport)\n",
+            "running 6 tests\n",
+            "test result: FAILED. 5 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.00s\n",
+            "error: test failed, to rerun pass `-p desktop-studio --test live_viewport`\n",
+            "error: 3 targets failed:\n",
+            "    `-p desktop-studio --test desktop_studio`\n",
+            "    `-p desktop-studio --test live_material`\n",
+            "    `-p desktop-studio --test live_viewport`\n",
+            "exit=101\n",
+        );
+        let m = test_log(mismatch);
+        assert_eq!(m.get("targets_failed"), Some(&n(3)));
+        assert_eq!(m.get("crashed_targets"), Some(&n(2)));
+
+        // 3. Verbatim excerpt of nested child `running 1 test` inside passing project_recovery.rs
+        // (after2-desktop-studio-test.log lines 633-645): must NOT be flagged as crashed.
+        let nested_ok = concat!(
+            "     Running tests/project_recovery.rs (/home/theobeast/.cache/bs-target-W5N/debug/build/desktop-studio/64677ba2459bc073/out/project_recovery-64677ba2459bc073)\n",
+            "\n",
+            "running 5 tests\n",
+            "\n",
+            "running 1 test\n",
+            "test a_file_created_since_start_is_never_clobbered_by_an_initial_save ... ok\n",
+            "test an_older_editor_cannot_overwrite_a_newer_model_even_with_the_same_size ... ok\n",
+            "test a_close_conflict_keeps_both_revisions_and_protects_other_recovery_slots ... ok\n",
+            "test script_checkpoint_reopens_an_incomplete_draft_without_publishing_it ... ok\n",
+            "test reopen_after_interruption_with_paint_model_redo_and_an_unassigned_graph ... ok\n",
+            "\n",
+            "test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.62s\n",
+            "exit=0\n",
+        );
+        let ok = test_log(nested_ok);
+        assert_eq!(ok.get("passed"), Some(&n(5)));
+        assert_eq!(ok.get("crashed_targets"), Some(&n(0)));
+        assert_eq!(ok.get("unaccounted"), Some(&n(0)));
+
+        // 4. Unsectioned snippet (no `Running ...` banner): `running 4 tests` + SIGSEGV still counted.
+        let no_banner = concat!(
+            "running 4 tests\n",
+            "error: test failed, to rerun pass `-p desktop-studio --test live_material`\n",
+            "  process didn't exit successfully: `/tmp/live_material` (signal: 11, SIGSEGV)\n",
+            "exit=101\n",
+        );
+        let nb = test_log(no_banner);
+        assert_eq!(nb.get("summaries"), Some(&n(0)));
+        assert_eq!(nb.get("crashed_targets"), Some(&n(1)));
+        assert_eq!(nb.get("unaccounted"), Some(&n(4)));
+        assert_eq!(nb.get("exit"), Some(&n(101)));
     }
 
     #[test]
@@ -622,6 +1221,22 @@ mod tests {
             "review/team-wave5/W5N-evidence/after2-desktop-studio-test.log"
         );
 
+        // Crashed-only confirmed log (0 summaries, 1 crashed target) is still eligible.
+        let crashed_only = mk(
+            "review/team-wave5/W5R-evidence/crashed-desktop-studio.log",
+            1_700_000_970_000_000_000,
+            "running 4 tests\n  process didn't exit successfully: `live_material` (signal: 11, SIGSEGV)\nexit=101",
+        );
+        let picked_crash = pick_newest_test(&[newer_empty.clone(), crashed_only]).unwrap();
+        assert_eq!(
+            field(picked_crash, "source"),
+            "review/team-wave5/W5R-evidence/crashed-desktop-studio.log"
+        );
+        assert_eq!(
+            picked_crash.get("value").unwrap().get("crashed_targets"),
+            Some(&n(1))
+        );
+
         // Empty or unparseable candidates yield None.
         assert!(pick_newest_test(&[newer_empty, newer_zero_tests]).is_none());
     }
@@ -653,7 +1268,7 @@ mod tests {
         )
         .unwrap();
 
-        let rev = review(&dir);
+        let rev = review(&dir, &mut []);
         let latest = rev.get("latest_test").unwrap();
         assert_eq!(
             field(latest, "source"),

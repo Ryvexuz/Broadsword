@@ -543,6 +543,13 @@ button.run:hover:not(:disabled) {
   stroke-linecap: round;
   filter: drop-shadow(0 0 4px #ff752740);
 }
+.ring.crashed .arc {
+  stroke: var(--red);
+  filter: drop-shadow(0 0 4px #ff838540);
+}
+.ring.crashed strong {
+  color: var(--red);
+}
 .ring strong {
   font-size: 32px;
   letter-spacing: -0.05em;
@@ -579,6 +586,7 @@ button.run:hover:not(:disabled) {
   gap: 18px;
   font-size: 14px;
   color: #e2e3e7;
+  flex-wrap: wrap;
 }
 .stats span {
   gap: 6px;
@@ -589,8 +597,17 @@ button.run:hover:not(:disabled) {
 .stats span + span svg {
   color: var(--red);
 }
+.stats span.crashed {
+  color: var(--amber);
+}
+.stats span.crashed svg {
+  color: var(--red);
+}
 .stats span.ignored svg {
   color: var(--soft);
+}
+.hero .origin {
+  margin: 0 0 10px;
 }
 .reading .link {
   margin-top: 14px;

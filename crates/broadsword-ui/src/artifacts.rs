@@ -240,7 +240,7 @@ struct BranchInfo {
     head: String,
 }
 
-struct RepoIndex {
+pub(crate) struct RepoIndex {
     name: &'static str,
     dir: PathBuf,
     worktrees: Vec<WorktreeInfo>,
@@ -249,7 +249,7 @@ struct RepoIndex {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Origin {
+pub(crate) struct Origin {
     kind: &'static str,
     tag: Option<String>,
     worktree: Option<String>,
@@ -259,7 +259,7 @@ struct Origin {
 }
 
 impl Origin {
-    fn to_json(&self) -> J {
+    pub(crate) fn to_json(&self) -> J {
         object! {
             "kind": s(self.kind),
             "tag": self.tag.as_ref().map(s).unwrap_or(J::Null),
@@ -386,7 +386,7 @@ impl RepoIndex {
     }
 }
 
-fn load_repos(root: &Path) -> Vec<RepoIndex> {
+pub(crate) fn load_repos(root: &Path) -> Vec<RepoIndex> {
     let mut repos = Vec::new();
     let mut forge_fallback = None;
     if let Some(bs) = RepoIndex::load("Broadsword", root.to_owned()) {
@@ -440,6 +440,57 @@ fn worktree_matches_tag(wt_name: &str, tag: &str) -> bool {
             .is_some_and(|base| wt_name == base)
 }
 
+pub(crate) fn resolve_tag_origin(
+    kind: &'static str,
+    tag: &str,
+    preferred: &str,
+    repos: &mut [RepoIndex],
+) -> Option<Origin> {
+    let mut order: Vec<usize> = (0..repos.len()).collect();
+    order.sort_by_key(|&i| usize::from(repos[i].name != preferred));
+
+    for &idx in &order {
+        if let Some(wt) = repos[idx]
+            .worktrees
+            .iter()
+            .find(|w| worktree_matches_tag(&w.name, tag))
+            .cloned()
+        {
+            let unmerged = wt
+                .head
+                .as_deref()
+                .and_then(|sha| repos[idx].is_unmerged(sha));
+            return Some(Origin {
+                kind,
+                tag: Some(tag.to_owned()),
+                worktree: Some(wt.name),
+                branch: wt.branch,
+                repo: Some(repos[idx].name),
+                unmerged,
+            });
+        }
+    }
+    for &idx in &order {
+        if let Some(br) = repos[idx]
+            .branches
+            .iter()
+            .find(|b| branch_matches_tag(&b.name, tag))
+            .cloned()
+        {
+            let unmerged = repos[idx].is_unmerged(&br.head);
+            return Some(Origin {
+                kind,
+                tag: Some(tag.to_owned()),
+                worktree: None,
+                branch: Some(br.name),
+                repo: Some(repos[idx].name),
+                unmerged,
+            });
+        }
+    }
+    None
+}
+
 fn resolve_origin(root: &Path, id: &str, path: &Path, repos: &mut [RepoIndex]) -> Origin {
     if path.starts_with(root.join("build")) {
         return Origin {
@@ -448,7 +499,7 @@ fn resolve_origin(root: &Path, id: &str, path: &Path, repos: &mut [RepoIndex]) -
             worktree: None,
             branch: None,
             repo: None,
-            unmerged: Some(false),
+            unmerged: None,
         };
     }
 
@@ -458,47 +509,8 @@ fn resolve_origin(root: &Path, id: &str, path: &Path, repos: &mut [RepoIndex]) -
         } else {
             "Forge"
         };
-        let mut order: Vec<usize> = (0..repos.len()).collect();
-        order.sort_by_key(|&i| usize::from(repos[i].name != preferred));
-
-        for &idx in &order {
-            if let Some(wt) = repos[idx]
-                .worktrees
-                .iter()
-                .find(|w| worktree_matches_tag(&w.name, &tag))
-                .cloned()
-            {
-                let unmerged = wt
-                    .head
-                    .as_deref()
-                    .and_then(|sha| repos[idx].is_unmerged(sha));
-                return Origin {
-                    kind: "cache",
-                    tag: Some(tag),
-                    worktree: Some(wt.name),
-                    branch: wt.branch,
-                    repo: Some(repos[idx].name),
-                    unmerged,
-                };
-            }
-        }
-        for &idx in &order {
-            if let Some(br) = repos[idx]
-                .branches
-                .iter()
-                .find(|b| branch_matches_tag(&b.name, &tag))
-                .cloned()
-            {
-                let unmerged = repos[idx].is_unmerged(&br.head);
-                return Origin {
-                    kind: "cache",
-                    tag: Some(tag),
-                    worktree: None,
-                    branch: Some(br.name),
-                    repo: Some(repos[idx].name),
-                    unmerged,
-                };
-            }
+        if let Some(origin) = resolve_tag_origin("cache", &tag, preferred, repos) {
+            return origin;
         }
         return Origin {
             kind: "cache",
@@ -547,9 +559,14 @@ fn resolve_origin(root: &Path, id: &str, path: &Path, repos: &mut [RepoIndex]) -
 }
 
 // Inventory only. Deliberately separate from the runnable command allow-list.
+#[allow(dead_code)]
 pub fn other_targets(root: &Path) -> J {
-    let dirs = search(root);
     let mut repos = load_repos(root);
+    other_targets_with_repos(root, &mut repos)
+}
+
+pub(crate) fn other_targets_with_repos(root: &Path, repos: &mut [RepoIndex]) -> J {
+    let dirs = search(root);
     let targets = [
         (
             "broadsword-game",
@@ -594,7 +611,7 @@ pub fn other_targets(root: &Path) -> J {
                 let (path, problem) = locate(&dirs, id);
                 let origin = path
                     .as_deref()
-                    .map(|p| resolve_origin(root, id, p, &mut repos).to_json())
+                    .map(|p| resolve_origin(root, id, p, repos).to_json())
                     .unwrap_or(J::Null);
                 object! {
                     "id":s(id), "reason":s(problem.unwrap_or(reason)),
@@ -607,9 +624,14 @@ pub fn other_targets(root: &Path) -> J {
     )
 }
 
+#[allow(dead_code)]
 pub fn catalog(root: &Path) -> J {
-    let dirs = search(root);
     let mut repos = load_repos(root);
+    catalog_with_repos(root, &mut repos)
+}
+
+pub(crate) fn catalog_with_repos(root: &Path, repos: &mut [RepoIndex]) -> J {
+    let dirs = search(root);
     J::Arr(
         IDS.iter()
             .filter_map(|id| {
@@ -617,7 +639,7 @@ pub fn catalog(root: &Path) -> J {
                 let origin = a
                     .path
                     .as_deref()
-                    .map(|p| resolve_origin(root, id, p, &mut repos).to_json())
+                    .map(|p| resolve_origin(root, id, p, repos).to_json())
                     .unwrap_or(J::Null);
                 Some(object! {
                     "id":s(id), "args":s(a.demo.args.join(" ")), "cwd":s(a.demo.dir.display()),
@@ -820,7 +842,7 @@ mod tests {
 
         let mut repos = vec![RepoIndex::load("Broadsword", repo_dir.clone()).unwrap()];
 
-        // 1. Binary in root/build/ -> kind "build", not unmerged.
+        // 1. Binary in root/build/ -> kind "build", unmerged is None (unchecked).
         let from_build = resolve_origin(
             &repo_dir,
             "broadsword",
@@ -828,7 +850,7 @@ mod tests {
             &mut repos,
         );
         assert_eq!(from_build.kind, "build");
-        assert_eq!(from_build.unmerged, Some(false));
+        assert_eq!(from_build.unmerged, None);
 
         // 2. Agent cache matching unmerged worktree -> shows branch + worktree + unmerged=true.
         let from_unmerged_cache = resolve_origin(
@@ -902,6 +924,14 @@ mod tests {
         );
         assert_eq!(no_origin.branch.as_deref(), Some("linux/neon/W5S-r"));
         assert_eq!(no_origin.unmerged, None);
+
+        // 7. Evidence job tag origin resolves unmerged vs merged worktree status.
+        let ev_unmerged = resolve_tag_origin("evidence", "W5S", "Broadsword", &mut repos).unwrap();
+        assert_eq!(ev_unmerged.kind, "evidence");
+        assert_eq!(ev_unmerged.branch.as_deref(), Some("linux/neon/W5S-r"));
+        assert_eq!(ev_unmerged.unmerged, Some(true));
+        let ev_merged = resolve_tag_origin("evidence", "W5L2", "Broadsword", &mut repos).unwrap();
+        assert_eq!(ev_merged.unmerged, Some(false));
 
         fs::remove_dir_all(&base).unwrap();
     }
