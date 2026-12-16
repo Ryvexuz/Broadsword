@@ -6,5 +6,6 @@
     "thinking_tokens": 26625,
     "cache_read_tokens": 5117189,
     "total_tokens": 359554
-  }
+  },
+  "num_turns": 1
 }

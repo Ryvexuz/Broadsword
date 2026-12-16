@@ -1,9 +1,11 @@
 import hashlib
+import os
 from pathlib import Path
 import platform
 import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from . import sdk_build
 
@@ -48,6 +50,13 @@ relocated/program
         self.assertEqual(result["counts"]["elf"], 1)
         self.assertGreater(result["counts"]["system_libraries"], 0)
         self.assertEqual(Path(result["log_path"]).read_text().count("free -m"), 2)
+
+    def test_recipe_keeps_caller_lock_without_outer_flock(self):
+        shared = self.root / "caller.lock"
+        with patch.dict(os.environ, BROADSWORD_HEAVY_LOCK=str(shared)):
+            result = self.build(lock=False)
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(shared.is_file())
 
     def test_package_error(self):
         self.recipe.write_text("echo 'sudo apt-get install -y nasm ninja-build' >&2; exit 1")

@@ -24,10 +24,20 @@ class IndexTests(unittest.TestCase):
             self.assertIn(header["output"], output["INDEX.md"])
             args = functions[name].args
             self.assertEqual([a.arg for a in args.args + args.kwonlyargs], list(inspect.signature(fn).parameters))
-            for param in header["parameters"]:
+            defaults = ([None] * (len(args.args) - len(args.defaults)) + args.defaults + args.kw_defaults)
+            for param, arg, default in zip(header["parameters"], args.args + args.kwonlyargs,
+                                           defaults, strict=True):
+                real = inspect.signature(fn).parameters[arg.arg]
+                self.assertEqual(param["name"], arg.arg)
                 self.assertIn(param["meaning"], output["INDEX.md"])
-                self.assertTrue(param["type"])
-                self.assertIn("default", param)
+                self.assertEqual(param["type"], real.annotation)
+                self.assertEqual(ast.unparse(arg.annotation), real.annotation)
+                self.assertEqual(param["keyword_only"], real.kind == real.KEYWORD_ONLY)
+                self.assertEqual(param["required"], real.default is real.empty)
+                self.assertEqual(default is None, param["required"])
+                value = ast.literal_eval(default) if default is not None else None
+                self.assertEqual(value, None if param["required"] else real.default)
+                self.assertEqual(param["default"], json.loads(json.dumps(value)))
 
     def test_json_cli(self):
         with tempfile.TemporaryDirectory() as tmp:

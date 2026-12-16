@@ -36,5 +36,6 @@
     "fallback_credit": null
   },
   "is_error": false,
-  "result": "**Verdict for `a6185734` (linux/astra/W5B-r, on root main `b22f8e1`): CHANGES**"
+  "result": "**Verdict for `a6185734` (linux/astra/W5B-r, on root main `b22f8e1`): CHANGES**",
+  "num_turns": 24
 }

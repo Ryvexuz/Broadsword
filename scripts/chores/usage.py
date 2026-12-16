@@ -2,134 +2,167 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterable, Iterator, Sequence
 import json
 from pathlib import Path
-import re
 from typing import Any
 
+from ._accounting import record
 from ._common import ChoreResult, Location, LOG_HELP, Run, cli, header
+from ._ledger import ARCHIVE, DEFAULT_TARGET, append_rows, job_row
+
+_SESSIONS = "Optional local Codex sessions directory to recover cache and output from plain logs by session ID."
+_TARGET = "Append-only JSONL destination. A feed link lives beside it in feed/."
+_TOKENS = ("Input includes cache hits. Codex uses the last cumulative turn.completed input. "
+           "Claude adds cache creation and reads to input. cached uses Codex cached_input_tokens, "
+           "Claude cache_read_input_tokens or agy cache_read_tokens. agy adds cache reads to input "
+           "and maps thinking_tokens to reasoning. Output already includes reasoning. "
+           "Cache writes use Claude cache_creation_input_tokens or Codex cache_write_input_tokens. "
+           "Unknown fields are null. Plain Codex totals exclude cache hits unless a matching session is supplied.")
 
 
-def model_counts(data: dict[str, Any]) -> dict[str, int]:
-    """Keep provider field names. Cached and reasoning counts can overlap totals."""
-    counts = {k: v for k, v in data["usage"].items()
-              if k.endswith("_tokens") and type(v) is int}
-    # An input-only cache receipt does not establish the tokens used by a run.
-    if "input_tokens" in counts and "output_tokens" in counts and "total_tokens" not in counts:
-        counts["total_tokens"] = sum(counts.get(k, 0) for k in (
-            "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"))
-    if "duration_ms" in data:
-        counts["duration_ms"] = int(data["duration_ms"])
-    elif "duration_seconds" in data:
-        counts["duration_ms"] = round(data["duration_seconds"] * 1000)
-    return counts
-
-
-def _parse(text: str) -> tuple[str, dict[str, int], float | None]:
-    try:
-        obj = json.loads(text)
-    except json.JSONDecodeError:
-        obj = None
-    if (isinstance(obj, dict) and isinstance(obj.get("usage"), dict)
-            and obj.get("type") != "turn.completed"):
-        provider = "agy" if "duration_seconds" in obj or "thinking_tokens" in obj["usage"] else "Claude"
-        return provider, model_counts(obj), obj.get("total_cost_usd")
-
-    counts: Counter[str] = Counter()
-    for line in text.splitlines():
-        if "turn.completed" in line and line.lstrip().startswith("{"):
-            try:
-                event = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if event.get("type") == "turn.completed" and isinstance(event.get("usage"), dict):
-                counts.update(model_counts(event))
-                counts["turns"] += 1
-    if not counts:
-        totals = re.findall(r"(?im)^tokens used[:\s]+([\d,]+)\s*$", text)
-        if totals:
-            counts["total_tokens"] = int(totals[-1].replace(",", ""))
-    return "Codex", dict(counts), None
-
-
-def _wall_ms(path: Path, duration: int | None) -> int | None:
-    start = path.with_suffix(".start")
-    if path.name == "codex.log" and not start.exists():
-        start = path.parent / "start.epoch"
-    end = path.with_suffix(".exit")
-    finish = (end if end.exists() else path).stat().st_mtime
-    if start.exists():
-        try:
-            return round((finish - float(start.read_text().strip())) * 1000)
-        except ValueError:
-            pass
-    if duration is not None:
-        return duration
-    # A single log mtime alone cannot tell us how long the run took.
-    for suffix in (".pid", ".prompt"):
-        marker = path.with_suffix(suffix)
-        if marker.exists() and marker.stat().st_mtime <= finish:
-            return round((finish - marker.stat().st_mtime) * 1000)
-    return None
-
-
-def _record(path: Path) -> dict[str, Any] | None:
-    provider, counts, cost = _parse(path.read_text(encoding="utf-8-sig", errors="replace"))
-    if "total_tokens" not in counts:
-        return None
-    wall = _wall_ms(path, counts.get("duration_ms"))
-    if wall is None or wall < 0:
-        wall = counts.get("duration_ms")
-    if wall is not None:
-        counts["wall_ms"] = wall
-    return dict(provider=provider, counts=counts, total_cost_usd=cost)
-
-
-@header("Provider token fields, total_tokens, duration_ms and wall_ms when known. Cost in key_lines and JSON log.",
-        path="One Claude/agy JSON or Codex JSONL/text log.", log_dir=LOG_HELP)
-def usage_log(path: Location, *, log_dir: Location | None = None) -> ChoreResult:
+@header("Provider fields, total_tokens, duration_ms and wall_ms when known. Cost in key_lines and JSON log. "
+        + _TOKENS, path="One Claude/agy JSON or Codex JSONL/text log.", sessions=_SESSIONS, log_dir=LOG_HELP)
+def usage_log(path: Location, *, sessions: Location | None = None, log_dir: Location | None = None) -> ChoreResult:
     """Read one agent run. wall_s times the parser, wall_ms times the agent."""
     run = Run("usage", log_dir)
     try:
-        record = _record(Path(path))
-        if not record:
+        data = record(Path(path), sessions=Path(sessions) if sessions else None)
+        if not data:
             raise ValueError("no recorded token usage")
-        run.write(json.dumps(record))
-        run.counts = record["counts"]
-        if record["total_cost_usd"] is not None:
-            run.lines.append(f"total_cost_usd={record['total_cost_usd']}")
-        return run.finish(f"{record['provider']} | {run.counts['total_tokens']:,} tokens")
+        run.write(json.dumps(data))
+        run.counts = data["counts"]
+        if data["total_cost_usd"] is not None:
+            run.lines.append(f"total_cost_usd={data['total_cost_usd']}")
+        label = "uncached tokens" if "uncached_total_tokens" in run.counts else "tokens"
+        return run.finish(f"{data['provider']} | {run.counts['total_tokens']:,} {label}")
     except (OSError, ValueError, TypeError) as exc:
         run.fail("usage", str(exc))
         return run.finish(Path(path).name)
 
 
-@header("runs and token total by relative path. Read log_path as JSONL for each run's full counts, timing and USD.",
-        review_dir="Root to search recursively for .json, .jsonl, .log, .txt and .out runs.", log_dir=LOG_HELP)
-def usage_scan(review_dir: Location, *, log_dir: Location | None = None) -> ChoreResult:
-    """Index recorded agent runs under review, including interrupted runs with usage."""
-    run = Run("usage-scan", log_dir)
-    root = Path(review_dir)
+def _records(run: Run, root: Path, paths: Iterable[Path],
+             sessions: Location | None) -> Iterator[tuple[Path, dict[str, Any]]]:
     if not root.is_dir():
         run.fail("scan", f"no directory {root}")
-    for path in sorted(root.rglob("*")):
+        return
+    for path in sorted(paths):
         if path.suffix.lower() not in {".json", ".jsonl", ".log", ".txt", ".out"} or not path.is_file():
             continue
         name = path.relative_to(root).as_posix()
         try:
-            record = _record(path)
+            data = record(path, sessions=Path(sessions) if sessions else None)
         except (OSError, ValueError, TypeError) as exc:
             run.write(json.dumps(dict(path=name, error=str(exc))))
             run.failure = "scan"
             if not run.lines:
                 run.lines.append(f"{name}: {exc}")
             continue
-        if record:
-            run.write(json.dumps(dict(path=name, **record)))
-            run.counts[name] = record["counts"]["total_tokens"]
-    run.counts["runs"] = len(run.counts)
-    return run.finish(f"{run.counts['runs']} runs | breakdown in JSONL")
+        if data:
+            yield path, data
+
+
+@header("Runs and total_tokens (all input plus output). Unresolved plain Codex totals appear separately "
+        "as uncached_total_tokens. Read log_path as JSONL for each run's path, counts, timing and USD.",
+        review_dir="Root to search recursively for .json, .jsonl, .log, .txt and .out runs.",
+        sessions=_SESSIONS, log_dir=LOG_HELP)
+def usage_scan(review_dir: Location, *, sessions: Location | None = None,
+               log_dir: Location | None = None) -> ChoreResult:
+    """Index recorded agent runs under review, including interrupted runs with usage."""
+    run = Run("usage-scan", log_dir)
+    root = Path(review_dir)
+    totals = Counter(runs=0, total_tokens=0)
+    for path, data in _records(run, root, root.rglob("*"), sessions):
+        run.write(json.dumps(dict(path=path.relative_to(root).as_posix(), **data)))
+        c = data["counts"]
+        totals["runs"] += 1
+        if "uncached_total_tokens" in c:
+            totals["uncached_total_tokens"] += c["uncached_total_tokens"]
+        else:
+            totals["total_tokens"] += c["total_tokens"]
+    run.counts = dict(totals)
+    return run.finish(f"{totals['runs']} runs | breakdown in JSONL")
+
+
+def _append(run: Run, target: Location, rows: list[dict[str, Any]]) -> None:
+    path = Path(target).expanduser()
+    written = append_rows(path, rows)
+    run.counts.update(appended=written, skipped=len(rows) - written)
+    run.lines.append(str(path))
+    for row in rows:
+        run.write(json.dumps(row))
+
+
+@header("Appended and skipped rows. Key lines give the ledger path. " + _TOKENS,
+        job_id="Agent job identifier.", agent="Agent name.", model="Model used.", chore_type="Job category.",
+        files="Output files in preference order. Uses the first with usage. With only a result or exit "
+        "code, logs the first file with null counters.",
+        start_file="Start epoch file. Defaults to the .start sibling.", exit_file="Exit code and finish mtime. "
+        "Defaults to the .exit sibling.", result="Override the verdict or exit-derived pass/fail.",
+        git_sha="Tip revision if known.", commands="Short command descriptions. Defaults to provider command.",
+        wait_s="Seconds waiting for a lock.", hold_s="Seconds holding the lock.", peak_rss_mb="Peak RSS in MB.",
+        backfilled="Historical job. Skip IDs already in the ledger.", target=_TARGET, sessions=_SESSIONS,
+        log_dir=LOG_HELP)
+def log_job(*, job_id: str, agent: str, model: str, chore_type: str, files: Sequence[Location],
+            start_file: Location | None = None, exit_file: Location | None = None,
+            result: str | None = None, git_sha: str | None = None, commands: Sequence[str] = (),
+            wait_s: float | None = None, hold_s: float | None = None, peak_rss_mb: float | None = None,
+            backfilled: bool = False, target: Location = DEFAULT_TARGET,
+            sessions: Location | None = None, log_dir: Location | None = None) -> ChoreResult:
+    """Append a finished job to the usage ledger. ok describes logging, independent of the job verdict."""
+    run = Run("log-job", log_dir)
+    try:
+        start = Path(start_file) if start_file else None
+        end = Path(exit_file) if exit_file else None
+        for file in files:
+            path = Path(file)
+            data = record(path, start, end, Path(sessions) if sessions else None)
+            if data:
+                break
+        else:
+            if not files:
+                raise ValueError("no job files")
+            path = Path(files[0])
+            if not result and not (end or path.with_suffix(".exit")).is_file():
+                raise ValueError("no recorded usage, result or exit code")
+            data = record(path, start, end, finished=True)
+            if data is None:
+                raise ValueError("no job record")
+        row = job_row(path, data, job_id=job_id, agent=agent, model=model, chore_type=chore_type,
+                      commands=commands, exit_file=exit_file, result=result, git_sha=git_sha, wait_s=wait_s,
+                      hold_s=hold_s, peak_rss_mb=peak_rss_mb, backfilled=backfilled)
+        _append(run, target, [row])
+        return run.finish(f"{job_id} | {row['result']} | {run.counts['appended']} appended")
+    except (OSError, ValueError, TypeError) as exc:
+        run.fail("log job", str(exc))
+        return run.finish(job_id)
+
+
+@header("Appended and skipped rows. Key lines give the ledger path. Same token definitions as log_job.",
+        review_dir="Archive containing team-wave* and chores-wave1.", target=_TARGET,
+        sessions=_SESSIONS, log_dir=LOG_HELP)
+def backfill(review_dir: Location, *, target: Location = DEFAULT_TARGET,
+             sessions: Location | None = None, log_dir: Location | None = None) -> ChoreResult:
+    """Append historical team jobs, CH1 and OP-C1 once. Qualify repeated names by wave."""
+    run = Run("backfill", log_dir)
+    root = Path(review_dir)
+    paths = list(root.glob("team-wave*/**/*"))
+    paths.extend(root / "chores-wave1" / name for name in ("CH1.log", "OP-C1.json"))
+    records = list(_records(run, root, paths, sessions))
+    names = Counter(p.stem for p, _ in records)
+    rows = []
+    try:
+        for path, data in records:
+            job = path.stem if names[path.stem] == 1 else path.relative_to(root).with_suffix("").as_posix()
+            agent, model, _ = ARCHIVE[data["provider"]]
+            kind = "review" if agent == "opus" else "implementation"
+            rows.append(job_row(path, data, job_id=job, agent=agent, model=data["model"] or model,
+                                chore_type=kind, backfilled=True))
+        _append(run, target, rows)
+    except (OSError, ValueError, TypeError) as exc:
+        run.fail("backfill", str(exc))
+    return run.finish(f"{len(records)} jobs | {run.counts.get('appended', 0)} appended")
 
 
 if __name__ == "__main__":
-    cli(usage_log, usage_scan)
+    cli(usage_log, usage_scan, log_job, backfill)

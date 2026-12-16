@@ -13,6 +13,9 @@ Each call returns a `ChoreResult` dictionary with `ok` (bool), `summary` (str),
 `counts` (str to int), `key_lines` (list of str), `wall_s` (seconds elapsed)
 and `log_path` (full output). Locations accept strings and pathlib paths.
 The module CLIs print one JSON result. Append `--help` for arguments.
+Place `--gh` or `--claude` last. The remaining arguments form the command prefix,
+including flags such as `python -c`. Full logs accumulate in `~/.cache/bs-chores/logs`
+or the selected log directory. The tools do not prune them.
 Run `python -B scripts/chores/gen_index.py` to refresh this index and the stub.
 Use `--check` to compare without writing.
 
@@ -20,26 +23,71 @@ Use `--check` to compare without writing.
 
 Read one agent run. wall_s times the parser, wall_ms times the agent.
 
-Provider token fields, total_tokens, duration_ms and wall_ms when known. Cost in key_lines and JSON log.
+Provider fields, total_tokens, duration_ms and wall_ms when known. Cost in key_lines and JSON log. Input includes cache hits. Codex uses the last cumulative turn.completed input. Claude adds cache creation and reads to input. cached uses Codex cached_input_tokens, Claude cache_read_input_tokens or agy cache_read_tokens. agy adds cache reads to input and maps thinking_tokens to reasoning. Output already includes reasoning. Cache writes use Claude cache_creation_input_tokens or Codex cache_write_input_tokens. Unknown fields are null. Plain Codex totals exclude cache hits unless a matching session is supplied.
 
 CLI `python -m scripts.chores.usage usage_log`
 
 | Argument | Type | Default | Meaning |
 |---|---|---|---|
 | `path` | `Location` | `required` | One Claude/agy JSON or Codex JSONL/text log. |
+| `sessions` | `Location \| None` | `None` | Optional local Codex sessions directory to recover cache and output from plain logs by session ID. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
 
 ## usage_scan
 
 Index recorded agent runs under review, including interrupted runs with usage.
 
-runs and token total by relative path. Read log_path as JSONL for each run's full counts, timing and USD.
+Runs and total_tokens (all input plus output). Unresolved plain Codex totals appear separately as uncached_total_tokens. Read log_path as JSONL for each run's path, counts, timing and USD.
 
 CLI `python -m scripts.chores.usage usage_scan`
 
 | Argument | Type | Default | Meaning |
 |---|---|---|---|
 | `review_dir` | `Location` | `required` | Root to search recursively for .json, .jsonl, .log, .txt and .out runs. |
+| `sessions` | `Location \| None` | `None` | Optional local Codex sessions directory to recover cache and output from plain logs by session ID. |
+| `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
+
+## log_job
+
+Append a finished job to the usage ledger. ok describes logging, independent of the job verdict.
+
+Appended and skipped rows. Key lines give the ledger path. Input includes cache hits. Codex uses the last cumulative turn.completed input. Claude adds cache creation and reads to input. cached uses Codex cached_input_tokens, Claude cache_read_input_tokens or agy cache_read_tokens. agy adds cache reads to input and maps thinking_tokens to reasoning. Output already includes reasoning. Cache writes use Claude cache_creation_input_tokens or Codex cache_write_input_tokens. Unknown fields are null. Plain Codex totals exclude cache hits unless a matching session is supplied.
+
+CLI `python -m scripts.chores.usage log_job`
+
+| Argument | Type | Default | Meaning |
+|---|---|---|---|
+| `job_id` | `str` | `required` | Agent job identifier. |
+| `agent` | `str` | `required` | Agent name. |
+| `model` | `str` | `required` | Model used. |
+| `chore_type` | `str` | `required` | Job category. |
+| `files` | `Sequence[Location]` | `required` | Output files in preference order. Uses the first with usage. With only a result or exit code, logs the first file with null counters. |
+| `start_file` | `Location \| None` | `None` | Start epoch file. Defaults to the .start sibling. |
+| `exit_file` | `Location \| None` | `None` | Exit code and finish mtime. Defaults to the .exit sibling. |
+| `result` | `str \| None` | `None` | Override the verdict or exit-derived pass/fail. |
+| `git_sha` | `str \| None` | `None` | Tip revision if known. |
+| `commands` | `Sequence[str]` | `()` | Short command descriptions. Defaults to provider command. |
+| `wait_s` | `float \| None` | `None` | Seconds waiting for a lock. |
+| `hold_s` | `float \| None` | `None` | Seconds holding the lock. |
+| `peak_rss_mb` | `float \| None` | `None` | Peak RSS in MB. |
+| `backfilled` | `bool` | `False` | Historical job. Skip IDs already in the ledger. |
+| `target` | `Location` | `'~/Desktop/Broadsword/review/usage-log.jsonl'` | Append-only JSONL destination. A feed link lives beside it in feed/. |
+| `sessions` | `Location \| None` | `None` | Optional local Codex sessions directory to recover cache and output from plain logs by session ID. |
+| `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
+
+## backfill
+
+Append historical team jobs, CH1 and OP-C1 once. Qualify repeated names by wave.
+
+Appended and skipped rows. Key lines give the ledger path. Same token definitions as log_job.
+
+CLI `python -m scripts.chores.usage backfill`
+
+| Argument | Type | Default | Meaning |
+|---|---|---|---|
+| `review_dir` | `Location` | `required` | Archive containing team-wave* and chores-wave1. |
+| `target` | `Location` | `'~/Desktop/Broadsword/review/usage-log.jsonl'` | Append-only JSONL destination. A feed link lives beside it in feed/. |
+| `sessions` | `Location \| None` | `None` | Optional local Codex sessions directory to recover cache and output from plain logs by session ID. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
 
 ## check_suite
@@ -105,8 +153,8 @@ CLI `python -m scripts.chores.publish`
 
 | Argument | Type | Default | Meaning |
 |---|---|---|---|
-| `repo` | `Location` | `required` | Local checkout. |
-| `paths` | `Sequence[Location]` | `required` | Git paths to stage against HEAD. |
+| `repo` | `Location` | `required` | Local checkout root. |
+| `paths` | `Sequence[Location]` | `required` | Git paths relative to the repo root, staged against HEAD. |
 | `message` | `str` | `required` | Commit message. |
 | `branch` | `str` | `required` | Local and remote branch name. |
 | `remote` | `str` | `'origin'` | Named Git remote. |
@@ -129,14 +177,14 @@ CLI `python -m scripts.chores.review`
 | `tip` | `str` | `'HEAD'` | Tip revision. |
 | `handoff` | `Location \| None` | `None` | Handoff file to copy. |
 | `extra_files` | `Sequence[Location]` | `()` | Additional files to copy. |
-| `claude` | `Sequence[str]` | `('claude',)` | Claude executable or argv prefix. |
+| `claude` | `Sequence[str]` | `('claude',)` | Claude argv prefix. Put last on CLI. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
 
 ## ci_status
 
 Report the latest run for a branch or one run by ID, saving failed logs.
 
-Jobs, failed jobs, first failed job and step, first panic or error, run URL. Failed runs use gh's --exit-status. Pending runs return immediately.
+Jobs, failed jobs, first failed job and step, first panic or error, run URL. Failed runs use gh's --exit-status. Pending runs set pending=1 and return immediately.
 
 CLI `python -m scripts.chores.ci`
 
@@ -145,5 +193,5 @@ CLI `python -m scripts.chores.ci`
 | `repo` | `Location` | `required` | Local checkout for gh. |
 | `branch` | `str \| None` | `None` | Branch to query, defaults to the current branch. |
 | `run_id` | `int \| None` | `None` | Explicit run ID instead of branch lookup. |
-| `gh` | `Sequence[str]` | `('gh',)` | GitHub CLI executable or argv prefix. |
+| `gh` | `Sequence[str]` | `('gh',)` | GitHub CLI argv prefix. Put last on CLI. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
