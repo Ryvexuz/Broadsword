@@ -91,6 +91,31 @@ cmake --install "$BUILD_DIR"
 bs_bundle_tbb
 bs_fix_rpaths "$INSTALL_PREFIX"
 
+# Prefer the sibling tools package. With discovery disabled, pxr exports
+# the build host's TBB headers and an empty location for the imported library.
+python3 -I -B - "$INSTALL_PREFIX/pxrConfig.cmake" "$BS_TOOLS" <<'PY'
+from pathlib import Path
+import sys
+
+config = Path(sys.argv[1])
+tools = sys.argv[2]
+text = config.read_text()
+for old, new in (
+    ('find_dependency(TBB 2022.3.0 CONFIG)',
+     'find_dependency(TBB 2022.3.0 CONFIG HINTS "${CMAKE_CURRENT_LIST_DIR}/../tools")'),
+    (f'_add_property(INTERFACE_INCLUDE_DIRECTORIES "{tools}/include")',
+     '_add_property(INTERFACE_INCLUDE_DIRECTORIES "${CMAKE_CURRENT_LIST_DIR}/../tools/include")'),
+    ('_add_property(IMPORTED_LOCATION "")',
+     '_add_property(IMPORTED_LOCATION "${CMAKE_CURRENT_LIST_DIR}/lib/libtbb.so.12")'),
+):
+    if text.count(old) != 1:
+        sys.exit(f"Expected exactly one {old!r} in {config}")
+    text = text.replace(old, new)
+if tools in text:
+    sys.exit(f"Unexpected remaining tools path in {config}")
+config.write_text(text)
+PY
+
 mkdir -p "${INSTALL_PREFIX}/share/licenses/openusd"
 cp "${SRC_DIR}/LICENSE.txt" "${SRC_DIR}/NOTICE.txt" "${INSTALL_PREFIX}/share/licenses/openusd/"
 
