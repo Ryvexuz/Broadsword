@@ -260,14 +260,20 @@ class SdkIdentityTests(unittest.TestCase):
             'import json; print(json.dumps({"elf": {"lib/sample": {"needed": []}}}))\n',
             encoding="utf-8", newline="\n",
         )
-        install_a = self.root / "alice-host/sdk" / f"{package}-{version}-linux-x86_64"
+        # Host A builds through a symlinked root (testing realpath mapping) and a random mktemp BUILD_ROOT.
+        alice_real = self.root / "alice-real"
+        install_a = alice_real / "sdk" / f"{package}-{version}-linux-x86_64"
         (install_a / "lib").mkdir(parents=True)
         (install_a / "lib/sample").write_bytes(b"payload")
+        (alice_real / "build").mkdir(parents=True)
+        (self.root / "alice-link").symlink_to(alice_real, target_is_directory=True)
 
         bash = Path(shutil.which("git")).parents[1] / "bin/bash.exe" if os.name == "nt" else "bash"
-        # Exercise bs_receipt write with host A paths, then verify from host B paths.
+        # Exercise bs_receipt write with host A paths (symlink + realpath + mktemp BUILD_ROOT),
+        # then verify reuse from host B paths with a different random mktemp BUILD_ROOT.
         harness = f"""
 set -euo pipefail
+unset CFLAGS CXXFLAGS
 {shlex.join(["hash", "-p", Path(sys.executable).as_posix(), "python3"])}
 source native/build/common.sh
 PKG_ID={shlex.quote(package)}
@@ -275,14 +281,23 @@ PKG_VERSION={shlex.quote(version)}
 PKG_LICENSE=LGPL-3.0-or-later
 PKG_LINKAGE=dynamic-lgpl
 bs_parse_args
+mkdir -p "$BUILD_ROOT"
+BUILD_ROOT="$(mktemp -d "$BUILD_ROOT/${{MKTEMP_TAG}}.XXXXXXXX")"
+bs_init_prefix_maps
+real_install="$(python3 -I -B -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$INSTALL_PREFIX")"
 BS_SOURCES_JSON_ITEMS=({ " ".join(shlex.quote(f"{s['name']}|{s['url']}|{s['sha256']}") for s in sources) })
 CONFIGURE_FLAGS=(
     "-DCMAKE_INSTALL_PREFIX=$INSTALL_PREFIX"
+    "-DREAL_INSTALL_PREFIX=$real_install"
     "-DTBB_DIR=$BS_TOOLS/lib/cmake/TBB"
     "-DISPC_EXECUTABLE=$BUILD_ROOT/ispc/bin/ispc"
     "--enable-shared"
 )
 if [[ "${{MODE}}" == write ]]; then
+    # Re-calling bs_init_prefix_maps after mktemp must not stack duplicate maps or drop -O2.
+    [[ "$BS_AUTOCONF_CFLAGS" == *"-O2"* && "$BS_AUTOCONF_CXXFLAGS" == *"-O2"* ]]
+    map_count="$(printf '%s\\n' $CFLAGS | grep -c '^-ffile-prefix-map=' || true)"
+    [[ "$map_count" -eq 5 ]]
     bs_write_receipt "2026-01-01T00:00:00Z" "2026-01-01T00:01:00Z" "${{CONFIGURE_FLAGS[@]}}"
 elif [[ "${{MODE}}" == verify ]]; then
     bs_receipt verify "" "" "${{CONFIGURE_FLAGS[@]}}"
@@ -292,8 +307,9 @@ fi
 """
         env_a = {
             **os.environ,
-            "BROADSWORD_SDK_BUILD": "alice-host/build",
-            "BROADSWORD_SDK_PREFIX": "alice-host/sdk",
+            "BROADSWORD_SDK_BUILD": "alice-link/build",
+            "BROADSWORD_SDK_PREFIX": "alice-link/sdk",
+            "MKTEMP_TAG": "randbuild-a",
             "MODE": "write",
         }
         res = subprocess.run([bash, "-c", harness], cwd=self.root, env=env_a, capture_output=True, text=True)
@@ -301,10 +317,12 @@ fi
 
         receipt_path = install_a / "build-receipt.json"
         raw_receipt = receipt_path.read_text(encoding="utf-8")
-        self.assertNotIn("alice-host", raw_receipt)
+        for leaked in ("alice-link", "alice-real", "randbuild-a"):
+            self.assertNotIn(leaked, raw_receipt)
         receipt = json.loads(raw_receipt)
         self.assertEqual(receipt["configure_flags"], [
             f"-DCMAKE_INSTALL_PREFIX=/opt/broadsword-sdk/{package}-{version}-linux-x86_64",
+            f"-DREAL_INSTALL_PREFIX=/opt/broadsword-sdk/{package}-{version}-linux-x86_64",
             "-DTBB_DIR=/opt/broadsword-sdk/tools/lib/cmake/TBB",
             f"-DISPC_EXECUTABLE=/opt/broadsword-build/{package}-{version}/ispc/bin/ispc",
             "--enable-shared",
@@ -318,6 +336,7 @@ fi
             **os.environ,
             "BROADSWORD_SDK_BUILD": "bob-host/build",
             "BROADSWORD_SDK_PREFIX": "bob-host/sdk",
+            "MKTEMP_TAG": "randbuild-b",
             "MODE": "verify",
         }
         res = subprocess.run([bash, "-c", harness], cwd=self.root, env=env_b, capture_output=True, text=True)
@@ -325,4 +344,11 @@ fi
 
         env_b_changed = {**env_b, "MODE": "verify_changed"}
         res = subprocess.run([bash, "-c", harness], cwd=self.root, env=env_b_changed, capture_output=True, text=True)
-        self.assertNotEqual(res.returncode, 0, "bs_receipt verify must reject changed configure_flags")
+        self.assertEqual(res.returncode, 1, res.stderr + res.stdout)
+        self.assertIn("Receipt verify mismatch: configure_flags", res.stderr)
+
+        # Also verify file payload drift fails specifically on files.
+        (install_b / "lib/sample").write_bytes(b"tampered")
+        res = subprocess.run([bash, "-c", harness], cwd=self.root, env=env_b, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 1, res.stderr + res.stdout)
+        self.assertIn("Receipt verify mismatch: files", res.stderr)

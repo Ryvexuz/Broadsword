@@ -392,7 +392,7 @@ bs_build_patchelf() (
     cd "$BUILD_ROOT"
     tar -xf "$BROADSWORD_SDK_CACHE/patchelf-0.18.0.tar.bz2"
     cd patchelf-0.18.0
-    ./configure
+    CFLAGS="$BS_AUTOCONF_CFLAGS" CXXFLAGS="$BS_AUTOCONF_CXXFLAGS" ./configure
     make -C src -j"$JOBS"
     src/patchelf --version
 )
@@ -593,7 +593,8 @@ if os.environ["BS_RCPT_APPS"] == "1":
 if os.environ["BS_RCPT_ACTION"] == "verify":
     try:
         previous = json.loads(receipt_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        print(f"Receipt verify failed: {exc}", file=sys.stderr)
         sys.exit(1)
     expected = {
         "package": os.environ["BS_RCPT_PKG_ID"],
@@ -607,8 +608,14 @@ if os.environ["BS_RCPT_ACTION"] == "verify":
         "file_count": len(files),
         **app_inventory,
     }
-    sys.exit(0 if isinstance(previous, dict) and previous.get("elf") and
-             all(previous.get(k) == v for k, v in expected.items()) else 1)
+    if not isinstance(previous, dict) or not previous.get("elf"):
+        print("Receipt verify mismatch: missing or invalid elf section", file=sys.stderr)
+        sys.exit(1)
+    mismatches = [k for k, v in expected.items() if previous.get(k) != v]
+    if mismatches:
+        print(f"Receipt verify mismatch: {', '.join(mismatches)}", file=sys.stderr)
+        sys.exit(1)
+    sys.exit(0)
 
 # Read back the installed dynamic tables independently of any repair step.
 audit = json.loads(subprocess.check_output([
