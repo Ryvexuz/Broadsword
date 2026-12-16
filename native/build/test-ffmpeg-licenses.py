@@ -24,13 +24,19 @@ TEXTS = {
 }
 FFMPEG = {"avcodec", "avdevice", "avfilter", "avformat", "avutil", "swresample", "swscale"}
 RUNTIMES = {"openh264", "z", "lzma"}
+prefix = None
 
 
 class FFmpegLicenses(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if prefix is None:
+            raise RuntimeError(__doc__)
+
     def setUp(self):
-        self.receipt = json.loads((prefix / "build-receipt.json").read_text())
+        self.receipt = json.loads((prefix / "build-receipt.json").read_text(encoding="utf-8"))
         self.licenses = prefix / "share/licenses"
-        self.notice = (self.licenses / "ffmpeg/NOTICE").read_text()
+        self.notice = (self.licenses / "ffmpeg/NOTICE").read_text(encoding="utf-8")
         flags = self.receipt["configure_flags"]
         self.flags = flags[:flags.index("--- zlib ---")]
 
@@ -47,7 +53,14 @@ class FFmpegLicenses(unittest.TestCase):
         self.assertEqual(shlex.split(config)[1:], self.flags)
         buildconf = ffmpeg("-buildconf").strip().removesuffix("\n\nExiting with exit code 0")
         self.assertEqual(shlex.split(buildconf), ["configuration:", *self.flags])
-        self.assertEqual([s for s in self.notice.splitlines() if s.startswith("--")], self.flags)
+        # A relocated SDK still reports its original configure prefix.
+        (build_prefix,) = (flag.removeprefix("--prefix=") for flag in self.flags
+                           if flag.startswith("--prefix="))
+        self.assertTrue(Path(build_prefix).is_absolute())
+        notice_flags = [flag.replace(build_prefix, "${PREFIX}") for flag in self.flags]
+        self.assertEqual([s for s in self.notice.splitlines() if s.startswith("--")], notice_flags)
+        self.assertNotIn(build_prefix, self.notice)
+        self.assertNotIn("/home/", self.notice)
         for flag in ("--enable-shared", "--disable-static", "--disable-gpl", "--disable-nonfree",
                      "--enable-version3", "--enable-libopenh264", "--enable-zlib", "--enable-lzma",
                      "--disable-filter=perlin,codecview"):
@@ -90,7 +103,8 @@ class FFmpegLicenses(unittest.TestCase):
         self.assertIn("LGPLv3 incorporates the terms", self.notice)
         self.assertIn("Independent JPEG Group", self.notice)
         self.assertIn("separately distributed binary does not cover this build", self.notice)
-        self.assertIn("libavcodec/jfdctfst.c", (self.licenses / "ffmpeg/THIRD_PARTY.txt").read_text())
+        third_party = self.licenses / "ffmpeg/THIRD_PARTY.txt"
+        self.assertIn("libavcodec/jfdctfst.c", third_party.read_text(encoding="utf-8"))
         expected = {dest for files in TEXTS.values() for dest in files.values()}
         expected.update({"ffmpeg/NOTICE", "ffmpeg/THIRD_PARTY.txt"})
         actual = {p.relative_to(self.licenses).as_posix() for p in self.licenses.rglob("*") if p.is_file()}
@@ -117,6 +131,8 @@ class FFmpegLicenses(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
     os.environ.pop("LD_LIBRARY_PATH", None)
     os.environ.pop("LD_PRELOAD", None)
     prefix = Path(sys.argv.pop(1)).resolve()
