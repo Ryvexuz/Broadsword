@@ -32,7 +32,7 @@ _F = TypeVar("_F", bound=Chore)
 CHORE: dict[str, dict[str, Any]] = {}
 
 
-def header(output: str, **meanings: str) -> Callable[[_F], _F]:
+def header(output: str, /, *, covers: tuple[str, ...] = (), **meanings: str) -> Callable[[_F], _F]:
     """Keep names, types and defaults in one place, the callable signature."""
     def describe(fn: _F) -> _F:
         params = []
@@ -42,7 +42,7 @@ def header(output: str, **meanings: str) -> Callable[[_F], _F]:
                                keyword_only=p.kind is p.KEYWORD_ONLY,
                                default=None if required else p.default, meaning=meanings[p.name]))
         CHORE[fn.__name__] = dict(name=fn.__name__, description=inspect.getdoc(fn),
-                                  parameters=params, output=output)
+                                  parameters=params, output=output, covers=covers)
         setattr(fn, "CHORE", CHORE[fn.__name__])
         return fn
     return describe

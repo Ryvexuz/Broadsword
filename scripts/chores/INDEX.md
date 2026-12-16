@@ -98,6 +98,8 @@ Rust passed/failed/ignored, Python ran/failures/errors/skipped (combined and per
 
 CLI `python -m scripts.chores.suite check_suite`
 
+Commands covered `cargo fmt`, `python -I -B -m unittest discover`
+
 | Argument | Type | Default | Meaning |
 |---|---|---|---|
 | `worktree` | `Location` | `required` | Broadsword checkout. |
@@ -115,6 +117,8 @@ Rust passed/failed/ignored, Python ran/failures/errors/skipped (combined and per
 
 CLI `python -m scripts.chores.suite pre_push_report`
 
+Commands covered `git status`
+
 | Argument | Type | Default | Meaning |
 |---|---|---|---|
 | `worktree` | `Location` | `required` | Broadsword checkout. |
@@ -131,6 +135,8 @@ Run a native recipe, audit with sdk_elf.py and test the relocated package.
 Counts missing packages, build_ms (including lock wait), ELF files and system libraries. Key lines show missing apt packages, receipt SHA-256 or first failure.
 
 CLI `python -m scripts.chores.sdk`
+
+Commands covered `native/build/build-*.sh`, `native/build/test-relocation.sh`, `readelf`, `ldd`
 
 | Argument | Type | Default | Meaning |
 |---|---|---|---|
@@ -150,6 +156,8 @@ Commit through a private index and push normally. The checkout index stays untou
 Number of path arguments and temporary_git_dir (0 or 1). First error, commit and verified tips in key_lines.
 
 CLI `python -m scripts.chores.publish`
+
+Commands covered `git add`, `git commit`, `git push`, `git ls-remote`, `git write-tree`, `git commit-tree`
 
 | Argument | Type | Default | Meaning |
 |---|---|---|---|
@@ -188,10 +196,70 @@ Jobs, failed jobs, first failed job and step, first panic or error, run URL. Fai
 
 CLI `python -m scripts.chores.ci`
 
+Commands covered `gh run list`, `gh run view`
+
 | Argument | Type | Default | Meaning |
 |---|---|---|---|
 | `repo` | `Location` | `required` | Local checkout for gh. |
 | `branch` | `str \| None` | `None` | Branch to query, defaults to the current branch. |
 | `run_id` | `int \| None` | `None` | Explicit run ID instead of branch lookup. |
 | `gh` | `Sequence[str]` | `('gh',)` | GitHub CLI argv prefix. Put last on CLI. |
+| `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
+
+## bs_cargo
+
+bs-cargo runs cargo check, build, clippy or test. Only the test --no-run phase
+takes the lock. The unlocked run has null wait and hold times.
+
+Phase count and final exit_code. Key lines show timings or the first failure. The ledger records cmd, wait_s, hold_s, peak_rss_mb (largest child RSS) and MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run.
+
+CLI `python -m scripts.chores.cargo`
+
+Executable `scripts/chores/bin/bs-cargo`
+
+Commands covered `cargo test`, `cargo build`, `cargo check`, `cargo clippy`
+
+| Argument | Type | Default | Meaning |
+|---|---|---|---|
+| `action` | `str` | `required` | Cargo subcommand. |
+| `args` | `Sequence[str]` | `()` | Remaining cargo arguments including test filters. |
+| `lock_path` | `Location` | `'~/.cache/bs-locks/heavy-build.lock'` | Path to the shared flock file. |
+| `target` | `Location \| None` | `None` | Usage JSONL. Defaults to BS_USAGE_LOG or ~/Desktop/Broadsword/review/usage-log.jsonl. |
+| `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
+
+## bs_lock
+
+bs-lock LABEL -- COMMAND holds the outer flock. Native build scripts also flock
+BROADSWORD_HEAVY_LOCK, so the child gets a private inner lock to avoid deadlock.
+
+Phase count and final exit_code. Key lines show timings or the first failure. The ledger records cmd, wait_s, hold_s, peak_rss_mb (largest child RSS) and MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run.
+
+CLI `python -m scripts.chores.locking`
+
+Executable `scripts/chores/bin/bs-lock`
+
+Commands covered `flock`
+
+| Argument | Type | Default | Meaning |
+|---|---|---|---|
+| `label` | `str` | `required` | Chore type for this command. |
+| `command` | `Sequence[str]` | `required` | Command argv after --. |
+| `lock_path` | `Location` | `'~/.cache/bs-locks/heavy-build.lock'` | Path to the shared flock file. |
+| `target` | `Location \| None` | `None` | Usage JSONL. Defaults to BS_USAGE_LOG or ~/Desktop/Broadsword/review/usage-log.jsonl. |
+| `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
+
+## lock_stats
+
+Report the ten jobs holding the lock longest and wait times by chore.
+
+Counts measured holds, distinct job IDs and chore types. Key lines give the Markdown path.
+
+CLI `python -m scripts.chores.locks`
+
+Executable `scripts/chores/bin/lock-stats`
+
+| Argument | Type | Default | Meaning |
+|---|---|---|---|
+| `target` | `Location` | `'~/Desktop/Broadsword/review/usage-log.jsonl'` | Usage JSONL. |
+| `output` | `Location` | `'~/Desktop/Broadsword/review/feed/lock-stats.md'` | Markdown destination. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
