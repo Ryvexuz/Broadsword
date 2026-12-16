@@ -13,6 +13,8 @@ else
     tmp="$(mktemp -d)"
 fi
 trap 'rm -rf -- "$tmp"' EXIT
+# Canonicalize so symlinked TMPDIR paths match realpath-resolved outputs.
+tmp="$(realpath -e -- "$tmp")"
 unset LD_LIBRARY_PATH LD_PRELOAD PROJ_LIB PROJ_DATA GDAL_DATA
 if [[ "${original##*/}" == tools ]]; then
     mkdir "$tmp/sdk"
@@ -139,11 +141,32 @@ CMAKE
 )
 
 check_gis_scripts() {
-    local name
+    local name bad
+    mkdir -p "$tmp/gis-links" "$tmp/gis-outside" "$tmp/gis-renamed/bin"
     for name in gdal curl geos; do
         "$bin/$name-config" --prefix | diff -u <(echo "$tmp/sdk") -
         "$bin/$name-config" --cflags | sed 's/^ *//' | diff -u <(echo "-I$tmp/sdk/include") -
         "$bin/$name-config" --libs | diff -u <(echo "-L$tmp/sdk/lib -l$name") -
+        # Symlink outside bin/ with another name must still resolve to the SDK.
+        ln -s "$bin/$name-config" "$tmp/gis-links/linked-$name"
+        "$tmp/gis-links/linked-$name" --prefix | diff -u <(echo "$tmp/sdk") -
+        # Copies outside bin/ or renamed copies must fail loudly.
+        cp "$bin/$name-config" "$tmp/gis-outside/$name-config"
+        cp "$bin/$name-config" "$tmp/gis-renamed/bin/$name-config.renamed"
+        for bad in "$tmp/gis-outside/$name-config" "$tmp/gis-renamed/bin/$name-config.renamed"; do
+            if "$bad" --prefix >"$tmp/bad.out" 2>"$tmp/bad.err"; then
+                echo "Expected $bad to fail, got: $(cat "$tmp/bad.out")" >&2
+                exit 1
+            fi
+            if [[ -s "$tmp/bad.out" ]]; then
+                echo "Expected empty stdout from failed $bad, got: $(cat "$tmp/bad.out")" >&2
+                exit 1
+            fi
+            if ! grep -Fq "/bin/$name-config" "$tmp/bad.err"; then
+                echo "Expected clear suffix error from $bad, got: $(cat "$tmp/bad.err")" >&2
+                exit 1
+            fi
+        done
     done
     "$bin/gdal-config" --dep-libs | grep -F -- "-L$tmp/sdk/lib "
     "$bin/gdal-config" --datadir | grep -Fx "$tmp/sdk/share/gdal"
@@ -242,7 +265,42 @@ PY
             source "$tmp/sdk/share/ocio/setup_ocio.sh"
             [[ "$LD_LIBRARY_PATH" == "$tmp/sdk/lib" && "$DYLD_LIBRARY_PATH" == "$tmp/sdk/lib" ]]
             [[ "$PYTHONPATH" == "$tmp/sdk/" && "$(command -v ociocpuinfo)" == "$bin/ociocpuinfo" ]]
+            [[ -z "${_ocio_script+x}" && -z "${_ocio_root+x}" ]]
         )
+        # Sourcing through a symlink outside share/ocio/ must still find the SDK.
+        ln -s "$tmp/sdk/share/ocio/setup_ocio.sh" "$tmp/linked-ocio.sh"
+        (
+            unset DYLD_LIBRARY_PATH PYTHONPATH
+            source "$tmp/linked-ocio.sh"
+            [[ "$LD_LIBRARY_PATH" == "$tmp/sdk/lib" && "$DYLD_LIBRARY_PATH" == "$tmp/sdk/lib" ]]
+            [[ "$PYTHONPATH" == "$tmp/sdk/" && "$(command -v ociocpuinfo)" == "$bin/ociocpuinfo" ]]
+            [[ -z "${_ocio_script+x}" && -z "${_ocio_root+x}" ]]
+        )
+        # Copies outside share/ocio/ or renamed copies must fail loudly without modifying env.
+        mkdir -p "$tmp/ocio-renamed/share/ocio"
+        cp "$tmp/sdk/share/ocio/setup_ocio.sh" "$tmp/setup_ocio.sh"
+        cp "$tmp/sdk/share/ocio/setup_ocio.sh" "$tmp/ocio-renamed/share/ocio/setup_ocio_copy.sh"
+        for bad in "$tmp/setup_ocio.sh" "$tmp/ocio-renamed/share/ocio/setup_ocio_copy.sh"; do
+            (
+                unset DYLD_LIBRARY_PATH PYTHONPATH
+                if source "$bad" 2>"$tmp/ocio-bad.err"; then
+                    echo "Expected sourcing $bad to fail" >&2
+                    exit 1
+                fi
+                if [[ -n "${LD_LIBRARY_PATH:-}" || -n "${DYLD_LIBRARY_PATH:-}" || -n "${PYTHONPATH:-}" ]]; then
+                    echo "Failed source of $bad modified environment" >&2
+                    exit 1
+                fi
+                if [[ -n "${_ocio_script+x}" || -n "${_ocio_root+x}" ]]; then
+                    echo "Failed source of $bad leaked helper variables" >&2
+                    exit 1
+                fi
+                if ! grep -Fq "/share/ocio/setup_ocio.sh" "$tmp/ocio-bad.err"; then
+                    echo "Expected clear suffix error from $bad, got: $(cat "$tmp/ocio-bad.err")" >&2
+                    exit 1
+                fi
+            )
+        done
         "$bin/ociocpuinfo"
         ;;
     embree|oidn)
@@ -326,6 +384,42 @@ PY
         check_occt_env
         ln -s "$moved" "$tmp/root override"
         check_occt_env "$tmp/root override" "$tmp/third party"
+        # Sourcing env.sh by relative path must ignore CDPATH and preserve caller CDPATH.
+        mkdir -p "$tmp/cdpath-decoy/OCCT SDK [1]/bin"
+        (
+            cd "$tmp"
+            export CDPATH="$tmp/cdpath-decoy"
+            unset CASROOT THIRDPARTY_DIR FREETYPE_DIR
+            set +u
+            source "OCCT SDK [1]/bin/env.sh" "" > "$tmp/occt-cdpath.out"
+            set -u
+            if [[ -s "$tmp/occt-cdpath.out" ]]; then
+                echo "OCCT env.sh printed to stdout under CDPATH: $(cat "$tmp/occt-cdpath.out")" >&2
+                exit 1
+            fi
+            if [[ "$CDPATH" != "$tmp/cdpath-decoy" ]]; then
+                echo "OCCT env.sh altered CDPATH to '$CDPATH'" >&2
+                exit 1
+            fi
+            python3 -I -B - "$tmp" "$moved" <<'PY'
+import os
+import sys
+
+caller, root = sys.argv[1:]
+if os.getcwd() != caller:
+    raise SystemExit(f"OCCT changed directory from {caller} to {os.getcwd()}")
+for name, expected in {
+    "CASROOT": root,
+    "THIRDPARTY_DIR": root,
+    "FREETYPE_DIR": root + "/lib",
+    "CSF_OCCTBinPath": root + "/bin",
+    "CSF_OCCTLibPath": root + "/lib",
+}.items():
+    actual = os.environ.get(name)
+    if actual != expected:
+        raise SystemExit(f"Expected OCCT {name}={expected!r} under CDPATH, got {actual!r}")
+PY
+        )
         mv "$moved" sdk
         unset FC_DEBUG "${!FONTCONFIG_@}"
         # Each probe starts a fresh process so Fontconfig cannot reuse a
@@ -462,8 +556,49 @@ actual = find(b"gdal", b"header.dxf")
 if not actual or Path(actual.decode()).resolve(strict=True) != sdk / "share/gdal/header.dxf":
     raise SystemExit(f"GDAL_DATA did not select the moved header.dxf: {actual!r}")
 PY
-        "$bin/projinfo" --searchpaths
-        "$bin/projinfo" EPSG:3857 >/dev/null
+        # Verify PROJ finds its sibling data directory automatically (without PROJ_DATA/PROJ_LIB).
+        XDG_DATA_HOME="$tmp/empty-xdg" "$bin/projinfo" --searchpaths > proj-searchpaths.txt
+        grep -Fx "$tmp/sdk/share/proj" proj-searchpaths.txt
+        if grep -Fx "$original/share/proj" proj-searchpaths.txt; then
+            echo "PROJ search paths unexpectedly included original SDK $original/share/proj" >&2
+            exit 1
+        fi
+        XDG_DATA_HOME="$tmp/empty-xdg" python3 -I -B - <<'PY'
+import ctypes as c
+from pathlib import Path
+
+sdk = Path("sdk").resolve()
+lib = c.CDLL(str(sdk / "lib/libproj.so"))
+lib.proj_context_create.restype = c.c_void_p
+lib.proj_context_destroy.argtypes = [c.c_void_p]
+lib.proj_context_get_database_path.argtypes = [c.c_void_p]
+lib.proj_context_get_database_path.restype = c.c_char_p
+ctx = lib.proj_context_create()
+try:
+    actual = lib.proj_context_get_database_path(ctx)
+finally:
+    lib.proj_context_destroy(ctx)
+expected = sdk / "share/proj/proj.db"
+if not actual or Path(actual.decode()).resolve(strict=True) != expected:
+    raise SystemExit(f"PROJ did not resolve sibling proj.db: got {actual!r}, expected {expected}")
+PY
+        XDG_DATA_HOME="$tmp/empty-xdg" "$bin/projinfo" EPSG:3857 >/dev/null
+        printf '2 1\n' | XDG_DATA_HOME="$tmp/empty-xdg" "$bin/cs2cs" EPSG:4326 EPSG:3857 \
+            | diff -u <(printf '111319.49\t222684.21 0.00\n') -
+        # Negative control: moving the sibling proj.db aside must break CRS lookup
+        # and transformation rather than falling back to the original install or host.
+        mv "$tmp/sdk/share/proj/proj.db" "$tmp/sdk/share/proj/proj.db.aside"
+        if XDG_DATA_HOME="$tmp/empty-xdg" "$bin/projinfo" EPSG:3857 >/dev/null 2>proj-missing.err; then
+            echo "projinfo unexpectedly succeeded without sibling proj.db" >&2
+            exit 1
+        fi
+        grep -Fq "Cannot find proj.db" proj-missing.err
+        if printf '2 1\n' | XDG_DATA_HOME="$tmp/empty-xdg" "$bin/cs2cs" EPSG:4326 EPSG:3857 >/dev/null 2>cs2cs-missing.err; then
+            echo "cs2cs unexpectedly succeeded without sibling proj.db" >&2
+            exit 1
+        fi
+        grep -Fq "Cannot find proj.db" cs2cs-missing.err
+        mv "$tmp/sdk/share/proj/proj.db.aside" "$tmp/sdk/share/proj/proj.db"
         echo '{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":{}}' > point.geojson
         "$bin/ogr2ogr" -f GPKG -t_srs EPSG:3857 -lco SPATIAL_INDEX=YES point.gpkg point.geojson
         [[ "$("$bin/sqlite3" point.gpkg 'SELECT count(*) FROM rtree_point_geom WHERE minx BETWEEN 111319 AND 111320 AND miny BETWEEN 222684 AND 222685')" == 1 ]]
