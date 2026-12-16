@@ -86,6 +86,8 @@ class LightModeTests(unittest.TestCase):
         for package in ("chores", "other"):
             (self.repo / "scripts" / package).mkdir(parents=True)
             (self.repo / "scripts" / package / "__init__.py").write_text("")
+        # Only chores holds its own tests; other is a package whose tests live elsewhere.
+        (self.repo / "scripts" / "chores" / "test_x.py").write_text("")
         (self.repo / "scripts" / "plain").mkdir()
 
     def names(self, paths):
@@ -100,11 +102,52 @@ class LightModeTests(unittest.TestCase):
     def test_lint_and_build_always(self):
         lint = [("fmt", ["cargo", "fmt"]), ("clippy", ["cargo", "clippy"]), ("build", ["cargo", "build"])]
         self.assertEqual(self.names([]), lint)
-        self.assertEqual(self.names(["docs/notes.md", "README.md"]), lint)
+        self.assertEqual(self.names(["docs/notes.md", "docs/adr/0001-x.md", "evidence/run.md",
+                                     "review/team/NR.md"]), lint)
+
+    def test_unclassified_paths_select_full_scripts(self):
+        whole = [("scripts", ["scripts"])]
+        for path in ("native/manifest.toml", "native/build/sdk_identity.py", "native/build/sdk_elf.py",
+                     "native/build/common.sh", "native/build/build-ffmpeg.sh", "native/build/x.patch",
+                     "pyproject.toml", "THIRD_PARTY_NOTICES.md", "LICENSE.PENDING_USER_AUTH.md", "README.md",
+                     "AGENTS.md", "ROADMAP.md", "STATUS.md", "docs/stage7/CAPABILITY_CONTRACT_SPEC.json",
+                     "docs/stage7/CAPABILITY_CONTRACT_SPEC.md", "docs/dinnerbell_sources.json",
+                     "docs/tech_acquisition_registry.json", "docs/nodes/0.1.md", "docs/MOVING.md",
+                     "review/linux-native/NE-02-manifest.patch", "bench/reviewer/run.py", "shared/x",
+                     ".github/workflows/ci.yml", ".gitignore", "new-top-level-file"):
+            with self.subTest(path=path):
+                self.assertEqual(self.names([path])[3:], whole)
+
+    def test_tested_config_selects_clients(self):
+        self.assertEqual(self.names(["templates/coder-prompt-codex.md"])[3:],
+                         [("scripts", ["scripts"]), ("clients", ["clients"])])
+        self.assertEqual(self.names(["broadsword.toml"])[3:], [("scripts", ["scripts"]), ("clients", ["clients"])])
+
+    def test_rust_manifests_select_scripts(self):
+        rust_and_scripts = [("rust", ["cargo", "test"]), ("scripts", ["scripts"])]
+        for path in ("Cargo.lock", "Cargo.toml", "crates/broadsword/Cargo.toml", "crates/broadsword/build.rs",
+                     ".cargo/config.toml", "rust-toolchain.toml"):
+            with self.subTest(path=path):
+                self.assertEqual(self.names([path])[3:], rust_and_scripts)
+        self.assertEqual(self.names(["crates/broadsword/src/lib.rs", "crates/broadsword/tests/t.rs"])[3:],
+                         [("rust", ["cargo", "test"])])
+
+    def test_package_narrowing_needs_own_tests_and_no_full_path(self):
+        chores = [("scripts", ["scripts/chores", "-t", "scripts"])]
+        whole = [("scripts", ["scripts"])]
+        self.assertEqual(self.names(["scripts/chores/suite.py", "docs/notes.md"])[3:], chores)
+        self.assertEqual(self.names(["scripts/chores/suite.py", "crates/a/src/x.rs"])[3:],
+                         [("rust", ["cargo", "test"]), *chores])
+        self.assertEqual(self.names(["scripts/chores/suite.py", "clients/y.py"])[3:], [*chores, ("clients", ["clients"])])
+        for other in ("native/build/sdk_elf.py", "pyproject.toml", "broadsword.toml", "Cargo.lock"):
+            with self.subTest(other=other):
+                self.assertIn(whole[0], self.names(["scripts/chores/suite.py", other])[3:])
+                self.assertNotIn(chores[0], self.names(["scripts/chores/suite.py", other])[3:])
+        # A package without its own test*.py files has its tests elsewhere in scripts/.
+        self.assertEqual(self.names(["scripts/other/x.py"])[3:], whole)
 
     def test_affected_suites(self):
         self.assertEqual(self.names(["crates/broadsword/src/main.rs"])[3:], [("rust", ["cargo", "test"])])
-        self.assertEqual(self.names(["Cargo.lock"])[3:], [("rust", ["cargo", "test"])])
         self.assertEqual(self.names(["clients/openai_mcp.py"])[3:], [("clients", ["clients"])])
         self.assertEqual(self.names(["scripts/chores/suite.py", "scripts/chores/INDEX.md"])[3:],
                          [("scripts", ["scripts/chores", "-t", "scripts"])])
@@ -129,14 +172,25 @@ class LightModeTests(unittest.TestCase):
         (self.repo / "clients" / "new file.py").write_text("untracked")
         paths, base = _changed(self.repo, None)
         self.assertEqual(base, git(self.repo, "rev-parse", "origin/main"))
-        self.assertEqual(paths, ["clients/new file.py", "crates/lib.rs", "file", "scripts/chores/__init__.py",
-                                 "scripts/other/__init__.py"])
-        self.assertEqual(_changed(self.repo, "HEAD")[0], ["clients/new file.py", "file",
-                                                         "scripts/chores/__init__.py", "scripts/other/__init__.py"])
+        untracked = ["scripts/chores/__init__.py", "scripts/chores/test_x.py", "scripts/other/__init__.py"]
+        self.assertEqual(paths, ["clients/new file.py", "crates/lib.rs", "file", *untracked])
+        self.assertEqual(_changed(self.repo, "HEAD")[0], ["clients/new file.py", "file", *untracked])
         git(self.repo, "update-ref", "-d", "refs/remotes/origin/main")
         paths, detail = _changed(self.repo, None)
         self.assertIsNone(paths)
         self.assertTrue(detail)
+
+    def test_renames_count_both_sides(self):
+        (self.repo / "clients").mkdir()
+        (self.repo / "clients" / "tool.py").write_text("print('a fairly long body so rename detection matches')\n")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", "tool")
+        git(self.repo, "config", "diff.renames", "true")
+        git(self.repo, "mv", "clients/tool.py", "docs-tool.py")
+        git(self.repo, "commit", "-qm", "move")
+        paths, _ = _changed(self.repo, "HEAD~1")
+        self.assertEqual(paths, ["clients/tool.py", "docs-tool.py"])
+        self.assertIn("clients", [name for name, _ in _light_steps(self.repo, paths)])
 
     def captured(self, **kwargs):
         calls = []
@@ -163,6 +217,7 @@ class LightModeTests(unittest.TestCase):
         run, steps = self.captured(light=True)
         self.assertEqual([name for name, _ in steps], ["fmt", "clippy", "build", "rust", "scripts", "clients"])
         self.assertTrue(run.lines[0].startswith("light: changed paths unknown"), run.lines)
+        self.assertEqual(run.path.read_text().splitlines(), run.lines)
 
     def test_light_result_shape_and_failure(self):
         steps = [("fmt", [sys.executable, "-c", "pass"]),

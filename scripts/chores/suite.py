@@ -27,6 +27,31 @@ def _steps() -> list[tuple[str, list[str]]]:
 
 _RUST_ROOTS = ("crates/", ".cargo/")
 _RUST_FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rust-toolchain")
+# The clients tests read broadsword.toml and the coder prompt template.
+_CLIENTS = ("clients/", "templates/", "broadsword.toml")
+# Markdown that no test reads: prose under these roots, minus the docs the scripts tests check.
+_DOC_ROOTS = ("docs/", "evidence/", "review/")
+_TESTED_DOCS = ("docs/nodes/", "docs/stage7/", "docs/MOVING.md")
+
+
+def _rust_source(path: str) -> bool:
+    """Rust source the scripts tests never read (they read manifests, lock files and build.rs)."""
+    return path.startswith("crates/") and path.endswith(".rs") and not path.endswith("/build.rs")
+
+
+def _doc_only(path: str) -> bool:
+    return path.endswith(".md") and path.startswith(_DOC_ROOTS) and not path.startswith(_TESTED_DOCS)
+
+
+def _scripts_package(worktree: Location, path: str) -> str:
+    """The scripts/<pkg> whose own test*.py files cover path, or "" for the whole scripts suite."""
+    parts = path.split("/")
+    if len(parts) < 3:
+        return ""
+    package = Path(worktree) / "scripts" / parts[1]
+    if (package / "__init__.py").is_file() and any(package.glob("test*.py")):
+        return parts[1]
+    return ""
 
 
 def _unittest(start: str, top: str | None = None) -> list[str]:
@@ -39,7 +64,7 @@ def _changed(worktree: Location, base: str | None) -> tuple[list[str] | None, st
         return subprocess.run(["git", *args], cwd=worktree, capture_output=True, text=True, check=True).stdout
     try:
         start = base or git("merge-base", "origin/main", "HEAD").strip()
-        paths = git("diff", "--name-only", "-z", start, "--").split("\0")
+        paths = git("diff", "--name-only", "--no-renames", "-z", start, "--").split("\0")
         paths += git("ls-files", "--others", "--exclude-standard", "-z").split("\0")
     except (OSError, subprocess.CalledProcessError) as exc:
         detail = getattr(exc, "stderr", "") or str(exc)
@@ -50,23 +75,29 @@ def _changed(worktree: Location, base: str | None) -> tuple[list[str] | None, st
 def _light_steps(worktree: Location, paths: list[str] | None) -> list[tuple[str, list[str]]]:
     """Lint, a fast build, then only the test suites that the changed paths touch.
 
-    Unknown changes (paths is None) select every suite. Scripts changes confined
-    to one package run that package's tests alone.
+    Fail safe: unknown changes (paths is None) select every suite, and any path
+    that is not Rust source, clients code or prose no test reads (Markdown under
+    docs/, evidence/ or review/, minus the tested docs) selects the full scripts
+    suite. Scripts changes confined to one package with its own test*.py files
+    run that package's tests alone, unless another path needs the full suite.
     """
     full = _steps()
     steps = [*full[:2], ("build", ["cargo", "build", "--locked", "--offline", "-p", "broadsword", "-j", "2"])]
     if paths is None:
         return steps + full[2:]
-    if any(path.startswith(_RUST_ROOTS) or path in _RUST_FILES for path in paths):
+    rust = any(path.startswith(_RUST_ROOTS) or path in _RUST_FILES or path.endswith("/Cargo.toml")
+               for path in paths)
+    # "" stands for the full scripts suite.
+    packages = {_scripts_package(worktree, path) if path.startswith("scripts/") else ""
+                for path in paths
+                if not (_rust_source(path) or path.startswith("clients/") or _doc_only(path))}
+    if rust:
         steps.append(full[2])
-    # "" stands for a file directly under scripts/, which needs the whole suite.
-    packages = {path.split("/")[1] if path.count("/") > 1 else "" for path in paths if path.startswith("scripts/")}
-    package = next(iter(packages)) if len(packages) == 1 else ""
-    if package and (Path(worktree) / "scripts" / package / "__init__.py").is_file():
-        steps.append(("scripts", _unittest("scripts/" + package, "scripts")))
+    if len(packages) == 1 and "" not in packages:
+        steps.append(("scripts", _unittest("scripts/" + packages.pop(), "scripts")))
     elif packages:
         steps.append(full[3])
-    if any(path.startswith("clients/") for path in paths):
+    if any(path.startswith(_CLIENTS) for path in paths):
         steps.append(full[4])
     return steps
 
@@ -124,7 +155,8 @@ def _suite(run: Run, worktree: Location, steps: list[tuple[str, list[str]]],
 @header(_OUTPUT + " Light mode adds light_changed and a key line naming the selected steps.",
         covers=("cargo fmt", "cargo build", "python -I -B -m unittest discover", "git diff"), **_PARAMS,
         light=("Opt-in quick subset: fmt, Clippy, cargo build and only the test suites touched by paths "
-               "changed since base, plus untracked files. Not a gate; the default runs the full suite."),
+               "changed since base (both sides of renames), plus untracked files. Unclassified paths select the "
+               "full scripts suite. Not a gate; the default runs the full suite."),
         base="Light mode diff base. Defaults to the merge base with origin/main.")
 def check_suite(worktree: Location, *, target_dir: Location | None = None, stop_on_failure: bool = False,
                 lock: bool = True, lock_path: Location = LOCK, log_dir: Location | None = None,
@@ -135,7 +167,9 @@ def check_suite(worktree: Location, *, target_dir: Location | None = None, stop_
         return _suite(run, worktree, _steps(), target_dir, stop_on_failure, lock, lock_path)
     paths, start = _changed(worktree, base)
     if paths is None:
-        run.lines.append(f"light: changed paths unknown ({start}), running every test suite")
+        line = f"light: changed paths unknown ({start}), running every test suite"
+        run.lines.append(line)
+        run.write(line)
     else:
         run.counts["light_changed"] = len(paths)
     steps = _light_steps(worktree, paths)

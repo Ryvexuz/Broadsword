@@ -11,8 +11,10 @@ print(result["summary"], result["log_path"])
 
 For a quick local pass, `check_suite(".", light=True)` (CLI `--light`) runs fmt,
 Clippy and `cargo build`, then only the test suites touched by changes since the
-merge base with origin/main. It is an opt-in convenience, not a gate. The default
-full suite and CI are unchanged.
+merge base with origin/main. It fails safe: any changed path other than Rust
+source, clients code or prose under docs/, evidence/ or review/ selects the full
+scripts suite. It is an opt-in convenience, not a gate. The default full suite
+and CI are unchanged.
 
 Each call returns a `ChoreResult` dictionary with `ok` (bool), `summary` (str),
 `counts` (str to int), `key_lines` (list of str), `wall_s` (seconds elapsed)
@@ -113,7 +115,7 @@ Commands covered `cargo fmt`, `cargo build`, `python -I -B -m unittest discover`
 | `lock` | `bool` | `True` | Serialize heavy commands with flock. |
 | `lock_path` | `Location` | `'~/.cache/bs-locks/heavy-build.lock'` | Path to the shared flock file. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
-| `light` | `bool` | `False` | Opt-in quick subset: fmt, Clippy, cargo build and only the test suites touched by paths changed since base, plus untracked files. Not a gate; the default runs the full suite. |
+| `light` | `bool` | `False` | Opt-in quick subset: fmt, Clippy, cargo build and only the test suites touched by paths changed since base (both sides of renames), plus untracked files. Unclassified paths select the full scripts suite. Not a gate; the default runs the full suite. |
 | `base` | `str \| None` | `None` | Light mode diff base. Defaults to the merge base with origin/main. |
 
 ## pre_push_report
