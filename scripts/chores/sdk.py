@@ -15,7 +15,7 @@ from ._common import ChoreResult, Location, LOCK, LOG_HELP, LOCK_HELP, PATH_HELP
 
 @header("Counts missing packages, build_ms (including lock wait), ELF files and system libraries. "
         "Key lines show missing apt packages, receipt SHA-256 or first failure.",
-        lib="Recipe suffix, e.g. ffmpeg-lgpl.", worktree="Checkout with native/build.",
+        covers=("native/build/build-*.sh", "native/build/test-relocation.sh", "readelf", "ldd"), lib="Recipe suffix, e.g. ffmpeg-lgpl.", worktree="Checkout with native/build.",
         jobs="Parallel build jobs.", check_only="Only run the recipe's --check preflight.",
         prefix="Installed package directory, defaults to the recipe's Install prefix.",
         lock=LOCK_HELP, lock_path=PATH_HELP, log_dir=LOG_HELP)

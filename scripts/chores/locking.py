@@ -1,0 +1,123 @@
+"""Time a command with a POSIX advisory lock and per-child resource accounting."""
+from __future__ import annotations
+
+import argparse
+from collections.abc import Sequence
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+
+from ._common import Chore, ChoreResult, LOCK, LOG_HELP, Location, PATH_HELP, Run, diagnostic, header
+from .usage import LIVE_TARGET, append_live
+
+OPTIONS = dict(lock_path=PATH_HELP, target=LIVE_TARGET, log_dir=LOG_HELP)
+OUTPUT = ("Phase count and final exit_code. Key lines show timings or the first failure. "
+          "The ledger records cmd, wait_s, hold_s, peak_rss_mb (largest child RSS) and "
+          "MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run.")
+
+
+def _available() -> float | None:
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) / 1024
+    except OSError:
+        pass
+    return None
+
+
+def phase(run: Run, label: str, argv: Sequence[str], lock_path: Location | None,
+          target: Location | None, name: str) -> int:
+    import fcntl
+
+    cmd = shlex.join(argv)
+    run.write(f"[{name}] $ {cmd}")
+    start = time.monotonic()
+    wait = hold = rss = memory = acquired = None
+    code = 127
+    try:
+        with ExitStack() as stack:
+            log = stack.enter_context(run.path.open("a+b"))
+            offset = log.tell()
+            env = os.environ.copy()
+            if lock_path is not None:
+                path = Path(lock_path).expanduser()
+                path.parent.mkdir(parents=True, exist_ok=True)
+                lock = stack.enter_context(path.open("ab"))
+                inner = stack.enter_context(tempfile.TemporaryDirectory())
+                env["BROADSWORD_HEAVY_LOCK"] = str(Path(inner) / "native.lock")
+                before = time.monotonic()
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                acquired = time.monotonic()
+                wait = acquired - before
+            try:
+                memory = _available()
+                with subprocess.Popen(argv, env=env, stdout=log, stderr=subprocess.STDOUT) as proc:
+                    # wait4 isolates this phase from earlier high-water marks in the calling agent.
+                    _, status, usage = os.wait4(proc.pid, 0)
+                    proc.returncode = os.waitstatus_to_exitcode(status)
+                    code = proc.returncode if proc.returncode >= 0 else 128 - proc.returncode
+                    rss = usage.ru_maxrss / (1024**2 if sys.platform == "darwin" else 1024)
+            finally:
+                if acquired is not None:
+                    fcntl.flock(lock, fcntl.LOCK_UN)
+                    hold = time.monotonic() - acquired
+            if code:
+                log.seek(offset)
+                run.fail(name, diagnostic(log.read().decode(errors="replace")) or f"exit {code}")
+    except OSError as exc:
+        run.fail(name, str(exc))
+    wall = time.monotonic() - start
+    line = f"{name} exit {code} in {wall:.3f}s"
+    if hold is not None:
+        line += f" | wait {wait:.3f}s hold {hold:.3f}s"
+    run.write(line)
+    run.lines.append(line)
+    run.counts.update(phases=run.counts.get("phases", 0) + 1, exit_code=code)
+    append_live(run, target, label, cmd, code, wall, cmd=cmd, phase=name, wait_s=wait,
+                hold_s=hold, peak_rss_mb=rss, MemAvailable_mb=memory)
+    return code
+
+
+@header(OUTPUT, covers=("flock",), label="Chore type for this command.", command="Command argv after --.", **OPTIONS)
+def bs_lock(label: str, command: Sequence[str], *, lock_path: Location = LOCK,
+            target: Location | None = None, log_dir: Location | None = None) -> ChoreResult:
+    """bs-lock LABEL -- COMMAND holds the outer flock. Native build scripts also flock
+    BROADSWORD_HEAVY_LOCK, so the child gets a private inner lock to avoid deadlock."""
+    run = Run("bs-lock", log_dir)
+    code = phase(run, label, command, lock_path, target, "locked")
+    return run.finish(f"{label} | exit {code}")
+
+
+def command_cli(fn: Chore) -> None:
+    parser = argparse.ArgumentParser(description=fn.__doc__, allow_abbrev=False)
+    for key, help_text in OPTIONS.items():
+        parser.add_argument("--" + key.replace("_", "-"), default=LOCK if key == "lock_path" else None,
+                            help=help_text)
+    # Parse the entire tail together so cargo test -- FILTER retains its separator.
+    parser.add_argument("tail", nargs=argparse.REMAINDER, metavar="LABEL -- COMMAND" if fn is bs_lock else "ACTION ARGS")
+    args = vars(parser.parse_args())
+    tail = args.pop("tail")
+    if not tail:
+        parser.error("expected a label or Cargo subcommand")
+    label, *command = tail
+    if fn is bs_lock:
+        if command[:1] == ["--"]:
+            command.pop(0)
+        if not command:
+            parser.error("expected a command after the label")
+    elif label not in ("test", "clippy", "build", "check"):
+        parser.error("expected test, clippy, build or check")
+    result = fn(label, command, **args)
+    print(json.dumps(result))
+    sys.exit(result["counts"]["exit_code"])
+
+
+if __name__ == "__main__":
+    command_cli(bs_lock)

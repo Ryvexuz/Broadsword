@@ -45,6 +45,14 @@ from ._common import ChoreResult as ChoreResult, Location
             command += " " + name
         docs.extend([f"## {h['name']}", "", h["description"], "", h["output"], "",
                      f"CLI `{command}`", "", "| Argument | Type | Default | Meaning |", "|---|---|---|---|"])
+        wrapper = Path(__file__).with_name("bin") / name.replace("_", "-")
+        extra = []
+        if wrapper.is_file():
+            extra.append(f"Executable `scripts/chores/bin/{wrapper.name}`")
+        if h["covers"]:
+            extra.append("Commands covered " + ", ".join(f"`{cmd}`" for cmd in h["covers"]))
+        if extra:
+            docs[-2:-2] = [line for item in extra for line in (item, "")]
         args = []
         for p in h["parameters"]:
             if p["keyword_only"] and "*" not in args:
