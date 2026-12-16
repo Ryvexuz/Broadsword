@@ -1,0 +1,43 @@
+start 02:35:42 PST forge b4cdaec0
+   Compiling numerics v0.1.0 (/checkout/core/numerics)
+   Compiling gpu v0.1.0 (/checkout/platform/gpu)
+    Finished `release` profile [optimized] target(s) in 1m 05s
+build done 02:36:48
+[WARN wgpu_hal::vulkan::instance] GENERAL [Loader Message (0x0)]
+	env var 'VK_INSTANCE_LAYERS' defined and adding layers "VK_LAYER_KHRONOS_validation"
+[WARN wgpu_hal::vulkan::instance] 	objects: (type: INSTANCE, hndl: 0x5ee9516a8fc0, name: ?)
+[WARN wgpu_hal::vulkan::instance] GENERAL [Loader Message (0x0)]
+	env var 'VK_INSTANCE_LAYERS' defined and adding layers "VK_LAYER_KHRONOS_validation"
+[WARN wgpu_hal::vulkan::instance] 	objects: (type: INSTANCE, hndl: 0x5ee9516a8fc0, name: ?)
+VALIDATION [WARNING-CreateInstance-status-message (0x23dfd876)]
+	vkCreateInstance(): Khronos Validation Layer Active:
+    Current Enables: VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT.
+    Current Disables: None.
+
+FORGE_ADAPTER	vulkan	false	NVIDIA GeForce RTX 4050 Laptop GPU
+Command terminated by signal 15
+	Command being timed: "timeout 1200 /target/release/examples/mixed_geometry"
+	User time (seconds): 315.06
+	System time (seconds): 3.86
+	Percent of CPU this job got: 100%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 5:18.56
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 8155332
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 619
+	Minor (reclaiming a frame) page faults: 2044049
+	Voluntary context switches: 43386
+	Involuntary context switches: 13060
+	Swaps: 0
+	File system inputs: 660680
+	File system outputs: 0
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0
+run rc=143
+end 02:42:07 PST wall=385s

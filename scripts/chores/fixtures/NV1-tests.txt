@@ -1,0 +1,35 @@
+start 03:44:13 PST 287f8308 dirty=0
+=== compute_rt_hw_ray_query_vs_compute_bvh_parity_and_benchmark 04:08:15
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.19s
+running 1 test
+test compute_rt_hw_ray_query_vs_compute_bvh_parity_and_benchmark ... FORGE_ADAPTER	vulkan	false	NVIDIA GeForce RTX 4050 Laptop GPU
+rt-hw-pipeline: creating hardware ray-query shader and pipeline
+rt-hw-pipeline: create_compute_pipeline=59884.593 ms total=59891.223 ms
+ACCEL BUILD (vulkan / NVIDIA GeForce RTX 4050 Laptop GPU): active=HardwareRayQuery tris=2166 blas_ms=4.114 tlas_ms=3.919 bvh_ms=0.000 rss_delta_mb=0.00
+HW_RT vs COMPUTE_BVH (128x128@8spp): HW=78.34ms (5.97 Mrays/s) | BVH=45.77ms (10.21 Mrays/s) | hdr_rmse=2.08492e-3 rgba8_rmse=3.78962e-4
+HW_RT vs COMPUTE_BVH (512x512@4spp): HW=165.42ms (22.60 Mrays/s) | BVH=25.72ms (145.30 Mrays/s) | hdr_rmse=5.98308e-3 rgba8_rmse=7.03407e-4
+ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 61.53s
+time: wall 61.82 s, maxrss 2148484 KB
+rc=0
+=== compute_rt_prototype_blas_and_tlas_instancing_parity 04:09:16
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s
+running 1 test
+test compute_rt_prototype_blas_and_tlas_instancing_parity ... FORGE_ADAPTER	vulkan	false	NVIDIA GeForce RTX 4050 Laptop GPU
+rt-hw-pipeline: creating hardware ray-query shader and pipeline
+rt-hw-pipeline: create_compute_pipeline=34.300 ms total=40.039 ms
+ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 0.60s
+time: wall 0.84 s, maxrss 443100 KB
+rc=0
+=== compute_rt_dielectric_rough_absorption_nested_ior_and_shadow_parity 04:09:17
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.07s
+running 1 test
+test compute_rt_dielectric_rough_absorption_nested_ior_and_shadow_parity ... FORGE_ADAPTER	vulkan	false	NVIDIA GeForce RTX 4050 Laptop GPU
+rt-hw-pipeline: creating hardware ray-query shader and pipeline
+rt-hw-pipeline: create_compute_pipeline=35.377 ms total=41.317 ms
+ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 0.80s
+time: wall 0.98 s, maxrss 440568 KB
+rc=0
+end 04:09:18 PST
