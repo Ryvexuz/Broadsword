@@ -13,3 +13,4 @@ from .cargo import bs_cargo
 from .locking import bs_lock
 from .locks import lock_stats
 from .packet import make_review_packet
+from .repeats import find_repeats
