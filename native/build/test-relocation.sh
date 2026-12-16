@@ -233,6 +233,7 @@ sdl.SDL_Quit()
 PYSDL
         ;;
     ffmpeg-lgpl)
+        check_pkg_config zlib liblzma openh264 libavcodec libavdevice libavfilter libavformat libavutil libswresample libswscale
         "$bin/ffmpeg" -v error -f lavfi -i testsrc2=size=128x96:rate=5 -frames:v 5 \
             -c:v libopenh264 -b:v 100k test.h264
         "$bin/ffmpeg" -v error -xerror -c:v libopenh264 -i test.h264 -f rawvideo -pix_fmt yuv420p test.yuv

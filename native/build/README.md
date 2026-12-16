@@ -17,7 +17,7 @@ verification enabled.
 ## pkg-config after relocation
 
 Point `PKG_CONFIG_PATH` at the moved SDK's `lib/pkgconfig` directory.
-The zlib, XZ, Expat, tools, PROJ/GDAL, OpenColorIO, SDL3 and OCCT modules
+The zlib, XZ, Expat, tools, FFmpeg, PROJ/GDAL, OpenColorIO, SDL3 and OCCT modules
 derive their prefix from `${pcfiledir}`. Rebuild with `--force` if a matching
 receipt would otherwise reuse an older install with absolute prefixes.
 
@@ -47,9 +47,10 @@ export GDAL_DATA="$("$gis/bin/gdal-config" --datadir)"
 ```
 
 Here `gis` is the moved PROJ/GDAL prefix. [GDAL_DATA](https://gdal.org/en/stable/user/configoptions.html#general-options)
-takes precedence over the fallback compiled into libgdal. The installed
-`include/cpl_config.h` retains that same `GDAL_PREFIX` string literal.
-Editing the header alone would leave the binary pointing to the old tree.
+takes precedence over the neutral fallback prefix compiled into `libgdal`
+(`/opt/broadsword-sdk/proj-gdal-9.9.0-3.13.3-linux-x86_64`). The installed
+`include/cpl_config.h` retains that same `GDAL_PREFIX` string literal so the
+header and binary stay consistent.
 PROJ finds its sibling data directory automatically in this build.
 [PROJ_DATA](https://proj.org/en/stable/usage/environmentvars.html#proj-data)
 can select a different resource directory.
@@ -119,6 +120,47 @@ Only OpenColorIO records an `apps` array in `build-receipt.json`. It lists
 regular executable files in `bin/` and excludes symlinks. The three
 `CMAKE_DISABLE_FIND_PACKAGE_*` entries in `configure_flags` record how the
 build disabled GL support.
+
+## Neutral build and install paths
+
+SDK builds do not embed the build machine's home directory, username or local
+staging paths in installed binaries, headers, metadata or `build-receipt.json`.
+[common.sh](common.sh) maps machine-specific directories to fixed neutral
+prefixes without requiring `/opt` to exist or be writable on the build host:
+
+| Host path | Neutral path |
+| --- | --- |
+| `BROADSWORD_SDK_BUILD` (default `$HOME/.cache/bs-sdk-build`) | `/opt/broadsword-build` |
+| `BUILD_ROOT` (`<build>/<pkg>-<ver>`, including randomized subdirs) | `/opt/broadsword-build/<pkg>-<ver>` |
+| `BROADSWORD_SDK_PREFIX` (default `$HOME/.local/share/broadsword-sdk`) | `/opt/broadsword-sdk` |
+| `INSTALL_PREFIX` (`<prefix>/<pkg>-<ver>-linux-x86_64`) | `/opt/broadsword-sdk/<pkg>-<ver>-linux-x86_64` |
+| `BS_TOOLS` (`<prefix>/tools`) | `/opt/broadsword-sdk/tools` |
+
+Four mechanisms enforce this mapping while keeping builds relocatable and
+receipts truthful:
+
+- **Compiler prefix maps:** `bs_init_prefix_maps` exports `-ffile-prefix-map`
+  in `CFLAGS` and `CXXFLAGS` (and preserves Autoconf `-g -O2` defaults in
+  `BS_AUTOCONF_CFLAGS`/`BS_AUTOCONF_CXXFLAGS`) so `__FILE__` strings and DWARF
+  debug paths record the neutral prefixes. Parent roots are listed before
+  per-package paths because GCC and Clang apply the last matching mapping.
+- **`DESTDIR` staging for compiled-in prefixes:** [FFmpeg](build-ffmpeg-lgpl.sh)
+  and [GDAL](build-proj-gdal.sh) configure with `--prefix` /
+  `-DCMAKE_INSTALL_PREFIX` set to `NEUTRAL_INSTALL_PREFIX`, locate private
+  headers and libraries via `CPATH`/`LIBRARY_PATH`/`PKG_CONFIG_PATH` or
+  `CMAKE_PREFIX_PATH`, stage installation with `DESTDIR`, copy into
+  `INSTALL_PREFIX` and rewrite `.pc` and `*-config` files to be
+  location-relative. As a result, `ffmpeg -version`, `ffmpeg -buildconf`,
+  `av*_configuration()`, `FFMPEG_DATADIR`, `GDAL_PREFIX` and `cpl_config.h`
+  report the neutral prefix rather than the build machine's path.
+- **Embedded Python metadata:** [fetch-lldb-dap.sh](fetch-lldb-dap.sh) rewrites
+  the host build/tools prefixes in `_sysconfigdata_*.py` to the neutral paths
+  when packaging `lib/python314.zip`.
+- **Receipt `configure_flags` normalization:** `bs_receipt` applies the same
+  longest-prefix-first mapping (including `realpath`-resolved roots) to
+  `configure_flags` on both `write` and `verify`. No other build flags are
+  dropped or altered, and `bs_receipt verify` still requires an exact match on
+  normalized flags, sources, patches, files and ELF metadata.
 
 ## Checking an installed SDK
 
