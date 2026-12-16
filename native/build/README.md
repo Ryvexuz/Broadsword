@@ -27,13 +27,20 @@ is missing at lookup time, the compiled default is `/etc/fonts`. If only
 `fonts.conf` is missing, Fontconfig reports the missing file and its
 recovery configuration still reads the SDK's `conf.d`.
 
-Setting any of `FONTCONFIG_FILE`, `FONTCONFIG_PATH` or `FONTCONFIG_SYSROOT`
-before initialization bypasses the SDK directory and restores upstream lookup.
+If any of `FONTCONFIG_FILE`, `FONTCONFIG_PATH` or `FONTCONFIG_SYSROOT` is
+set, even to empty, Fontconfig bypasses the SDK directory and uses upstream
+lookup. Set these variables before initialization. In Fontconfig 2.16.0
+on Linux, an empty `FONTCONFIG_SYSROOT` resolves to the working directory.
+
 `FONTCONFIG_FILE` names the main file (default `fonts.conf`). Relative names
 and includes are searched in `FONTCONFIG_PATH` first, then in `/etc/fonts`.
-Absolute filenames bypass the search path. With `FONTCONFIG_SYSROOT` set,
-Fontconfig resolves paths under the specified directory. Setting only
-`FONTCONFIG_SYSROOT` selects `$FONTCONFIG_SYSROOT/etc/fonts/fonts.conf`.
+Absolute filenames bypass the search path.
+
+`FONTCONFIG_SYSROOT` supplies the initial root for a configuration.
+`FcConfigSetSysRoot` replaces that root, as used by `fc-cache --sysroot`.
+Either way, Fontconfig resolves search directories and absolute filenames
+under the active root, bypassing the SDK directory. With no file or path
+override, it loads `<sysroot>/etc/fonts/fonts.conf`.
 
 The SDK configuration reads system fonts from `/usr/share/fonts` and uses
 the user's XDG cache followed by `~/.fontconfig`. Its `fontconfig.pc`
@@ -42,6 +49,8 @@ exports SDK-relative `sysconfdir` and `confdir` and omits `cachedir` and
 
 The OCCT build receipt lists the patch name, SHA-256 and target archive
 under `patches`. The `sources` list identifies the pristine archives.
+The OCCT relocation test uses `cc` to build a temporary
+[Fontconfig probe](test-occt-fontconfig.c) against the moved SDK headers.
 
 ## OpenColorIO apps
 

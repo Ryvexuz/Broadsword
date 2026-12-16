@@ -150,40 +150,20 @@ PY
         )
         unset "${!FONTCONFIG_@}"
         # Each probe starts a fresh process so Fontconfig cannot reuse a
-        # previous configuration. Require TKService to load the copied DSO.
-        occt_font_configs() {
-            python3 -I -B - "$@" <<'PY'
-from ctypes import CDLL, c_char_p, c_void_p
-import os
-import sys
-
-if len(sys.argv) > 1:
-    fc = CDLL(sys.argv[1])
-    os.chdir("sdk/bin")
-else:
-    service = CDLL("./sdk/lib/libTKService.so")
-    fc = CDLL("./sdk/lib/libfontconfig.so.1", mode=os.RTLD_NOLOAD)
-fc.FcConfigGetConfigFiles.argtypes = [c_void_p]
-fc.FcConfigGetConfigFiles.restype = c_void_p
-fc.FcStrListNext.argtypes = [c_void_p]
-fc.FcStrListNext.restype = c_char_p
-fc.FcStrListDone.argtypes = [c_void_p]
-fc.FcStrListDone.restype = None
-files = fc.FcConfigGetConfigFiles(None)
-if not files:
-    raise SystemExit("Cannot read OCCT's Fontconfig file list")
-while path := fc.FcStrListNext(files):
-    # Fontconfig can join the sysroot and /etc/fonts with a double slash.
-    if "FONTCONFIG_SYSROOT" in os.environ:
-        path = os.path.normpath(path)
-    print(os.fsdecode(path))
-fc.FcStrListDone(files)
-PY
-        }
+        # previous configuration. Only the bare SONAME probe needs a loader path.
+        cc -Isdk/include "$script_dir/test-occt-fontconfig.c" -ldl -o occt-font-configs
         expect_font_config() {
             local expected="$1"
             shift
-            occt_font_configs "$@" > occt-configs.txt
+            if [[ "${1:-}" == libfontconfig.so.1 ]]; then
+                LD_LIBRARY_PATH=./sdk/lib ./occt-font-configs "$@" > occt-configs.txt
+            else
+                ./occt-font-configs "$@" > occt-configs.txt
+            fi
+            # Fontconfig can join the sysroot and /etc/fonts with a double slash.
+            if [[ -v FONTCONFIG_SYSROOT || $# == 2 ]]; then
+                sed -Ei 's|/+|/|g' occt-configs.txt
+            fi
             if ! grep -Fx "$expected" occt-configs.txt; then
                 echo "${1:-TKService} did not load $expected" >&2
                 cat occt-configs.txt >&2
@@ -191,20 +171,40 @@ PY
             fi
         }
         fonts="$tmp/sdk/etc/fonts/fonts.conf"
+        lib=./sdk/lib/libfontconfig.so.1
         expect_font_config "$fonts"
-        # Each direct load must survive chdir before the first config lookup.
-        expect_font_config "$fonts" ./sdk/lib/libfontconfig.so.1
-        LD_LIBRARY_PATH=./sdk/lib expect_font_config "$fonts" libfontconfig.so.1
+        expect_font_config "$fonts" "$lib"
+        expect_font_config "$fonts" libfontconfig.so.1
         ln -s sdk/lib linked-lib
         expect_font_config "$fonts" ./linked-lib/libfontconfig.so.1
-        # With SYSROOT alone, search /etc/fonts inside that root.
-        mkdir -p sysroot/etc/fonts
+        mkdir sibling
+        ln -s "$(realpath "$lib")" sibling/libfontconfig.so.1
+        expect_font_config "$fonts" ./sibling/libfontconfig.so.1
+
+        root="$tmp/sysroot"
+        mkdir -p "$root"/{etc,opt}/fonts
         printf '%s\n' '<fontconfig><cachedir prefix="xdg">fontconfig</cachedir></fontconfig>' \
-            > sysroot/etc/fonts/fonts.conf
-        FONTCONFIG_SYSROOT="$tmp/sysroot" expect_font_config "$tmp/sysroot/etc/fonts/fonts.conf"
+            > "$root/etc/fonts/fonts.conf"
+        cp "$root/etc/fonts/fonts.conf" "$root/etc/fonts/custom.conf"
+        cp "$root/etc/fonts/fonts.conf" "$root/opt/fonts/fonts.conf"
+        cp "$root/etc/fonts/fonts.conf" "$root/opt/fonts/custom.conf"
+        # An API sysroot must work with no environment override.
+        expect_font_config "$root/etc/fonts/fonts.conf" "$lib" "$root"
+        FONTCONFIG_SYSROOT="$tmp/sdk" expect_font_config "$root/etc/fonts/fonts.conf" "$lib" "$root"
+        (
+            export FONTCONFIG_SYSROOT="$root"
+            expect_font_config "$root/etc/fonts/fonts.conf"
+            FONTCONFIG_FILE=custom.conf expect_font_config "$root/etc/fonts/custom.conf"
+            FONTCONFIG_PATH=/opt/fonts expect_font_config "$root/opt/fonts/fonts.conf"
+            FONTCONFIG_PATH=/opt/fonts FONTCONFIG_FILE=custom.conf \
+                expect_font_config "$root/opt/fonts/custom.conf"
+            # An absolute filename bypasses the competing copy on the search path.
+            FONTCONFIG_PATH=/opt/fonts FONTCONFIG_FILE=/etc/fonts/custom.conf \
+                expect_font_config "$root/etc/fonts/custom.conf"
+        )
         # Removing only the file must not switch OCCT to the host config.
         mv "$fonts" "$fonts.aside"
-        if ! occt_font_configs > missing-configs.txt 2> missing-configs.err; then
+        if ! ./occt-font-configs > missing-configs.txt 2> missing-configs.err; then
             cat missing-configs.err >&2
             exit 1
         fi

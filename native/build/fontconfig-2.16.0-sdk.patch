@@ -39,13 +39,14 @@
 +#endif
 +
  static FcChar8 **
- FcConfigGetPath (void)
+-FcConfigGetPath (void)
++FcConfigGetPath (const FcChar8 *sysroot)
 @@ -2533,2 +2567,14 @@
  #endif
 +#ifdef __linux__
 +    /* Check overrides and directory existence at lookup time. A missing
 +     * fonts.conf alone must still use the SDK's recovery configuration. */
-+    if (!env && !getenv ("FONTCONFIG_FILE") &&
++    if (!sysroot && !env && !getenv ("FONTCONFIG_FILE") &&
 +        !getenv ("FONTCONFIG_SYSROOT") &&
 +        fcSdkConfigDir && FcFileIsDir (fcSdkConfigDir))
 +    {
@@ -55,6 +56,9 @@
 +    }
 +#endif
      dir = (FcChar8 *) FONTCONFIG_PATH;
+@@ -2782 +2828 @@
+-	path = FcConfigGetPath ();
++	path = FcConfigGetPath (sysroot);
 --- a/src/fcinit.c
 +++ b/src/fcinit.c
 @@ -48 +48 @@
