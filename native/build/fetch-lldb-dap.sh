@@ -94,7 +94,7 @@ bs_build_terminal() (
     tar -xf "$BROADSWORD_SDK_CACHE/ncurses-6.6.tar.gz"
     cd ncurses-6.6
     bs_check_memory
-    ./configure "${TERMINAL_FLAGS[@]}"
+    CFLAGS="$BS_AUTOCONF_CFLAGS" ./configure "${TERMINAL_FLAGS[@]}"
     LD_RUN_PATH='$ORIGIN' make -j"$JOBS" libs
     for lib in ncurses tinfo form panel; do
         cp -L "lib/lib$lib.so.6" "$STAGE_TMP/lib/"
@@ -121,18 +121,42 @@ bs_build_lldb_python() (
     cp libpython3.14.so.1.0 "$STAGE_TMP/lib/"
     # A stdlib zip keeps Python bytecode caches out of the SDK inventory.
     mkdir -p "$STAGE_TMP/lib/python3.14/lib-dynload"
-    python3 -I -B - "$STAGE_TMP/lib/python314.zip" <<'PYZIP'
+    python3 -I -B - "$STAGE_TMP/lib/python314.zip" \
+        "$BUILD_ROOT" "$NEUTRAL_BUILD_ROOT" \
+        "$BROADSWORD_SDK_BUILD" "$BS_NEUTRAL_BUILD_ROOT" \
+        "$BS_TOOLS" "$BS_NEUTRAL_TOOLS" \
+        "$BROADSWORD_SDK_PREFIX" "$BS_NEUTRAL_SDK_PREFIX" <<'PYZIP'
+import os
 from pathlib import Path
 import sys
 from zipfile import ZipFile
 
-with ZipFile(sys.argv[1], "w") as archive:
+zip_path = sys.argv[1]
+raw_pairs = list(zip(sys.argv[2::2], sys.argv[3::2]))
+maps = []
+for src, dst in raw_pairs:
+    src = src.rstrip("/")
+    dst = dst.rstrip("/")
+    if src and dst and src != dst:
+        maps.append((src, dst))
+        real_src = os.path.realpath(src).rstrip("/")
+        if real_src and real_src != src and real_src != dst:
+            maps.append((real_src, dst))
+maps.sort(key=lambda pair: len(pair[0]), reverse=True)
+
+with ZipFile(zip_path, "w") as archive:
     for path in sorted(Path("Lib").rglob("*.py")):
         rel = path.relative_to("Lib")
         if rel.parts[0] not in ("test", "site-packages", "ensurepip"):
             archive.write(path, rel)
     for path in Path(Path("pybuilddir.txt").read_text().strip()).glob("_sysconfigdata_*.py"):
-        archive.write(path, path.name)
+        text = path.read_text(encoding="utf-8")
+        for src, dst in maps:
+            text = text.replace(src, dst)
+        for src, _ in maps:
+            if src in text:
+                sys.exit(f"Unexpected host path {src!r} remaining in {path.name}")
+        archive.writestr(path.name, text)
 PYZIP
     install -Dm644 LICENSE "$STAGE_TMP/share/licenses/Python.txt"
     install -Dm644 Doc/license.rst "$STAGE_TMP/share/licenses/Python-components.rst"
@@ -146,6 +170,7 @@ fi
 STARTED_AT="$(bs_utc_now)"
 mkdir -p "$(dirname "$INSTALL_PREFIX")" "$BUILD_ROOT"
 BUILD_ROOT="$(mktemp -d "$BUILD_ROOT/build.XXXXXXXX")"
+bs_init_prefix_maps
 STAGE_TMP="$(mktemp -d "${INSTALL_PREFIX}.staging.XXXXXXXX")"
 trap 'rm -rf -- "$STAGE_TMP" "$BUILD_ROOT"' EXIT
 

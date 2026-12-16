@@ -10,6 +10,8 @@ PKG_LINKAGE="executables and shared oneTBB"
 DEFAULT_JOBS=4
 bs_parse_args "$@"
 INSTALL_PREFIX="$BS_TOOLS"
+NEUTRAL_INSTALL_PREFIX="$BS_NEUTRAL_TOOLS"
+bs_init_prefix_maps
 
 nasm_flags=("--prefix=$INSTALL_PREFIX")
 cmake_flags=(-DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$INSTALL_PREFIX" -DCMAKE_INSTALL_LIBDIR=lib)
@@ -61,7 +63,7 @@ tar -xf "$BROADSWORD_SDK_CACHE/ninja-1.13.1.tar.gz"
 tar -xf "$BROADSWORD_SDK_CACHE/oneTBB-2022.3.0.tar.gz"
 (
     cd nasm-2.16.03
-    ./configure "${nasm_flags[@]}"
+    CFLAGS="$BS_AUTOCONF_CFLAGS" ./configure "${nasm_flags[@]}"
     bs_check_memory
     LD_RUN_PATH='$ORIGIN/../lib' make -j"$JOBS"
     make install DESTDIR="$stage"

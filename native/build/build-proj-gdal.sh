@@ -44,7 +44,7 @@ PROJ_CONFIGURE_FLAGS=(
 GDAL_CONFIGURE_FLAGS=(
     "-G" "Ninja"
     "-DCMAKE_BUILD_TYPE=Release"
-    "-DCMAKE_INSTALL_PREFIX=${INSTALL_PREFIX}"
+    "-DCMAKE_INSTALL_PREFIX=${NEUTRAL_INSTALL_PREFIX}"
     "-DCMAKE_PREFIX_PATH=${INSTALL_PREFIX}"
     "-DCMAKE_INSTALL_LIBDIR=lib"
     "-DBUILD_SHARED_LIBS=ON"
@@ -163,7 +163,7 @@ mkdir -p "$INSTALL_PREFIX/share/licenses"
     tar -xf "$BROADSWORD_SDK_CACHE/sqlite-autoconf-3500400.tar.gz"
     cd sqlite-autoconf-3500400
     bs_check_memory
-    CPPFLAGS="-I$INSTALL_PREFIX/include" LDFLAGS="-L$INSTALL_PREFIX/lib" ./configure "${SQLITE_FLAGS[@]}"
+    CFLAGS="$BS_AUTOCONF_CFLAGS" CPPFLAGS="-I$INSTALL_PREFIX/include" LDFLAGS="-L$INSTALL_PREFIX/lib" ./configure "${SQLITE_FLAGS[@]}"
     # Override autosetup's absolute libdir. A real SONAME also prevents
     # CMake consumers from embedding the full path to libsqlite3.so.
     export LD_RUN_PATH='$ORIGIN:$ORIGIN/../lib'
@@ -214,17 +214,22 @@ cmake -S "$GDAL_SRC" -B "$GDAL_BUILD" "${GDAL_CONFIGURE_FLAGS[@]}"
 bs_log "Building GDAL 3.13.3 with -j${JOBS}..."
 bs_check_memory
 cmake --build "$GDAL_BUILD" --parallel "$JOBS"
-cmake --install "$GDAL_BUILD"
-bs_relocate_pkgconfig "$INSTALL_PREFIX" proj gdal geos libcurl libtiff-4 libzstd sqlite3 zlib liblzma expat
+GDAL_STAGE="${BUILD_ROOT}/gdal-stage"
+rm -rf -- "$GDAL_STAGE"
+DESTDIR="$GDAL_STAGE" cmake --install "$GDAL_BUILD"
+cp -a "${GDAL_STAGE}${NEUTRAL_INSTALL_PREFIX}/." "${INSTALL_PREFIX}/"
+bs_relocate_pkgconfig "$INSTALL_PREFIX" proj geos libcurl libtiff-4 libzstd sqlite3 zlib liblzma expat
+BS_GDAL_DEP_PREFIX="$INSTALL_PREFIX" bs_relocate_pkgconfig "$NEUTRAL_INSTALL_PREFIX" gdal
 
 # Only adjust installed consumer metadata. In particular, keep libgeos
 # unmodified and leave GDAL_PREFIX consistent with libgdal's compiled fallback.
-python3 -I -B - "$INSTALL_PREFIX" <<'PY'
+python3 -I -B - "$INSTALL_PREFIX" "$NEUTRAL_INSTALL_PREFIX" <<'PY'
 from pathlib import Path
 import sys
 
 root = Path(sys.argv[1])
 prefix = str(root)
+neutral_prefix = sys.argv[2]
 # Resolve the script itself first, including a symlink in a different bin/.
 # Fail loudly if the resolved file was copied outside bin/ or renamed.
 def locate(relative):
@@ -246,7 +251,7 @@ def edit(relative, replacements):
         if text.count(old) != expected:
             sys.exit(f"Expected {expected} occurrences of {old!r} in {path}")
         text = text.replace(old, new)
-    if prefix in text:
+    if prefix in text or neutral_prefix in text:
         sys.exit(f"Unexpected remaining install path in {path}")
     # GEOS installs its config script read-only. Preserve the installed mode.
     updated = path.with_name(path.name + ".new")
@@ -263,16 +268,16 @@ edit("bin/geos-config", [
     ("echo -L${libdir}", 'echo "-L${libdir}"', 6),
 ])
 gdal = [("#!/bin/sh\n", "#!/bin/sh\n" + locate("bin/gdal-config") + "\n", 1)]
-for key, value in (
-    ("LIBS", "-L${prefix}/lib -lgdal"),
-    ("DEP_LIBS", "-ldl -L${prefix}/lib -lsqlite3 -lexpat -lgeos_c -lcurl -lproj -lz -lstdc++ -lm"),
-    ("PREFIX", "${prefix}"),
-    ("CFLAGS", "-I${prefix}/include"),
-    ("DATA", "${prefix}/share/gdal"),
-    ("PLUGINDIR", "${prefix}/lib/gdalplugins"),
+for key, value, source_prefix in (
+    ("LIBS", "-L${prefix}/lib -lgdal", neutral_prefix),
+    ("DEP_LIBS", "-ldl -L${prefix}/lib -lsqlite3 -lexpat -lgeos_c -lcurl -lproj -lz -lstdc++ -lm", prefix),
+    ("PREFIX", "${prefix}", neutral_prefix),
+    ("CFLAGS", "-I${prefix}/include", neutral_prefix),
+    ("DATA", "${prefix}/share/gdal", neutral_prefix),
+    ("PLUGINDIR", "${prefix}/lib/gdalplugins", neutral_prefix),
 ):
     assignment = f'CONFIG_{key}="{value}"'
-    gdal.append((assignment.replace("${prefix}", prefix), assignment, 1))
+    gdal.append((assignment.replace("${prefix}", source_prefix), assignment, 1))
     gdal.append((f"echo $CONFIG_{key}\n", f'echo "$CONFIG_{key}"\n', 1))
 edit("bin/gdal-config", gdal)
 

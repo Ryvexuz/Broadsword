@@ -13,7 +13,16 @@ BROADSWORD_SDK_PREFIX="${BROADSWORD_SDK_PREFIX:-$HOME/.local/share/broadsword-sd
 BROADSWORD_HEAVY_LOCK="${BROADSWORD_HEAVY_LOCK:-$HOME/.cache/bs-locks/heavy-build.lock}"
 BROADSWORD_MIN_MEM_MB="${BROADSWORD_MIN_MEM_MB:-3000}"
 
-BS_TOOLS="${BROADSWORD_SDK_PREFIX}/tools"
+BS_NEUTRAL_BUILD_ROOT="/opt/broadsword-build"
+BS_NEUTRAL_SDK_PREFIX="/opt/broadsword-sdk"
+BS_NEUTRAL_TOOLS="${BS_NEUTRAL_SDK_PREFIX}/tools"
+
+BS_TOOLS="${BROADSWORD_SDK_PREFIX%/}/tools"
+BS_BASE_CFLAGS="${CFLAGS:-}"
+BS_BASE_CXXFLAGS="${CXXFLAGS:-}"
+BS_PREFIX_MAPS=""
+BS_AUTOCONF_CFLAGS=""
+BS_AUTOCONF_CXXFLAGS=""
 
 BS_VERIFY_IDENTITY=0
 BS_CHECK_ONLY=0
@@ -117,8 +126,41 @@ bs_parse_args() {
         bs_die "Invalid job count: $JOBS"
     fi
 
+    BROADSWORD_SDK_BUILD="${BROADSWORD_SDK_BUILD%/}"
+    BROADSWORD_SDK_PREFIX="${BROADSWORD_SDK_PREFIX%/}"
+    BS_TOOLS="${BROADSWORD_SDK_PREFIX}/tools"
+
     INSTALL_PREFIX="${BROADSWORD_SDK_PREFIX}/${PKG_ID}-${PKG_VERSION}-linux-x86_64"
     BUILD_ROOT="${BROADSWORD_SDK_BUILD}/${PKG_ID}-${PKG_VERSION}"
+    NEUTRAL_INSTALL_PREFIX="${BS_NEUTRAL_SDK_PREFIX}/${PKG_ID}-${PKG_VERSION}-linux-x86_64"
+    NEUTRAL_BUILD_ROOT="${BS_NEUTRAL_BUILD_ROOT}/${PKG_ID}-${PKG_VERSION}"
+
+    bs_init_prefix_maps
+}
+
+# Map machine-specific build and install paths to neutral canonical prefixes in
+# compiled __FILE__ strings and DWARF metadata. GCC/Clang apply the last
+# matching -ffile-prefix-map, so general parent roots come before specific ones.
+bs_init_prefix_maps() {
+    local maps=()
+    if [[ -n "$BROADSWORD_SDK_BUILD" && "$BROADSWORD_SDK_BUILD" != "$BUILD_ROOT" ]]; then
+        maps+=("-ffile-prefix-map=${BROADSWORD_SDK_BUILD}=${BS_NEUTRAL_BUILD_ROOT}")
+    fi
+    if [[ -n "$BROADSWORD_SDK_PREFIX" && "$BROADSWORD_SDK_PREFIX" != "$INSTALL_PREFIX" ]]; then
+        maps+=("-ffile-prefix-map=${BROADSWORD_SDK_PREFIX}=${BS_NEUTRAL_SDK_PREFIX}")
+    fi
+    if [[ -n "$BS_TOOLS" && "$BS_TOOLS" != "$INSTALL_PREFIX" ]]; then
+        maps+=("-ffile-prefix-map=${BS_TOOLS}=${BS_NEUTRAL_TOOLS}")
+    fi
+    maps+=(
+        "-ffile-prefix-map=${INSTALL_PREFIX}=${NEUTRAL_INSTALL_PREFIX}"
+        "-ffile-prefix-map=${BUILD_ROOT}=${NEUTRAL_BUILD_ROOT}"
+    )
+    BS_PREFIX_MAPS="${maps[*]}"
+    BS_AUTOCONF_CFLAGS="${BS_BASE_CFLAGS:--g -O2} ${BS_PREFIX_MAPS}"
+    BS_AUTOCONF_CXXFLAGS="${BS_BASE_CXXFLAGS:--g -O2} ${BS_PREFIX_MAPS}"
+    export CFLAGS="${BS_BASE_CFLAGS:+${BS_BASE_CFLAGS} }${BS_PREFIX_MAPS}"
+    export CXXFLAGS="${BS_BASE_CXXFLAGS:+${BS_BASE_CXXFLAGS} }${BS_PREFIX_MAPS}"
 }
 
 bs_add_missing() {
@@ -449,6 +491,10 @@ bs_receipt() {
     BS_RCPT_PKG_LICENSE="$PKG_LICENSE" \
     BS_RCPT_PKG_LINKAGE="$PKG_LINKAGE" \
     BS_RCPT_INSTALL_PREFIX="$INSTALL_PREFIX" \
+    BS_RCPT_BUILD_ROOT="$BUILD_ROOT" \
+    BS_RCPT_SDK_BUILD="$BROADSWORD_SDK_BUILD" \
+    BS_RCPT_SDK_PREFIX="$BROADSWORD_SDK_PREFIX" \
+    BS_RCPT_TOOLS="$BS_TOOLS" \
     BS_RCPT_APPS="$BS_RECEIPT_APPS" \
     BS_RCPT_STARTED_AT="$started_at" \
     BS_RCPT_FINISHED_AT="$finished_at" \
@@ -490,8 +536,46 @@ for line in os.environ["BS_RCPT_PATCHES"].splitlines():
     patches.append({"name": name, "sha256": sha256, "applies_to": archive})
 patch_info = {"patches": patches} if patches else {}
 
+pkg_id = os.environ["BS_RCPT_PKG_ID"]
+pkg_version = os.environ["BS_RCPT_PKG_VERSION"]
+neutral_sdk_build = "/opt/broadsword-build"
+neutral_sdk_prefix = "/opt/broadsword-sdk"
+neutral_tools = f"{neutral_sdk_prefix}/tools"
+neutral_build_root = f"{neutral_sdk_build}/{pkg_id}-{pkg_version}"
+neutral_install_prefix = (
+    neutral_tools if pkg_id == "tools" else f"{neutral_sdk_prefix}/{pkg_id}-{pkg_version}-linux-x86_64"
+)
+
+path_map_pairs = []
+for src_key, dst in (
+    ("BS_RCPT_BUILD_ROOT", neutral_build_root),
+    ("BS_RCPT_INSTALL_PREFIX", neutral_install_prefix),
+    ("BS_RCPT_TOOLS", neutral_tools),
+    ("BS_RCPT_SDK_BUILD", neutral_sdk_build),
+    ("BS_RCPT_SDK_PREFIX", neutral_sdk_prefix),
+):
+    src = os.environ.get(src_key, "").rstrip("/")
+    if not src or src == dst:
+        continue
+    path_map_pairs.append((src, dst))
+    real_src = os.path.realpath(src).rstrip("/")
+    if real_src and real_src != src and real_src != dst:
+        path_map_pairs.append((real_src, dst))
+# Replace longest prefixes first so specific package/random dirs map cleanly.
+seen_src = set()
+ordered_maps = []
+for src, dst in sorted(path_map_pairs, key=lambda pair: len(pair[0]), reverse=True):
+    if src not in seen_src:
+        seen_src.add(src)
+        ordered_maps.append((src, dst))
+
+def neutralize_flag(flag: str) -> str:
+    for src, dst in ordered_maps:
+        flag = flag.replace(src, dst)
+    return flag
+
 configure_flags = [
-    line for line in os.environ.get("BS_RCPT_FLAGS", "").splitlines() if line != ""
+    neutralize_flag(line) for line in os.environ.get("BS_RCPT_FLAGS", "").splitlines() if line != ""
 ]
 
 sys.path.insert(0, str(Path(os.environ["BS_RCPT_ELF_SCRIPT"]).parent))
@@ -608,6 +692,7 @@ bs_build_runtime() (
 # still see upstream metadata. DESTDIR can differ from the configured prefix.
 bs_relocate_pkgconfig() {
     python3 -I -B - "$INSTALL_PREFIX/lib/pkgconfig" "$@" <<'PY'
+import os
 from pathlib import Path
 import sys
 
@@ -626,21 +711,22 @@ for module in modules:
     if module == "gdal":
         # GDAL defines flags before prefix. Move prefix ahead of them so
         # pkg-config can expand the references in declaration order.
+        dep_prefix = os.environ.get("BS_GDAL_DEP_PREFIX", prefix)
         del lines[assignment("prefix=", "${CONFIG_INST_PREFIX}")]
         i = assignment("CONFIG_INST_PREFIX=", prefix)
         lines[i:i + 1] = [relative, "CONFIG_INST_PREFIX=${prefix}"]
-        for key, value in (
-            ("CONFIG_INST_LIBS=", f"-L{prefix}/lib -lgdal"),
-            ("CONFIG_INST_CFLAGS=", f"-I{prefix}/include"),
-            ("CONFIG_INST_DATA=", f"{prefix}/share/gdal"),
-            ("Libs.private:", f" -ldl -L{prefix}/lib -lsqlite3 -lexpat -lgeos_c -lcurl -lproj -lz -lstdc++ -lm"),
+        for key, value, replace_target in (
+            ("CONFIG_INST_LIBS=", f"-L{prefix}/lib -lgdal", prefix),
+            ("CONFIG_INST_CFLAGS=", f"-I{prefix}/include", prefix),
+            ("CONFIG_INST_DATA=", f"{prefix}/share/gdal", prefix),
+            ("Libs.private:", f" -ldl -L{dep_prefix}/lib -lsqlite3 -lexpat -lgeos_c -lcurl -lproj -lz -lstdc++ -lm", dep_prefix),
         ):
             i = assignment(key, value)
-            lines[i] = lines[i].replace(prefix, "${prefix}")
+            lines[i] = lines[i].replace(replace_target, "${prefix}")
     else:
         lines[assignment("prefix=", prefix)] = relative
     text = "\n".join(lines)
-    if prefix in text:
+    if prefix in text or (module == "gdal" and dep_prefix in text):
         sys.exit(f"Unexpected remaining install path in {pc}")
     pc.write_text(text)
 PY

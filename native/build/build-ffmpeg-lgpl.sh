@@ -27,7 +27,7 @@ OPENH264_SHA256="558544ad358283a7ab2930d69a9ceddf913f4a51ee9bf1bfb9e377322af81a6
 bs_parse_args "$@"
 
 FFMPEG_FLAGS=(
-    "--prefix=${INSTALL_PREFIX}"
+    "--prefix=${NEUTRAL_INSTALL_PREFIX}"
     "--enable-shared"
     "--disable-static"
     "--disable-autodetect"
@@ -45,8 +45,6 @@ FFMPEG_FLAGS=(
     "--enable-pic"
     "--disable-doc"
     "--disable-debug"
-    "--extra-cflags=-I${INSTALL_PREFIX}/include"
-    "--extra-ldflags=-L${INSTALL_PREFIX}/lib"
 )
 
 CONFIGURE_FLAGS=("${FFMPEG_FLAGS[@]}")
@@ -112,17 +110,60 @@ mkdir -p "$FFMPEG_BUILD"
 bs_log "Configuring FFmpeg 9.1 (LGPL-only)..."
 (
     cd "$FFMPEG_BUILD"
+    CPATH="${INSTALL_PREFIX}/include${CPATH:+:$CPATH}" \
+    LIBRARY_PATH="${INSTALL_PREFIX}/lib${LIBRARY_PATH:+:$LIBRARY_PATH}" \
     PKG_CONFIG_PATH="${INSTALL_PREFIX}/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
         "${FFMPEG_SRC}/configure" "${FFMPEG_FLAGS[@]}"
 )
 
 bs_log "Compiling FFmpeg 9.1 with -j${JOBS}..."
 bs_check_memory
-# The linker reads LD_RUN_PATH directly.
+# The linker reads LD_RUN_PATH directly. Stage via DESTDIR so FFmpeg compiles
+# with the neutral prefix while installing into this SDK's local directory.
 export LD_RUN_PATH='$ORIGIN:$ORIGIN/../lib'
-make -C "$FFMPEG_BUILD" -j"$JOBS"
-make -C "$FFMPEG_BUILD" install
+CPATH="${INSTALL_PREFIX}/include${CPATH:+:$CPATH}" \
+LIBRARY_PATH="${INSTALL_PREFIX}/lib${LIBRARY_PATH:+:$LIBRARY_PATH}" \
+    make -C "$FFMPEG_BUILD" -j"$JOBS"
+ffmpeg_stage="${BUILD_ROOT}/ffmpeg-stage"
+rm -rf -- "$ffmpeg_stage"
+make -C "$FFMPEG_BUILD" install DESTDIR="$ffmpeg_stage"
+cp -a "${ffmpeg_stage}${NEUTRAL_INSTALL_PREFIX}/." "${INSTALL_PREFIX}/"
 unset LD_RUN_PATH
+
+# Make all installed pkg-config metadata relative to ${pcfiledir}.
+bs_relocate_pkgconfig "$INSTALL_PREFIX" zlib liblzma
+python3 -I -B - "$INSTALL_PREFIX" "$NEUTRAL_INSTALL_PREFIX" <<'PY'
+from pathlib import Path
+import sys
+
+install_prefix, neutral_prefix = sys.argv[1:]
+pcdir = Path(install_prefix) / "lib/pkgconfig"
+
+def rewrite_pc(name, replacements):
+    pc = pcdir / f"{name}.pc"
+    text = pc.read_text(encoding="utf-8")
+    for old, new, expected in replacements:
+        if expected is not None and text.count(old) != expected:
+            sys.exit(f"Expected {expected} occurrences of {old!r} in {pc}")
+        text = text.replace(old, new)
+    if install_prefix in text or neutral_prefix in text:
+        sys.exit(f"Unexpected remaining prefix path in {pc}")
+    pc.write_text(text, encoding="utf-8")
+
+rewrite_pc("openh264", [
+    (f"prefix={install_prefix}\n", "prefix=${pcfiledir}/../..\n", 1),
+    (f"libdir={install_prefix}/lib\n", "libdir=${prefix}/lib\n", 1),
+])
+
+for mod in ("libavcodec", "libavdevice", "libavfilter", "libavformat", "libavutil", "libswresample", "libswscale"):
+    rewrite_pc(mod, [
+        (f"prefix={neutral_prefix}\n", "prefix=${pcfiledir}/../..\n", 1),
+        (f"libdir={neutral_prefix}/lib\n", "libdir=${prefix}/lib\n", 1),
+        (f"includedir={neutral_prefix}/include\n", "includedir=${prefix}/include\n", 1),
+        (f"-L{install_prefix}/lib", "-L${libdir}", None),
+        (f"-L{neutral_prefix}/lib", "-L${libdir}", None),
+    ])
+PY
 
 mkdir -p "$INSTALL_PREFIX/share/licenses/ffmpeg"
 cp "$FFMPEG_SRC"/{COPYING.LGPLv3,COPYING.GPLv3,LICENSE.md} "$INSTALL_PREFIX/share/licenses/ffmpeg/"
@@ -156,7 +197,7 @@ $PKG_LICENSE
 FFmpeg configure arguments (one per line)
 EOF
     notice_prefix='${PREFIX}'
-    printf '%s\n' "${FFMPEG_FLAGS[@]//"$INSTALL_PREFIX"/$notice_prefix}"
+    printf '%s\n' "${FFMPEG_FLAGS[@]//"$NEUTRAL_INSTALL_PREFIX"/$notice_prefix}"
     printf '\nVerified source archives\n'
     for entry in "${BS_SOURCES_JSON_ITEMS[@]}"; do
         IFS='|' read -r archive url sha256 <<< "$entry"
