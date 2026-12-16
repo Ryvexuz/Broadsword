@@ -57,6 +57,31 @@ class SdkIdentityTests(unittest.TestCase):
         identity.verify(*self.args)
         self.assertEqual(self.path.read_text(encoding="utf-8"), self.original)
 
+    def test_directory_symlink_is_recorded_without_descending(self):
+        (self.prefix / "alias").symlink_to("lib", target_is_directory=True)
+        self.assertEqual(identity.installed_files(self.prefix, "ffmpeg-lgpl"), [
+            {"path": "alias", "kind": "symlink", "target": "lib"},
+            *json.loads(self.original)["files"],
+        ])
+
+    def test_tools_inventory_only_covers_bootstrap_directories(self):
+        for folder in ("bin", "include", "lib", "share", "other"):
+            (self.root / folder).mkdir()
+            (self.root / folder / "sample").touch()
+        (self.root / "unrelated").touch()
+        files = identity.installed_files(self.root, "tools")
+        self.assertEqual([entry["path"] for entry in files],
+                         ["bin/sample", "include/sample", "lib/sample", "share/sample"])
+
+    def test_only_root_receipt_is_excluded(self):
+        (self.prefix / "lib" / self.path.name).touch()
+        files = identity.installed_files(self.prefix, "ffmpeg-lgpl")
+        self.assertEqual([entry["path"] for entry in files], ["lib/build-receipt.json", "lib/sample"])
+
+    def test_directory_read_error_propagates(self):
+        with self.assertRaises(FileNotFoundError):
+            identity.installed_files(self.root / "missing", "ffmpeg-lgpl")
+
     def test_wrong_identity(self):
         for key, value in (("package", "occt"), ("version", "0.1"), ("platform", "linux-aarch64"),
                            ("sha256", "0" * 64), ("source_url", "wrong")):
