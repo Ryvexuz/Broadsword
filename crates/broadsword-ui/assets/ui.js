@@ -238,6 +238,39 @@ function priorities() {
     if (ciTone(ciStatus(r)) === "red")
       add("red", "CI failed · " + r.headBranch, r.displayTitle, "pipeline", ciSource());
   }
+  const lastLogs = new Set();
+  for (const f of testLogs()) {
+    const job = f.source.split("/").slice(0, -1).join("/");
+    if (lastLogs.has(job)) continue;
+    lastLogs.add(job);
+    const log = f.source.split("/").pop();
+    if (f.value?.exit == null || !f.value.summaries)
+      add(
+        "amber",
+        "Unconfirmed test run · " + job.split("/").pop(),
+        (f.value?.exit == null ? "No exit marker in " : "No test summaries in ") + log,
+        "tests",
+        file(f),
+      );
+    else if (f.value.failed || f.value.exit !== 0)
+      add(
+        "red",
+        "Failing Studio run · " + job.split("/").pop(),
+        `${f.value.failed} failed · ${f.value.passed} passed · ${log}`,
+        "tests",
+        file(f),
+      );
+  }
+  for (const f of data.review.python) {
+    if (f.value?.verdict !== "Passed")
+      add(
+        f.value ? "red" : "amber",
+        f.source.split("/").pop(),
+        f.value?.result ?? "No complete Python test summary",
+        "tests",
+        file(f),
+      );
+  }
   if (wave)
     for (const c of wave.value.survey.classes) {
       const name = c.label.startsWith("unstaged native")
@@ -257,38 +290,6 @@ function priorities() {
       "tests",
       source("review/*/STATE.md"),
     );
-  const lastLogs = new Set();
-  for (const f of testLogs()) {
-    const job = f.source.split("/").slice(0, -1).join("/");
-    if (lastLogs.has(job)) continue;
-    lastLogs.add(job);
-    if (f.value?.exit == null)
-      add(
-        "amber",
-        "Unconfirmed test run · " + job.split("/").pop(),
-        "No exit marker in " + f.source.split("/").pop(),
-        "tests",
-        file(f),
-      );
-    else if (f.value.failed || f.value.exit !== 0)
-      add(
-        "red",
-        "Failing Studio run · " + job.split("/").pop(),
-        `${f.value.failed} failures · exit ${f.value.exit}`,
-        "tests",
-        file(f),
-      );
-  }
-  for (const f of data.review.python) {
-    if (f.value?.verdict !== "Passed")
-      add(
-        f.value ? "red" : "amber",
-        f.source.split("/").pop(),
-        f.value?.result ?? "No complete Python test summary",
-        "tests",
-        file(f),
-      );
-  }
   for (const p of data.native.packages) if (p.problem) add("amber", p.id, p.problem, "sdks", source(p.path));
   for (const a of data.apps)
     if (a.problem) add("amber", a.id, a.problem, "play", source("build/ · ~/.cache/bs-target-*"));
