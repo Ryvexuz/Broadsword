@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -11,9 +12,23 @@ from ._ledger import DEFAULT_TARGET
 REVIEW = str(Path(DEFAULT_TARGET).parent)
 
 
-def ledger(target: Location) -> list[dict[str, Any]]:
-    with Path(target).expanduser().open(encoding="utf-8") as src:
-        return [json.loads(line) for line in src if line.strip()]
+def ledger(run: Run, target: Location | None) -> list[dict[str, Any]]:
+    path = Path(target or os.getenv("BS_USAGE_LOG") or DEFAULT_TARGET).expanduser()
+    rows = []
+    with path.open("rb") as src:
+        for number, line in enumerate(src, 1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+                if not isinstance(row, dict):
+                    raise ValueError("expected a JSON object")
+                rows.append(row)
+            except ValueError as exc:
+                # A writer may still be appending the final row.
+                run.write(f"Skipped {path} line {number} ({exc})")
+                run.counts["malformed"] = run.counts.get("malformed", 0) + 1
+    return rows
 
 
 def report(run: Run, output: Location, lines: list[str]) -> None:

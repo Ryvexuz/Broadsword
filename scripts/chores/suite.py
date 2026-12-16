@@ -82,7 +82,8 @@ def check_suite(worktree: Location, *, target_dir: Location | None = None, stop_
     return _suite(Run("checks", log_dir), worktree, _steps(), target_dir, stop_on_failure, lock, lock_path)
 
 
-@header(_OUTPUT + " Adds branch, upstream, changed paths and ahead/behind when tracked.", covers=("git status",), **_PARAMS)
+@header(_OUTPUT + " Adds branch, upstream, changed paths and ahead/behind when tracked.",
+        covers=("git status",), **_PARAMS)
 def pre_push_report(worktree: Location, *, target_dir: Location | None = None, stop_on_failure: bool = False,
                     lock: bool = True, lock_path: Location = LOCK, log_dir: Location | None = None) -> ChoreResult:
     """Include local Git status with the same checks, without pushing."""

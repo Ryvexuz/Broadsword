@@ -42,6 +42,16 @@ class ScoreTests(unittest.TestCase):
             self.assertTrue(scoreboard(**params, landed=overrides)["ok"])
             self.assertIn("After | 3 | 3.000 | 105 | 66.7%", out.read_text(encoding="utf-8"))
 
+    def test_incomplete_append_preserves_finished_jobs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "ledger"
+            target.write_text('{"ts":"2026-01-01","chore_type":"build"}\n{"ts":')
+            result = scoreboard(target=target, output=root / "out.md", log_dir=root, landed={"build": "2025-01-01"})
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["counts"]["runs"], 1)
+            self.assertEqual(result["counts"]["malformed"], 1)
+
     def test_archived_copy_and_failed_ledger(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

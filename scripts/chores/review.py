@@ -25,7 +25,8 @@ from ._accounting import _verdict, model_counts
         prompt="Prompt passed to claude -p.", worktree="Source checkout and Claude --add-dir.",
         base="Base revision for the three-dot diff.", tip="Tip revision.",
         handoff="Handoff file to copy.", extra_files="Additional files to copy.",
-        claude="Claude argv prefix. Put last on CLI. Custom executables retain their own flag conventions.", log_dir=LOG_HELP)
+        claude="Claude argv prefix. Put last on CLI. Legacy custom commands keep their flags unless using "
+        "cache_ttl or build_packet.", log_dir=LOG_HELP)
 def review_run(packet_dir: Location | None = None, prompt: str = "Review this packet. Return PASS, CHANGES or BLOCKED.",
                *, worktree: Location | None = None, base: str | None = None, tip: str = "HEAD",
                handoff: Location | None = None, extra_files: Sequence[Location] = (),
@@ -38,11 +39,11 @@ def review_run(packet_dir: Location | None = None, prompt: str = "Review this pa
     output = None
     data = {}
     verdict = "UNKNOWN"
-    sha = None
+    sha = tip if re.fullmatch(r"[0-9a-fA-F]{7,40}", tip) else None
     try:
         packet.mkdir(parents=True, exist_ok=True)
         files = list(extra_files)
-        if handoff:
+        if handoff and not build_packet:
             files.append(handoff)
         if worktree is not None or build_packet:
             rev = run.command("tip", ["git", "rev-parse", "--verify", "--end-of-options", tip + "^{commit}"],
@@ -53,7 +54,7 @@ def review_run(packet_dir: Location | None = None, prompt: str = "Review this pa
         elif (packet / "INDEX.md").is_file():
             index = (packet / "INDEX.md").read_text(encoding="utf-8")
             match = re.search(r"tip `([0-9a-f]{40})`", index)
-            sha = match[1] if match else None
+            sha = match[1] if match else sha
         if build_packet:
             built = make_review_packet(sha, packet, repo=worktree or ".", base=base, handoff=handoff,
                                        forge_sha=forge_sha, forge_repo=forge_repo, forge_base=forge_base,
@@ -74,13 +75,14 @@ def review_run(packet_dir: Location | None = None, prompt: str = "Review this pa
             if Path(source).resolve() != packet / Path(source).name:
                 shutil.copy2(source, packet)
         tools = "Read,Grep,Glob"
+        # Existing custom launchers can implement a strict subset of the Claude CLI.
         argv = [claude] if isinstance(claude, str) else list(claude)
         claude_cli = any(Path(part).stem == "claude" for part in argv)
         argv.extend(["-p", prompt, "--model", "opus", "--permission-mode", "dontAsk",
                      "--tools", tools, "--allowedTools", tools])
         if worktree is not None:
             argv.extend(["--add-dir", str(Path(worktree).resolve())])
-        if claude_cli:
+        if claude_cli or build_packet or cache_ttl is not None:
             argv.append("--exclude-dynamic-system-prompt-sections")
         argv.extend(["--strict-mcp-config", "--output-format", "json"])
         env = os.environ.copy()

@@ -56,7 +56,7 @@ def _codex(path: Path) -> Iterator[Event]:
             yield item["command"], _duration(item), _size(item.get("aggregated_output"))
 
 
-def _claude(path: Path, seen: set[str]) -> tuple[str, list[Event]]:
+def _claude(path: Path, seen: set[tuple[str, str]]) -> tuple[str, list[Event]]:
     calls = {}
     results = {}
     job = ""
@@ -70,7 +70,9 @@ def _claude(path: Path, seen: set[str]) -> tuple[str, list[Event]]:
                 continue
             if block.get("type") == "tool_use" and block.get("name") == "Bash":
                 command = block["input"].get("command")
-                if command and block["id"] not in seen:
+                identity = (event.get("sessionId", path.stem), block["id"])
+                if command and identity not in seen:
+                    seen.add(identity)
                     calls[block["id"]] = (command, event.get("timestamp"))
                     if not job:
                         cwd = Path(event.get("cwd", ""))
@@ -80,7 +82,6 @@ def _claude(path: Path, seen: set[str]) -> tuple[str, list[Event]]:
                 meta = event.get("toolUseResult")
                 wall = _duration(meta) if isinstance(meta, dict) else None
                 results[block["tool_use_id"]] = (wall, _size(block.get("content")), event.get("timestamp"))
-    seen.update(calls)
     commands = []
     for key, (cmd, start) in calls.items():
         wall, size, end = results.get(key, (None, None, None))
