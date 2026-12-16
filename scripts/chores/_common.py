@@ -7,7 +7,9 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -22,6 +24,8 @@ LOCK_FD = "BS_HEAVY_LOCK_FD"
 LOCK_ID = "BS_HEAVY_LOCK_ID"
 LOCK_CONFLICT = "flock conflict (stale or unverifiable BS_HEAVY_LOCK_FD or inherited shared lock)"
 _TRY_FLOCK = ["flock", "-n", "-E", "125"]
+LOCK_WAIT = "BS_LOCK_WAIT_S"  # Optional wait limit in seconds. Unset waits forever.
+LOCK_REPORT = "BS_LOCK_REPORT_S"  # Seconds between "still waiting" lines, default 30.
 
 
 class ChoreResult(TypedDict):
@@ -57,6 +61,8 @@ def header(output: str, /, *, covers: tuple[str, ...] = (), **meanings: str) -> 
 LOG_HELP = "Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs."
 LOCK_HELP = "Serialize heavy commands with flock."
 PATH_HELP = "Path to the shared flock file."
+WAIT_HELP = ("Give up after this many seconds if the lock stays busy, exit 125 naming the holder. "
+             "Defaults to BS_LOCK_WAIT_S, else wait forever.")
 
 
 def cli(*functions: Chore) -> None:
@@ -199,7 +205,190 @@ def inherited_lock(path: Path) -> LockState:
     return LockState(False)
 
 
-def locked(argv: list[str], lock: bool, lock_path: Location) -> list[str]:
+def _cmdline(pid: int) -> str:
+    try:
+        raw = (Path("/proc") / str(pid) / "cmdline").read_bytes()
+    except OSError:
+        return ""
+    text = " ".join(" ".join(part.decode("utf-8", "replace").split()) for part in raw.split(b"\0") if part)
+    return text if len(text) <= 240 else text[:237] + "..."
+
+
+def _parent(pid: int) -> int:
+    try:
+        return int((Path("/proc") / str(pid) / "stat").read_bytes().rsplit(b")", 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        return 0
+
+
+def _proc_locks_holders(info: os.stat_result) -> list[int]:
+    # "1: FLOCK  ADVISORY  WRITE 1234 08:02:5678 0 EOF"; waiters carry "->".
+    wanted = f"{os.major(info.st_dev):02x}:{os.minor(info.st_dev):02x}:{info.st_ino}"
+    pids = []
+    for line in Path("/proc/locks").read_text().splitlines():
+        fields = line.split()
+        if len(fields) >= 6 and fields[1] == "FLOCK" and fields[5] == wanted and fields[4].isdigit():
+            pids.append(int(fields[4]))
+    return [pid for pid in pids if (Path("/proc") / str(pid)).exists()]
+
+
+def _fdinfo_holders(info: os.stat_result) -> list[int]:
+    # The acquirer may have exited while children keep the descriptor. Report
+    # only the oldest holders, not every compiler sharing the description.
+    holders = set()
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdigit():
+            continue
+        try:
+            for fd in (proc / "fd").iterdir():
+                try:
+                    if os.path.samestat(info, fd.stat()) and _flock_mode(proc / "fdinfo" / fd.name) == "WRITE":
+                        holders.add(int(proc.name))
+                        break
+                except OSError:
+                    continue
+        except OSError:
+            continue
+    return sorted(pid for pid in holders if _parent(pid) not in holders)
+
+
+def lock_holders(path: Location) -> str:
+    """Name the processes holding an exclusive flock on path, for wait messages."""
+    try:
+        info = Path(path).stat()
+    except OSError as exc:
+        return f"unknown holder ({exc.strerror})"
+    pids: list[int] = []
+    for finder in (_proc_locks_holders, _fdinfo_holders):
+        try:
+            pids = finder(info)
+        except (OSError, ValueError):
+            continue
+        if pids:
+            break
+    source = "holder"
+    if not pids and shutil.which("fuser"):
+        # Without /proc lock data fall back to every process with the file open.
+        try:
+            out = subprocess.run(["fuser", str(path)], capture_output=True, text=True, timeout=10).stdout
+            pids, source = [int(p) for p in re.findall(r"\d+", out)], "open by (fuser)"
+        except (OSError, subprocess.SubprocessError):
+            pass
+    if not pids:
+        return "an unidentified process (no /proc/locks entry, fdinfo match or fuser result)"
+    shown = [f"pid {pid} ({_cmdline(pid) or 'command line unreadable'})" for pid in pids[:3]]
+    more = f" and {len(pids) - 3} more" if len(pids) > 3 else ""
+    return ("" if source == "holder" else source + " ") + "; ".join(shown) + more
+
+
+def lock_wait_limit(value: float | None = None) -> float | None:
+    """An explicit limit wins, then BS_LOCK_WAIT_S. None means wait forever (the default)."""
+    if value is None:
+        raw = os.getenv(LOCK_WAIT, "").strip()
+        if not raw:
+            return None
+        try:
+            value = float(raw)
+        except ValueError:
+            raise ValueError(f"{LOCK_WAIT}={raw!r} is not a number of seconds; unset it to wait forever") from None
+    if value < 0:
+        raise ValueError(f"lock wait limit {value} is negative; omit it to wait forever")
+    return value
+
+
+class LockTimeout(OSError):
+    pass
+
+
+class LockWait:
+    """Say who holds a busy lock, then repeat a short line every BS_LOCK_REPORT_S seconds."""
+
+    def __init__(self, path: Path, limit: float | None, run: Run | None = None):
+        self.path, self.limit, self.run = path, limit, run
+        self.start = time.monotonic()
+        try:
+            self.interval = max(float(os.getenv(LOCK_REPORT) or 30), 0.1)
+        except ValueError:
+            self.interval = 30.0
+        self.next = self.start + self.interval
+        self.lines: list[str] = []
+        self.acquired = False
+
+    def emit(self, line: str) -> None:
+        print(line, file=sys.stderr, flush=True)
+        self.lines.append(line)
+        if self.run is not None:
+            self.run.write(line)
+
+    def busy(self) -> None:
+        bound = (f"giving up after {self.limit:g}s" if self.limit is not None
+                 else f"no limit (set {LOCK_WAIT} or --lock-wait-s to give up)")
+        self.emit(f"heavy lock busy: {self.path} held by {lock_holders(self.path)}; waiting, {bound}")
+
+    def tick(self) -> None:
+        now = time.monotonic()
+        if now >= self.next:
+            self.next = now + self.interval
+            self.emit(f"still waiting ({now - self.start:.0f}s), held by {lock_holders(self.path)}")
+
+    def expired(self) -> bool:
+        return self.limit is not None and time.monotonic() - self.start >= self.limit
+
+    def give_up(self) -> str:
+        # Guidance first: key lines keep only 300 characters. The log and stderr keep all of it.
+        line = (f"gave up after {time.monotonic() - self.start:.0f}s. Rerun when the holder finishes, raise or "
+                f"unset {LOCK_WAIT}/--lock-wait-s, or stop a hung holder. Never delete the lock file (two "
+                f"builds would run at once). {self.path} held by {lock_holders(self.path)}")
+        self.emit(line)
+        return line
+
+
+def acquire(file: BinaryIO, path: Path, limit: float | None, run: Run | None = None) -> None:
+    """Take an exclusive flock, reporting the holder while it is busy.
+    Without a limit this blocks exactly like flock(LOCK_EX). A limit polls."""
+    import fcntl
+
+    try:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return
+    except BlockingIOError:
+        pass
+    wait = LockWait(path, limit, run)
+    wait.busy()
+    if limit is None:
+        done = threading.Event()
+
+        def heartbeat() -> None:
+            while not done.wait(max(wait.next - time.monotonic(), 0)):
+                wait.tick()
+
+        thread = threading.Thread(target=heartbeat, daemon=True)
+        thread.start()
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX)
+        finally:
+            done.set()
+            thread.join()
+        return
+    while True:
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            pass
+        if wait.expired():
+            raise LockTimeout(wait.give_up())
+        wait.tick()
+        time.sleep(0.1)
+
+
+class LockedArgv(list):
+    """A flock CLI command from locked(). Compares equal to the plain argv list."""
+    path: Path
+    limit: float | None = None
+
+
+def locked(argv: list[str], lock: bool, lock_path: Location, wait_s: float | None = None) -> list[str]:
     if not lock:
         return argv
     path = Path(lock_path).expanduser().absolute()
@@ -207,8 +396,31 @@ def locked(argv: list[str], lock: bool, lock_path: Location) -> list[str]:
     if state.inherited:
         return argv
     path.parent.mkdir(parents=True, exist_ok=True)
-    prefix = _TRY_FLOCK if state.nonblocking else ["flock"]
-    return [*prefix, str(path), *argv]
+    limit = None if state.nonblocking else lock_wait_limit(wait_s)
+    if state.nonblocking:
+        prefix = _TRY_FLOCK
+    elif limit is not None:
+        prefix = ["flock", "-w", f"{limit:g}", "-E", "125"]
+    else:
+        prefix = ["flock"]
+    command = LockedArgv([*prefix, str(path), *argv])
+    command.path, command.limit = path, limit
+    return command
+
+
+def _flock_acquired(pid: int, path: Path) -> bool | None:
+    """Whether a flock CLI process holds path yet. None when /proc cannot tell."""
+    try:
+        wanted = path.stat()
+        for fd in (Path("/proc") / str(pid) / "fd").iterdir():
+            try:
+                if os.path.samestat(wanted, fd.stat()):
+                    return _flock_mode(Path("/proc") / str(pid) / "fdinfo" / fd.name) == "WRITE"
+            except OSError:
+                continue
+    except OSError:
+        return None
+    return False
 
 
 def diagnostic(output: str) -> str:
@@ -252,19 +464,27 @@ class Run:
             # JSON and patch consumers need stdout free of stderr diagnostics.
             with self.path.open("a+b") as log:
                 start_pos = log.tell()
-                proc = subprocess.run(
-                    argv, cwd=cwd, env=env, input=stdin.encode() if stdin is not None else b"",
+                with subprocess.Popen(
+                    argv, cwd=cwd, env=env, stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE if separate else log,
                     stderr=subprocess.PIPE if separate else subprocess.STDOUT,
-                )
+                ) as proc:
+                    try:
+                        stdout, stderr, wait = self._communicate(proc, argv,
+                                                                 stdin.encode() if stdin is not None else b"")
+                    except BaseException:
+                        proc.kill()  # As subprocess.run does, e.g. on KeyboardInterrupt.
+                        raise
                 if separate:
-                    log.write(proc.stdout + proc.stderr)
-                    out = proc.stdout.decode("utf-8", "replace")
+                    log.write(stdout + stderr)
+                    out = stdout.decode("utf-8", "replace")
                 else:
                     log.seek(start_pos)
                     out = log.read().decode("utf-8", "replace")
-            err = (proc.stderr or b"").decode("utf-8", "replace")
+            err = (stderr or b"").decode("utf-8", "replace")
             result = subprocess.CompletedProcess(argv, proc.returncode, out, err)
+            for line in wait.lines if wait is not None else ():
+                self.write(line)
         except OSError as exc:
             result = subprocess.CompletedProcess(argv, 127, "", str(exc))
             self.write(str(exc))
@@ -273,8 +493,39 @@ class Run:
             detail = diagnostic(result.stderr or result.stdout)
             if result.returncode == 125 and not detail and argv[:len(_TRY_FLOCK)] == _TRY_FLOCK:
                 detail = LOCK_CONFLICT
+            elif result.returncode == 125 and not detail and wait is not None and wait.limit is not None \
+                    and not wait.acquired:
+                detail = wait.give_up()
             self.fail(step, detail or f"exit {result.returncode}")
         return result
+
+    def _communicate(self, proc: subprocess.Popen[bytes], argv: Sequence[str],
+                     data: bytes) -> tuple[bytes, bytes, LockWait | None]:
+        if not isinstance(argv, LockedArgv) or argv[:len(_TRY_FLOCK)] == _TRY_FLOCK:
+            stdout, stderr = proc.communicate(data)
+            return stdout or b"", stderr or b"", None
+        # A blocking flock CLI child prints nothing while it waits. Name the
+        # holder once it is clearly busy and repeat while the child waits.
+        # Run.command logs these lines after the child's output, which it parses.
+        wait, busy, step = LockWait(argv.path, argv.limit), False, 0.5
+        first: bytes | None = data  # communicate() rejects input after its first call.
+        while True:
+            try:
+                stdout, stderr = proc.communicate(first, timeout=step)
+                # Exited before taking the lock: a 125 here is flock -w giving up.
+                return stdout or b"", stderr or b"", wait if busy else None
+            except subprocess.TimeoutExpired:
+                first = None
+            held = _flock_acquired(proc.pid, argv.path)
+            if held is not False:  # Acquired, or /proc cannot tell: stop watching.
+                wait.acquired = True
+                stdout, stderr = proc.communicate()
+                return stdout or b"", stderr or b"", wait if busy else None
+            if not busy:
+                busy = True
+                wait.busy()
+            else:
+                wait.tick()
 
     def finish(self, summary: str) -> ChoreResult:
         if self.failure:

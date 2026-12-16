@@ -14,10 +14,11 @@ import tempfile
 import time
 
 from ._common import (Chore, ChoreResult, LOCK, LOCK_CONFLICT, LOCK_FD, LOCK_ID, LOG_HELP, Location,
-                      PATH_HELP, Run, diagnostic, header, inherited_lock, local_lock_file, lock_id)
+                      PATH_HELP, WAIT_HELP, Run, acquire, diagnostic, header, inherited_lock, local_lock_file,
+                      lock_id, lock_wait_limit)
 from .usage import LIVE_TARGET, append_live
 
-OPTIONS = dict(lock_path=PATH_HELP, target=LIVE_TARGET, log_dir=LOG_HELP)
+OPTIONS = dict(lock_path=PATH_HELP, target=LIVE_TARGET, log_dir=LOG_HELP, lock_wait_s=WAIT_HELP)
 OUTPUT = ("Phase count and final exit_code. Key lines show timings or the first failure. "
           "The ledger records cmd, wait_s, hold_s, peak_rss_mb (largest child RSS) and "
           "MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run. "
@@ -36,7 +37,7 @@ def _available() -> float | None:
 
 
 def phase(run: Run, label: str, argv: Sequence[str], lock_path: Location | None,
-          target: Location | None, name: str) -> int:
+          target: Location | None, name: str, lock_wait_s: float | None = None) -> int:
     cmd = shlex.join(argv)
     run.write(f"[{name}] $ {cmd}")
     start = time.monotonic()
@@ -60,10 +61,13 @@ def phase(run: Run, label: str, argv: Sequence[str], lock_path: Location | None,
                 if not state.inherited:
                     lock = stack.enter_context(local_lock_file(path))
                     before = time.monotonic()
-                    try:
-                        fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if state.nonblocking else 0))
-                    except BlockingIOError as exc:
-                        raise OSError(LOCK_CONFLICT) from exc
+                    if state.nonblocking:
+                        try:
+                            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except BlockingIOError as exc:
+                            raise OSError(LOCK_CONFLICT) from exc
+                    else:
+                        acquire(lock, path, lock_wait_limit(lock_wait_s), run)
                     acquired = time.monotonic()
                     wait = acquired - before
                     fd = lock.fileno()
@@ -91,7 +95,7 @@ def phase(run: Run, label: str, argv: Sequence[str], lock_path: Location | None,
             if code:
                 log.seek(offset)
                 run.fail(name, diagnostic(log.read().decode(errors="replace")) or f"exit {code}")
-    except (ImportError, OSError) as exc:
+    except (ImportError, OSError, ValueError) as exc:
         run.fail(name, str(exc))
     wall = time.monotonic() - start
     line = f"{name} exit {code} in {wall:.3f}s"
@@ -107,7 +111,8 @@ def phase(run: Run, label: str, argv: Sequence[str], lock_path: Location | None,
 
 @header(OUTPUT, covers=("flock",), label="Chore type for this command.", command="Command argv after --.", **OPTIONS)
 def bs_lock(label: str, command: Sequence[str], *, lock_path: Location = LOCK,
-            target: Location | None = None, log_dir: Location | None = None) -> ChoreResult:
+            target: Location | None = None, log_dir: Location | None = None,
+            lock_wait_s: float | None = None) -> ChoreResult:
     """bs-lock LABEL -- COMMAND takes the flock itself. Invoke it directly.
     BS_HEAVY_LOCK_FD names the inherited descriptor and BS_HEAVY_LOCK_ID
     records device:inode@wrapper_pid. Only the outer holder records wait and hold.
@@ -123,9 +128,13 @@ def bs_lock(label: str, command: Sequence[str], *, lock_path: Location = LOCK,
     can reuse it without waiting for each other. Start daemons outside the
     wrapper or close the descriptor and unset both markers before launch.
     Native build scripts reopen BROADSWORD_HEAVY_LOCK, so the child gets
-    a private inner lock."""
+    a private inner lock.
+    While the lock is busy stderr names the holder (pid and command line)
+    and repeats a "still waiting" line every BS_LOCK_REPORT_S seconds (30).
+    The default waits forever. --lock-wait-s or BS_LOCK_WAIT_S gives up with
+    exit 125 and says how to proceed."""
     run = Run("bs-lock", log_dir)
-    code = phase(run, label, command, lock_path, target, "locked")
+    code = phase(run, label, command, lock_path, target, "locked", lock_wait_s)
     return run.finish(f"{label} | exit {code}")
 
 
@@ -133,7 +142,7 @@ def command_cli(fn: Chore) -> None:
     parser = argparse.ArgumentParser(description=fn.__doc__, allow_abbrev=False)
     for key, help_text in OPTIONS.items():
         parser.add_argument("--" + key.replace("_", "-"), default=LOCK if key == "lock_path" else None,
-                            help=help_text)
+                            type=float if key == "lock_wait_s" else None, help=help_text)
     # Parse the entire tail together so cargo test -- FILTER retains its separator.
     parser.add_argument("tail", nargs=argparse.REMAINDER, metavar="LABEL -- COMMAND" if fn is bs_lock else "ACTION ARGS")
     args = vars(parser.parse_args())

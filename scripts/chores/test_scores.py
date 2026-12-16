@@ -6,6 +6,9 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta
 
+if not __package__:  # `discover -s scripts/chores` without `-t scripts`; see _discover.py
+    __import__("_discover").adopt(globals())
+
 from . import log_job, scoreboard
 from .test_usage import FIXTURES
 from .test_publish import git, init

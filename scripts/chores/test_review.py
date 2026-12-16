@@ -5,6 +5,9 @@ import sys
 import tempfile
 import unittest
 
+if not __package__:  # `discover -s scripts/chores` without `-t scripts`; see _discover.py
+    __import__("_discover").adopt(globals())
+
 from . import review_run
 from .review import _verdict
 from .test_publish import git, init

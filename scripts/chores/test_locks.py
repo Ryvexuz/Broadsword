@@ -1,4 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stderr
+import io
 import json
 import os
 from pathlib import Path
@@ -6,12 +8,16 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
 
+if not __package__:  # `discover -s scripts/chores` without `-t scripts`; see _discover.py
+    __import__("_discover").adopt(globals())
+
 from . import bs_lock, lock_stats
-from ._common import Run, locked
+from ._common import Run, lock_wait_limit, locked
 
 
 class LockTests(unittest.TestCase):
@@ -342,3 +348,141 @@ subprocess.run(sys.argv[1:], timeout=30, check=True)
         self.assertIn("| check | 11 | 55.000 | 5.000 | 9.000 |", text)
         self.assertLess(text.index("| 1 | 2 | 21.000"), text.index("| 10 | 1 | 10.000"))
         self.assertNotIn("| 0 | 1 |", text)
+
+
+# Multi-line on purpose: holder messages must stay on one line.
+HOLD = """import fcntl, sys
+f = open(sys.argv[1], 'ab'); fcntl.flock(f, fcntl.LOCK_EX)
+print('held', flush=True); sys.stdin.read()
+"""
+
+
+@unittest.skipUnless(sys.platform == "linux" and shutil.which("flock"), "holder lookup reads Linux /proc")
+class LockWaitTests(unittest.TestCase):
+    """A busy heavy lock names its holder, keeps reporting and only gives up when asked."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.lock = self.root / "heavy.lock"
+        self.ran = self.root / "ran"
+        self.env = dict(os.environ, BS_CHORES_LOG_DIR=str(self.root), BS_USAGE_LOG=str(self.root / "usage.jsonl"),
+                        BS_LOCK_REPORT_S="0.3")
+        for name in ("BS_HEAVY_LOCK_FD", "BS_HEAVY_LOCK_ID", "BS_LOCK_WAIT_S"):
+            self.env.pop(name, None)
+        self.enterContext(patch.dict(os.environ, self.env, clear=True))
+
+    def hold(self):
+        holder = subprocess.Popen([sys.executable, "-c", HOLD, str(self.lock), "W5P-holder-marker"],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        def stop():
+            if holder.poll() is None:
+                holder.kill()
+            holder.communicate()
+        self.addCleanup(stop)
+        self.assertEqual(holder.stdout.readline().strip(), "held")
+        return holder
+
+    def release_later(self, holder, delay):
+        def release():
+            time.sleep(delay)
+            holder.communicate(timeout=5)
+        thread = threading.Thread(target=release)
+        thread.start()
+        self.addCleanup(thread.join)
+
+    def touch(self):
+        return [sys.executable, "-c", "import pathlib, sys; pathlib.Path(sys.argv[1]).touch()", str(self.ran)]
+
+    def assert_names_holder(self, text, holder):
+        self.assertIn(f"held by pid {holder.pid} (", text)
+        self.assertIn("W5P-holder-marker", text)
+
+    def test_bs_lock_reports_holder_while_waiting_forever(self):
+        holder = self.hold()
+        self.release_later(holder, 1.5)
+        proc = subprocess.run([sys.executable, "-B", str(Path(__file__).parent / "bin" / "bs-lock"),
+                               "--lock-path", str(self.lock), "wait", "--", *self.touch()],
+                              env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(self.ran.exists())
+        first, *rest = proc.stderr.splitlines()
+        self.assertTrue(first.startswith(f"heavy lock busy: {self.lock} held by pid {holder.pid} ("), first)
+        self.assert_names_holder(first, holder)
+        self.assertIn("no limit (set BS_LOCK_WAIT_S or --lock-wait-s to give up)", first)
+        ticks = [line for line in rest if line.startswith("still waiting (")]
+        self.assertGreaterEqual(len(ticks), 2, proc.stderr)
+        self.assert_names_holder(ticks[0], holder)
+        log = Path(json.loads(proc.stdout)["log_path"]).read_text()
+        self.assertIn("heavy lock busy:", log)
+
+    def test_bs_lock_wait_limit_gives_up_with_next_steps(self):
+        holder = self.hold()
+        start = time.monotonic()
+        proc = subprocess.run([sys.executable, "-B", str(Path(__file__).parent / "bin" / "bs-lock"),
+                               "--lock-path", str(self.lock), "--lock-wait-s", "0.8", "wait", "--", *self.touch()],
+                              env=self.env, capture_output=True, text=True, timeout=30)
+        elapsed = time.monotonic() - start
+        self.assertEqual(proc.returncode, 125, proc.stderr)
+        self.assertFalse(self.ran.exists())
+        self.assertLess(elapsed, 10)
+        self.assertIsNone(holder.poll())
+        result = json.loads(proc.stdout)
+        self.assertFalse(result["ok"])
+        detail = result["key_lines"][0]
+        self.assertTrue(detail.startswith("locked: gave up after "), detail)
+        self.assertIn("raise or unset BS_LOCK_WAIT_S/--lock-wait-s", detail)
+        self.assertIn("Never delete the lock file", detail)
+        self.assertIn(f"held by pid {holder.pid}", detail)
+        self.assertIn("giving up after 0.8s", proc.stderr)
+        gave_up, = [line for line in proc.stderr.splitlines() if line.startswith("gave up after ")]
+        self.assert_names_holder(gave_up, holder)
+        self.assertIn(gave_up, Path(result["log_path"]).read_text())
+
+    def test_flock_cli_path_reports_holder_and_keeps_default_argv(self):
+        holder = self.hold()
+        argv = locked(self.touch(), True, self.lock)
+        self.assertEqual(argv, ["flock", str(self.lock), *self.touch()])
+        self.release_later(holder, 1.5)
+        run = Run("wait", self.root)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            result = run.command("touch", argv, self.root)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertTrue(self.ran.exists())
+        text = err.getvalue()
+        self.assertIn(f"heavy lock busy: {self.lock} held by pid {holder.pid} (", text)
+        self.assert_names_holder(text, holder)
+        self.assertRegex(text, r"still waiting \(\d+s\), held by pid ")
+        self.assertIn("heavy lock busy:", run.path.read_text())
+
+    def test_flock_cli_path_env_wait_limit(self):
+        holder = self.hold()
+        os.environ["BS_LOCK_WAIT_S"] = "0.8"
+        argv = locked(self.touch(), True, self.lock)
+        self.assertEqual(argv[:6], ["flock", "-w", "0.8", "-E", "125", str(self.lock)])
+        run = Run("wait", self.root)
+        with redirect_stderr(io.StringIO()):
+            result = run.command("touch", argv, self.root)
+        self.assertEqual(result.returncode, 125)
+        self.assertFalse(self.ran.exists())
+        self.assertIsNone(holder.poll())
+        finished = run.finish("x")
+        self.assertTrue(finished["key_lines"][0].startswith("touch: gave up after "), finished)
+        self.assertIn(f"held by pid {holder.pid}", finished["key_lines"][0])
+        self.assert_names_holder(run.path.read_text(), holder)
+
+    def test_bad_or_negative_limits_are_reported(self):
+        os.environ["BS_LOCK_WAIT_S"] = "soon"
+        with self.assertRaisesRegex(ValueError, "BS_LOCK_WAIT_S='soon' is not a number"):
+            locked(["true"], True, self.lock)
+        with self.assertRaisesRegex(ValueError, "negative"):
+            lock_wait_limit(-1)
+        os.environ["BS_LOCK_WAIT_S"] = ""
+        self.assertIsNone(lock_wait_limit())
+
+    def test_free_lock_prints_nothing(self):
+        err = io.StringIO()
+        with redirect_stderr(err):
+            result = bs_lock("free", self.touch(), lock_path=self.lock, log_dir=self.root)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(err.getvalue(), "")

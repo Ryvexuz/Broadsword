@@ -4,6 +4,9 @@ from pathlib import Path
 import tempfile
 import unittest
 
+if not __package__:  # `discover -s scripts/chores` without `-t scripts`; see _discover.py
+    __import__("_discover").adopt(globals())
+
 from . import usage_log, usage_scan
 
 FIXTURES = Path(__file__).with_name("fixtures")

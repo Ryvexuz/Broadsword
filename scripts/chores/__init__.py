@@ -19,7 +19,7 @@ def __getattr__(name: str) -> Chore:
     return getattr(api, name)
 
 
-def load_tests(loader, tests, pattern):
+def isolated(tests):
     """Keep discovery and its child CLIs off the operator's usage ledger."""
     import os
     from pathlib import Path
@@ -33,5 +33,12 @@ def load_tests(loader, tests, pattern):
                 with patch.dict(os.environ, BS_USAGE_LOG=str(Path(directory) / "usage.jsonl")):
                     return super().run(result, debug)
 
+    return ChoreSuite(tests)
+
+
+def load_tests(loader, tests, pattern):
+    # `discover -s scripts/chores` without `-t scripts` skips this hook;
+    # _discover.adopt applies the same isolation per test module instead.
+    from pathlib import Path
     discovered = loader.discover(str(Path(__file__).parent), pattern=pattern or "test*.py")
-    return ChoreSuite([tests, discovered])
+    return isolated([tests, discovered])

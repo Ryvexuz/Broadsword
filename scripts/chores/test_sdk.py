@@ -7,6 +7,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+if not __package__:  # `discover -s scripts/chores` without `-t scripts`; see _discover.py
+    __import__("_discover").adopt(globals())
+
 from . import sdk_build
 
 

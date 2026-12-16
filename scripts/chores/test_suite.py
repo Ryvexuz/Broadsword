@@ -8,6 +8,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+if not __package__:  # `discover -s scripts/chores` without `-t scripts`; see _discover.py
+    __import__("_discover").adopt(globals())
+
 from . import suite
 from ._common import Run
 from .suite import _changed, _counts, _light_steps, _steps, _suite, check_suite
@@ -240,6 +243,11 @@ class LightModeTests(unittest.TestCase):
         with patch.object(sys, "argv", argv), redirect_stdout(io.StringIO()), \
                 patch.object(suite, "_suite", lambda run, worktree, steps, *rest: calls.append((steps, rest)) or {}):
             suite.cli(suite.check_suite, suite.pre_push_report)
-        (steps, (target, stop, lock, _)), = calls
+        (steps, (target, stop, lock, _, wait)), = calls
         self.assertEqual([name for name, _ in steps][:3], ["fmt", "clippy", "build"])
-        self.assertEqual((target, stop, lock), (None, False, False))
+        self.assertEqual((target, stop, lock, wait), (None, False, False, None))
+        calls.clear()
+        with patch.object(sys, "argv", [*argv, "--lock-wait-s", "2.5"]), redirect_stdout(io.StringIO()), \
+                patch.object(suite, "_suite", lambda run, worktree, steps, *rest: calls.append((steps, rest)) or {}):
+            suite.cli(suite.check_suite, suite.pre_push_report)
+        self.assertEqual(calls[0][1][-1], 2.5)

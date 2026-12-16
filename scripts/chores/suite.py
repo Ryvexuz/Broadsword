@@ -7,11 +7,12 @@ import re
 import subprocess
 import sys
 
-from ._common import ChoreResult, Location, LOCK, LOG_HELP, LOCK_HELP, PATH_HELP, Run, cli, header, locked
+from ._common import (ChoreResult, Location, LOCK, LOG_HELP, LOCK_HELP, PATH_HELP, WAIT_HELP, Run, cli, header,
+                      locked, lock_wait_limit)
 
 _PARAMS = dict(worktree="Broadsword checkout.", target_dir="Override CARGO_TARGET_DIR.",
                stop_on_failure="Return after the first failed check.", lock=LOCK_HELP,
-               lock_path=PATH_HELP, log_dir=LOG_HELP)
+               lock_path=PATH_HELP, log_dir=LOG_HELP, lock_wait_s=WAIT_HELP)
 _OUTPUT = ("Rust passed/failed/ignored, Python ran/failures/errors/skipped (combined and per suite). "
            "Key lines show the first failure and both layout probes.")
 
@@ -123,7 +124,12 @@ def _counts(counts: dict[str, int], name: str, text: str) -> None:
 
 def _suite(run: Run, worktree: Location, steps: list[tuple[str, list[str]]],
            target_dir: Location | None, stop_on_failure: bool, lock: bool,
-           lock_path: Location) -> ChoreResult:
+           lock_path: Location, lock_wait_s: float | None = None) -> ChoreResult:
+    try:
+        lock_wait_limit(lock_wait_s)  # Report a bad BS_LOCK_WAIT_S once, before any step.
+    except ValueError as exc:
+        run.fail("lock wait", str(exc))
+        return run.finish("0/0 checks run")
     env = os.environ.copy()
     if target_dir is not None:
         env["CARGO_TARGET_DIR"] = os.fspath(target_dir)
@@ -136,7 +142,7 @@ def _suite(run: Run, worktree: Location, steps: list[tuple[str, list[str]]],
                 line = f"{relative} {'present' if found else 'missing'}"
                 run.lines.append(line)
                 run.write(line)
-        result = run.command(name, locked(args, lock, lock_path), worktree, env=env)
+        result = run.command(name, locked(args, lock, lock_path, lock_wait_s), worktree, env=env)
         _counts(run.counts, name, result.stdout)
         total += 1
         passed += int(result.returncode == 0)
@@ -160,11 +166,11 @@ def _suite(run: Run, worktree: Location, steps: list[tuple[str, list[str]]],
         base="Light mode diff base. Defaults to the merge base with origin/main.")
 def check_suite(worktree: Location, *, target_dir: Location | None = None, stop_on_failure: bool = False,
                 lock: bool = True, lock_path: Location = LOCK, log_dir: Location | None = None,
-                light: bool = False, base: str | None = None) -> ChoreResult:
+                light: bool = False, base: str | None = None, lock_wait_s: float | None = None) -> ChoreResult:
     """Run fmt, Clippy, offline Rust tests and both isolated Python suites, or a light subset."""
     run = Run("checks-light" if light else "checks", log_dir)
     if not light:
-        return _suite(run, worktree, _steps(), target_dir, stop_on_failure, lock, lock_path)
+        return _suite(run, worktree, _steps(), target_dir, stop_on_failure, lock, lock_path, lock_wait_s)
     paths, start = _changed(worktree, base)
     if paths is None:
         line = f"light: changed paths unknown ({start}), running every test suite"
@@ -177,13 +183,14 @@ def check_suite(worktree: Location, *, target_dir: Location | None = None, stop_
     line = f"light: {', '.join(selected)}" + (f" (base {start[:12] if re.fullmatch('[0-9a-f]{40}', start) else start})" if paths is not None else "")
     run.lines.append(line)
     run.write(line)
-    return _suite(run, worktree, steps, target_dir, stop_on_failure, lock, lock_path)
+    return _suite(run, worktree, steps, target_dir, stop_on_failure, lock, lock_path, lock_wait_s)
 
 
 @header(_OUTPUT + " Adds branch, upstream, changed paths and ahead/behind when tracked.",
         covers=("git status",), **_PARAMS)
 def pre_push_report(worktree: Location, *, target_dir: Location | None = None, stop_on_failure: bool = False,
-                    lock: bool = True, lock_path: Location = LOCK, log_dir: Location | None = None) -> ChoreResult:
+                    lock: bool = True, lock_path: Location = LOCK, log_dir: Location | None = None,
+                    lock_wait_s: float | None = None) -> ChoreResult:
     """Include local Git status with the same checks, without pushing."""
     run = Run("pre-push", log_dir)
     status = run.command("status", ["git", "status", "--porcelain=v2", "--branch"], worktree)
@@ -196,7 +203,7 @@ def pre_push_report(worktree: Location, *, target_dir: Location | None = None, s
             run.counts.update(ahead=int(match[1]), behind=int(match[2]))
     elif stop_on_failure:
         return run.finish("Git status")
-    return _suite(run, worktree, _steps(), target_dir, stop_on_failure, lock, lock_path)
+    return _suite(run, worktree, _steps(), target_dir, stop_on_failure, lock, lock_path, lock_wait_s)
 
 
 if __name__ == "__main__":
