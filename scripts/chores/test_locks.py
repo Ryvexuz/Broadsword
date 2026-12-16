@@ -17,7 +17,8 @@ if not __package__:  # `discover -s scripts/chores` without `-t scripts`; see _d
     __import__("_discover").adopt(globals())
 
 from . import bs_lock, lock_stats
-from ._common import Run, lock_wait_limit, locked
+from . import _common
+from ._common import LockWait, Run, lock_wait_limit, locked
 
 
 class LockTests(unittest.TestCase):
@@ -470,6 +471,102 @@ class LockWaitTests(unittest.TestCase):
         self.assertTrue(finished["key_lines"][0].startswith("touch: gave up after "), finished)
         self.assertIn(f"held by pid {holder.pid}", finished["key_lines"][0])
         self.assert_names_holder(run.path.read_text(), holder)
+
+    def test_flock_cli_path_short_limits_still_name_holder(self):
+        # flock -w gives up before the first 0.5 s poll, so the busy line never printed.
+        for value, lock in (("0", "heavy0.lock"), ("0.2", "heavy02.lock")):
+            with self.subTest(BS_LOCK_WAIT_S=value):
+                self.lock = self.root / lock
+                holder = self.hold()
+                os.environ["BS_LOCK_WAIT_S"] = value
+                argv = locked(self.touch(), True, self.lock)
+                run = Run("wait", self.root)
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    result = run.command("touch", argv, self.root)
+                self.assertEqual(result.returncode, 125)
+                self.assertFalse(self.ran.exists())
+                detail = run.finish("x")["key_lines"][0]
+                self.assertTrue(detail.startswith("touch: gave up after "), detail)
+                self.assertIn(f"held by pid {holder.pid}", detail)
+                self.assertIn("Never delete the lock file", detail)
+                self.assert_names_holder(err.getvalue(), holder)
+
+    def test_flock_cli_path_child_exit_125_is_not_a_lock_timeout(self):
+        # The lock is free: a 125 comes from the command itself, even with a limit of 0.
+        silent_125 = [sys.executable, "-c", "raise SystemExit(125)"]
+        for value in ("0", "5"):
+            with self.subTest(BS_LOCK_WAIT_S=value):
+                os.environ["BS_LOCK_WAIT_S"] = value
+                run = Run("wait", self.root)
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    result = run.command("child", locked(silent_125, True, self.lock), self.root)
+                self.assertEqual(result.returncode, 125)
+                self.assertEqual(run.finish("x")["key_lines"], ["child: exit 125"])
+                self.assertEqual(err.getvalue(), "")
+
+    def test_flock_cli_path_exited_child_is_not_reported_busy(self):
+        # A child that exits right after a poll timeout is a zombie with no fds; it is not waiting.
+        class Exited:
+            pid, returncode, calls = 2**22 + 1, 0, 0
+
+            def communicate(self, data=None, timeout=None):
+                Exited.calls += 1
+                if Exited.calls == 1:
+                    raise subprocess.TimeoutExpired("flock", timeout)
+                return b"", b""
+
+            def poll(self):
+                return 0
+
+        argv = locked(self.touch(), True, self.lock)
+        err = io.StringIO()
+        with redirect_stderr(err), patch.object(_common, "_flock_acquired", return_value=False) as probe:
+            _, _, wait = Run("wait", self.root)._communicate(Exited(), argv, b"")
+        self.assertEqual(err.getvalue(), "")
+        self.assertEqual(wait.lines, [])
+        probe.assert_not_called()
+
+    def test_bs_lock_failure_after_wait_reports_command_output(self):
+        # The wait lines share the log with the command but are not its output.
+        holder = self.hold()
+        self.release_later(holder, 0.8)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            result = bs_lock("fail", [sys.executable, "-c", "raise SystemExit(2)"], lock_path=self.lock,
+                             log_dir=self.root)
+        self.assertIn("heavy lock busy:", err.getvalue())
+        self.assertEqual(result["key_lines"][0], "locked: exit 2")
+        self.assertIn("heavy lock busy:", Path(result["log_path"]).read_text())
+
+    def test_give_up_keeps_holder_pid_in_key_line_with_long_path(self):
+        deep = self.root / ("d" * 200) / ("e" * 200)
+        deep.mkdir(parents=True)
+        self.lock = deep / "heavy.lock"
+        holder = self.hold()
+        os.environ["BS_LOCK_WAIT_S"] = "0.8"
+        run = Run("wait", self.root)
+        with redirect_stderr(io.StringIO()):
+            run.command("touch", locked(self.touch(), True, self.lock), self.root)
+        detail = run.finish("x")["key_lines"][0]
+        self.assertIn(f"held by pid {holder.pid}", detail)
+        self.assertIn("Never delete the lock file", detail)
+        self.assertIn(str(self.lock), run.path.read_text())
+
+    def test_non_finite_values_are_rejected_or_ignored(self):
+        for raw in ("nan", "inf", "-inf"):
+            with self.subTest(raw=raw):
+                os.environ["BS_LOCK_WAIT_S"] = raw
+                with self.assertRaisesRegex(ValueError, "BS_LOCK_WAIT_S"):
+                    locked(["true"], True, self.lock)
+                with self.assertRaisesRegex(ValueError, "finite"):
+                    lock_wait_limit(float(raw))
+        os.environ.pop("BS_LOCK_WAIT_S")
+        for raw in ("nan", "inf", "-inf"):
+            with self.subTest(BS_LOCK_REPORT_S=raw):
+                os.environ["BS_LOCK_REPORT_S"] = raw
+                self.assertEqual(LockWait(self.lock, None).interval, 30.0)
 
     def test_bad_or_negative_limits_are_reported(self):
         os.environ["BS_LOCK_WAIT_S"] = "soon"

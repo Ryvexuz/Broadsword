@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import inspect
 import json
+import math
 import os
 import re
 import shlex
@@ -254,10 +255,28 @@ def _fdinfo_holders(info: os.stat_result) -> list[int]:
 
 def lock_holders(path: Location) -> str:
     """Name the processes holding an exclusive flock on path, for wait messages."""
+    return _holders(path)[1]
+
+
+def _lock_held(path: Path) -> bool | None:
+    """Whether some process holds an exclusive flock on path now. Read-only; None when /proc cannot tell."""
+    try:
+        info = path.stat()
+    except OSError:
+        return None
+    for finder in (_proc_locks_holders, _fdinfo_holders):
+        try:
+            return bool(finder(info))
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def _holders(path: Location) -> tuple[list[int], str]:
     try:
         info = Path(path).stat()
     except OSError as exc:
-        return f"unknown holder ({exc.strerror})"
+        return [], f"unknown holder ({exc.strerror})"
     pids: list[int] = []
     for finder in (_proc_locks_holders, _fdinfo_holders):
         try:
@@ -275,14 +294,15 @@ def lock_holders(path: Location) -> str:
         except (OSError, subprocess.SubprocessError):
             pass
     if not pids:
-        return "an unidentified process (no /proc/locks entry, fdinfo match or fuser result)"
+        return [], "an unidentified process (no /proc/locks entry, fdinfo match or fuser result)"
     shown = [f"pid {pid} ({_cmdline(pid) or 'command line unreadable'})" for pid in pids[:3]]
     more = f" and {len(pids) - 3} more" if len(pids) > 3 else ""
-    return ("" if source == "holder" else source + " ") + "; ".join(shown) + more
+    return pids, ("" if source == "holder" else source + " ") + "; ".join(shown) + more
 
 
 def lock_wait_limit(value: float | None = None) -> float | None:
     """An explicit limit wins, then BS_LOCK_WAIT_S. None means wait forever (the default)."""
+    source = "lock wait limit"
     if value is None:
         raw = os.getenv(LOCK_WAIT, "").strip()
         if not raw:
@@ -291,8 +311,11 @@ def lock_wait_limit(value: float | None = None) -> float | None:
             value = float(raw)
         except ValueError:
             raise ValueError(f"{LOCK_WAIT}={raw!r} is not a number of seconds; unset it to wait forever") from None
+        source = f"{LOCK_WAIT}={raw!r}"
+    if not math.isfinite(value):
+        raise ValueError(f"{source} is not a finite number of seconds; omit it to wait forever")
     if value < 0:
-        raise ValueError(f"lock wait limit {value} is negative; omit it to wait forever")
+        raise ValueError(f"{source} is negative; omit it to wait forever")
     return value
 
 
@@ -307,9 +330,10 @@ class LockWait:
         self.path, self.limit, self.run = path, limit, run
         self.start = time.monotonic()
         try:
-            self.interval = max(float(os.getenv(LOCK_REPORT) or 30), 0.1)
+            interval = float(os.getenv(LOCK_REPORT) or 30)
         except ValueError:
-            self.interval = 30.0
+            interval = 30.0
+        self.interval = max(interval, 0.1) if math.isfinite(interval) else 30.0
         self.next = self.start + self.interval
         self.lines: list[str] = []
         self.acquired = False
@@ -334,11 +358,22 @@ class LockWait:
     def expired(self) -> bool:
         return self.limit is not None and time.monotonic() - self.start >= self.limit
 
+    def timed_out(self) -> bool:
+        """After a silent exit 125 from flock -w: was that flock giving up? Only if the
+        limit has elapsed, the lock was not seen taken, and someone still holds it.
+        Otherwise the 125 is the command's own exit status."""
+        return not self.acquired and self.expired() and _lock_held(self.path) is not False
+
     def give_up(self) -> str:
-        # Guidance first: key lines keep only 300 characters. The log and stderr keep all of it.
-        line = (f"gave up after {time.monotonic() - self.start:.0f}s. Rerun when the holder finishes, raise or "
-                f"unset {LOCK_WAIT}/--lock-wait-s, or stop a hung holder. Never delete the lock file (two "
-                f"builds would run at once). {self.path} held by {lock_holders(self.path)}")
+        # Holder pids and guidance first: key lines keep only 300 characters, and
+        # a deep lock path or long command line must not push them out. The log
+        # and stderr keep the whole line.
+        pids, holders = _holders(self.path)
+        who = ("held by " + ", ".join(f"pid {pid}" for pid in pids[:3]) + (" and more" if len(pids) > 3 else "")
+               if pids else "holder unidentified")
+        line = (f"gave up after {time.monotonic() - self.start:.0f}s, {who}. Rerun when the holder finishes, "
+                f"raise or unset {LOCK_WAIT}/--lock-wait-s, or stop a hung holder. Never delete the lock "
+                f"file (two builds would run at once). {self.path} held by {holders}")
         self.emit(line)
         return line
 
@@ -493,8 +528,7 @@ class Run:
             detail = diagnostic(result.stderr or result.stdout)
             if result.returncode == 125 and not detail and argv[:len(_TRY_FLOCK)] == _TRY_FLOCK:
                 detail = LOCK_CONFLICT
-            elif result.returncode == 125 and not detail and wait is not None and wait.limit is not None \
-                    and not wait.acquired:
+            elif result.returncode == 125 and not detail and wait is not None and wait.timed_out():
                 detail = wait.give_up()
             self.fail(step, detail or f"exit {result.returncode}")
         return result
@@ -507,20 +541,23 @@ class Run:
         # A blocking flock CLI child prints nothing while it waits. Name the
         # holder once it is clearly busy and repeat while the child waits.
         # Run.command logs these lines after the child's output, which it parses.
+        # A short limit can expire before the first poll, so Run.command asks
+        # wait.timed_out() rather than relying on a busy line having printed.
         wait, busy, step = LockWait(argv.path, argv.limit), False, 0.5
         first: bytes | None = data  # communicate() rejects input after its first call.
         while True:
             try:
                 stdout, stderr = proc.communicate(first, timeout=step)
-                # Exited before taking the lock: a 125 here is flock -w giving up.
-                return stdout or b"", stderr or b"", wait if busy else None
+                return stdout or b"", stderr or b"", wait
             except subprocess.TimeoutExpired:
                 first = None
+            if proc.poll() is not None:
+                continue  # Exited (a zombie has no fds): collect its output, it is not waiting.
             held = _flock_acquired(proc.pid, argv.path)
             if held is not False:  # Acquired, or /proc cannot tell: stop watching.
                 wait.acquired = True
                 stdout, stderr = proc.communicate()
-                return stdout or b"", stderr or b"", wait if busy else None
+                return stdout or b"", stderr or b"", wait
             if not busy:
                 busy = True
                 wait.busy()

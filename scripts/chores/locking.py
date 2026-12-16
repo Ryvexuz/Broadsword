@@ -48,7 +48,6 @@ def phase(run: Run, label: str, argv: Sequence[str], lock_path: Location | None,
 
         with ExitStack() as stack:
             log = stack.enter_context(run.path.open("a+b"))
-            offset = log.tell()
             env = os.environ.copy()
             pass_fds = ()
             if lock_path is not None:
@@ -77,6 +76,8 @@ def phase(run: Run, label: str, argv: Sequence[str], lock_path: Location | None,
                     pass_fds = (fd,)
             try:
                 memory = _available()
+                # Lock-wait lines went to the log above; diagnose only the command's own output.
+                offset = log.seek(0, os.SEEK_END)
                 try:
                     child = subprocess.Popen(argv, env=env, pass_fds=pass_fds,
                                              stdout=log, stderr=subprocess.STDOUT)
