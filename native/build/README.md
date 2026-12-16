@@ -35,6 +35,19 @@ the user's XDG cache followed by `~/.fontconfig`. Its `fontconfig.pc`
 exports SDK-relative `sysconfdir` and `confdir` and omits `cachedir`
 because the cache location depends on the user.
 
+## OpenColorIO apps
+
+The [OpenColorIO build](build-opencolorio.sh) keeps the command-line tools
+and uses OpenEXR for image I/O. It disables discovery of OpenGL, GLEW and
+GLUT even on hosts with their development headers. This omits the optional
+`ociodisplay` preview and the GL modes of `ocioconvert` and `ociochecklut`.
+Those modes would add display libraries outside OpenColorIO's ELF allow-list.
+Forge's color bridge loads `libOpenColorIO` directly.
+
+The `apps` array in `build-receipt.json` lists the executables installed in
+`bin/`. The three `CMAKE_DISABLE_FIND_PACKAGE_*` entries in `configure_flags`
+record how the build disabled GL support.
+
 ## Checking an installed SDK
 
 From the repository root, run the read-only audit on one package directory.
