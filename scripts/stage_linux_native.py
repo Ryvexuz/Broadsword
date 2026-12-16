@@ -1,0 +1,456 @@
+"""Stage the locally built Linux native SDKs into a Forge native root.
+
+Forge resolves native packages at `<forge root>/shared/native/<pkg>` (or under
+`FORGE_NATIVE_ROOT`) and rejects symlinks that leave that root. The Linux SDKs
+are built under `~/.local/share/broadsword-sdk/<install-prefix>` by
+`native/build/build-all.sh`. This tool hardlinks (or copies, across
+filesystems) each verified SDK into the Forge package directory.
+
+The package mapping comes from `native/manifest.toml`: each package's
+`rel_dir` names the Forge directory and its `[packages.targets.linux-x86_64]`
+`install_prefix` (or `<id>-<version>-linux-x86_64` for archive targets) names
+the SDK install. Platform-neutral packages (`platform = "any"`) are copied from
+an existing native root such as the main checkout's `shared/native`.
+
+Usage:
+  python3 -I -B scripts/stage_linux_native.py [--forge PATH | --native-root PATH]
+      [--sdk-root PATH] [--neutral-source PATH] [--manifest PATH]
+      [--package ID ...] [--replace] [--dry-run]
+"""
+
+import sys
+
+sys.dont_write_bytecode = True
+
+import argparse
+from dataclasses import dataclass
+import errno
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import shutil
+import subprocess
+import tomllib
+
+TARGET = "linux-x86_64"
+BUILD_RECEIPT = "build-receipt.json"
+NEUTRAL_RECEIPT = ".broadsword-native.json"
+STAGE_MARKER = ".broadsword-linux-stage.json"
+BUILD_ALL = "native/build/build-all.sh"
+ELF_MAGIC = b"\x7fELF"
+
+
+class StageError(Exception):
+    """A package cannot be staged; the message says how to fix the cause."""
+
+
+@dataclass(frozen=True)
+class Package:
+    id: str
+    rel_dir: str  # Forge path, e.g. shared/native/ffmpeg-lgpl-9.1
+    neutral: bool
+    install_name: str  # SDK install dir name ("" for neutral packages)
+    version: str  # Linux target version ("" for neutral packages)
+    build_script: str
+
+    @property
+    def pkg_dir(self) -> str:
+        return PurePosixPath(self.rel_dir).name
+
+
+@dataclass(frozen=True)
+class Plan:
+    package: Package
+    source: Path
+    receipt_sha256: str
+    entries: tuple[dict, ...]  # files/symlinks to stage, relative to source
+
+
+def repo_root() -> Path:
+    return Path(__file__).resolve().parent.parent
+
+
+def default_sdk_root() -> Path:
+    raw = os.environ.get("BROADSWORD_SDK_PREFIX", "").strip()
+    return Path(raw).expanduser() if raw else Path.home() / ".local" / "share" / "broadsword-sdk"
+
+
+def default_neutral_source(root: Path) -> Path:
+    """Prefer this checkout's shared/native; fall back to the main checkout's (worktrees have none)."""
+    local = root / "shared" / "native"
+    if local.is_dir():
+        return local
+    try:
+        common = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            capture_output=True, text=True, check=True, timeout=30,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return local
+    return Path(common).parent / "shared" / "native"
+
+
+def _safe_rel(label: str, value: object) -> str:
+    if not isinstance(value, str) or not value:
+        raise StageError(f"{label}: expected a non-empty relative path, got {value!r}")
+    path = PurePosixPath(value)
+    if "\\" in value or path.is_absolute() or ".." in path.parts or "\0" in value:
+        raise StageError(f"{label}: {value!r} must be a plain relative path without `..`")
+    return value
+
+
+def load_packages(manifest: Path) -> list[Package]:
+    try:
+        data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise StageError(f"cannot read manifest {manifest}: {exc}") from exc
+    packages = []
+    for raw in data.get("packages", []):
+        pkg_id = raw.get("id")
+        rel_dir = _safe_rel(f"manifest package {pkg_id!r} rel_dir", raw.get("rel_dir"))
+        if raw.get("platform", "") == "any":
+            packages.append(Package(pkg_id, rel_dir, True, "", "", ""))
+            continue
+        target = raw.get("targets", {}).get(TARGET)
+        if target is None:
+            continue  # No Linux build defined; nothing to stage.
+        version = target.get("version", "")
+        install = target.get("install_prefix") or f"{pkg_id}-{version}-{TARGET}"
+        install = _safe_rel(f"manifest package {pkg_id!r} install_prefix", install)
+        if "/" in install:
+            raise StageError(f"manifest package {pkg_id!r}: install prefix {install!r} must be one directory")
+        script = target.get("build_script", "")
+        packages.append(Package(pkg_id, rel_dir, False, install, version, script))
+    return packages
+
+
+def forge_rel_dirs(forge_toml: Path) -> set[str]:
+    """Return the package dirs Forge's forge.toml expects (native_*_dir keys)."""
+    try:
+        data = tomllib.loads(forge_toml.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise StageError(f"cannot read {forge_toml}: {exc}") from exc
+    return {
+        value for key, value in data.items()
+        if key.startswith("native_") and key.endswith("_dir") and key != "native_dir" and isinstance(value, str)
+    }
+
+
+def _hint(pkg: Package) -> str:
+    script = pkg.build_script or BUILD_ALL
+    if script == BUILD_ALL:
+        return f"run `{BUILD_ALL}`"
+    return f"run `{script}` (or `{BUILD_ALL}`)"
+
+
+def is_pe(path: Path) -> bool:
+    """True when the file is a Windows PE image (MZ header pointing at a `PE\\0\\0` signature)."""
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(64)
+            if len(head) < 64 or head[:2] != b"MZ":
+                return False
+            offset = int.from_bytes(head[0x3C:0x40], "little")
+            fh.seek(offset)
+            return fh.read(4) == b"PE\0\0"
+    except OSError:
+        return False
+
+
+def _check_link_target(pkg: Package, rel: str, target: str) -> None:
+    if not target or target.startswith("/") or "\\" in target:
+        raise StageError(f"{pkg.id}: symlink {rel} -> {target!r} is not a relative in-tree link; {_hint(pkg)}")
+    depth = len(PurePosixPath(rel).parts) - 1
+    for part in PurePosixPath(target).parts:
+        depth = depth - 1 if part == ".." else depth + (part != ".")
+        if depth < 0:
+            raise StageError(
+                f"{pkg.id}: symlink {rel} -> {target!r} escapes the package; Forge rejects it. {_hint(pkg)}"
+            )
+
+
+def _walk(source: Path) -> dict[str, Path]:
+    """Map every file and symlink below source to its relative POSIX path."""
+    found = {}
+    for top, dirs, files in os.walk(source):
+        for name in files + [d for d in dirs if os.path.islink(os.path.join(top, d))]:
+            full = Path(top, name)
+            found[full.relative_to(source).as_posix()] = full
+    return found
+
+
+def _refuse_pe(pkg: Package, source: Path, rels) -> None:
+    for rel in sorted(rels):
+        full = source / rel
+        if not full.is_symlink() and full.is_file() and is_pe(full):
+            raise StageError(
+                f"{pkg.id}: {full} is a Windows PE binary; Linux staging refuses it. "
+                + ("Re-stage the platform-neutral package from a clean Linux checkout."
+                   if pkg.neutral else f"Remove the Windows files from {source} and {_hint(pkg)}")
+            )
+
+
+def plan_linux(pkg: Package, sdk_root: Path) -> Plan:
+    source = sdk_root / pkg.install_name
+    if source.is_symlink():
+        raise StageError(f"{pkg.id}: SDK install {source} is a symlink; {_hint(pkg)} to install a real prefix")
+    if not source.is_dir():
+        raise StageError(f"{pkg.id}: SDK install {source} not found; {_hint(pkg)}")
+    receipt_path = source / BUILD_RECEIPT
+    if receipt_path.is_symlink() or not receipt_path.is_file():
+        raise StageError(f"{pkg.id}: {receipt_path} is missing, so the build is unverified; {_hint(pkg)}")
+    raw = receipt_path.read_bytes()
+    try:
+        receipt = json.loads(raw)
+    except ValueError as exc:
+        raise StageError(f"{pkg.id}: {receipt_path} is not valid JSON ({exc}); {_hint(pkg)}") from exc
+    if not isinstance(receipt, dict):
+        raise StageError(f"{pkg.id}: {receipt_path} is not a JSON object; {_hint(pkg)}")
+    if receipt.get("platform") != TARGET:
+        raise StageError(
+            f"{pkg.id}: {receipt_path} platform is {receipt.get('platform')!r}, not {TARGET!r}; "
+            f"this is not a Linux build. {_hint(pkg)}"
+        )
+    if receipt.get("package") != pkg.id:
+        raise StageError(f"{pkg.id}: {receipt_path} is for package {receipt.get('package')!r}; {_hint(pkg)}")
+    if pkg.version and receipt.get("version") != pkg.version:
+        raise StageError(
+            f"{pkg.id}: {receipt_path} version {receipt.get('version')!r} != manifest {pkg.version!r}; {_hint(pkg)}"
+        )
+    entries = receipt.get("files")
+    if not isinstance(entries, list) or not entries:
+        raise StageError(f"{pkg.id}: {receipt_path} lists no files; {_hint(pkg)}")
+    actual = _walk(source)
+    actual.pop(BUILD_RECEIPT, None)
+    listed = {}
+    for entry in entries:
+        rel = _safe_rel(f"{pkg.id}: receipt path", entry.get("path") if isinstance(entry, dict) else None)
+        full = source / rel
+        kind = entry.get("kind")
+        if kind == "symlink":
+            if not full.is_symlink() or os.readlink(full) != entry.get("target"):
+                raise StageError(f"{pkg.id}: {full} does not match its receipt symlink; {_hint(pkg)}")
+            _check_link_target(pkg, rel, entry["target"])
+        elif kind == "file":
+            if full.is_symlink() or not full.is_file():
+                raise StageError(f"{pkg.id}: receipt file {full} is missing; {_hint(pkg)}")
+            if "size" in entry and full.stat().st_size != entry["size"]:
+                raise StageError(f"{pkg.id}: {full} size differs from its receipt; {_hint(pkg)}")
+        else:
+            raise StageError(f"{pkg.id}: receipt entry {rel} has unknown kind {kind!r}; {_hint(pkg)}")
+        listed[rel] = entry
+    extra = sorted(set(actual) - set(listed))
+    if extra:
+        raise StageError(f"{pkg.id}: {source} has files outside its receipt (e.g. {extra[0]}); {_hint(pkg)}")
+    for rel in receipt.get("elf", {}) or {}:
+        full = source / rel
+        with full.open("rb") as fh:
+            if fh.read(4) != ELF_MAGIC:
+                raise StageError(f"{pkg.id}: {full} is listed as ELF but is not an ELF file; {_hint(pkg)}")
+    _refuse_pe(pkg, source, listed)
+    staged = tuple(listed.values()) + ({"path": BUILD_RECEIPT, "kind": "file"},)
+    return Plan(pkg, source, hashlib.sha256(raw).hexdigest(), staged)
+
+
+def plan_neutral(pkg: Package, neutral_root: Path) -> Plan:
+    source = neutral_root / pkg.pkg_dir
+    fix = f"stage it there with `python3 -I scripts/native_deps.py fetch {pkg.id}` or pass --neutral-source"
+    if source.is_symlink() or not source.is_dir():
+        raise StageError(f"{pkg.id}: platform-neutral package {source} not found; {fix}")
+    receipt_path = source / NEUTRAL_RECEIPT
+    if receipt_path.is_symlink() or not receipt_path.is_file():
+        raise StageError(f"{pkg.id}: {receipt_path} is missing, so the package is unverified; {fix}")
+    raw = receipt_path.read_bytes()
+    try:
+        receipt = json.loads(raw)
+    except ValueError as exc:
+        raise StageError(f"{pkg.id}: {receipt_path} is not valid JSON ({exc}); {fix}") from exc
+    if not isinstance(receipt, dict) or receipt.get("id") != pkg.id:
+        raise StageError(f"{pkg.id}: {receipt_path} does not describe package {pkg.id!r}; {fix}")
+    if receipt.get("platform", "any") != "any":
+        raise StageError(f"{pkg.id}: {receipt_path} platform is {receipt.get('platform')!r}, not 'any'; {fix}")
+    actual = _walk(source)
+    entries = []
+    for rel, full in sorted(actual.items()):
+        if full.is_symlink():
+            target = os.readlink(full)
+            _check_link_target(pkg, rel, target)
+            entries.append({"path": rel, "kind": "symlink", "target": target})
+        else:
+            entries.append({"path": rel, "kind": "file", "size": full.stat().st_size})
+    _refuse_pe(pkg, source, actual)
+    return Plan(pkg, source, hashlib.sha256(raw).hexdigest(), tuple(entries))
+
+
+def _marker(plan: Plan) -> dict:
+    return {
+        "package": plan.package.id,
+        "platform": "any" if plan.package.neutral else TARGET,
+        "source": str(plan.source),
+        "receipt_sha256": plan.receipt_sha256,
+    }
+
+
+def _read_marker(dest: Path) -> dict | None:
+    path = dest / STAGE_MARKER
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _matches(plan: Plan, dest: Path) -> bool:
+    """True when dest was staged from this exact source and receipt and still holds every entry."""
+    if _read_marker(dest) != _marker(plan):
+        return False
+    expected = {entry["path"] for entry in plan.entries}
+    found = _walk(dest)
+    found.pop(STAGE_MARKER, None)
+    if set(found) != expected:
+        return False
+    for entry in plan.entries:
+        full = dest / entry["path"]
+        if entry["kind"] == "symlink":
+            if not full.is_symlink() or os.readlink(full) != entry["target"]:
+                return False
+        else:
+            src = (plan.source / entry["path"]).stat()
+            if full.is_symlink() or not full.is_file() or full.stat().st_size != src.st_size:
+                return False
+    return True
+
+
+def _materialize(plan: Plan, tmp: Path) -> tuple[int, int]:
+    """Build the package in tmp; return (hardlinked, copied) file counts."""
+    linked = copied = 0
+    tmp.mkdir()
+    for entry in plan.entries:
+        rel = entry["path"]
+        dst = tmp / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if entry["kind"] == "symlink":
+            os.symlink(entry["target"], dst)
+            continue
+        src = plan.source / rel
+        try:
+            os.link(src, dst, follow_symlinks=False)
+            linked += 1
+        except OSError as exc:
+            if exc.errno not in (errno.EXDEV, errno.EPERM, errno.EMLINK, errno.ENOTSUP):
+                raise
+            shutil.copy2(src, dst, follow_symlinks=False)
+            copied += 1
+    (tmp / STAGE_MARKER).write_text(json.dumps(_marker(plan), indent=2) + "\n", encoding="utf-8")
+    return linked, copied
+
+
+def stage(plan: Plan, native_root: Path, *, replace: bool, dry_run: bool) -> str:
+    dest = native_root / plan.package.pkg_dir
+    if dest.is_symlink():
+        raise StageError(
+            f"{plan.package.id}: {dest} is a symlink; Forge rejects links that leave its root. "
+            "Remove the link and rerun this tool."
+        )
+    exists = dest.exists()
+    if exists and _matches(plan, dest):
+        return f"{plan.package.id}: up to date at {dest}"
+    if exists and _read_marker(dest) is None and not replace:
+        raise StageError(
+            f"{plan.package.id}: {dest} exists and was not staged by this tool (it may be a Windows build); "
+            "move it aside or rerun with --replace"
+        )
+    action = "replace" if exists else "stage"
+    if dry_run:
+        return f"{plan.package.id}: would {action} {dest} from {plan.source} ({len(plan.entries)} entries)"
+    native_root.mkdir(parents=True, exist_ok=True)
+    tmp = native_root / f".{plan.package.pkg_dir}.staging-{os.getpid()}"
+    old = native_root / f".{plan.package.pkg_dir}.old-{os.getpid()}"
+    for leftover in (tmp, old):
+        if leftover.is_symlink():
+            leftover.unlink()
+        elif leftover.exists():
+            shutil.rmtree(leftover)
+    try:
+        linked, copied = _materialize(plan, tmp)
+        if exists:
+            dest.rename(old)
+        tmp.rename(dest)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        if old.exists() and not dest.exists():
+            old.rename(dest)
+        raise
+    if exists:
+        shutil.rmtree(old)
+    return f"{plan.package.id}: {action}d {dest} from {plan.source} ({linked} hardlinked, {copied} copied)"
+
+
+def main(argv: list[str] | None = None) -> int:
+    root = repo_root()
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    where = parser.add_mutually_exclusive_group()
+    where.add_argument("--forge", type=Path, help="Forge checkout to stage into (default: projects/forge)")
+    where.add_argument("--native-root", type=Path, help="Explicit target native root (e.g. <dir>/shared/native)")
+    parser.add_argument("--sdk-root", type=Path, default=None,
+                        help="Linux SDK installs (default: $BROADSWORD_SDK_PREFIX or ~/.local/share/broadsword-sdk)")
+    parser.add_argument("--neutral-source", type=Path, default=None,
+                        help="Native root holding platform-neutral packages (default: main checkout shared/native)")
+    parser.add_argument("--manifest", type=Path, default=root / "native" / "manifest.toml",
+                        help="Native manifest providing the name mapping")
+    parser.add_argument("--package", action="append", default=[], help="Only stage this package id (repeatable)")
+    parser.add_argument("--replace", action="store_true", help="Replace package dirs not staged by this tool")
+    parser.add_argument("--dry-run", action="store_true", help="Verify and report without writing anything")
+    args = parser.parse_args(argv)
+
+    sdk_root = (args.sdk_root or default_sdk_root()).expanduser()
+    neutral_root = (args.neutral_source or default_neutral_source(root)).expanduser()
+    try:
+        packages = load_packages(args.manifest)
+        if args.native_root is not None:
+            native_root = args.native_root.expanduser()
+            wanted_dirs = None
+        else:
+            forge = (args.forge or root / "projects" / "forge").expanduser()
+            forge_toml = forge / "forge.toml"
+            if not forge_toml.is_file():
+                raise StageError(f"{forge_toml} not found; pass --forge <Forge checkout> or --native-root")
+            native_root = forge / "shared" / "native"
+            wanted_dirs = forge_rel_dirs(forge_toml)
+            unknown = sorted(wanted_dirs - {p.rel_dir for p in packages})
+            if unknown:
+                raise StageError(
+                    f"{forge_toml} expects {', '.join(unknown)} but {args.manifest} has no such package; "
+                    "sync native/manifest.toml with Forge"
+                )
+    except StageError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if wanted_dirs is not None:
+        packages = [p for p in packages if p.rel_dir in wanted_dirs]
+    if args.package:
+        unknown = sorted(set(args.package) - {p.id for p in packages})
+        if unknown:
+            print(f"error: unknown package id(s): {', '.join(unknown)}", file=sys.stderr)
+            return 2
+        packages = [p for p in packages if p.id in args.package]
+
+    failures = 0
+    for pkg in packages:
+        try:
+            plan = plan_neutral(pkg, neutral_root) if pkg.neutral else plan_linux(pkg, sdk_root)
+            print(stage(plan, native_root, replace=args.replace, dry_run=args.dry_run))
+        except StageError as exc:
+            failures += 1
+            print(f"error: {exc}", file=sys.stderr)
+        except OSError as exc:
+            failures += 1
+            print(f"error: {pkg.id}: {exc}", file=sys.stderr)
+    print(f"{len(packages) - failures} of {len(packages)} package(s) ok"
+          + (" (dry run)" if args.dry_run else "") + f"; native root {native_root}")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
