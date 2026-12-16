@@ -105,6 +105,40 @@ class SdkIdentityTests(unittest.TestCase):
         receipt["sources"].pop()
         self.reject(receipt, "sources count")
 
+    def test_declared_patch(self):
+        prefix, script, package, version, sources = self.args
+        recipe = self.root / script.name
+        shutil.copyfile(script, recipe)
+        path = recipe.with_name("sample.patch")
+        path.write_bytes(b"@@ -1 +1 @@\n-before\n+after\n")
+        patch = {"name": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                 "applies_to": sources[0]["name"]}
+        self.args = prefix, recipe, package, version, sources, [patch]
+        receipt = json.loads(self.original)
+        self.reject(receipt, "missing or invalid patches list")
+        receipt["patches"] = [patch]
+        self.path.write_text(json.dumps(receipt), encoding="utf-8")
+        identity.verify(*self.args)
+
+        for key, value in (("sha256", "0" * 64), ("name", "wrong.patch"), ("applies_to", sources[1]["name"])):
+            with self.subTest(key=key):
+                self.reject({**receipt, "patches": [{**patch, key: value}]},
+                            rf"patches\[0\] \(sample\.patch\) {key} mismatch")
+        self.reject({**receipt, "patches": []}, "patches count mismatch")
+        extra = {**patch, "name": "extra.patch"}
+        self.reject({**receipt, "patches": [patch, extra]}, "patches count mismatch")
+
+        path.write_bytes(b"locally edited")
+        self.reject(receipt, r"patch file sample\.patch SHA-256 mismatch")
+
+    def test_no_declared_patches(self):
+        receipt = json.loads(self.original)
+        receipt["patches"] = []
+        self.path.write_text(json.dumps(receipt), encoding="utf-8")
+        identity.verify(*self.args)
+        receipt["patches"].append({"name": "extra.patch", "sha256": "0" * 64, "applies_to": "extra.tar.gz"})
+        self.reject(receipt, "patches count mismatch")
+
     def test_recipe_and_receipt_disagree_with_manifest(self):
         receipt = json.loads(self.original)
         receipt["sources"][1]["sha256"] = self.args[-1][1]["sha256"] = "0" * 64
