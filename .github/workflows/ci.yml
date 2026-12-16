@@ -88,21 +88,72 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Build
         run: cargo build --locked --workspace
-      # Redirecting to a temp file keeps any detached child from holding the runner's stdout/stderr pipes open past timeout.
-      - name: Test broadsword
-        timeout-minutes: 15
-        run: |
-          set +e
-          timeout -k 15s 8m cargo test --locked -p broadsword > "$RUNNER_TEMP/broadsword-test.log" 2>&1
-          rc=$?
-          cat "$RUNNER_TEMP/broadsword-test.log"
-          if [ "$rc" -ne 0 ]; then
-            echo "=== Test broadsword exited with status $rc ==="
-            ps -eo pid,ppid,pgid,sid,stat,etime,args
-            df -h
-            free -m
-            exit "$rc"
-          fi
+      - name: Compile broadsword tests
+        timeout-minutes: 5
+        run: timeout -k 15s 4m cargo test --locked -p broadsword --no-run
+      - name: Test broadsword (lib)
+        timeout-minutes: 5
+        run: timeout -k 10s 3m cargo test --locked -p broadsword --lib
+      - name: Test broadsword (affected)
+        timeout-minutes: 5
+        run: timeout -k 10s 3m cargo test --locked -p broadsword --test affected
+      - name: Test broadsword (artifact_provenance)
+        timeout-minutes: 5
+        run: timeout -k 10s 3m cargo test --locked -p broadsword --test artifact_provenance
+      - name: Test broadsword (buildsrc)
+        timeout-minutes: 5
+        run: timeout -k 10s 3m cargo test --locked -p broadsword --test buildsrc
+      - name: Test broadsword (checkpoint_secret)
+        timeout-minutes: 5
+        run: timeout -k 10s 3m cargo test --locked -p broadsword --test checkpoint_secret
+      - name: Test broadsword (cli)
+        timeout-minutes: 5
+        run: timeout -k 10s 3m cargo test --locked -p broadsword --test cli
+      - name: Test broadsword (deprule)
+        timeout-minutes: 5
+        run: timeout -k 10s 3m cargo test --locked -p broadsword --test deprule
+      - name: Test broadsword (flake_rerun)
+        timeout-minutes: 5
+        run: timeout -k 10s 3m cargo test --locked -p broadsword --test flake_rerun
+      - name: Test broadsword (install)
+        timeout-minutes: 5
+        run: timeout -k 10s 3m cargo test --locked -p broadsword --test install
+      - name: Test broadsword (install_other_checkout)
+        timeout-minutes: 5
+        run: timeout -k 10s 3m cargo test --locked -p broadsword --test install_other_checkout
+      - name: Test broadsword (jobs)
+        timeout-minutes: 5
+        run: timeout -k 10s 3m cargo test --locked -p broadsword --test jobs
+      - name: Test broadsword (mcp)
+        timeout-minutes: 5
+        run: timeout -k 10s 3m cargo test --locked -p broadsword --test mcp
+      - name: Test broadsword (mcp_call)
+        timeout-minutes: 5
+        run: timeout -k 10s 3m cargo test --locked -p broadsword --test mcp_call
+      - name: Test broadsword (python_parallel)
+        timeout-minutes: 5
+        run: timeout -k 10s 3m cargo test --locked -p broadsword --test python_parallel
+      - name: Test broadsword (recovery)
+        timeout-minutes: 5
+        run: timeout -k 10s 3m cargo test --locked -p broadsword --test recovery
+      - name: Test broadsword (scrub)
+        timeout-minutes: 5
+        run: timeout -k 10s 3m cargo test --locked -p broadsword --test scrub
+      - name: Test broadsword (secrets)
+        timeout-minutes: 5
+        run: timeout -k 10s 3m cargo test --locked -p broadsword --test secrets
+      - name: Test broadsword (tasks)
+        timeout-minutes: 5
+        run: timeout -k 10s 3m cargo test --locked -p broadsword --test tasks
+      - name: Test broadsword (tools)
+        timeout-minutes: 5
+        run: timeout -k 10s 3m cargo test --locked -p broadsword --test tools
+      - name: Test broadsword (worktrees)
+        timeout-minutes: 5
+        run: timeout -k 10s 3m cargo test --locked -p broadsword --test worktrees
+      - name: Test broadsword (wtgit)
+        timeout-minutes: 5
+        run: timeout -k 10s 3m cargo test --locked -p broadsword --test wtgit
       - name: Test broadsword-ui
         timeout-minutes: 10
         run: |
