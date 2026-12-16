@@ -40,7 +40,7 @@ def _overlap(run: Run, root: Path, changed: set[str], main_checkout: Location | 
         dirty = {p[3:] for p in status.stdout.split("\0") if p}
         overlap = sorted(dirty & changed)
         run.counts.update(dirty=len(dirty), overlapping_files=len(overlap))
-        run.lines.append(f"main dirty {len(dirty)}, overlap {len(overlap)} " + ", ".join(overlap[:4]))
+        run.lines.append((f"main dirty {len(dirty)}, overlap {len(overlap)} " + ", ".join(overlap[:4])).rstrip())
         run.write("overlap\n" + "\n".join(overlap))
 
 
@@ -124,6 +124,18 @@ def _prepush(run: Run, repo: str, root: Path, changed: set[str], lock_path: Loca
         check(f"clippy {name}", ["cargo", "clippy", "--locked", "-p", name, "--all-targets"])
 
 
+def _run_id(run: Run, root: Path, gh: Sequence[str], tip: str, branch: str | None = None) -> int | None:
+    # A newly pushed commit may not yet have a run. Do not attribute an older run to it.
+    selector = ["-b", branch] if branch else []
+    listing = run.command("commit CI", [*gh, "run", "list", *selector, "--commit", tip, "--limit", "1",
+                          "--json", "databaseId,headSha"], root, separate=True)
+    if not listing.returncode:
+        runs = json.loads(listing.stdout)
+        if runs and runs[0]["headSha"] == tip:
+            return int(runs[0]["databaseId"])
+    return None
+
+
 def _publish(run: Run, root: Path, remote: str, tip: str, gh: Sequence[str]) -> None:
     ref = "refs/heads/main"
     push = run.command("push", ["git", "push", "--", remote, f"{tip}:{ref}"], root)
@@ -135,16 +147,12 @@ def _publish(run: Run, root: Path, remote: str, tip: str, gh: Sequence[str]) -> 
         return
     run.counts["pushed"] = 1
     run.lines.append(f"verified {remote}/main {tip}")
-    # The previous run for main may still be the newest one. Never attribute it to this push.
-    listing = run.command("main run", [*gh, "run", "list", "-b", "main", "--commit", tip, "--limit", "1",
-                          "--json", "databaseId,headSha"], root, separate=True)
-    if not listing.returncode:
-        runs = json.loads(listing.stdout)
-        if runs and runs[0]["headSha"] == tip:
-            run.counts["run_id"] = int(runs[0]["databaseId"])
-            run.lines.append(f"main run {run.counts['run_id']}")
-        else:
-            run.lines.append("main run not yet listed for this commit")
+    run_id = _run_id(run, root, gh, tip, "main")
+    if run_id is not None:
+        run.counts["run_id"] = run_id
+        run.lines.append(f"main run {run_id}")
+    else:
+        run.lines.append("main run not yet listed for this commit")
 
 
 @header("Counts ahead/behind, overlapping_files when main is checked out, checks_passed/failed, "
@@ -153,7 +161,7 @@ def _publish(run: Run, root: Path, remote: str, tip: str, gh: Sequence[str]) -> 
         head="Commit to compare and optionally publish. Checks run on the supplied worktree.",
         remote="Named Git remote.", push="Request a plain fast-forward push to main.",
         prepush="Run the selected repository's local checks.", main_checkout="Override main worktree discovery.",
-        gh="GitHub CLI executable or argv prefix.", lock_path=PATH_HELP, log_dir=LOG_HELP)
+        gh="GitHub CLI executable or argv prefix. Put last on CLI.", lock_path=PATH_HELP, log_dir=LOG_HELP)
 def merge_main(repo: str, worktree: Location, head: str = "HEAD", remote: str = "origin", *,
                push: bool = False, prepush: bool = True, main_checkout: Location | None = None,
                gh: Sequence[str] = ("gh",), lock_path: Location = LOCK,
@@ -195,10 +203,17 @@ def merge_main(repo: str, worktree: Location, head: str = "HEAD", remote: str = 
         if name and name != "HEAD":
             _include(run, name, ci_status(root, name, gh=gh, log_dir=run.path.parent))
         else:
-            run.lines.append(f"branch CI unavailable for detached commit {tip}")
+            run_id = _run_id(run, root, gh, tip)
+            if run_id is None:
+                run.lines.append(f"no CI run found for {tip}")
+            else:
+                _include(run, tip[:12], ci_status(root, run_id=run_id, gh=gh, log_dir=run.path.parent))
         if repo == "root":
             _mirrors(run, root, tip)
         if prepush:
+            checkout = run.command("checked commit", ["git", "rev-parse", "HEAD"], root)
+            if checkout.stdout.strip() != tip:
+                run.lines.append(f"checks run on checkout {checkout.stdout.strip()}, requested tip {tip}")
             _prepush(run, repo, root, changed, lock_path)
         if push and ff:
             _publish(run, root, remote, tip, gh)

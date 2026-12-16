@@ -70,6 +70,14 @@ class ScratchTests(unittest.TestCase):
         self.assertIn("needs_lazlo", summary)
         self.assertEqual(set(self.inventory(groups=["L3"])), {"dispatch-38"})
 
+    def test_protected_root_and_nonempty_driver_folder(self):
+        self.plant("review/build/debug/item")
+        self.plant("projects/forge/host/desktop-studio/NVIDIA Corporation/logs/driver.log")
+        self.assertEqual(self.inventory(), {})
+        result = scratch_clean(self.root / "review", out_dir=self.out, log_dir=self.tmp)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["counts"]["inspected"], 0)
+
     def test_explicit_fixtures(self):
         wt = self.root / "worktrees/own"
         self.plant("worktrees/own/broadsword.toml")

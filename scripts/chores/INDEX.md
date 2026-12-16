@@ -213,7 +213,7 @@ CLI `python -m scripts.chores.merge`
 | `push` | `bool` | `False` | Request a plain fast-forward push to main. |
 | `prepush` | `bool` | `True` | Run the selected repository's local checks. |
 | `main_checkout` | `Location \| None` | `None` | Override main worktree discovery. |
-| `gh` | `Sequence[str]` | `('gh',)` | GitHub CLI executable or argv prefix. |
+| `gh` | `Sequence[str]` | `('gh',)` | GitHub CLI executable or argv prefix. Put last on CLI. |
 | `lock_path` | `Location` | `'~/.cache/bs-locks/heavy-build.lock'` | Path to the shared flock file. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
 

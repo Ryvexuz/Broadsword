@@ -56,8 +56,8 @@ def _parse(run: Run, output: str) -> ChoreResult:
     if signals:
         c["signal"] = int(signals[0])
         rc = rc or 128 + c["signal"]
-    if kills and run.failure:
-        run.lines.extend(kills)
+    if kills:
+        run.lines.extend(kills if run.failure else kills[1:])
     if rc or kills:
         run.fail("NVIDIA", kills[0] if kills else f"rc={rc}")
     elif not codes:
@@ -128,16 +128,17 @@ def nvidia_probe(worktree: Location, cargo_target_dir: Location, mode: str = "qu
     if recording is not None:
         try:
             text = Path(recording).expanduser().read_text(encoding="utf-8", errors="replace")
-        except OSError as exc:
+            run.write(text)
+            return _parse(run, text)
+        except (OSError, ValueError, OverflowError) as exc:
             run.fail("recording", str(exc))
             return run.finish("replay")
-        run.write(text)
-        return _parse(run, text)
     if mode not in _TIMEOUTS:
         run.fail("mode", mode)
         return run.finish("NVIDIA")
     limit = str(_TIMEOUTS[mode] if timeout_s is None else timeout_s)
-    target = Path(worktree).expanduser().absolute() / Path(cargo_target_dir).expanduser()
+    root = Path(worktree).expanduser().absolute()
+    target = root / Path(cargo_target_dir).expanduser()
     env = _environment(mode, target)
     output = []
     for name, args, extra in _steps(mode, target, [cargo] if isinstance(cargo, str) else cargo):
@@ -146,7 +147,7 @@ def nvidia_probe(worktree: Location, cargo_target_dir: Location, mode: str = "qu
             cmd = [sys.executable, "-I", "-B", str(Path(__file__).with_name("_nvidia_watch.py").absolute()),
                    str(int(memory_guard)), str(int(sample)), *cmd]
         proc = run.command(name, locked(["/usr/bin/time", "-v", *cmd], use_lock, lock_path),
-                           worktree, env=env | extra)
+                           root, env=env | extra)
         run.write(f"rc={proc.returncode}")
         output.extend([proc.stdout, f"rc={proc.returncode}"])
         if proc.returncode and name == "build":

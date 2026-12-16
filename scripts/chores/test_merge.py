@@ -5,6 +5,7 @@ import unittest
 
 from .merge import _crates, _ratchet, merge_main
 from .test_publish import git, init
+from .test_usage import FIXTURES
 
 
 class MergeTests(unittest.TestCase):
@@ -50,6 +51,26 @@ else:
         self.assertIn("run list -b main", log)
         self.assertIn("run list -b work", log)
         self.assertNotIn("git push", log)
+
+    def test_failed_branch_ci_is_visible(self):
+        self.gh = [sys.executable, "-c", """import json, pathlib, sys
+fixtures = pathlib.Path(sys.argv[1])
+args = sys.argv[2:]
+if args[:2] == ['run', 'list']:
+    print('[]' if 'main' in args else json.dumps([dict(databaseId=49478411107)]))
+elif args[:3] == ['run', 'view', '49478411107']:
+    if '--exit-status' in args:
+        sys.exit(1)
+    name = "failed.txt" if "--log-failed" in args else "jobs-failed.json"
+    print((fixtures / name).read_text())
+else:
+    sys.exit('unexpected command')
+""", str(FIXTURES)]
+        result = self.report()
+        self.assertFalse(result["ok"])
+        self.assertIn("work: python-scripts / Test scripts", result["key_lines"][0])
+        self.assertIn("test_real_workspace", result["key_lines"][0])
+        self.assertEqual(git(self.remote, "rev-parse", "main"), self.base)
 
     def test_ff_verified(self):
         result = self.report(push=True)
