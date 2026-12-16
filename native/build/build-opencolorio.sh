@@ -169,8 +169,17 @@ if [ -z "${BASH_VERSION:-}" ]; then
     echo "Source setup_ocio.sh from Bash" >&2
     return 1
 fi
-_ocio_root=$(realpath -e -- "${BASH_SOURCE[0]}") || return 1
-_ocio_root=${_ocio_root%/share/ocio/setup_ocio.sh}
+if ! _ocio_script=$(realpath -e -- "${BASH_SOURCE[0]}"); then
+    unset _ocio_script
+    return 1
+fi
+_ocio_root=${_ocio_script%/share/ocio/setup_ocio.sh}
+if [ "$_ocio_root" = "$_ocio_script" ] || [ -z "$_ocio_root" ]; then
+    printf '%s\\n' "${BASH_SOURCE[0]}: expected resolved path to end with /share/ocio/setup_ocio.sh, got $_ocio_script" >&2
+    unset _ocio_script _ocio_root
+    return 1
+fi
+unset _ocio_script
 """
 if not text.startswith("#!/bin/sh\n") or text.count("#!/bin/sh\n") != 1:
     sys.exit(f"Unexpected shebang in {path}")

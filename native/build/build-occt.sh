@@ -246,10 +246,15 @@ if prefix in text or build in text:
     sys.exit(f"Unexpected absolute SDK path in {config}")
 config.write_text(text)
 
-# OCCT restores the caller's directory twice. Quote both paths to prevent
-# word splitting and glob expansion when env.sh is sourced.
+# OCCT enters its script directory and restores the caller's directory twice.
+# Guard the first cd against CDPATH when sourced by relative path, and quote
+# both restores to prevent word splitting and glob expansion.
 env = root / "bin/env.sh"
 text = env.read_text()
+enter = 'if [ -d "${aScriptPath}" ]; then cd "$aScriptPath"; fi;'
+if text.count(enter) != 1:
+    sys.exit(f"Expected one unguarded script-directory cd in {env}")
+text = text.replace(enter, 'if [ -d "${aScriptPath}" ]; then CDPATH="" cd -- "$aScriptPath"; fi;')
 restore = 'cd ${aCurrentPath}'
 if sum(line.strip() == restore for line in text.splitlines()) != 2:
     sys.exit(f"Expected two unquoted directory restores in {env}")

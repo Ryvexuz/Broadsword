@@ -226,7 +226,18 @@ import sys
 root = Path(sys.argv[1])
 prefix = str(root)
 # Resolve the script itself first, including a symlink in a different bin/.
-locate = 'prefix=$(realpath -e -- "$0") || exit 1\nprefix=${prefix%/bin/*}'
+# Fail loudly if the resolved file was copied outside bin/ or renamed.
+def locate(relative):
+    suffix = "/" + relative
+    return (
+        '_script=$(realpath -e -- "$0") || exit 1\n'
+        f'prefix=${{_script%{suffix}}}\n'
+        'if [ "$prefix" = "$_script" ] || [ -z "$prefix" ]; then\n'
+        f'  printf \'%s\\n\' "$0: expected resolved path to end with {suffix}, got $_script" >&2\n'
+        '  exit 1\n'
+        'fi\n'
+        'unset _script'
+    )
 
 def edit(relative, replacements):
     path = root / relative
@@ -243,15 +254,15 @@ def edit(relative, replacements):
     updated.chmod(path.stat().st_mode)
     updated.replace(path)
 
-edit("bin/curl-config", [(f"prefix='{prefix}'\n", locate + "\n", 1)])
+edit("bin/curl-config", [(f"prefix='{prefix}'\n", locate("bin/curl-config") + "\n", 1)])
 edit("bin/geos-config", [
-    (f"prefix={prefix}\n", locate + "\n", 1),
+    (f"prefix={prefix}\n", locate("bin/geos-config") + "\n", 1),
     ("echo ${prefix}", 'echo "${prefix}"', 1),
     ("echo ${includedir}", 'echo "${includedir}"', 1),
     ("echo -I${includedir}", 'echo "-I${includedir}"', 1),
     ("echo -L${libdir}", 'echo "-L${libdir}"', 6),
 ])
-gdal = [("#!/bin/sh\n", "#!/bin/sh\n" + locate + "\n", 1)]
+gdal = [("#!/bin/sh\n", "#!/bin/sh\n" + locate("bin/gdal-config") + "\n", 1)]
 for key, value in (
     ("LIBS", "-L${prefix}/lib -lgdal"),
     ("DEP_LIBS", "-ldl -L${prefix}/lib -lsqlite3 -lexpat -lgeos_c -lcurl -lproj -lz -lstdc++ -lm"),

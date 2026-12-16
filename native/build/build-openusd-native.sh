@@ -92,7 +92,7 @@ bs_bundle_tbb
 bs_fix_rpaths "$INSTALL_PREFIX"
 
 # Prefer the sibling tools package. With discovery disabled, pxr exports
-# the build host's TBB headers and an empty location for the imported library.
+# the SDK tools install's TBB headers and an empty location for the imported library.
 python3 -I -B - "$INSTALL_PREFIX/pxrConfig.cmake" "$BS_TOOLS" <<'PY'
 from pathlib import Path
 import sys
