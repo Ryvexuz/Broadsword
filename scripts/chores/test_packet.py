@@ -86,6 +86,16 @@ print(pathlib.Path(sys.argv[1]).read_text())
         self.assertEqual(row["cost_usd"], 1.0573034)
         self.assertEqual(row["tokens"], dict(input=813743, cached=743437, output=17314, reasoning=10908))
 
+    def test_rebuild_omits_stale_diffs_and_preserves_other_files(self):
+        params = dict(repo=self.repo, log_dir=self.root)
+        first = make_review_packet("HEAD", self.packet, **params)
+        self.assertTrue(first["ok"], first)
+        foreign = self.packet / "diffs/99-other.diff"
+        foreign.write_text("unrelated")
+        second = make_review_packet("HEAD", self.packet, base="HEAD", **params)
+        self.assertTrue(second["ok"], second)
+        self.assertEqual(list(foreign.parent.iterdir()), [foreign])
+
     def test_missing_tip(self):
         result = make_review_packet("missing", self.packet, repo=self.repo, log_dir=self.root)
         self.assertFalse(result["ok"])

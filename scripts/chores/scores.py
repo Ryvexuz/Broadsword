@@ -10,7 +10,7 @@ from statistics import median
 from typing import Any
 
 from ._common import ChoreResult, LOG_HELP, Location, Run, cli, header
-from ._ledger import DEFAULT_TARGET
+from .usage import LIVE_TARGET
 from ._reports import REVIEW, ledger, report
 
 
@@ -82,10 +82,10 @@ def _stats(kind: str, landed: str | None, period: str, rows: list[dict[str, Any]
 
 
 @header("Counts included runs, chore types, known landing dates and archived duplicates. Key lines give the report.",
-        target="Usage JSONL.", repo="Broadsword checkout for git log.",
+        target="Read " + LIVE_TARGET, repo="Broadsword checkout for git log.",
         landed="Override chore types with ISO dates or timestamps in a JSON object or JSON file.",
         output="Markdown destination.", log_dir=LOG_HELP)
-def scoreboard(*, target: Location = DEFAULT_TARGET, repo: Location = ".",
+def scoreboard(*, target: Location | None = None, repo: Location = ".",
                landed: dict[str, str] | Location | None = None, output: Location = REVIEW + "/feed/scoreboard.md",
                log_dir: Location | None = None) -> ChoreResult:
     """Report runs, median seconds and tokens, and success rates before and after each module landed."""
@@ -98,11 +98,11 @@ def scoreboard(*, target: Location = DEFAULT_TARGET, repo: Location = ".",
             landed = json.loads(text)
             if not isinstance(landed, dict):
                 raise ValueError("expected a chore-to-date map")
-        raw = ledger(target)
+        raw = ledger(run, target)
         rows = _deduplicate(raw)
         groups = defaultdict(list)
         for row in rows:
-            groups[row["chore_type"]].append(row)
+            groups[row.get("chore_type") or "unknown"].append(row)
         duplicates = len(raw) - len(rows)
         run.counts.update(runs=len(rows), types=len(groups), landed=0, duplicates=duplicates)
         lines = ["# Chore scoreboard", "",

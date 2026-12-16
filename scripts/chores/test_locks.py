@@ -101,6 +101,23 @@ with open(os.environ['OUTER']) as f:
         if shutil.which("cargo"):
             self.assertIn("1 passed", Path(result["log_path"]).read_text())
 
+    @unittest.skipUnless(os.name == "posix" and shutil.which("cargo"), "needs Cargo and POSIX flock")
+    def test_compile_error_stops_before_unlocked_phase(self):
+        crate = self.root / "broken"
+        crate.mkdir()
+        (crate / "Cargo.toml").write_text('[package]\nname="broken"\nversion="0.1.0"\nedition="2021"\n')
+        (crate / "src").mkdir()
+        (crate / "src/lib.rs").write_text('compile_error!("intentional compile error");')
+        proc = subprocess.run([*self.wrapper("bs-cargo"), "test", "--offline", "-j", "2"],
+                              cwd=crate, env=self.env, capture_output=True, text=True, timeout=60)
+        result = json.loads(proc.stdout)
+        self.assertFalse(result["ok"])
+        self.assertIn("intentional compile error", result["key_lines"][0])
+        row, = self.rows()
+        self.assertEqual(row["phase"], "compile")
+        self.assertEqual(row["exit_code"], 101)
+        self.assertEqual(proc.returncode, row["exit_code"])
+
     def test_stats(self):
         rows = [dict(job_id=str(i), chore_type="check", wait_s=i, hold_s=i) for i in range(11)]
         rows.extend([dict(job_id="1", chore_type="build", wait_s=5, hold_s=20), dict(hold_s=None)])

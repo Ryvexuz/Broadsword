@@ -6,7 +6,7 @@ import math
 from statistics import median
 
 from ._common import ChoreResult, LOG_HELP, Location, Run, cli, header
-from ._ledger import DEFAULT_TARGET
+from .usage import LIVE_TARGET
 from ._reports import REVIEW, ledger, report
 
 
@@ -22,8 +22,8 @@ def _table(title: str, groups: dict[str, list[tuple[float, float]]]) -> list[str
 
 
 @header("Counts measured holds, distinct job IDs and chore types. Key lines give the Markdown path.",
-        target="Usage JSONL.", output="Markdown destination.", log_dir=LOG_HELP)
-def lock_stats(*, target: Location = DEFAULT_TARGET, output: Location = REVIEW + "/feed/lock-stats.md",
+        target="Read " + LIVE_TARGET, output="Markdown destination.", log_dir=LOG_HELP)
+def lock_stats(*, target: Location | None = None, output: Location = REVIEW + "/feed/lock-stats.md",
                log_dir: Location | None = None) -> ChoreResult:
     """Report the ten jobs holding the lock longest and wait times by chore."""
     run = Run("lock-stats", log_dir)
@@ -31,7 +31,7 @@ def lock_stats(*, target: Location = DEFAULT_TARGET, output: Location = REVIEW +
         jobs = defaultdict(list)
         types = defaultdict(list)
         all_pairs = []
-        for row in ledger(target):
+        for row in ledger(run, target):
             if row.get("wait_s") is None or row.get("hold_s") is None:
                 continue
             pair = (float(row["wait_s"]), float(row["hold_s"]))
