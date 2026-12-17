@@ -1353,8 +1353,47 @@ mod tests {
         );
     }
 
+    // The entire process environment is part of the memo key. Give each test its own
+    // process so its probes cannot change another test's input between two reads.
+    fn with_isolated_env(probes: &[(&str, &str)], check: fn()) {
+        const CHILD: &str = "BS_SCRUB_TEST_CHILD";
+        let thread = std::thread::current();
+        let name = thread.name().unwrap();
+        if std::env::var(CHILD).as_deref() == Ok(name) {
+            for &(key, value) in probes {
+                assert_eq!(std::env::var(key).as_deref(), Ok(value));
+            }
+            check();
+            println!("scrub checks completed");
+            return;
+        }
+
+        let cfg = Config::from_text(&Config::default_test_toml(), Path::new("p")).unwrap();
+        let out = command(&cfg, std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(CHILD, name)
+            .envs(probes.iter().copied())
+            .output()
+            .unwrap();
+        // A filter matching zero tests also exits successfully.
+        assert!(
+            out.status.success()
+                && String::from_utf8_lossy(&out.stdout).contains("scrub checks completed"),
+            "{name} did not complete: {}\n{}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
     #[test]
     fn malformed_or_json_dotenv_fails_closed() {
+        with_isolated_env(
+            &[("BS_CUSTOM_LEAK_PROBE", "plain-custom-value")],
+            check_bad_dotenv,
+        );
+    }
+
+    fn check_bad_dotenv() {
         for (tag, bad_content) in [
             ("json", "{\"API_KEY\": \"abc\"}\n"),
             ("yaml", "api_key: secret_value\n"),
@@ -1371,13 +1410,11 @@ mod tests {
                 .to_string();
             assert!(err.contains("refusing to start `git`"), "{tag}: {err}");
             let cfg = Config::load_from(&d).unwrap();
-            std::env::set_var("BS_CUSTOM_LEAK_PROBE", "plain-custom-value");
             let env = child_env(&cfg);
             assert!(
                 !env.iter().any(|(k, _)| k == "BS_CUSTOM_LEAK_PROBE"),
                 "{tag}: fail-closed env must drop non-OS vars"
             );
-            std::env::remove_var("BS_CUSTOM_LEAK_PROBE");
             let _ = std::fs::remove_dir_all(&d);
         }
     }
@@ -1502,6 +1539,16 @@ mod tests {
 
     #[test]
     fn child_env_memoises_and_invalidates_on_dotenv_change() {
+        with_isolated_env(
+            &[
+                ("BS_MEMO_PROBE_A", "alpha-memo-secret-111111"),
+                ("BS_MEMO_PROBE_B", "beta-memo-secret-222222"),
+            ],
+            check_memo,
+        );
+    }
+
+    fn check_memo() {
         let root = planted::config_root("scrub-memo");
         std::fs::write(
             root.join(".env"),
@@ -1509,13 +1556,12 @@ mod tests {
         )
         .unwrap();
         let cfg = Config::load_from(&root).unwrap();
-        std::env::set_var("BS_MEMO_PROBE_A", "alpha-memo-secret-111111");
-        std::env::set_var("BS_MEMO_PROBE_B", "beta-memo-secret-222222");
         let e1 = child_env(&cfg);
         assert!(!e1.iter().any(|(k, _)| k == "BS_MEMO_PROBE_A"));
         assert!(e1.iter().any(|(k, _)| k == "BS_MEMO_PROBE_B"));
         let e2 = child_env(&cfg);
         assert_eq!(e1, e2);
+        assert_eq!(env_cache().lock().unwrap().len(), 1);
 
         // Changing .env (different len/mtime) invalidates the cache immediately.
         std::fs::write(
@@ -1534,8 +1580,6 @@ mod tests {
         let e4 = child_env(&cfg);
         assert!(!e4.iter().any(|(k, _)| k == "BS_MEMO_PROBE_B"));
 
-        std::env::remove_var("BS_MEMO_PROBE_A");
-        std::env::remove_var("BS_MEMO_PROBE_B");
         let _ = std::fs::remove_dir_all(&root);
     }
 
