@@ -444,18 +444,19 @@ Executable `scripts/chores/bin/scoreboard`
 
 ## test_failure_summary
 
-Index test outcomes, coverage, suites, and failure line references from CI or local test output.
+Index test outcomes, coverage, suites, and failure line references from CI logs or bs_cargo receipts.
 
-Outcome/coverage counts, failing test IDs with normalized 1-based line references, and full test.failure_summary JSON written to log_path. Read-only and opt-in.
+Outcome/coverage counts, failing test IDs with normalized 1-based line references, and full test.failure_summary JSON written to log_path. Accepts raw logs or bs_cargo receipts. Read-only and opt-in.
 
 CLI `python -m scripts.chores.failure_summary`
 
 | Argument | Type | Default | Meaning |
 |---|---|---|---|
-| `path` | `Location` | `required` | CI/test log file (.log, .txt, .gz) or '-' for stdin. |
-| `exit_status` | `int \| None` | `None` | Optional process exit status to cross-check against parsed evidence. |
-| `expected_suites` | `Sequence[str]` | `()` | Optional expected suite names (e.g. 'unittests src/lib.rs'). |
+| `path` | `Location \| ChoreResult` | `required` | CI/test log file (.log, .txt, .gz), a bs_cargo receipt JSON file/dict, or '-' for stdin. |
+| `exit_status` | `int \| None` | `None` | Optional process exit status to cross-check against parsed evidence (defaults to receipt exit_code when a bs_cargo receipt is supplied). |
+| `expected_suites` | `Sequence[str]` | `()` | Optional expected suite names (e.g. 'unittests src/lib.rs'). Required for Rust logs to return pass. |
 | `truncated` | `bool` | `False` | Whether transport truncation occurred before parsing. |
+| `cargo_receipt` | `Location \| ChoreResult \| None` | `None` | Optional bs_cargo ChoreResult dict or receipt JSON file to use as phase/exit evidence alongside a raw log. |
 | `job` | `str \| None` | `None` | Optional CI job identifier or name. |
 | `lane` | `str \| None` | `None` | Optional lane identifier (e.g. build-test, python-scripts). |
 | `project` | `str \| None` | `None` | Optional project name for provenance metadata. |

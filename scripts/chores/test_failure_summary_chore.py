@@ -14,11 +14,12 @@ import unittest
 if not __package__:  # `discover -s scripts/chores` without `-t scripts`; see _discover.py
     __import__("_discover").adopt(globals())
 
-from . import test_failure_summary
+from . import bs_cargo, test_failure_summary
 from .failure_summary import (
     PROCEDURE_NAME,
     PROCEDURE_VERSION,
     normalize_lines,
+    summarize_bs_cargo_receipt,
     summarize_test_output,
 )
 
@@ -619,6 +620,182 @@ class FailureSummaryChallengeTests(unittest.TestCase):
         self.assertEqual(total_cases, 1334)
         total_pass = sum(c["pass"] for c in outcomes_by_category.values())
         self.assertEqual(total_pass, 0)
+
+
+class FailureSummaryBsCargoReceiptTests(unittest.TestCase):
+    """Real bs_cargo runs on tiny offline std-only crates verifying compile (--no-run) vs run receipt reuse."""
+
+    def test_real_bs_cargo_receipts_compile_vs_run_and_cli(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            lock = tmp_p / "heavy.lock"
+            usage = tmp_p / "usage.jsonl"
+            logs = tmp_p / "logs"
+            target_dir = tmp_p / "target"
+
+            def make_crate(name: str, lib_rs: str) -> str:
+                cdir = tmp_p / name
+                (cdir / "src").mkdir(parents=True)
+                (cdir / "Cargo.toml").write_text(
+                    f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2021"\n',
+                    encoding="utf-8",
+                )
+                (cdir / "src" / "lib.rs").write_text(lib_rs, encoding="utf-8")
+                return str(cdir / "Cargo.toml")
+
+            clean_manifest = make_crate(
+                "ppm_bs_clean",
+                "pub fn add(a: i32, b: i32) -> i32 { a + b }\n"
+                "#[cfg(test)] mod tests { use super::*; #[test] fn ok() { assert_eq!(add(1, 2), 3); } }\n",
+            )
+            fail_manifest = make_crate(
+                "ppm_bs_fail",
+                "#[cfg(test)] mod tests {\n"
+                "    #[test] fn alpha_ok() { assert_eq!(1, 1); }\n"
+                "    #[test] fn beta_fails() { assert_eq!(1, 2); }\n"
+                "}\n",
+            )
+            e0308_manifest = make_crate(
+                "ppm_bs_e0308",
+                'pub fn bad() -> i32 { "nope" }\n',
+            )
+
+            common = ["--target-dir", str(target_dir), "--offline", "-j", "1", "--lib"]
+
+            # 1. Clean 2-phase bs_cargo test (compile --no-run + run)
+            clean_rcpt = bs_cargo(
+                "test", ["--manifest-path", clean_manifest, *common],
+                lock_path=lock, target=usage, log_dir=logs,
+            )
+            self.assertTrue(clean_rcpt["ok"])
+            self.assertEqual(clean_rcpt["counts"], {"phases": 2, "exit_code": 0})
+
+            clean_sum = summarize_bs_cargo_receipt(
+                clean_rcpt, expected_suites=("unittests src/lib.rs",), lane="build-test"
+            )
+            self.assertEqual(clean_sum["outcome"], "pass")
+            self.assertEqual(clean_sum["coverage"], "complete")
+            self.assertEqual(clean_sum["counts"], {"passed": 1, "failed": 0, "ignored": 0, "skipped": 0})
+            self.assertEqual(clean_sum["evidence"]["log_path"], clean_rcpt["log_path"])
+            cr = clean_sum["cargo_receipt"]
+            self.assertEqual(cr["exit_code"], 0)
+            self.assertEqual(cr["phases_count"], 2)
+            self.assertEqual([p["name"] for p in cr["phases"]], ["compile", "run"])
+            self.assertTrue(cr["phases"][0]["no_run"])
+            self.assertFalse(cr["phases"][1]["no_run"])
+            self.assertIsNone(cr["failed_phase"])
+            self.assertFalse(cr["compile_only"])
+
+            # Without expected_suites, even a clean bs_cargo receipt never returns pass.
+            clean_no_inv = summarize_bs_cargo_receipt(clean_rcpt, lane="build-test")
+            self.assertEqual(clean_no_inv["outcome"], "unknown")
+            self.assertEqual(clean_no_inv["coverage"], "unknown")
+            self.assertIn("rust_inventory_unchecked", clean_no_inv["anomalies"])
+
+            # Direct in-process chore call accepting the bs_cargo ChoreResult dict itself.
+            chore_clean = test_failure_summary(
+                clean_rcpt, expected_suites=("unittests src/lib.rs",), log_dir=logs
+            )
+            self.assertTrue(chore_clean["ok"])
+            self.assertEqual(chore_clean["counts"]["passed"], 1)
+            self.assertEqual(
+                json.loads(Path(chore_clean["log_path"]).read_text(encoding="utf-8"))["outcome"],
+                "pass",
+            )
+
+            # 2. Compile-only bs_cargo test --no-run: must never return pass.
+            norun_rcpt = bs_cargo(
+                "test", ["--no-run", "--manifest-path", clean_manifest, *common],
+                lock_path=lock, target=usage, log_dir=logs,
+            )
+            self.assertTrue(norun_rcpt["ok"])
+            self.assertEqual(norun_rcpt["counts"], {"phases": 1, "exit_code": 0})
+            norun_sum = summarize_bs_cargo_receipt(
+                norun_rcpt, expected_suites=("unittests src/lib.rs",), lane="build-test"
+            )
+            self.assertEqual(norun_sum["outcome"], "unknown")
+            self.assertEqual(norun_sum["coverage"], "unknown")
+            self.assertTrue(norun_sum["cargo_receipt"]["compile_only"])
+            self.assertIn("compile_only_no_run", norun_sum["anomalies"])
+
+            # 3. Failing test 2-phase bs_cargo test (compile exit 0, run exit 101).
+            fail_rcpt = bs_cargo(
+                "test", ["--manifest-path", fail_manifest, *common],
+                lock_path=lock, target=usage, log_dir=logs,
+            )
+            self.assertFalse(fail_rcpt["ok"])
+            self.assertEqual(fail_rcpt["counts"], {"phases": 2, "exit_code": 101})
+            fail_sum = summarize_bs_cargo_receipt(
+                fail_rcpt, expected_suites=("unittests src/lib.rs",), lane="build-test"
+            )
+            self.assertEqual(fail_sum["outcome"], "failure")
+            self.assertEqual(fail_sum["coverage"], "complete")
+            self.assertEqual(fail_sum["cargo_receipt"]["failed_phase"], "run")
+            self.assertEqual([p["exit_code"] for p in fail_sum["cargo_receipt"]["phases"]], [0, 101])
+            self.assertEqual([f["id"] for f in fail_sum["failures"]], ["tests::beta_fails"])
+            self.assertEqual(fail_sum["failures"][0]["crate"], "ppm_bs_fail")
+            norm_fail_lines = normalize_lines(Path(fail_rcpt["log_path"]).read_text(encoding="utf-8"))
+            self.assertIn("tests::beta_fails", norm_fail_lines[fail_sum["failures"][0]["line"] - 1])
+
+            # Receipt JSON file via CLI (both as sole input and via --cargo-receipt alongside raw log).
+            fail_rcpt_path = tmp_p / "fail_receipt.json"
+            fail_rcpt_path.write_text(json.dumps(fail_rcpt), encoding="utf-8")
+            repo_root = Path(__file__).resolve().parents[2]
+            for argv in (
+                [str(fail_rcpt_path), "--expected-suites", "unittests src/lib.rs", "--log-dir", str(logs)],
+                [fail_rcpt["log_path"], "--cargo-receipt", str(fail_rcpt_path), "--expected-suites", "unittests src/lib.rs", "--log-dir", str(logs)],
+            ):
+                proc = subprocess.run(
+                    [sys.executable, "-B", "-m", "scripts.chores.failure_summary", *argv],
+                    cwd=repo_root,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                self.assertEqual(proc.stderr, "")
+                cli_res = json.loads(proc.stdout)
+                self.assertEqual(cli_res["counts"]["failed"], 1)
+                self.assertEqual(cli_res["counts"]["failures_indexed"], 1)
+                doc = json.loads(Path(cli_res["log_path"]).read_text(encoding="utf-8"))
+                self.assertEqual(doc["outcome"], "failure")
+                self.assertEqual(doc["cargo_receipt"]["failed_phase"], "run")
+                self.assertEqual(doc["evidence"]["log_path"], fail_rcpt["log_path"])
+
+            # 4. Compile error E0308 1-phase bs_cargo test (compile exit 101, run never starts).
+            e0308_rcpt = bs_cargo(
+                "test", ["--manifest-path", e0308_manifest, *common],
+                lock_path=lock, target=usage, log_dir=logs,
+            )
+            self.assertFalse(e0308_rcpt["ok"])
+            self.assertEqual(e0308_rcpt["counts"], {"phases": 1, "exit_code": 101})
+            e0308_sum = summarize_bs_cargo_receipt(e0308_rcpt, lane="build-test")
+            self.assertEqual(e0308_sum["outcome"], "failure")
+            self.assertEqual(e0308_sum["coverage"], "unknown")
+            self.assertEqual(e0308_sum["cargo_receipt"]["failed_phase"], "compile")
+            self.assertFalse(e0308_sum["cargo_receipt"]["compile_only"])
+            self.assertEqual([f["id"] for f in e0308_sum["failures"]], ["error[E0308]"])
+            self.assertEqual(e0308_sum["failures"][0]["crate"], "ppm_bs_e0308")
+
+            # 5. Receipt contradictions never return pass.
+            bad_exit = summarize_bs_cargo_receipt(
+                fail_rcpt, exit_status=0, expected_suites=("unittests src/lib.rs",)
+            )
+            self.assertEqual(bad_exit["outcome"], "unknown")
+            self.assertIn("receipt_exit_status_mismatch:0!=101", bad_exit["anomalies"])
+
+            bad_ok = dict(clean_rcpt, ok=False)
+            bad_ok_sum = summarize_bs_cargo_receipt(
+                bad_ok, expected_suites=("unittests src/lib.rs",)
+            )
+            self.assertEqual(bad_ok_sum["outcome"], "unknown")
+            self.assertIn("receipt_ok_exit_mismatch", bad_ok_sum["anomalies"])
+
+            bad_phases = dict(norun_rcpt, counts={"phases": 2, "exit_code": 0})
+            bad_phases_sum = summarize_bs_cargo_receipt(
+                bad_phases, expected_suites=("unittests src/lib.rs",)
+            )
+            self.assertEqual(bad_phases_sum["outcome"], "unknown")
+            self.assertIn("receipt_phase_count_mismatch:1!=2", bad_phases_sum["anomalies"])
 
 
 if __name__ == "__main__":
