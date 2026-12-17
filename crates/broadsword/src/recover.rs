@@ -408,7 +408,11 @@ pub fn recover(cfg: &Config, mode: Mode) -> ExitCode {
                         for path in record::decode_list(r.get("not_restored")) {
                             println!("  left untouched on that attempt: {path}");
                         }
-                        println!("  Save those edits separately before retrying. To keep current files, use `broadsword recover --abandon {id}`.");
+                        if !r.get("checkpoint_refused").is_empty() {
+                            println!("  Some paths were refused at checkpoint time and cannot be restored by retrying; inspect them and use `broadsword recover --abandon {id}` to keep current files.");
+                        } else {
+                            println!("  Save those edits separately before retrying. To keep current files, use `broadsword recover --abandon {id}`.");
+                        }
                     }
                     listed.push(id.clone());
                 }
@@ -653,6 +657,7 @@ fn rollback_run(cfg: &Config, r: &mut Record, project: &str) -> Result<(), Strin
     r.set("not_protected", record::encode_list(&rb.not_protected));
     r.set("secret_left", record::encode_list(&rb.secret_skipped));
     r.set("index_secrets_left", record::encode_list(&rb.index_secrets));
+    r.set("refused_left", record::encode_list(&rb.refused));
     let partial = !rb.not_restored.is_empty();
     if !partial {
         r.set("status", record::ROLLED_BACK);
@@ -692,6 +697,12 @@ fn rollback_run(cfg: &Config, r: &mut Record, project: &str) -> Result<(), Strin
             p.escape_debug()
         );
     }
+    for p in &rb.refused {
+        println!(
+            "  hard-linked file rollback refused to save or change, left as it is: {}",
+            p.escape_debug()
+        );
+    }
     // Secret files are never saved, restored, overwritten or deleted, and never silently: each one is named (names only,
     // never content; control characters escaped, as a name can hold a line break).
     for p in record::decode_list(r.get("secret_skipped")) {
@@ -712,6 +723,13 @@ fn rollback_run(cfg: &Config, r: &mut Record, project: &str) -> Result<(), Strin
         rb.interrupted_ref
     );
     if partial {
+        if !checkpoint_refused.is_empty() {
+            return Err(format!(
+                "rollback of {id} is PARTIAL: {} path(s) could not be restored safely (listed above), including {} path(s) the checkpoint itself refused to save so retrying cannot restore them. The record stays `running`. Inspect those files and run `broadsword recover --abandon {id}` to keep current files",
+                rb.not_restored.len(),
+                checkpoint_refused.len()
+            ));
+        }
         return Err(format!(
             "rollback of {id} is PARTIAL: {} path(s) could not be restored safely (listed above). The record stays `running`. Save or move those files, then run `broadsword recover {id}` again, or run `broadsword recover --abandon {id}` to keep current files",
             rb.not_restored.len()

@@ -1369,9 +1369,13 @@ fn a_tracked_file_swapped_mid_run_for_a_hard_link_to_env_swap_is_never_saved_or_
     r.children.clear();
 }
 
-/// Mid-run untracked hard link: the job creates a brand-new hard link `ln .env.swap leak.txt` alongside ordinary edits
-/// and a new ordinary file. Rollback must never save `leak.txt` or `.env.swap` into any ref or git object, must leave
-/// `.env.swap` untouched, and must still roll back ordinary files normally.
+/// Mid-run untracked hard link (OP-K06b BLOCKING 2): the job creates a brand-new hard link
+/// `ln .env.swap leak.txt` alongside ordinary edits and a new ordinary file. Rollback must never
+/// save `leak.txt` or `.env.swap` into any ref or git object, must leave `.env.swap` and `leak.txt`
+/// untouched, must roll back ordinary files normally, and must fail closed (`PARTIAL rollback`,
+/// non-zero exit, naming `leak.txt` in `not restored` and rollback-refused output) rather than
+/// silently reporting success while leaving `leak.txt` behind. Once `leak.txt` is removed, a
+/// second `recover` succeeds and marks the record `rolled_back`.
 #[cfg(unix)]
 #[test]
 fn a_new_hard_link_to_env_swap_created_mid_run_is_never_saved_and_ordinary_files_roll_back() {
@@ -1410,7 +1414,27 @@ fn a_new_hard_link_to_env_swap_created_mid_run_is_never_saved_and_ordinary_files
     let so = text(&out.stdout);
     let se = text(&out.stderr);
     println!("{so}{se}");
-    assert_eq!(out.status.code(), Some(0), "{so}{se}");
+    assert_ne!(
+        out.status.code(),
+        Some(0),
+        "leaving a mid-run hard link behind must fail closed as PARTIAL rollback: {so}{se}"
+    );
+    assert!(so.contains("PARTIAL rollback"), "{so}");
+    assert!(
+        so.lines().any(|l| l.ends_with(
+            "not restored (current copy not captured, left exactly as it is): leak.txt"
+        )),
+        "leak.txt must be named in not restored: {so}"
+    );
+    assert!(
+        so.lines().any(|l| l
+            .contains("hard-linked file rollback refused to save or change, left as it is:")
+            && l.contains("leak.txt")),
+        "leak.txt must be named as rollback-refused: {so}"
+    );
+    let after_first = r.only_record();
+    assert_eq!(Root::field(&after_first, "status"), "running");
+    assert_eq!(Root::field(&after_first, "refused_left"), "leak.txt");
     assert_eq!(
         fs::read_to_string(p.join("tracked.txt")).unwrap(),
         "original\n",
@@ -1432,6 +1456,8 @@ fn a_new_hard_link_to_env_swap_created_mid_run_is_never_saved_and_ordinary_files
         "ordinary new file was preserved in interrupted ref"
     );
     assert_eq!(fs::read(p.join(".env.swap")).unwrap(), secret);
+    let leak_meta = fs::symlink_metadata(p.join("leak.txt")).unwrap();
+    assert_eq!(leak_meta.nlink(), 2);
     assert!(!so.contains("sk-fake-newhardlink"), "names only: {so}");
     assert!(
         !se.contains("sk-fake-newhardlink"),
@@ -1453,6 +1479,27 @@ fn a_new_hard_link_to_env_swap_created_mid_run_is_never_saved_and_ordinary_files
             .status
             .success(),
         "no loose secret blob written to the object store"
+    );
+
+    // Once the operator removes `leak.txt`, a second recover finishes cleanly.
+    fs::remove_file(p.join("leak.txt")).unwrap();
+    let out2 = r.run(&["recover", &id]);
+    let so2 = text(&out2.stdout);
+    let se2 = text(&out2.stderr);
+    println!("{so2}{se2}");
+    assert_eq!(out2.status.code(), Some(0), "{so2}{se2}");
+    assert_eq!(Root::field(&r.only_record(), "status"), "rolled_back");
+    assert_eq!(fs::read(p.join(".env.swap")).unwrap(), secret);
+    assert_eq!(
+        fs::symlink_metadata(p.join(".env.swap")).unwrap().nlink(),
+        1
+    );
+    assert_unreachable_from_broadsword_refs(&p, &secret_blob);
+    assert!(
+        !git_out(&p, &["cat-file", "-e", &secret_blob])
+            .status
+            .success(),
+        "secret blob stays absent from the object store after second recover"
     );
     r.children.clear();
 }
@@ -1677,6 +1724,11 @@ fn pre_existing_hard_link_replaced_mid_run_is_not_deleted_and_recover_fails_clos
         "recover must fail closed on checkpoint-refused paths, never false success: {so}{se}"
     );
     assert!(so.contains("PARTIAL rollback"), "{so}");
+    assert!(
+        se.contains(&format!("broadsword recover --abandon {id}"))
+            && !se.contains(&format!("then run `broadsword recover {id}` again")),
+        "checkpoint-refused partial rollback should direct to --abandon instead of futile retry: {se}"
+    );
     for name in ["notes.txt", "pre_link.txt"] {
         assert!(
             so.lines().any(

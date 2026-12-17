@@ -982,25 +982,59 @@ fn is_plain_file_handle(_file: &std::fs::File, _meta: &std::fs::Metadata) -> boo
     false
 }
 
+// Explicit per-target `O_NOFOLLOW` and `ELOOP` values (broadsword has no `libc` dependency).
+// Unverified Unix targets fail to compile rather than silently using the wrong constant.
 #[cfg(all(
     unix,
     target_os = "linux",
-    any(target_arch = "aarch64", target_arch = "arm")
-))]
-const O_NOFOLLOW: i32 = 0o100000;
-#[cfg(all(
-    unix,
-    target_os = "linux",
-    not(any(target_arch = "aarch64", target_arch = "arm"))
+    any(
+        target_arch = "x86_64",
+        target_arch = "x86",
+        target_arch = "riscv64",
+        target_arch = "s390x"
+    )
 ))]
 const O_NOFOLLOW: i32 = 0o400000;
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(all(
+    unix,
+    target_os = "linux",
+    any(
+        target_arch = "aarch64",
+        target_arch = "arm",
+        target_arch = "powerpc",
+        target_arch = "powerpc64"
+    )
+))]
+const O_NOFOLLOW: i32 = 0o100000;
+#[cfg(all(unix, target_os = "macos"))]
 const O_NOFOLLOW: i32 = 0x0100;
+#[cfg(all(
+    unix,
+    not(any(
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "x86_64",
+                target_arch = "x86",
+                target_arch = "riscv64",
+                target_arch = "s390x",
+                target_arch = "aarch64",
+                target_arch = "arm",
+                target_arch = "powerpc",
+                target_arch = "powerpc64"
+            )
+        ),
+        target_os = "macos"
+    ))
+))]
+compile_error!("verify O_NOFOLLOW constant for this Unix target");
 
 #[cfg(all(unix, target_os = "linux"))]
 const ELOOP: i32 = 40;
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(all(unix, target_os = "macos"))]
 const ELOOP: i32 = 62;
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+compile_error!("verify ELOOP constant for this Unix target");
 
 #[cfg(unix)]
 fn is_eloop(err: &std::io::Error) -> bool {
@@ -1233,7 +1267,13 @@ fn stage_validated_file(
         if let Some(limit) = max_bytes {
             if copied > limit {
                 drop(dst);
-                return Ok(StageOutcome::OverCap { len: copied });
+                let actual = src
+                    .metadata()
+                    .map(|m| m.len())
+                    .unwrap_or(0)
+                    .max(pre.len())
+                    .max(copied);
+                return Ok(StageOutcome::OverCap { len: actual });
             }
         }
         dst.write_all(&buf[..n])
@@ -1785,7 +1825,8 @@ pub struct Rollback {
     pub restored: usize,
     pub removed: usize,
     pub ignored_restored: usize,
-    /// Ignored files rollback did not touch: restoring them would overwrite bytes this attempt did not capture.
+    /// Paths rollback did not restore or remove safely: restoring/removing them would overwrite or
+    /// delete bytes this attempt did not capture, or a refused hard-linked path was left untouched.
     pub not_restored: Vec<String>,
     /// Ignored files the checkpoint itself skipped (over the cap) that are missing or changed now.
     pub not_protected: Vec<String>,
@@ -1795,6 +1836,9 @@ pub struct Rollback {
     /// Secret paths whose index entries rollback left exactly as they are (staged now, or in the checkpoint's index tree
     /// and so never restored from it). Never silent: `recover` prints each one.
     pub index_secrets: Vec<String>,
+    /// Non-secret hard-linked paths refused during rollback-time capture (`cap.refused`).
+    /// Never silent: every one is also added to `not_restored` and printed by `recover`.
+    pub refused: Vec<String>,
 }
 
 fn safe_rel(p: &str) -> Result<PathBuf> {
@@ -1894,6 +1938,133 @@ fn unique_restore_temp(parent: &Path) -> PathBuf {
     ))
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn path_cstr(p: &Path) -> std::io::Result<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "path contains NUL byte")
+    })
+}
+
+/// Atomically exchange two directory entries on Linux (`renameat2(RENAME_EXCHANGE)`),
+/// preserving any concurrently replaced entry at `b` under `a` instead of destroying it.
+#[cfg(target_os = "linux")]
+fn exchange_paths(a: &Path, b: &Path) -> std::io::Result<()> {
+    use core::ffi::{c_char, c_int, c_uint};
+    const AT_FDCWD: c_int = -100;
+    const RENAME_EXCHANGE: c_uint = 1 << 1;
+    extern "C" {
+        fn renameat2(
+            olddirfd: c_int,
+            oldpath: *const c_char,
+            newdirfd: c_int,
+            newpath: *const c_char,
+            flags: c_uint,
+        ) -> c_int;
+    }
+    let a_c = path_cstr(a)?;
+    let b_c = path_cstr(b)?;
+    // SAFETY: `a_c` and `b_c` are valid NUL-terminated C strings for the duration of the call.
+    let rc = unsafe {
+        renameat2(
+            AT_FDCWD,
+            a_c.as_ptr(),
+            AT_FDCWD,
+            b_c.as_ptr(),
+            RENAME_EXCHANGE,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// Move `from` to `to` only if `to` does not exist (`renameat2(RENAME_NOREPLACE)`).
+#[cfg(target_os = "linux")]
+fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
+    use core::ffi::{c_char, c_int, c_uint};
+    const AT_FDCWD: c_int = -100;
+    const RENAME_NOREPLACE: c_uint = 1 << 0;
+    extern "C" {
+        fn renameat2(
+            olddirfd: c_int,
+            oldpath: *const c_char,
+            newdirfd: c_int,
+            newpath: *const c_char,
+            flags: c_uint,
+        ) -> c_int;
+    }
+    let from_c = path_cstr(from)?;
+    let to_c = path_cstr(to)?;
+    // SAFETY: `from_c` and `to_c` are valid NUL-terminated C strings for the duration of the call.
+    let rc = unsafe {
+        renameat2(
+            AT_FDCWD,
+            from_c.as_ptr(),
+            AT_FDCWD,
+            to_c.as_ptr(),
+            RENAME_NOREPLACE,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// Atomically exchange two directory entries on macOS (`renamex_np(RENAME_SWAP)`).
+#[cfg(target_os = "macos")]
+fn exchange_paths(a: &Path, b: &Path) -> std::io::Result<()> {
+    use core::ffi::{c_char, c_int, c_uint};
+    const RENAME_SWAP: c_uint = 0x0000_0002;
+    extern "C" {
+        fn renamex_np(from: *const c_char, to: *const c_char, flags: c_uint) -> c_int;
+    }
+    let a_c = path_cstr(a)?;
+    let b_c = path_cstr(b)?;
+    // SAFETY: `a_c` and `b_c` are valid NUL-terminated C strings for the duration of the call.
+    let rc = unsafe { renamex_np(a_c.as_ptr(), b_c.as_ptr(), RENAME_SWAP) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// Move `from` to `to` only if `to` does not exist (`renamex_np(RENAME_EXCL)`).
+#[cfg(target_os = "macos")]
+fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
+    use core::ffi::{c_char, c_int, c_uint};
+    const RENAME_EXCL: c_uint = 0x0000_0004;
+    extern "C" {
+        fn renamex_np(from: *const c_char, to: *const c_char, flags: c_uint) -> c_int;
+    }
+    let from_c = path_cstr(from)?;
+    let to_c = path_cstr(to)?;
+    // SAFETY: `from_c` and `to_c` are valid NUL-terminated C strings for the duration of the call.
+    let rc = unsafe { renamex_np(from_c.as_ptr(), to_c.as_ptr(), RENAME_EXCL) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// Other Unix targets without a verified atomic exchange fail closed rather than destroying
+/// a concurrently replaced file with path-based `rename`.
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+fn exchange_paths(_a: &Path, _b: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+fn rename_noreplace(_from: &Path, _to: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+}
+
 #[cfg(windows)]
 fn mark_delete_on_close(file: &std::fs::File, full: &Path) -> Result<()> {
     use std::os::windows::io::AsRawHandle;
@@ -1961,8 +2132,9 @@ enum CheckedTarget {
 /// untracked and ignored together): the action is allowed only if the path does not exist on disk, or
 /// the file's bytes right now (compared raw) equal the snapshot's blob for that path, so nothing whose
 /// bytes are in no ref is ever overwritten or deleted. Existing files are always replaced with a
-/// fresh inode (atomic rename on Unix, delete-on-close + MoveFileW on Windows) after revalidating
-/// single-link ownership, so rollback never writes through a shared inode. Folders are only removed
+/// fresh inode (atomic exchange on Unix verifying the swapped-out inode, delete-on-close +
+/// MoveFileW on Windows) after revalidating single-link ownership, so rollback never writes through
+/// a shared inode and never destroys a concurrently replaced file. Folders are only removed
 /// when empty. Anything else is skipped and listed in `skipped`.
 #[cfg(test)]
 type GuardHook<'a> = Box<dyn FnMut(&str) + 'a>;
@@ -2252,7 +2424,7 @@ impl<'a> Guard<'a> {
                     hook(&c.path);
                 }
                 // Replace the directory entry with `tmp_path`'s fresh inode: never write a byte
-                // through `file`'s existing inode.
+                // through `file`'s existing inode, and never destroy a concurrently replaced entry.
                 #[cfg(windows)]
                 {
                     mark_delete_on_close(&file, &full)?;
@@ -2260,11 +2432,60 @@ impl<'a> Guard<'a> {
                     move_file_no_replace(&tmp_path, &full)?;
                     tmp_guard.disarm();
                 }
-                #[cfg(not(windows))]
+                #[cfg(unix)]
                 {
-                    std::fs::rename(&tmp_path, &full).map_err(|e| Error::io(full.clone(), e))?;
+                    match exchange_paths(&tmp_path, &full) {
+                        Ok(()) => {}
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                std::io::ErrorKind::NotFound
+                                    | std::io::ErrorKind::Unsupported
+                                    | std::io::ErrorKind::InvalidInput
+                            ) =>
+                        {
+                            self.skip(&c.path);
+                            return Ok(false);
+                        }
+                        Err(e) => return Err(Error::io(full.clone(), e)),
+                    }
+                    // Verify the entry atomically swapped out of `full` (now at `tmp_path`) is
+                    // still the exact checked single-link inode (`same_file_identity`, `nlink == 1`,
+                    // matching length). If anything replaced or hard-linked `full` in the race
+                    // window, swap it back untouched and skip the path.
+                    let swapped_matches = tmp_path.symlink_metadata().ok().is_some_and(|swapped| {
+                        is_plain_file_at(&tmp_path, &swapped)
+                            && same_file_identity(&meta, &swapped)
+                            && swapped.len() == meta.len()
+                    });
+                    if !swapped_matches {
+                        if let Err(back_err) = exchange_paths(&tmp_path, &full) {
+                            if rename_noreplace(&tmp_path, &full).is_ok() {
+                                tmp_guard.disarm();
+                                self.skip(&c.path);
+                                return Ok(false);
+                            }
+                            // Keep `tmp_path` intact: it still holds the concurrently replaced entry.
+                            tmp_guard.disarm();
+                            return Err(Error::Protocol(format!(
+                                "could not restore concurrently replaced `{}` from `{}`: {back_err}",
+                                full.display(),
+                                tmp_path.display()
+                            )));
+                        }
+                        self.skip(&c.path);
+                        return Ok(false);
+                    }
+                    // `tmp_path` now holds the verified, already-saved old single-link inode.
+                    let _ = std::fs::remove_file(&tmp_path);
                     tmp_guard.disarm();
                     drop(file);
+                }
+                #[cfg(not(any(unix, windows)))]
+                {
+                    let _ = (&file, &mut tmp_guard);
+                    self.skip(&c.path);
+                    return Ok(false);
                 }
                 Ok(true)
             }
@@ -2497,6 +2718,9 @@ pub(crate) fn rollback_trees(
         for p in &trees.refused {
             guard.skip(p);
         }
+        for p in &cap.refused {
+            guard.skip(p);
+        }
         let mut not_restored = std::mem::take(&mut guard.skipped);
         let push_not_restored = |list: &mut Vec<String>, path: &str| {
             if !list.iter().any(|s| s == path) {
@@ -2597,6 +2821,7 @@ pub(crate) fn rollback_trees(
             not_protected,
             secret_skipped: std::mem::take(&mut guard.secret_skipped),
             index_secrets,
+            refused: cap.refused,
         })
     };
     apply().map_err(|e| {
@@ -4957,23 +5182,237 @@ mod tests {
         assert_eq!(g.skipped, ["write_race.txt", "remove_race.txt"]);
 
         // Sub-case C: hard link added after final revalidation, right before atomic replace ->
-        // rename swaps to a fresh inode and NEVER writes through the shared inode.
-        assert!(g.write(&change("replace_race.txt", &target)).unwrap());
+        // atomic exchange detects `nlink != 1`, swaps back untouched, skips the path, and NEVER
+        // writes through the shared inode.
+        assert!(!g.write(&change("replace_race.txt", &target)).unwrap());
         assert_eq!(
             fs::read_to_string(d.join("replace_race.txt")).unwrap(),
-            "checkpoint restored bytes\n"
+            "before-replace bytes\n",
+            "hard-linked target must be swapped back untouched"
         );
         assert_eq!(
             fs::read_to_string(d.join("alias_replace_race.txt")).unwrap(),
             "before-replace bytes\n",
             "alias must never be overwritten through the shared inode"
         );
-        let m_new = fs::symlink_metadata(d.join("replace_race.txt")).unwrap();
+        let m_target = fs::symlink_metadata(d.join("replace_race.txt")).unwrap();
         let m_alias = fs::symlink_metadata(d.join("alias_replace_race.txt")).unwrap();
-        assert_eq!(m_new.nlink(), 1);
-        assert_eq!(m_alias.nlink(), 1);
-        assert_ne!((m_new.dev(), m_new.ino()), (m_alias.dev(), m_alias.ino()));
+        assert_eq!(m_target.nlink(), 2);
+        assert_eq!(m_alias.nlink(), 2);
+        assert_eq!(
+            (m_target.dev(), m_target.ino()),
+            (m_alias.dev(), m_alias.ino())
+        );
+        assert_eq!(
+            g.skipped,
+            ["write_race.txt", "remove_race.txt", "replace_race.txt"]
+        );
+        assert!(
+            !fs::read_dir(&d).unwrap().flatten().any(|e| e
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".broadsword-restore-")),
+            "no restore temp files left behind"
+        );
 
+        let _ = fs::remove_dir_all(d.parent().unwrap());
+    }
+
+    /// Regression (OP-K06b BLOCKING 1): replacing, deleting, hard-linking, or turning the target
+    /// into a directory right before `Guard::write`'s atomic exchange must NEVER destroy the
+    /// concurrent replacement. `renameat2(RENAME_EXCHANGE)` detects the mismatch, swaps the
+    /// replacement back intact, cleans up the restore temp file, and lists the path in `skipped`.
+    #[cfg(unix)]
+    #[test]
+    fn guard_write_before_replace_never_destroys_concurrent_replacement() {
+        use std::os::unix::fs::MetadataExt;
+        let d = temp_repo("toctou-swap");
+        let blob = |bytes: &[u8]| {
+            String::from_utf8_lossy(
+                &git(
+                    &d,
+                    &["hash-object", "-w", "--no-filters", "--stdin"],
+                    None,
+                    Some(bytes),
+                )
+                .unwrap(),
+            )
+            .trim()
+            .to_string()
+        };
+        let change = |p: &str, sha: &str| Change {
+            status: 'M',
+            mode: "100644".into(),
+            sha: sha.into(),
+            path: p.into(),
+        };
+        let target = blob(b"checkpoint restored bytes\n");
+        let secret = b"API_KEY=sk-fake-swap-secret\n";
+        fs::write(d.join(".env.swap"), secret).unwrap();
+
+        let mut snapshot = HashMap::new();
+        for (name, body) in [
+            ("replaced.txt", b"old replaced\n".as_slice()),
+            ("replaced_hl.txt", b"old replaced hl\n".as_slice()),
+            ("vanished.txt", b"old vanished\n".as_slice()),
+            ("swapped_dir.txt", b"old dir target\n".as_slice()),
+            ("plain.txt", b"old plain\n".as_slice()),
+        ] {
+            fs::write(d.join(name), body).unwrap();
+            snapshot.insert(name.to_string(), blob(body));
+        }
+        let plain_meta_before = fs::symlink_metadata(d.join("plain.txt")).unwrap();
+
+        let mut g = Guard::new(&d, snapshot, Vec::new());
+        let d_hook = d.clone();
+        g.on_before_replace = Some(Box::new(move |rel: &str| match rel {
+            "replaced.txt" => {
+                fs::remove_file(d_hook.join("replaced.txt")).unwrap();
+                fs::write(d_hook.join("replaced.txt"), "brand-new unsaved bytes\n").unwrap();
+            }
+            "replaced_hl.txt" => {
+                fs::remove_file(d_hook.join("replaced_hl.txt")).unwrap();
+                fs::hard_link(d_hook.join(".env.swap"), d_hook.join("replaced_hl.txt")).unwrap();
+            }
+            "vanished.txt" => {
+                fs::remove_file(d_hook.join("vanished.txt")).unwrap();
+            }
+            "swapped_dir.txt" => {
+                fs::remove_file(d_hook.join("swapped_dir.txt")).unwrap();
+                fs::create_dir(d_hook.join("swapped_dir.txt")).unwrap();
+                fs::write(d_hook.join("swapped_dir.txt/child.txt"), "inside dir\n").unwrap();
+            }
+            _ => {}
+        }));
+
+        // 1. Concurrent `rm` + new file: new bytes MUST survive intact and path MUST be skipped.
+        assert!(!g.write(&change("replaced.txt", &target)).unwrap());
+        assert_eq!(
+            fs::read_to_string(d.join("replaced.txt")).unwrap(),
+            "brand-new unsaved bytes\n"
+        );
+        assert_eq!(
+            fs::symlink_metadata(d.join("replaced.txt"))
+                .unwrap()
+                .nlink(),
+            1
+        );
+
+        // 2. Concurrent `rm` + hard link to `.env.swap`: secret and hard link survive untouched.
+        assert!(!g.write(&change("replaced_hl.txt", &target)).unwrap());
+        assert_eq!(fs::read(d.join(".env.swap")).unwrap(), secret);
+        assert_eq!(fs::read(d.join("replaced_hl.txt")).unwrap(), secret);
+        assert_eq!(
+            fs::symlink_metadata(d.join("replaced_hl.txt"))
+                .unwrap()
+                .nlink(),
+            2
+        );
+
+        // 3. Concurrent `rm`: deleted target stays absent and path is skipped.
+        assert!(!g.write(&change("vanished.txt", &target)).unwrap());
+        assert!(fs::symlink_metadata(d.join("vanished.txt")).is_err());
+
+        // 4. Concurrent `rm` + directory: directory and its children survive intact and path is skipped.
+        assert!(!g.write(&change("swapped_dir.txt", &target)).unwrap());
+        assert!(fs::symlink_metadata(d.join("swapped_dir.txt"))
+            .unwrap()
+            .is_dir());
+        assert_eq!(
+            fs::read_to_string(d.join("swapped_dir.txt/child.txt")).unwrap(),
+            "inside dir\n"
+        );
+
+        assert_eq!(
+            g.skipped,
+            [
+                "replaced.txt",
+                "replaced_hl.txt",
+                "vanished.txt",
+                "swapped_dir.txt"
+            ]
+        );
+
+        // 5. Ordinary unraced file still restores cleanly to a fresh single-link inode.
+        assert!(g.write(&change("plain.txt", &target)).unwrap());
+        assert_eq!(
+            fs::read_to_string(d.join("plain.txt")).unwrap(),
+            "checkpoint restored bytes\n"
+        );
+        let plain_meta_after = fs::symlink_metadata(d.join("plain.txt")).unwrap();
+        assert_eq!(plain_meta_after.nlink(), 1);
+        assert_ne!(
+            (plain_meta_before.dev(), plain_meta_before.ino()),
+            (plain_meta_after.dev(), plain_meta_after.ino())
+        );
+
+        assert!(
+            !fs::read_dir(&d).unwrap().flatten().any(|e| e
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".broadsword-restore-")),
+            "no restore temp files left behind"
+        );
+
+        let _ = fs::remove_dir_all(d.parent().unwrap());
+    }
+
+    /// Regression (OP-K06b BLOCKING 2): a hard link created mid-run and never staged (`cap.refused`
+    /// at rollback time) must be reported in `Rollback.refused` AND `Rollback.not_restored` so
+    /// rollback fails closed instead of silently reporting success while leaving the hard link behind.
+    #[cfg(unix)]
+    #[test]
+    fn rollback_reports_mid_run_unstaged_hard_link_in_refused_and_not_restored() {
+        let d = temp_repo("mid-hl-refused");
+        let state = state_for("mid-hl-refused");
+        let secret = b"API_KEY=sk-fake-mid-unstaged-hl\n";
+        fs::write(d.join(".env.swap"), secret).unwrap();
+
+        let c = checkpoint(&d, &state, "midhl", &opts()).unwrap();
+        assert!(c.refused.is_empty());
+
+        fs::write(d.join("tracked.txt"), "job edit").unwrap();
+        fs::write(d.join("ordinary_new.txt"), "genuinely new").unwrap();
+        fs::hard_link(d.join(".env.swap"), d.join("leak.txt")).unwrap();
+
+        let rb = rollback(
+            &d,
+            &state,
+            "midhl",
+            &c.ref_name,
+            c.ignored_ref.as_deref(),
+            &c.skipped,
+            c.index_tree.as_deref(),
+            &opts(),
+        )
+        .unwrap();
+        assert_eq!(rb.refused, ["leak.txt"]);
+        assert_eq!(rb.not_restored, ["leak.txt"]);
+        assert_eq!(fs::read_to_string(d.join("tracked.txt")).unwrap(), "one");
+        assert!(!d.join("ordinary_new.txt").exists());
+        assert_eq!(fs::read(d.join(".env.swap")).unwrap(), secret);
+        assert_eq!(fs::read(d.join("leak.txt")).unwrap(), secret);
+        assert!(!has_object(&d, secret));
+
+        // Once the operator removes `leak.txt`, retry finishes cleanly.
+        fs::remove_file(d.join("leak.txt")).unwrap();
+        let rb2 = rollback(
+            &d,
+            &state,
+            "midhl",
+            &c.ref_name,
+            c.ignored_ref.as_deref(),
+            &c.skipped,
+            c.index_tree.as_deref(),
+            &opts(),
+        )
+        .unwrap();
+        assert!(rb2.refused.is_empty(), "{:?}", rb2.refused);
+        assert!(rb2.not_restored.is_empty(), "{:?}", rb2.not_restored);
+        assert_eq!(fs::read(d.join(".env.swap")).unwrap(), secret);
+        assert!(!has_object(&d, secret));
+
+        let _ = fs::remove_dir_all(&state);
         let _ = fs::remove_dir_all(d.parent().unwrap());
     }
 
