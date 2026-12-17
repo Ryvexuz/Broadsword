@@ -13,7 +13,7 @@ from statistics import median
 from typing import Any
 
 from ._common import ChoreResult, LOG_HELP, Location, Run, cli, header
-from ._reports import REVIEW, report
+from ._reports import REVIEW, fold, report
 
 _JOB = re.compile(r"\b(?:[A-Z]{2,5}-[A-Z0-9]+(?:-?r?\d+)?|[A-Z]{1,4}\d+[A-Z]?\d*(?:-r\d+)?)\b")
 _CMD = re.compile(r"^(?:[\w.-]+=\S+ +)*(?:git|gh|ls|cat|rg|pwd|find|grep|free|du|df|tail|head|sed|"
@@ -219,13 +219,17 @@ def find_repeats(*, review_dir: Location = REVIEW, claude_dir: Location = "~/.cl
         ranked = []
         for seq, observations in samples.items():
             jobs, times, sizes = zip(*observations)
-            if len(set(jobs)) >= 3:
+            distinct = {}
+            for job in jobs:  # job IDs written with different case are one job
+                distinct.setdefault(fold(job), job)
+            if len(distinct) >= 3:
                 wall, size = median(times), median(sizes)
-                ranked.append((len(jobs) * wall * size, seq, len(jobs), wall, size, sorted(set(jobs))))
+                ranked.append((len(jobs) * wall * size, seq, len(jobs), wall, size, sorted(distinct.values())))
         ranked.sort(key=lambda row: (-row[0], row[1]))
         run.counts.update(qualifying=len(ranked), reported=min(15, len(ranked)))
         lines = ["# Repeated commands", "",
-                 "Ranked by occurrences × median sequence seconds × median output bytes, across ≥3 job IDs.",
+                 "Ranked by occurrences × median sequence seconds × median output bytes, across ≥3 job IDs "
+                 "(compared without regard to case).",
                  "Claude uses Bash result duration or elapsed timestamps. Codex uses completed items. "
                  "Shared measurements are divided across shell commands. Missing durations and sizes "
                  "use unit weights per command. With equal time weights the ranking depends on "

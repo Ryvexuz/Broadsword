@@ -22,7 +22,11 @@ OPTIONS = dict(lock_path=PATH_HELP, target=LIVE_TARGET, log_dir=LOG_HELP, lock_w
 OUTPUT = ("Phase count and final exit_code. Key lines show timings or the first failure. "
           "The ledger records cmd, wait_s, hold_s, peak_rss_mb (largest child RSS) and "
           "MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run. "
-          "Without BS_JOB_ID each log is a separate holder. Setup errors exit 125, launch errors 126 "
+          "Without them job_id falls back to the calling agent's session (agy ANTIGRAVITY_SOURCE_METADATA "
+          "rootConversationId, CODEX_THREAD_ID or CODEX_SESSION_ID, CLAUDE_CODE_SESSION_ID), then the git "
+          "branch of the working directory, and agent to the branch's linux/<agent>/ segment, then the "
+          "session's CLI (lowercased). job_source and branch record which was used. "
+          "With none of these each log is a separate holder. Setup errors exit 125, launch errors 126 "
           "or 127 (command missing). A started command supplies its own exit status "
           "(128 + signal if terminated by a signal), or 1 if the "
           "command exited 0 but chore logging failed.")
@@ -108,7 +112,7 @@ def phase(run: Run, label: str, argv: Sequence[str], lock_path: Location | None,
     run.lines.append(line)
     run.counts.update(phases=run.counts.get("phases", 0) + 1, exit_code=code)
     append_live(run, target, label, cmd, code, wall, cmd=cmd, phase=name, wait_s=wait,
-                hold_s=hold, peak_rss_mb=rss, MemAvailable_mb=memory)
+                hold_s=hold, peak_rss_mb=rss, MemAvailable_mb=memory, identify=True)
     return code
 
 

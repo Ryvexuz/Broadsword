@@ -40,6 +40,32 @@ def model_counts(data: dict[str, Any]) -> dict[str, int]:
     return counts
 
 
+def _claude_session(data: dict[str, Any]) -> dict[str, Any]:
+    """A Claude result after a background wakeup (result_index > 0) reports usage,
+    duration_ms and num_turns for its last segment only. modelUsage and
+    total_cost_usd cover the session. Wall time then needs the .start marker."""
+    models = data.get("modelUsage")
+    index = data.get("result_index")
+    if type(index) is not int or index <= 0 or not isinstance(models, dict) or not models:
+        return data
+    names = dict(input_tokens="inputTokens", output_tokens="outputTokens",
+                 cache_read_input_tokens="cacheReadInputTokens",
+                 cache_creation_input_tokens="cacheCreationInputTokens")
+    usage: dict[str, Any] = {}
+    for key, name in names.items():
+        values = [m.get(name) for m in models.values() if isinstance(m, dict)]
+        if values and all(type(v) is int for v in values):
+            usage[key] = sum(values)
+    thinking = [m.get("thinkingTokens") for m in models.values() if isinstance(m, dict)]
+    if thinking and all(type(v) is int for v in thinking):
+        usage["output_tokens_details"] = dict(thinking_tokens=sum(thinking))
+    if "input_tokens" not in usage or "output_tokens" not in usage:
+        return data
+    session = dict(data, usage=usage)
+    session.pop("duration_ms", None)
+    return session
+
+
 def _session_counts(text: str, sessions: Path) -> dict[str, int]:
     # Older plain-text Codex CLI summaries omit cache reads. Only look up
     # accounting in a matching local rollout when explicitly requested.
@@ -111,7 +137,9 @@ def _wall_ms(path: Path, start: Path, finish: float, duration: int | None) -> in
 
 
 def record(path: Path, start: Path | None = None, end: Path | None = None,
-           sessions: Path | None = None, *, finished: bool = False) -> dict[str, Any] | None:
+           sessions: Path | None = None, *, finished: bool = False,
+           transcripts: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """transcripts (claude_dir, agy_dir) also looks up the commands the job ran."""
     text = path.read_text(encoding="utf-8-sig", errors="replace")
     try:
         obj = json.loads(text)
@@ -123,7 +151,7 @@ def record(path: Path, start: Path | None = None, end: Path | None = None,
     if (isinstance(obj, dict) and isinstance(obj.get("usage"), dict)
             and obj.get("type") != "turn.completed"):
         provider = "agy" if "duration_seconds" in obj or "cache_read_tokens" in obj["usage"] else "Claude"
-        counts = model_counts(obj)
+        counts = model_counts(_claude_session(obj) if provider == "Claude" else obj)
         cost = obj.get("total_cost_usd")
         model = obj.get("model") or next(iter(obj.get("modelUsage") or {}), None)
         if obj.get("is_error") or obj.get("status") == "ERROR":
@@ -152,5 +180,10 @@ def record(path: Path, start: Path | None = None, end: Path | None = None,
     wall = _wall_ms(path, start, finish, counts.get("duration_ms"))
     if wall is not None:
         counts["wall_ms"] = wall
-    return dict(provider=provider, counts=counts, total_cost_usd=cost, model=model,
+    data = dict(provider=provider, counts=counts, total_cost_usd=cost, model=model,
                 verdict=verdict, finish=finish)
+    if transcripts is not None:
+        from ._transcript import trace
+
+        data["trace"] = trace(provider, obj, text, **transcripts)
+    return data

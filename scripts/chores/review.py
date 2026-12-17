@@ -12,7 +12,8 @@ import shutil
 from ._common import ChoreResult, Location, LOG_HELP, Run, cli, header
 from .packet import make_review_packet
 from .usage import LIVE_TARGET, append_live
-from ._accounting import _verdict, model_counts
+from ._accounting import _claude_session, _verdict, model_counts
+from ._transcript import trace
 
 
 @header("Token fields and duration_ms. Key lines include verdict, USD and saved JSON. "
@@ -101,7 +102,7 @@ def review_run(packet_dir: Location | None = None, prompt: str = "Review this pa
         if output.returncode and not output.stderr.strip():
             run.lines[0] = f"claude: exit {output.returncode}"
         if "usage" in data:
-            run.counts = model_counts(data)
+            run.counts = model_counts(_claude_session(data))
         if "total_cost_usd" in data:
             run.lines.append(f"total_cost_usd={data['total_cost_usd']}")
         verdict = _verdict(data.get("result") or "")
@@ -117,7 +118,8 @@ def review_run(packet_dir: Location | None = None, prompt: str = "Review this pa
         model = data.get("model") or next(iter(data.get("modelUsage") or {}), "opus")
         append_live(run, target, "review", "claude -p", output.returncode, time.monotonic() - started,
                     agent="opus", model=model, result=verdict if not run.failure or verdict != "UNKNOWN" else "fail",
-                    git_sha=sha, cost=data.get("total_cost_usd"), counts=run.counts)
+                    git_sha=sha, cost=data.get("total_cost_usd"), counts=run.counts,
+                    **trace("Claude", data, ""))
     return run.finish(f"Opus {verdict} | {packet.name}")
 
 

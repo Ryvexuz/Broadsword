@@ -39,7 +39,9 @@ class LedgerTests(unittest.TestCase):
              "--files", str(FIXTURES / "OP-47.json"), "--start-file", str(start), "--exit-file", str(end),
              "--commands", "claude -p", "--git-sha", "a6185734", "--wait-s", "1.5", "--hold-s", "2",
              "--target", str(self.target), "--log-dir", str(self.logs)],
-            cwd=FIXTURES.parents[2], capture_output=True, text=True, check=True)
+            cwd=FIXTURES.parents[2], capture_output=True, text=True, check=True,
+            # No transcript for this session: scripts_called and model_calls are unknown.
+            env=dict(os.environ, BS_CLAUDE_PROJECTS=str(self.root / "no-projects")))
         result = json.loads(proc.stdout)
         self.assertTrue(result["ok"], result)
         self.assertEqual(result["counts"], dict(appended=1, skipped=0))
@@ -52,7 +54,9 @@ class LedgerTests(unittest.TestCase):
             wall_s=170, tokens=dict(input=813743, cached=743437, output=17314, reasoning=10908),
             tok_cache_write=70278, cost_usd=1.0573034, turns=24, result="CHANGES", exit_code=0,
             git_sha="a6185734", wait_s=1.5, hold_s=2, peak_rss_mb=None,
-            log_path=str(FIXTURES / "OP-47.json"), backfilled=False))
+            log_path=str(FIXTURES / "OP-47.json"), backfilled=False, scripts_called=None, model_calls=None,
+            tool_calls=None, behavior=None, cache_miss_full=None, gap_before_s=None, compaction_calls=None,
+            compaction_tokens=None, session_id=None))
 
     def test_failed_process_without_usage(self):
         path = self.root / "failed.log"
