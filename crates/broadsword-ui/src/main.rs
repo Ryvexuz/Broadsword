@@ -157,7 +157,7 @@ fn same_secret(given: &[u8], expected: &[u8]) -> bool {
     let diff = given
         .iter()
         .zip(expected)
-        .fold(0u8, |acc, (a, b)| acc | (a ^ b));
+        .fold(0u8, |acc, (a, b)| std::hint::black_box(acc) | (a ^ b));
     std::hint::black_box(diff) == 0
 }
 
@@ -275,6 +275,12 @@ mod tests {
             wrong[i] = if wrong[i] == b'0' { b'1' } else { b'0' };
             assert!(!same_secret(&wrong, key.as_bytes()));
         }
+        let inverted: Vec<u8> = key.bytes().map(|b| !b).collect();
+        assert!(!same_secret(&inverted, key.as_bytes()));
+        assert!(!same_secret(&[0xFF, 0x12, 0x34], &[0x00, 0x12, 0x34]));
+        assert!(!same_secret(&[0x12, 0x34, 0xFF], &[0x12, 0x34, 0x00]));
+        assert!(same_secret(&[0xFF; 32], &[0xFF; 32]));
+        assert!(same_secret(&[0x00; 32], &[0x00; 32]));
         assert!(same_secret(b"", b""));
     }
 }
