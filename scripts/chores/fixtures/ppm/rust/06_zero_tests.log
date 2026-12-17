@@ -1,0 +1,8 @@
+   Compiling ppm_06_zero_tests v0.1.0 (/tmp/ppm-fixtures/06_zero_tests)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.06s
+     Running unittests src/lib.rs (/tmp/ppm-fixtures/target/debug/build/ppm_06_zero_tests/d5d77cce06980402/out/ppm_06_zero_tests-d5d77cce06980402)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

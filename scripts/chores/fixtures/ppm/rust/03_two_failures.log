@@ -1,0 +1,32 @@
+   Compiling ppm_03_two_failures v0.1.0 (/tmp/ppm-fixtures/03_two_failures)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.11s
+     Running unittests src/lib.rs (/tmp/ppm-fixtures/target/debug/build/ppm_03_two_failures/50ca49a14634906e/out/ppm_03_two_failures-50ca49a14634906e)
+
+running 3 tests
+test tests::alpha_passes ... ok
+test tests::gamma_fails ... FAILED
+test tests::beta_fails ... FAILED
+
+failures:
+
+---- tests::gamma_fails stdout ----
+
+thread 'tests::gamma_fails' (26478) panicked at src/lib.rs:8:24:
+second failure boom
+
+---- tests::beta_fails stdout ----
+
+thread 'tests::beta_fails' (26477) panicked at src/lib.rs:6:23:
+assertion `left == right` failed: first failure
+  left: 10
+ right: 20
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::beta_fails
+    tests::gamma_fails
+
+test result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`

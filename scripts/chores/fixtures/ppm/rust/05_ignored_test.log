@@ -1,0 +1,10 @@
+   Compiling ppm_05_ignored_test v0.1.0 (/tmp/ppm-fixtures/05_ignored_test)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.11s
+     Running unittests src/lib.rs (/tmp/ppm-fixtures/target/debug/build/ppm_05_ignored_test/53961ed1d052e852/out/ppm_05_ignored_test-53961ed1d052e852)
+
+running 2 tests
+test tests::skipped_hardware ... ignored, requires hardware
+test tests::active_passes ... ok
+
+test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

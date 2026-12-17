@@ -1,0 +1,122 @@
+[
+  {
+    "name": "01_clean",
+    "crate": "ppm_01_clean",
+    "command": [
+      "cargo",
+      "test",
+      "--offline",
+      "-j",
+      "1",
+      "--lib"
+    ],
+    "exit_code": 0,
+    "file": "01_clean.log",
+    "bytes": 459
+  },
+  {
+    "name": "02_one_failure",
+    "crate": "ppm_02_one_failure",
+    "command": [
+      "cargo",
+      "test",
+      "--offline",
+      "-j",
+      "1",
+      "--lib"
+    ],
+    "exit_code": 101,
+    "file": "02_one_failure.log",
+    "bytes": 825
+  },
+  {
+    "name": "03_two_failures",
+    "crate": "ppm_03_two_failures",
+    "command": [
+      "cargo",
+      "test",
+      "--offline",
+      "-j",
+      "1",
+      "--lib"
+    ],
+    "exit_code": 101,
+    "file": "03_two_failures.log",
+    "bytes": 1000
+  },
+  {
+    "name": "04_compile_error_e0308",
+    "crate": "ppm_04_compile_error_e0308",
+    "command": [
+      "cargo",
+      "test",
+      "--offline",
+      "-j",
+      "1",
+      "--lib"
+    ],
+    "exit_code": 101,
+    "file": "04_compile_error_e0308.log",
+    "bytes": 472
+  },
+  {
+    "name": "05_ignored_test",
+    "crate": "ppm_05_ignored_test",
+    "command": [
+      "cargo",
+      "test",
+      "--offline",
+      "-j",
+      "1",
+      "--lib"
+    ],
+    "exit_code": 0,
+    "file": "05_ignored_test.log",
+    "bytes": 506
+  },
+  {
+    "name": "06_zero_tests",
+    "crate": "ppm_06_zero_tests",
+    "command": [
+      "cargo",
+      "test",
+      "--offline",
+      "-j",
+      "1",
+      "--lib"
+    ],
+    "exit_code": 0,
+    "file": "06_zero_tests.log",
+    "bytes": 405
+  },
+  {
+    "name": "07_long_panic",
+    "crate": "ppm_07_long_panic",
+    "command": [
+      "cargo",
+      "test",
+      "--offline",
+      "-j",
+      "1",
+      "--lib"
+    ],
+    "exit_code": 101,
+    "file": "07_long_panic.log",
+    "bytes": 25597
+  },
+  {
+    "name": "08_passing_rerun",
+    "crate": "ppm_08_passing_rerun",
+    "command": [
+      "cargo",
+      "test",
+      "--offline",
+      "-j",
+      "1",
+      "--lib"
+    ],
+    "exit_code": 0,
+    "file": "08_passing_rerun.log",
+    "bytes": 479
+  }
+]
