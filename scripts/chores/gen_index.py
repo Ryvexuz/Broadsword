@@ -18,11 +18,12 @@ Prefer the in-process API from the repository root.
 ```python
 from scripts.chores import check_suite, ci_status
 
-result = check_suite(".")
+result = check_suite(".", target_dir="build/chore-check")
 print(result["summary"], result["log_path"])
 ```
 
-For a quick local pass, `check_suite(".", light=True)` (CLI `--light`) runs fmt,
+For a quick local pass, `check_suite(".", light=True, target_dir="build/chore-check")`
+(CLI `--light`) runs fmt,
 Cargo clippy/`cargo build`/Rust tests only when Rust paths changed, and only the
 Python test suites touched by changes since the merge base with origin/main. It
 fails safe: unknown changes select every suite, and any changed path other than
@@ -44,29 +45,58 @@ Use `--check` to compare without writing.
 
 ## Cargo targets
 
-`bs-cargo`, `check_suite`, `pre_push_report` and Broadsword task jobs default
-to `~/.cache/bs-target-<name>-<hash>` in linked Git worktrees. The name is up
-to 24 filename-safe characters. The hash is the first 16 hex digits of SHA-256
-of the resolved worktree root, normalized for Windows case and path prefixes.
-Subdirectories and branch changes reuse the cache. Moving the tree changes
-the key. `bs-cargo` uses the checkout containing `--manifest-path` when supplied,
-otherwise the caller's checkout. The suites use their `worktree` argument.
-Main keeps Cargo's normal configuration (`build/` here). Broadsword jobs on
-main use `build_dir` from `broadsword.toml`.
+When run inside a Broadsword checkout, Cargo reads `.cargo/config.toml`.
+Its relative `target-dir = "build"` already gives each worktree its own
+`build/` with no override. This was also the previous default for
+`bs-cargo`, `check_suite` and `pre_push_report`. Raw Cargo still works
+that way. A nested checkout without its own config, such as a Forge
+worktree under Broadsword, can pick up the enclosing checkout's `build/`.
+Cargo looks up configuration from the invocation directory even when
+`--manifest-path` points elsewhere. Broadsword itself previously sent
+all jobs to one `build_dir`.
 
-Cargo's `--target-dir DIR` or `--target-dir=DIR` before the `--` separator
-wins. Suite `target_dir` also overrides `CARGO_TARGET_DIR`. Any exported
-`CARGO_TARGET_DIR` takes precedence over automatic selection, including
-one inherited from a launcher. Unset it there to enable isolation.
-The wrapper's `--target` selects the usage ledger, separate from Cargo output.
+K05 moves automatic wrapper output for linked Git worktrees and Broadsword
+task output outside the source tree to `~/.cache/bs-target-<name>-<hash>`.
+The name uses up to 24 safe characters. The hash uses the first 16 hex
+digits of SHA-256 of the resolved root, with Windows case and path prefixes
+normalized. Subdirectories and branch changes reuse the cache. Moving a
+tree changes the key. Existing worktree `build/` folders stay in place.
 
-Both test phases use one target. All worktrees still contend for the same
-heavy lock. The chore log and usage ledger identify the selected target.
-Broadsword jobs share `state/build.lock` and record the target in their
-job record and `scratch/logs/jobs/` log. The job disk guard checks both
-root and target volumes. `broadsword cleanup` lists `~/.cache/bs-target-*`
-without deleting or sweeping them. Package cleaning, `cargo sweep` and
-install provenance stay with the configured main build folder.
+- `bs-cargo` uses the checkout containing `--manifest-path` when supplied,
+  otherwise the caller's checkout. The suites use their `worktree` argument.
+  On main they leave Cargo's configuration in effect. The example above
+  keeps suite output separate from Broadsword's managed main artifacts.
+- A Cargo `--target-dir DIR` or `--target-dir=DIR` before `--` wins for
+  `bs-cargo`. A suite's `target_dir` wins for that suite. Next comes a
+  nonempty `CARGO_TARGET_DIR`, then automatic selection. Both wrapper
+  test phases use the same target. The wrapper's own `--target` selects
+  the usage ledger.
+- **Before merging K05, unset any shared launcher export** such as
+  `CARGO_TARGET_DIR=~/.cache/bs-target-OCIO` and restart affected agents.
+  That absolute path sends every inheriting wrapper, suite and raw Cargo
+  invocation there unless overridden per call. It defeats both worktree
+  defaults. Use `env -u CARGO_TARGET_DIR` for a single automatic invocation.
+- Broadsword CLI and MCP jobs ignore the server's inherited
+  `CARGO_TARGET_DIR`. Main uses `build_dir` from `broadsword.toml`. Only a
+  direct Cargo argv in `run` can specify `--target-dir` before `--`. A task
+  can select another target. A conflicting main flag fails before Cargo
+  runs. Arbitrary shell commands can change their own output paths.
+
+The chores use `~/.cache/bs-locks/heavy-build.lock`. Broadsword jobs use
+`state/build.lock`. These locks are independent. Only Cargo's own locking
+serializes Cargo writers from both paths to the same target. The chore log
+and `bs-cargo` ledger record the selection. Broadsword records it in the job
+record and `scratch/logs/jobs/` log.
+
+Each job checks free space on the root and its selected target volume,
+including explicit overrides. Outside jobs, status, watch, cleanup and
+resume check the root and managed build volume. Explicit `broadsword cleanup`
+lists `~/.cache/bs-target-*` and `<worktrees_dir>/<project>/<id>/build/` with
+logical file sizes when available. It leaves those directories intact.
+Package cleaning, `cargo sweep` and install provenance apply only to the
+managed main build folder. The fresh-clone check also refuses a nonempty
+`BROADSWORD_RUN_HOLDS_BUILD_LOCK` because a nested run can deadlock even
+when the parent uses a private target.
 ''']
     stub = ['''# Generated by gen_index.py
 from collections.abc import Sequence

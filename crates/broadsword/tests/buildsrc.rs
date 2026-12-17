@@ -444,10 +444,9 @@ impl Root {
     }
 
     fn cmd(&self, args: &[&str]) -> Command {
-        // These regressions deliberately exercise two checkouts sharing a target.
         let mut c = Command::new(bin());
-        c.env("CARGO_TARGET_DIR", self.dir.join("build"))
-            .args(args)
+        support::worktree_cache(&mut c, &self.dir);
+        c.args(args)
             .current_dir(&self.dir)
             .env_remove(SYNC_GATE)
             .env_remove(RUN_MARKER)
@@ -476,6 +475,12 @@ impl Root {
 
     /// A task in `proj` with its own worktree whose marker is `marker`. Returns the id.
     fn task(&self, claim: &str, marker: &str) -> String {
+        let id = self.private_task(claim, marker);
+        support::share_worktree_target(&self.dir, &self.worktree(&id));
+        id
+    }
+
+    fn private_task(&self, claim: &str, marker: &str) -> String {
         let id = self
             .ok(&["task", "add", "proj", "--title", "t", "--claim", claim])
             .stdout
@@ -582,8 +587,8 @@ fn finish(mut c: Child, secs: u64) -> i32 {
 #[test]
 fn task_targets_survive_other_builds_and_cleanup_without_claiming_main() {
     let r = Root::new("private", 120);
-    let a = r.task("a", "MARK-a");
-    let b = r.task("b", "MARK-b");
+    let a = r.private_task("a", "MARK-a");
+    let b = r.private_task("b", "MARK-b");
     let home = r.dir.join("home with spaces");
     fs::create_dir_all(&home).unwrap();
     let cmd = |args: &[&str]| {
@@ -634,6 +639,12 @@ fn task_targets_survive_other_builds_and_cleanup_without_claiming_main() {
     assert_eq!(r.note().as_deref(), Some("projects/proj"));
     assert_eq!(r.bin_note().as_deref(), Some("projects/proj"));
 
+    let legacy = r.worktree(&a).join("build");
+    fs::create_dir_all(legacy.join("debug")).unwrap();
+    let file = legacy.join("debug/old");
+    fs::write(&file, b"old output").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&first, legacy.join("linked-cache")).unwrap();
     let lock = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -646,6 +657,13 @@ fn task_targets_survive_other_builds_and_cleanup_without_claiming_main() {
         "{report}"
     );
     lock.unlock().unwrap();
+    assert!(
+        report.contains(&format!(
+            "private Cargo target (list only): {} (10 bytes)",
+            legacy.display()
+        )),
+        "{report}"
+    );
     for target in [&first, &second] {
         assert!(
             report.contains(&format!(
@@ -657,18 +675,31 @@ fn task_targets_survive_other_builds_and_cleanup_without_claiming_main() {
     }
     let report = run(&mut cmd(&["cleanup"]));
     assert!(report.contains("free space:"), "{report}");
+    assert_eq!(fs::read(&file).unwrap(), b"old output");
     assert_eq!(probe(&first), "MARK-a");
     assert_eq!(probe(&second), "MARK-b");
 
     let custom = r.dir.join("outside main");
-    run(cmd(&["build", "proj", "--task", &a]).env("CARGO_TARGET_DIR", &custom));
+    let explicit = |task: &str| {
+        cmd(&[
+            "run",
+            "proj",
+            "--task",
+            task,
+            "--",
+            "cargo",
+            "build",
+            "--offline",
+            "-j1",
+            "--target-dir",
+            custom.to_str().unwrap(),
+        ])
+    };
+    run(&mut explicit(&a));
     assert_eq!(probe(&custom), "MARK-a");
     // A caller can point two jobs at the same private path. Foreign artifacts
     // must still be detected, without authorizing a clean of the caller's files.
-    let mixed = cmd(&["build", "proj", "--task", &b])
-        .env("CARGO_TARGET_DIR", &custom)
-        .output()
-        .unwrap();
+    let mixed = explicit(&b).output().unwrap();
     assert_eq!(mixed.status.code(), Some(1), "{mixed:?}");
     assert!(
         String::from_utf8_lossy(&mixed.stderr).contains("artifact provenance mismatch"),
@@ -690,6 +721,21 @@ fn task_targets_survive_other_builds_and_cleanup_without_claiming_main() {
         flag.to_str().unwrap(),
     ])
     .env("CARGO_TARGET_DIR", &custom));
+    assert_eq!(probe(&flag), "MARK-b");
+    let conflict = cmd(&[
+        "run",
+        "proj",
+        "--",
+        "cargo",
+        "build",
+        "--offline",
+        "-j1",
+        &format!("--target-dir={}", flag.display()),
+    ])
+    .output()
+    .unwrap();
+    assert_eq!(conflict.status.code(), Some(1), "{conflict:?}");
+    assert!(String::from_utf8_lossy(&conflict.stderr).contains("main jobs use build_dir"));
     assert_eq!(probe(&flag), "MARK-b");
     assert_eq!(probe(&custom), "MARK-a");
     assert_eq!(r.probe(), "MARK-main");
@@ -1526,6 +1572,7 @@ fn shared_exe_path_with_a_stale_copy_in_use(
         .trim()
         .to_string();
     r.ok(&["task", "start", &tb, "--owner", "coder", "--worktree"]);
+    support::share_worktree_target(&r.dir, &r.dir.join("worktrees/projb").join(&tb));
 
     let kept = r
         .dir
@@ -3218,15 +3265,74 @@ fn a_flag_without_its_value_is_a_usage_error() {
 // ---- the MCP path -----------------------------------------------------------------------
 
 #[test]
+fn one_mcp_server_ignores_its_inherited_target_for_main_and_two_tasks() {
+    use std::io::{BufRead, BufReader, Write};
+    let r = Root::new("mcp-target", 120);
+    let a = r.private_task("a", "MARK-a");
+    let b = r.private_task("b", "MARK-b");
+    let inherited = r.dir.join("launcher target");
+    let home = r.dir.join("home");
+    fs::create_dir(&home).unwrap();
+    let mut cmd = r.cmd(&["mcp"]);
+    support::worktree_cache(&mut cmd, &home);
+    let mut child = cmd
+        .env("CARGO_TARGET_DIR", &inherited)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut targets = Vec::new();
+    for (id, task) in [(1, None), (2, Some(&a)), (3, Some(&b))] {
+        let arg = task
+            .map(|t| format!(r#","task":"{t}""#))
+            .unwrap_or_default();
+        let before = r.job_records();
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"build","arguments":{{"project":"proj"{arg}}}}}}}"#).unwrap();
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+        assert!(line.contains(r#""isError":false"#), "{line}");
+        let after = r.job_records();
+        let path = after.iter().find(|p| !before.contains(p)).unwrap();
+        let rec = broadsword::record::load(path).unwrap();
+        assert_eq!(rec.get("task"), task.map_or("", String::as_str));
+        targets.push(PathBuf::from(rec.get("cargo_target_dir")));
+    }
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+    assert!(!inherited.exists());
+    assert_eq!(targets[0], r.dir.join("build"));
+    assert_ne!(targets[1], targets[2]);
+    for (task, target) in [(&a, &targets[1]), (&b, &targets[2])] {
+        assert_eq!(target.parent().unwrap(), home.join(".cache"));
+        let nested = r.worktree(task).join("src");
+        let key = broadsword::worktree::cargo_cache_name(&nested).unwrap();
+        assert_eq!(*target, home.join(".cache").join(key));
+    }
+    let exe = format!("markprobe{}", std::env::consts::EXE_SUFFIX);
+    for (dir, marker) in [
+        (targets[0].join("debug"), "MARK-main"),
+        (targets[0].join("main.bins/proj/debug"), "MARK-main"),
+        (targets[1].join("debug"), "MARK-a"),
+        (targets[2].join("debug"), "MARK-b"),
+    ] {
+        let output = Command::new(dir.join(&exe)).output().unwrap();
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), marker);
+    }
+    assert_eq!(r.note().as_deref(), Some("projects/proj"));
+    assert_eq!(r.bin_note().as_deref(), Some("projects/proj"));
+}
+
+#[test]
 fn mcp_check_with_task_builds_and_tests_the_worktree() {
     use std::io::{BufRead, BufReader, Write};
     let r = Root::new("mcp", 120);
     let t1 = r.task("a", "MARK-t1");
     r.ok(&["build", "proj"]); // main first, so the call below has to clean
-    let mut child = Command::new(bin())
-        .env("CARGO_TARGET_DIR", r.dir.join("build"))
-        .arg("mcp")
-        .current_dir(&r.dir)
+    let mut child = r
+        .cmd(&["mcp"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

@@ -1,6 +1,7 @@
 //! Which checkout last built each package into the shared build folder, and the lock that keeps that note true.
 //!
-//! Task jobs normally use private targets. The main checkout and jobs explicitly targeting `build_dir` still share it. Two checkouts of the same package (the main
+//! Task jobs normally use private targets. Main jobs and task jobs that explicitly select `build_dir` share the managed
+//! build folder. Two checkouts of the same package (the main
 //! checkout and a task's worktree) have the same package name but different paths, so cargo keeps a separate
 //! fingerprint for each. Build checkout A, then B, then A again, and cargo sees A as fresh, prints `Finished` and does
 //! NOT relink: the binary in the build folder is still B's. That happened once, silently.

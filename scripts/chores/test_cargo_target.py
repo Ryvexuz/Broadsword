@@ -64,12 +64,55 @@ fn checkout() {
         self.assertNotIn("CARGO_TARGET_DIR", os.environ)
 
     def test_windows_and_posix_keys_match_rust(self):
+        # Windows case vectors use ASCII. Python and Rust may ship different
+        # Unicode versions, so non-ASCII lowercase mappings need not agree.
         self.assertEqual(cache_name(PurePosixPath("/repo trees/One A")), "bs-target-One_A-bdde41c5df8e5323")
         expected = "bs-target-one_a-1dc52ec0594a4096"
         for name in (r"C:\Repo Trees\One A", r"\\?\C:\Repo Trees\One A", "c:/repo trees/ONE A"):
             self.assertEqual(cache_name(PureWindowsPath(name)), expected)
         self.assertEqual(cache_name(PureWindowsPath(r"\\?\UNC\Host\Share\WT")),
                          cache_name(PureWindowsPath(r"\\host\share\wt")))
+
+    def test_config_follows_the_checkout_that_contains_it(self):
+        def configured(wt):
+            out = subprocess.run(["cargo", "metadata", "--offline", "--no-deps", "--format-version=1"],
+                                 cwd=wt, check=True, capture_output=True, timeout=30)
+            return Path(json.loads(out.stdout)["target_directory"]).resolve()
+
+        # Like Broadsword, each checkout with a local config already has its own build/.
+        for wt in (self.repo, self.a, self.b):
+            (wt / ".cargo").mkdir()
+            (wt / ".cargo/config.toml").write_text('[build]\ntarget-dir = "build"\n')
+            self.assertEqual(configured(wt), wt / "build")
+        # A linked checkout with no local config can pick up the enclosing
+        # checkout's build/. The wrapper keys it to its own Git root instead.
+        nested = self.repo / "worktrees" / "nested"
+        git(self.repo, "worktree", "add", "-q", "--detach", str(nested))
+        self.assertEqual(configured(nested), self.repo / "build")
+        self.assertEqual(cargo_target(nested), str(self.root / ".cache" / cache_name(nested)))
+
+    def test_empty_inherited_target_uses_config_on_main_and_cache_in_worktree(self):
+        os.environ["CARGO_TARGET_DIR"] = ""
+        self.assertIsNone(cargo_target(self.repo))
+        private = self.root / ".cache" / cache_name(self.a)
+        self.assertEqual(cargo_target(self.a), str(private))
+        args = ["check", "--offline", "-j1"]
+        for wt, expected in ((self.repo, self.repo / "build"), (self.a, private)):
+            (wt / ".cargo").mkdir()
+            (wt / ".cargo/config.toml").write_text('[build]\ntarget-dir = "build"\n')
+            result = _suite(Run("suite", self.root), wt, [("build", ["cargo", *args])],
+                            None, True, False, self.lock)
+            self.assertTrue(result["ok"], Path(result["log_path"]).read_text())
+            self.assertTrue((expected / "debug").is_dir())
+            if os.name == "posix":
+                wrapper = Path(__file__).parent / "bin/bs-cargo"
+                proc = subprocess.run([sys.executable, "-B", str(wrapper), "--lock-path", str(self.lock), *args],
+                                      cwd=wt, capture_output=True, text=True, timeout=60)
+                self.assertEqual(proc.returncode, 0, proc)
+                row = json.loads(self.ledger.read_text().splitlines()[-1])
+                self.assertEqual(row.get("cargo_target_dir"), cargo_target(wt))
+        self.assertFalse((self.a / "build").exists())
+        self.assertEqual(os.environ["CARGO_TARGET_DIR"], "")
 
     def test_precedence_and_suite_worktree(self):
         env = r"D:\external cache\one"

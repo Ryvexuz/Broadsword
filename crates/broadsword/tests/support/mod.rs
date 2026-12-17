@@ -86,6 +86,32 @@ pub fn worktree_cache(cmd: &mut std::process::Command, home: &std::path::Path) {
     }
 }
 
+/// Exercise real shared-output cleaning, locking and recovery through a filesystem
+/// alias of the sandbox's managed build. No environment override or test hook.
+#[allow(dead_code)]
+pub fn share_worktree_target(root: &std::path::Path, worktree: &std::path::Path) {
+    let build = root.join("build");
+    let cache = root.join(".cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let alias = cache.join(broadsword::worktree::cargo_cache_name(worktree).unwrap());
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(build, alias).unwrap();
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let output = std::process::Command::new("cmd")
+            .arg("/C")
+            .raw_arg(format!(
+                r#"mklink /J "{}" "{}""#,
+                alias.display(),
+                build.display()
+            ))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+}
+
 /// `config` without the key `missing`, for the "a required key is missing" tests. Panics if `Config::TEST_DEFAULTS` lacks it.
 #[allow(dead_code)]
 pub fn config_without(missing: &str) -> String {

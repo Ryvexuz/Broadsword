@@ -430,7 +430,7 @@ fn prepare_packages(
         for (pkg, bins) in &targets {
             if let Some(hit) = provenance::inspect_package_artifacts(cfg, dir, pkg, bins) {
                 return Err(format!(
-                    "artifact provenance mismatch for `{pkg}` in {}: {} `{}`. Select a fresh CARGO_TARGET_DIR. Private target {} was left intact",
+                    "artifact provenance mismatch for `{pkg}` in {}: {} `{}`. Private target {} was left intact. Move the conflicting artifacts aside or use a fresh --target-dir with cargo via run",
                     hit.artifact.display(), hit.kind, hit.foreign_path, target.display()
                 ));
             }
@@ -573,7 +573,7 @@ pub fn clean_contaminated_packages(
     }
     if let Some(target) = &cfg.private_target {
         return Err(format!(
-            "contaminated test artifacts in private target {}. Select a fresh CARGO_TARGET_DIR",
+            "contaminated test artifacts in private target {}. Move the conflicting artifacts aside before retrying",
             target.display()
         ));
     }

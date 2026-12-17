@@ -99,7 +99,7 @@ impl Root {
 
     fn run_with_target(&self, args: &[&str], target: Option<&Path>) -> Out {
         let mut cmd = Command::new(bin());
-        cmd.env_remove("CARGO_TARGET_DIR");
+        support::worktree_cache(&mut cmd, &self.dir);
         if let Some(dir) = target {
             cmd.env("CARGO_TARGET_DIR", dir);
         }
@@ -1929,8 +1929,8 @@ fn recover_with_an_id_refuses_anything_but_an_interrupted_run() {
     assert_eq!(r.status_in_record(&id), "running");
 }
 
-/// Task commands use the private target by default. Explicitly opting back into
-/// the managed build folder must still point at main, even from a worktree.
+/// An inherited value must not select main. A real alias of the managed build
+/// folder still gets the original, guarded path even from a worktree.
 #[test]
 fn a_run_job_in_a_worktree_selects_its_target_before_launch() {
     let r = Root::new("runtarget");
@@ -1960,16 +1960,15 @@ fn a_run_job_in_a_worktree_selects_its_target_before_launch() {
         PathBuf::from(td.trim())
     };
     let automatic = target(None);
-    assert_eq!(
-        automatic.parent().unwrap(),
-        std::env::home_dir().unwrap().join(".cache")
-    );
+    assert_eq!(automatic.parent().unwrap(), r.dir.join(".cache"));
     assert!(automatic
         .file_name()
         .unwrap()
         .to_string_lossy()
         .starts_with("bs-target-"));
     let want = r.dir.join("build");
+    assert_eq!(target(Some(&want)), automatic);
+    support::share_worktree_target(&r.dir, &r.wt(&a));
     assert_eq!(
         target(Some(&want)),
         want,

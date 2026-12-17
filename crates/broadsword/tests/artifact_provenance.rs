@@ -122,10 +122,9 @@ impl SandboxRoot {
     }
 
     fn cmd(&self, args: &[&str]) -> Command {
-        // These regressions deliberately exercise two checkouts sharing a target.
         let mut c = Command::new(bin());
-        c.env("CARGO_TARGET_DIR", self.dir.join("build"))
-            .args(args)
+        support::worktree_cache(&mut c, &self.dir);
+        c.args(args)
             .current_dir(&self.dir)
             .env_remove("BROADSWORD_INTERNAL_TEST_BUILD_SYNC_GATE_FILE")
             .env_remove("BROADSWORD_RUN_HOLDS_BUILD_LOCK")
@@ -658,6 +657,7 @@ fn worktree_remove_and_prune_invalidate_build_sources_and_clean_artifacts() {
         .trim()
         .to_string();
     r.ok(&["task", "start", &id1, "--owner", "coder", "--worktree"]);
+    support::share_worktree_target(&r.dir, &r.dir.join("worktrees/proj").join(&id1));
     r.ok(&["test", "proj", "--task", &id1]);
     assert_eq!(
         fs::read_to_string(r.dir.join("state/build-sources/provprobe"))

@@ -147,26 +147,64 @@ fn reject_link(md: &fs::Metadata) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Discover both worktree targets and older hand-selected bs-target-* caches.
-/// Do not traverse them, probe their locks, or feed them to deletion code.
-fn private_targets(cache: &Path) -> Vec<PathBuf> {
+fn real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && reject_link(&m).is_ok())
+}
+
+fn subdirs(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| real_dir(path))
+}
+
+/// Include Cargo's previous worktree-local build/ folders alongside the
+/// automatic and hand-selected caches. Never feed these paths to a clean.
+fn private_targets(cfg: &Config) -> Vec<PathBuf> {
     let mut targets = Vec::new();
-    if let Ok(entries) = fs::read_dir(cache) {
-        for entry in entries.flatten() {
-            if entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with("bs-target-")
-                && entry
-                    .metadata()
-                    .is_ok_and(|m| m.is_dir() && reject_link(&m).is_ok())
-            {
-                targets.push(entry.path());
+    if let Some(cache) = crate::cargo_target::cache_root() {
+        targets.extend(subdirs(&cache).filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("bs-target-"))
+        }));
+    }
+    if real_dir(&cfg.worktrees_dir) {
+        for project in subdirs(&cfg.worktrees_dir) {
+            for tree in subdirs(&project) {
+                let build = tree.join("build");
+                if tree.join(".git").is_file() && real_dir(&build) {
+                    targets.push(build);
+                }
             }
         }
     }
     targets.sort();
     targets
+}
+
+/// Logical file bytes, including each hard link. Never follow symlinks or
+/// junctions. Report an unavailable size if the tree changes or is unreadable.
+fn target_bytes(root: &Path) -> std::io::Result<u64> {
+    let mut pending = vec![root.to_path_buf()];
+    let mut bytes = 0u64;
+    while let Some(dir) = pending.pop() {
+        reject_link(&fs::symlink_metadata(&dir)?)?;
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let md = entry.metadata()?;
+            if reject_link(&md).is_err() {
+                continue;
+            }
+            if md.is_dir() {
+                pending.push(entry.path());
+            } else if md.is_file() {
+                bytes = bytes.saturating_add(md.len());
+            }
+        }
+    }
+    Ok(bytes)
 }
 
 // Direct Cargo invocations lock the profile directory, including custom profiles
@@ -353,9 +391,7 @@ pub fn cleanup_pass_in(
 ) -> Report {
     let mut r = Report {
         free_before: free(),
-        private_targets: crate::cargo_target::cache_root()
-            .map(|cache| private_targets(&cache))
-            .unwrap_or_default(),
+        private_targets: private_targets(cfg),
         ..Default::default()
     };
     (r.sweep_note, r.swept) = if run_sweep {
@@ -419,9 +455,23 @@ pub fn cleanup_pass_in(
 }
 
 pub fn print_report(r: &Report) {
+    print_report_with_sizes(r, false);
+}
+
+// Only an explicit cleanup requests the walk. A monitor or low-space job
+// must not wait for every file in every private Cargo cache to be counted.
+pub(crate) fn print_report_with_sizes(r: &Report, sizes: bool) {
     println!("{}", r.sweep_note);
     for path in &r.private_targets {
-        println!("private Cargo target (list only): {}", path.display());
+        let size = if sizes {
+            match target_bytes(path) {
+                Ok(bytes) => format!(" ({bytes} bytes)"),
+                Err(_) => " (size unavailable)".to_string(),
+            }
+        } else {
+            String::new()
+        };
+        println!("private Cargo target (list only): {}{size}", path.display());
     }
     for (p, s) in &r.deleted {
         println!("deleted {} ({} bytes)", p.display(), s);

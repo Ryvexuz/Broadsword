@@ -42,8 +42,8 @@ def cargo_target(worktree: Location, args: Sequence[str] = (), override: Locatio
         return explicit
     if override is not None:
         return os.fspath(override)
-    if "CARGO_TARGET_DIR" in os.environ:
-        return os.environ["CARGO_TARGET_DIR"]
+    if inherited := os.environ.get("CARGO_TARGET_DIR"):
+        return inherited
     start = Path(worktree)
     manifest = _option(args, "--manifest-path")
     if manifest:
@@ -58,6 +58,17 @@ def cargo_target(worktree: Location, args: Sequence[str] = (), override: Locatio
         if git.is_dir():
             break
     return None
+
+
+def cargo_env(target: str | None) -> dict[str, str]:
+    """Apply the selection only to children. An empty inherited value also
+    has to be removed for Cargo to read the checkout's configuration."""
+    env = os.environ.copy()
+    if target is None:
+        env.pop("CARGO_TARGET_DIR", None)
+    else:
+        env["CARGO_TARGET_DIR"] = target
+    return env
 
 
 def log_target(run: Run, cwd: Location, target: str | None) -> None:

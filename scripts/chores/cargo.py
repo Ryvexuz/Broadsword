@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 
-from ._cargo_target import cargo_target, log_target
+from ._cargo_target import cargo_env, cargo_target, log_target
 from ._common import ChoreResult, LOCK, Location, Run, done, header
 from ._jobs import DETACH_HELP, launch
 from .locking import OPTIONS, OUTPUT, command_cli, detach_args, phase
@@ -40,13 +40,14 @@ def bs_cargo(action: str, args: Sequence[str] = (), *, lock_path: Location = LOC
     cwd = Path.cwd()
     output = cargo_target(cwd, options)
     log_target(run, cwd, output)
+    env = cargo_env(output)
     if action == "test" and "--no-run" not in options:
         code = phase(run, label, ["cargo", "test", "--no-run", *args], lock_path, target, "compile", lock_wait_s,
-                     cargo_target_dir=output)
+                     cargo_environment=env)
         if not code:
-            code = phase(run, label, argv, None, target, "run", cargo_target_dir=output)
+            code = phase(run, label, argv, None, target, "run", cargo_environment=env)
     else:
-        code = phase(run, label, argv, lock_path, target, "locked", lock_wait_s, cargo_target_dir=output)
+        code = phase(run, label, argv, lock_path, target, "locked", lock_wait_s, cargo_environment=env)
     return done(run, f"{label} | exit {code}")
 
 
