@@ -404,6 +404,20 @@ class PilotAccountingTests(unittest.TestCase):
         self.assertEqual(summary["jobs"][0]["uncached_input_tokens"], 300)
         self.assertEqual(summary["jobs"][0]["retries"], 1)
 
+        # Exact replays of ambiguous records deduplicate cleanly without inflating counts
+        # or merging away distinct ambiguous runs.
+        replay_summary = summarize_pilot_records([amb1, dict(amb1), amb2, dict(amb2)])
+        self.assertEqual(replay_summary["deduped_attempts"], 2)
+        self.assertEqual(replay_summary["duplicates_skipped"], 2)
+        self.assertEqual(replay_summary["ambiguous_records"], 2)
+        self.assertEqual(replay_summary["jobs"][0]["uncached_input_tokens"], 300)
+        self.assertEqual(replay_summary["jobs"][0]["retries"], 1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "ambiguous.jsonl"
+            self.assertEqual(append_pilot_records(ledger, [amb1, amb2]), (2, 0))
+            self.assertEqual(append_pilot_records(ledger, [amb1, amb2]), (0, 2))
+
 
 if __name__ == "__main__":
     unittest.main()

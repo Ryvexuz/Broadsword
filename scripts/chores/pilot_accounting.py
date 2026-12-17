@@ -219,37 +219,59 @@ def _is_attempt_ambiguous(rec: Mapping[str, Any]) -> bool:
     return ts is None and src is None
 
 
-def dedupe_key(rec: Mapping[str, Any]) -> tuple[Any, ...] | None:
+def dedupe_key(rec: Mapping[str, Any]) -> tuple[Any, ...]:
     """Canonical deduplication key.
 
-    When `attempt` is present, key by `(task, run, attempt)`.
-    When `attempt` is missing, include `(ts, source_path)` so distinct reruns at
-    the same `(task, run)` are never merged away as duplicates while exact row
-    replays still deduplicate. If `attempt`, `ts`, and `source_path` are all
-    missing, return `None` (ambiguous) so real reruns are never silently dropped.
+    - When `attempt` is present, key by `(task, run, attempt)`.
+    - When `attempt` is missing and `ts` or `source_path` is present, key by
+      `(task, run, ts, source_path)` so distinct reruns at the same `(task, run)`
+      are never merged away while exact row replays still deduplicate.
+    - When `attempt`, `ts`, and `source_path` are all missing (`attempt_ambiguous=True`),
+      key by the full exact record payload (task, run, model, counters, retries,
+      wall_s, diagnosis_correct, provider) so exact replays deduplicate without
+      inflating counts while distinct ambiguous runs are never merged away.
     """
     att = rec.get("attempt")
     if att is not None:
-        return (str(rec["task"]), str(rec["run"]), att)
+        return ("attempt", str(rec["task"]), str(rec["run"]), att)
     ts = _opt_str(rec.get("ts"))
     src = _opt_str(rec.get("source_path")) or _opt_str(rec.get("log_path"))
-    if ts is None and src is None:
-        return None
-    return (str(rec["task"]), str(rec["run"]), None, ts, src)
+    if ts is not None or src is not None:
+        return ("ts_src", str(rec["task"]), str(rec["run"]), ts, src)
+    wall = rec.get("wall_s")
+    wall_norm = (
+        float(wall)
+        if isinstance(wall, (int, float)) and not isinstance(wall, bool)
+        else wall
+    )
+    diag = rec.get("diagnosis_correct")
+    diag_norm = diag if isinstance(diag, bool) or diag is None else None
+    return (
+        "ambiguous_exact",
+        str(rec["task"]),
+        str(rec["run"]),
+        _opt_str(rec.get("model")),
+        rec.get("uncached_input_tokens"),
+        rec.get("cached_input_tokens"),
+        rec.get("output_tokens"),
+        rec.get("retries"),
+        wall_norm,
+        diag_norm,
+        _opt_str(rec.get("provider")),
+    )
 
 
 def dedupe_records(records: Iterable[Mapping[str, Any]]) -> tuple[list[dict[str, Any]], int]:
-    """Deduplicate pilot records without merging away distinct missing-attempt reruns."""
+    """Deduplicate pilot records and exact replays without merging away distinct reruns."""
     seen: set[tuple[Any, ...]] = set()
     unique: list[dict[str, Any]] = []
     skipped = 0
     for rec in records:
         key = dedupe_key(rec)
-        if key is not None:
-            if key in seen:
-                skipped += 1
-                continue
-            seen.add(key)
+        if key in seen:
+            skipped += 1
+            continue
+        seen.add(key)
         item = dict(rec)
         if "attempt_ambiguous" not in item:
             item["attempt_ambiguous"] = _is_attempt_ambiguous(item)
@@ -360,9 +382,7 @@ def append_pilot_records(target: Location, records: Sequence[Mapping[str, Any]])
             except ValueError:
                 continue
             if isinstance(row, dict) and "task" in row and "run" in row:
-                k = dedupe_key(row)
-                if k is not None:
-                    existing.add(k)
+                existing.add(dedupe_key(row))
         prefix = b""
         if file.seek(0, os.SEEK_END):
             file.seek(-1, os.SEEK_END)
@@ -370,11 +390,10 @@ def append_pilot_records(target: Location, records: Sequence[Mapping[str, Any]])
                 prefix = b"\n"
         for rec in records:
             key = dedupe_key(rec)
-            if key is not None:
-                if key in existing:
-                    skipped += 1
-                    continue
-                existing.add(key)
+            if key in existing:
+                skipped += 1
+                continue
+            existing.add(key)
             payload = prefix + (json.dumps(rec, allow_nan=False) + "\n").encode("utf-8")
             if file.write(payload) != len(payload):
                 raise OSError("short pilot accounting write")
