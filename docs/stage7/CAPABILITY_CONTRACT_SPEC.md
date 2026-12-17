@@ -50,7 +50,7 @@ pub trait CapabilityProvider: Send + Sync {
 | `providers/simulation.rs` | `simulation.fem` | `fem_direct_factor`, `fem_nonlinear_nedo` |
 | `providers/studio_workflows.rs` | Studio UI & multi-stage helpers | CAD/CAM (`brep-kernel` + `cam`), EDA (`eda-pcb`), GIS (`gis-core`), Audio (`audio-dsp`) |
 
-Layer-0 operations (`scenes.configure`, `materials.configure`, `lighting.configure`, `asset_db.query` query mode) execute in `core/agent-api/src/headless.rs`, while dedicated typed compute operations (`InvokeRender`, `InvokeEnhancement`, `RunControlledComparison`) execute in `CapabilityPipeline` (`host/desktop-studio`). All `19` registered capabilities (`30` backend descriptors across `14` domains) and all `24` Layer-3 `CapabilityProvider` contracts are exported deterministically to `CAPABILITY_CONTRACT_SPEC.json`.
+Layer-0 operations (`scenes.configure`, `materials.configure`, `lighting.configure`, `asset_db.query` query mode) execute in `core/agent-api/src/headless.rs`, while dedicated typed compute operations (`InvokeRender`, `InvokeEnhancement`, `RunControlledComparison`) execute in `CapabilityPipeline` (`host/desktop-studio`). All `19` registered capabilities (`34` backend descriptors across `14` domains) and all `24` Layer-3 `CapabilityProvider` contracts are exported deterministically to `CAPABILITY_CONTRACT_SPEC.json`.
 
 ---
 
@@ -69,7 +69,7 @@ Layer-0 operations (`scenes.configure`, `materials.configure`, `lighting.configu
 
 ### 2.1 Honest `BackendMaturity` Inventory
 
-- **`ProductionQualified` count:** **`0`** across all `30` backend descriptors (no backend may claim `ProductionQualified` prior to Stage 7 qualification).
+- **`ProductionQualified` count:** **`0`** across all `34` backend descriptors (no backend may claim `ProductionQualified` prior to Stage 7 qualification).
 - **`Integrated` (`25` descriptors):** Core, platform, and classical/first-party engines wired into `AgentSession` / `CapabilityPipeline` (`live_document`, `live_document_pbr`, `live_document_lighting`, `bvh_reference`, `embree4`, `studio_bvh`, `joint_atrous`, `edge_directed`, `lanczos3`, `mitchell_netravali`, `mediaio_visual_eval`, `bsdb_v1`, `rkyv_lz4`, `faer`, `rustfft`, `meshopt`, `parry3d`, `robust`, `builtin_pgs`, `rapier3d`, `pure_xpbd`, `fem_direct_factor`, `tree_sitter_cst`, `tree_sitter_index`, `wasmi_sandbox`).
 - **`Evaluated` (`5` descriptors):** Narrow-domain opt-in NeDO pilots (`nedo_fairing`, `nedo_soft_body`, `fem_nonlinear_nedo` per Stage 7 Wave 7C `NEDO_CORRECTED_ASSESSMENT.md`) plus gated optional/experimental slots (`oidn_dynlib`, `neural_gated`). Because `Integrated > Evaluated`, default selection (`backend_id = None`) deterministically selects `faer`, `pure_xpbd`, and `fem_direct_factor` over opt-in NeDO pilots unless explicitly requested.
 
