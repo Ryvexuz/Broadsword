@@ -606,6 +606,131 @@ class FailureSummaryChallengeTests(unittest.TestCase):
         for label, txt, kw in focused_cases:
             record("focused_duplicates_mixed", summarize_test_output(txt, **kw), label)
 
+        # 9. bs_cargo receipt-vs-log contradictions derived from real saved bs_cargo fixtures.
+        bs_manifest = json.loads((BS_CARGO_DIR / "manifest.json").read_text(encoding="utf-8"))
+        bs_clean_rcpt = json.loads((BS_CARGO_DIR / "01_clean.receipt.json").read_text(encoding="utf-8"))
+        bs_clean_log = (BS_CARGO_DIR / "01_clean.log").read_text(encoding="utf-8")
+        bs_clean_run_101 = bs_clean_log.replace("run exit 0 in", "run exit 101 in", 1)
+        bs_clean_compile_101 = bs_clean_log.replace("compile exit 0 in", "compile exit 101 in", 1)
+        self.assertNotEqual(bs_clean_run_101, bs_clean_log)
+        self.assertNotEqual(bs_clean_compile_101, bs_clean_log)
+
+        bs_contradiction_cases: list[tuple[str, dict]] = [
+            (
+                "bs_clean_log_run_exit_101",
+                summarize_bs_cargo_receipt(
+                    bs_clean_rcpt,
+                    text=bs_clean_run_101,
+                    expected_suites=("unittests src/lib.rs",),
+                    lane="build-test",
+                ),
+            ),
+            (
+                "bs_clean_log_and_kl_run_exit_101_receipt_ok",
+                summarize_bs_cargo_receipt(
+                    {
+                        **bs_clean_rcpt,
+                        "key_lines": [
+                            kl.replace("run exit 0 in", "run exit 101 in")
+                            for kl in bs_clean_rcpt["key_lines"]
+                        ],
+                    },
+                    text=bs_clean_run_101,
+                    expected_suites=("unittests src/lib.rs",),
+                    lane="build-test",
+                ),
+            ),
+            (
+                "bs_clean_log_run_exit_101_empty_kl",
+                summarize_bs_cargo_receipt(
+                    {**bs_clean_rcpt, "key_lines": []},
+                    text=bs_clean_run_101,
+                    expected_suites=("unittests src/lib.rs",),
+                    lane="build-test",
+                ),
+            ),
+            (
+                "bs_clean_log_compile_exit_101",
+                summarize_bs_cargo_receipt(
+                    bs_clean_rcpt,
+                    text=bs_clean_compile_101,
+                    expected_suites=("unittests src/lib.rs",),
+                    lane="build-test",
+                ),
+            ),
+            (
+                "bs_clean_kl_run_exit_101_log_ok",
+                summarize_bs_cargo_receipt(
+                    {
+                        **bs_clean_rcpt,
+                        "key_lines": [
+                            kl.replace("run exit 0 in", "run exit 101 in")
+                            for kl in bs_clean_rcpt["key_lines"]
+                        ],
+                    },
+                    text=bs_clean_log,
+                    expected_suites=("unittests src/lib.rs",),
+                    lane="build-test",
+                ),
+            ),
+            (
+                "bs_clean_receipt_fail_101_log_exit_0",
+                summarize_bs_cargo_receipt(
+                    {
+                        **bs_clean_rcpt,
+                        "ok": False,
+                        "summary": "run failed | cargo-test | exit 101",
+                        "counts": {"phases": 2, "exit_code": 101},
+                    },
+                    text=bs_clean_log,
+                    expected_suites=("unittests src/lib.rs",),
+                    lane="build-test",
+                ),
+            ),
+            (
+                "bs_clean_receipt_summary_failed_ok_true",
+                summarize_bs_cargo_receipt(
+                    {**bs_clean_rcpt, "summary": "run failed | cargo-test | exit 101"},
+                    text=bs_clean_log,
+                    expected_suites=("unittests src/lib.rs",),
+                    lane="build-test",
+                ),
+            ),
+            (
+                "bs_clean_same_bytes_wrong_log_path",
+                summarize_test_output(
+                    bs_clean_log,
+                    cargo_receipt=BS_CARGO_DIR / "01_clean.receipt.json",
+                    log_path=BS_CARGO_DIR / "01_clean_other_run.log",
+                    expected_suites=("unittests src/lib.rs",),
+                    lane="build-test",
+                ),
+            ),
+        ]
+        # Pair every saved fixture's log with every OTHER fixture's receipt (4 * 3 = 12 cross-pairs).
+        for log_entry in bs_manifest:
+            log_file = BS_CARGO_DIR / log_entry["log_file"]
+            log_txt = log_file.read_text(encoding="utf-8")
+            for rcpt_entry in bs_manifest:
+                if rcpt_entry["name"] == log_entry["name"]:
+                    continue
+                rcpt_file = BS_CARGO_DIR / rcpt_entry["receipt_file"]
+                bs_contradiction_cases.append(
+                    (
+                        f"bs_cross_{log_entry['name']}_with_{rcpt_entry['name']}",
+                        summarize_test_output(
+                            log_txt,
+                            cargo_receipt=rcpt_file,
+                            log_path=log_file,
+                            expected_suites=("unittests src/lib.rs",),
+                            lane="build-test",
+                        ),
+                    )
+                )
+        self.assertEqual(len(bs_contradiction_cases), 20)
+        for label, rec in bs_contradiction_cases:
+            record("bs_cargo_receipt_contradictions", rec, label)
+
         expected_category_outcomes = {
             "missing_rust_summary": {"unknown": 253},
             "early_stop_mid_suite": {"unknown": 242},
@@ -615,12 +740,13 @@ class FailureSummaryChallengeTests(unittest.TestCase):
             "damaged_python": {"failure": 4, "unknown": 84},
             "exit_or_transport": {"unknown": 16},
             "focused_duplicates_mixed": {"failure": 2, "unknown": 18},
+            "bs_cargo_receipt_contradictions": {"unknown": 20},
         }
         actual_category_outcomes = {k: dict(v) for k, v in outcomes_by_category.items()}
         self.assertEqual(actual_category_outcomes, expected_category_outcomes)
 
         total_cases = sum(sum(c.values()) for c in outcomes_by_category.values())
-        self.assertEqual(total_cases, 1334)
+        self.assertEqual(total_cases, 1354)
         total_pass = sum(c["pass"] for c in outcomes_by_category.values())
         self.assertEqual(total_pass, 0)
 
@@ -823,6 +949,133 @@ class FailureSummaryBsCargoReceiptTests(unittest.TestCase):
                 self.assertEqual(
                     lf_rec["cargo_receipt"]["phases"], crlf_rec["cargo_receipt"]["phases"], key
                 )
+
+    def test_bs_cargo_receipt_log_contradictions_and_path_mismatches(self) -> None:
+        """Contradictory bs_cargo receipts/logs (phase exit, key_lines, log_path) always return unknown."""
+        clean_rcpt = json.loads((BS_CARGO_DIR / "01_clean.receipt.json").read_text(encoding="utf-8"))
+        clean_log = (BS_CARGO_DIR / "01_clean.log").read_text(encoding="utf-8")
+
+        # 1. Log shows 'run exit 101' while libtest prints 'test result: ok' and receipt claims ok:true / exit_code:0.
+        run_101_log = clean_log.replace("run exit 0 in", "run exit 101 in", 1)
+        rec_run_101 = summarize_bs_cargo_receipt(
+            clean_rcpt, text=run_101_log, expected_suites=("unittests src/lib.rs",), lane="build-test"
+        )
+        self.assertEqual(rec_run_101["outcome"], "unknown")
+        self.assertEqual(rec_run_101["coverage"], "unknown")
+        self.assertEqual(rec_run_101["cargo_receipt"]["failed_phase"], "run")
+        self.assertIn("receipt_failed_phase_contradiction:run", rec_run_101["anomalies"])
+        self.assertIn("receipt_last_phase_exit_mismatch:101!=0", rec_run_101["anomalies"])
+        self.assertIn("receipt_key_lines_exit_mismatch:run:101!=0", rec_run_101["anomalies"])
+
+        # Same contradiction even when key_lines also says run exit 101 (no key_lines/log disagreement).
+        rcpt_kl_101 = {
+            **clean_rcpt,
+            "key_lines": [kl.replace("run exit 0 in", "run exit 101 in") for kl in clean_rcpt["key_lines"]],
+        }
+        rec_run_101_same_kl = summarize_bs_cargo_receipt(
+            rcpt_kl_101, text=run_101_log, expected_suites=("unittests src/lib.rs",), lane="build-test"
+        )
+        self.assertEqual(rec_run_101_same_kl["outcome"], "unknown")
+        self.assertIn("receipt_failed_phase_contradiction:run", rec_run_101_same_kl["anomalies"])
+        self.assertIn("receipt_last_phase_exit_mismatch:101!=0", rec_run_101_same_kl["anomalies"])
+
+        # 2. key_lines disagrees with log ('run exit 101' in key_lines vs 'run exit 0' in log).
+        rec_kl_mismatch = summarize_bs_cargo_receipt(
+            rcpt_kl_101, text=clean_log, expected_suites=("unittests src/lib.rs",), lane="build-test"
+        )
+        self.assertEqual(rec_kl_mismatch["outcome"], "unknown")
+        self.assertEqual(rec_kl_mismatch["coverage"], "unknown")
+        self.assertIn("receipt_key_lines_exit_mismatch:run:0!=101", rec_kl_mismatch["anomalies"])
+
+        # 3. Receipt says ok:false / exit_code:101 while log's last phase exited 0.
+        rcpt_fail_101 = {
+            **clean_rcpt,
+            "ok": False,
+            "summary": "run failed | cargo-test | exit 101",
+            "counts": {"phases": 2, "exit_code": 101},
+        }
+        rec_last_mismatch = summarize_bs_cargo_receipt(
+            rcpt_fail_101, text=clean_log, expected_suites=("unittests src/lib.rs",), lane="build-test"
+        )
+        self.assertEqual(rec_last_mismatch["outcome"], "unknown")
+        self.assertIn("receipt_last_phase_exit_mismatch:0!=101", rec_last_mismatch["anomalies"])
+
+        # 4. log_path mismatch via --cargo-receipt CLI, chore file call, and dict path + cargo_receipt override.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            logs = tmp_p / "logs"
+            staged = self._stage_saved_bs_cargo_receipts(tmp_p, crlf=False)
+
+            # Identical copy of 01_clean.log at a different path paired with 01_clean.receipt.json.
+            copied_clean_log = tmp_p / "other_run_clean.log"
+            copied_clean_log.write_text(clean_log, encoding="utf-8")
+            chore_copied = test_failure_summary(
+                copied_clean_log,
+                cargo_receipt=BS_CARGO_DIR / "01_clean.receipt.json",
+                expected_suites=("unittests src/lib.rs",),
+                log_dir=logs,
+            )
+            doc_copied = json.loads(Path(chore_copied["log_path"]).read_text(encoding="utf-8"))
+            self.assertEqual(doc_copied["outcome"], "unknown")
+            self.assertEqual(doc_copied["coverage"], "unknown")
+            self.assertIn("receipt_log_path_mismatch", doc_copied["anomalies"])
+
+            # Dict path (01_clean) + cargo_receipt override (03_failing_test) and vice versa.
+            for path_key, override_key in (
+                ("01_clean", "03_failing_test"),
+                ("03_failing_test", "01_clean"),
+                ("04_compile_error_e0308", "03_failing_test"),
+            ):
+                chore_override = test_failure_summary(
+                    staged[path_key],
+                    cargo_receipt=staged[override_key],
+                    expected_suites=("unittests src/lib.rs",),
+                    log_dir=logs,
+                )
+                doc_override = json.loads(Path(chore_override["log_path"]).read_text(encoding="utf-8"))
+                self.assertEqual(doc_override["outcome"], "unknown", (path_key, override_key))
+                self.assertEqual(doc_override["coverage"], "unknown", (path_key, override_key))
+                self.assertIn("receipt_log_path_mismatch", doc_override["anomalies"])
+
+            # CLI --cargo-receipt pairing 01_clean.log with 03_failing_test.receipt.json.
+            repo_root = Path(__file__).resolve().parents[2]
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "-m",
+                    "scripts.chores.failure_summary",
+                    str(BS_CARGO_DIR / "01_clean.log"),
+                    "--cargo-receipt",
+                    str(BS_CARGO_DIR / "03_failing_test.receipt.json"),
+                    "--expected-suites",
+                    "unittests src/lib.rs",
+                    "--log-dir",
+                    str(logs),
+                ],
+                cwd=repo_root,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(proc.stderr, "")
+            cli_res = json.loads(proc.stdout)
+            cli_doc = json.loads(Path(cli_res["log_path"]).read_text(encoding="utf-8"))
+            self.assertEqual(cli_doc["outcome"], "unknown")
+            self.assertEqual(cli_doc["coverage"], "unknown")
+            self.assertIn("receipt_log_path_mismatch", cli_doc["anomalies"])
+
+            # Matching relative --cargo-receipt pair still passes cleanly.
+            chore_match = test_failure_summary(
+                BS_CARGO_DIR / "01_clean.log",
+                cargo_receipt=BS_CARGO_DIR / "01_clean.receipt.json",
+                expected_suites=("unittests src/lib.rs",),
+                log_dir=logs,
+            )
+            doc_match = json.loads(Path(chore_match["log_path"]).read_text(encoding="utf-8"))
+            self.assertEqual(doc_match["outcome"], "pass")
+            self.assertEqual(doc_match["coverage"], "complete")
+            self.assertEqual(doc_match["anomalies"], [])
 
     def test_real_bs_cargo_receipts_compile_vs_run_and_cli(self) -> None:
         """Run live bs_cargo on POSIX; on non-POSIX (Windows) verify real exit-125 setup receipt plus real saved receipts."""

@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 import gzip
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -634,6 +635,14 @@ def _command_is_no_run(command: str | None) -> bool:
     return False
 
 
+def _receipt_source_path(receipt: Mapping[str, Any] | Location) -> Location | None:
+    if isinstance(receipt, Path):
+        return receipt
+    if isinstance(receipt, str) and not receipt.lstrip().startswith("{"):
+        return receipt
+    return None
+
+
 def _resolve_receipt_log_path(log_path: str, receipt_source: Location | None = None) -> Path:
     p = Path(log_path)
     if (
@@ -648,13 +657,31 @@ def _resolve_receipt_log_path(log_path: str, receipt_source: Location | None = N
     return p
 
 
+def _paths_match(actual: Location, expected: Path) -> bool:
+    if str(actual) == "-":
+        return False
+    a = Path(actual).expanduser()
+    e = expected.expanduser()
+    try:
+        if a.exists() and e.exists():
+            return os.path.samefile(a, e)
+    except OSError:
+        pass
+    return os.path.normcase(str(a.resolve(strict=False))) == os.path.normcase(str(e.resolve(strict=False)))
+
+
 def _parse_bs_cargo_phases(
     lines: list[str],
     receipt: Mapping[str, Any],
-) -> tuple[list[dict[str, Any]], str | None, bool]:
+) -> tuple[list[dict[str, Any]], str | None, bool, list[str], int | None, int | None]:
     """Extract bs_cargo compile (--no-run) vs run/locked phase evidence from log + receipt key_lines."""
     phases: list[dict[str, Any]] = []
     by_name: dict[str, dict[str, Any]] = {}
+    phase_anomalies: list[str] = []
+    log_phase_exits: list[tuple[str, int]] = []
+    log_exit_by_phase: dict[str, int] = {}
+    kl_phase_exits: list[tuple[str, int]] = []
+    kl_exit_by_phase: dict[str, int] = {}
 
     def ensure_phase(name: str) -> dict[str, Any]:
         entry = by_name.get(name)
@@ -688,8 +715,15 @@ def _parse_bs_cargo_phases(
         exit_m = _BS_CARGO_PHASE_EXIT_RE.match(line)
         if exit_m:
             name = exit_m.group(1)
+            code = int(exit_m.group(2))
+            if name in log_exit_by_phase and log_exit_by_phase[name] != code:
+                phase_anomalies.append(
+                    f"receipt_log_phase_exit_conflict:{name}:{log_exit_by_phase[name]}!={code}"
+                )
+            log_exit_by_phase[name] = code
+            log_phase_exits.append((name, code))
             entry = ensure_phase(name)
-            entry["exit_code"] = int(exit_m.group(2))
+            entry["exit_code"] = code
             entry["wall_s"] = float(exit_m.group(3))
             if exit_m.group(4) is not None:
                 entry["wait_s"] = float(exit_m.group(4))
@@ -712,9 +746,20 @@ def _parse_bs_cargo_phases(
             exit_m = _BS_CARGO_PHASE_EXIT_RE.match(kl)
             if exit_m:
                 name = exit_m.group(1)
+                kl_code = int(exit_m.group(2))
+                if name in kl_exit_by_phase and kl_exit_by_phase[name] != kl_code:
+                    phase_anomalies.append(
+                        f"receipt_key_lines_exit_conflict:{name}:{kl_exit_by_phase[name]}!={kl_code}"
+                    )
+                kl_exit_by_phase[name] = kl_code
+                kl_phase_exits.append((name, kl_code))
+                if name in log_exit_by_phase and log_exit_by_phase[name] != kl_code:
+                    phase_anomalies.append(
+                        f"receipt_key_lines_exit_mismatch:{name}:{log_exit_by_phase[name]}!={kl_code}"
+                    )
                 entry = ensure_phase(name)
                 if entry["exit_code"] is None:
-                    entry["exit_code"] = int(exit_m.group(2))
+                    entry["exit_code"] = kl_code
                 if entry["wall_s"] is None:
                     entry["wall_s"] = float(exit_m.group(3))
                 if entry["wait_s"] is None and exit_m.group(4) is not None:
@@ -734,6 +779,11 @@ def _parse_bs_cargo_phases(
         if p["exit_code"] is not None and p["exit_code"] != 0:
             failed_phase = p["name"]
             break
+    if failed_phase is None:
+        for name, kl_code in kl_phase_exits:
+            if kl_code != 0:
+                failed_phase = name
+                break
     summary_str = receipt.get("summary")
     if failed_phase is None and isinstance(summary_str, str):
         sm = _BS_CARGO_SUMMARY_FAIL_RE.match(summary_str)
@@ -750,7 +800,9 @@ def _parse_bs_cargo_phases(
         summary_non_test
         or (bool(phases) and not ran_tests and all(p["no_run"] for p in phases))
     )
-    return phases, failed_phase, compile_only
+    last_log_phase_exit = log_phase_exits[-1][1] if log_phase_exits else None
+    last_kl_phase_exit = kl_phase_exits[-1][1] if kl_phase_exits else None
+    return phases, failed_phase, compile_only, phase_anomalies, last_log_phase_exit, last_kl_phase_exit
 
 
 def summarize_test_output(
@@ -760,6 +812,7 @@ def summarize_test_output(
     expected_suites: Sequence[str] | None = None,
     truncated: bool = False,
     cargo_receipt: Mapping[str, Any] | Location | None = None,
+    log_path: Location | None = None,
     job: str | None = None,
     lane: str | None = None,
     project: str | None = None,
@@ -775,8 +828,10 @@ def summarize_test_output(
 
     receipt_data: dict[str, Any] | None = None
     receipt_anomalies: list[str] = []
+    receipt_contradictions: list[str] = []
     resolved_exit_status = exit_status
     if cargo_receipt is not None:
+        receipt_source = _receipt_source_path(cargo_receipt)
         raw_receipt = _load_bs_cargo_receipt(cargo_receipt)
         receipt_counts = raw_receipt["counts"]
         receipt_exit = int(receipt_counts["exit_code"])
@@ -787,12 +842,39 @@ def summarize_test_output(
         if resolved_exit_status is None:
             resolved_exit_status = receipt_exit
         elif resolved_exit_status != receipt_exit:
-            receipt_anomalies.append(f"receipt_exit_status_mismatch:{resolved_exit_status}!={receipt_exit}")
+            receipt_contradictions.append(f"receipt_exit_status_mismatch:{resolved_exit_status}!={receipt_exit}")
         if (receipt_ok and receipt_exit != 0) or (not receipt_ok and receipt_exit == 0):
-            receipt_anomalies.append("receipt_ok_exit_mismatch")
-        phases, failed_phase, compile_only = _parse_bs_cargo_phases(lines, raw_receipt)
+            receipt_contradictions.append("receipt_ok_exit_mismatch")
+        (
+            phases,
+            failed_phase,
+            compile_only,
+            phase_anomalies,
+            last_log_phase_exit,
+            last_kl_phase_exit,
+        ) = _parse_bs_cargo_phases(lines, raw_receipt)
+        receipt_contradictions.extend(phase_anomalies)
         if receipt_phases_count is not None and phases and len(phases) != receipt_phases_count:
-            receipt_anomalies.append(f"receipt_phase_count_mismatch:{len(phases)}!={receipt_phases_count}")
+            receipt_contradictions.append(f"receipt_phase_count_mismatch:{len(phases)}!={receipt_phases_count}")
+        if failed_phase is not None and (receipt_ok or receipt_exit == 0):
+            receipt_contradictions.append(f"receipt_failed_phase_contradiction:{failed_phase}")
+        if last_log_phase_exit is not None and last_log_phase_exit != receipt_exit:
+            receipt_contradictions.append(
+                f"receipt_last_phase_exit_mismatch:{last_log_phase_exit}!={receipt_exit}"
+            )
+        elif (
+            last_log_phase_exit is None
+            and last_kl_phase_exit is not None
+            and last_kl_phase_exit != receipt_exit
+        ):
+            receipt_contradictions.append(
+                f"receipt_last_phase_exit_mismatch:{last_kl_phase_exit}!={receipt_exit}"
+            )
+        if log_path is not None:
+            expected_log_path = _resolve_receipt_log_path(raw_receipt["log_path"], receipt_source)
+            if not _paths_match(log_path, expected_log_path):
+                receipt_contradictions.append("receipt_log_path_mismatch")
+        receipt_anomalies.extend(receipt_contradictions)
         if compile_only:
             receipt_anomalies.append("compile_only_no_run")
         receipt_data = {
@@ -880,10 +962,7 @@ def summarize_test_output(
     if resolved_exit_status == 0 and (has_failure_evidence or embedded_nonzero):
         exit_zero_contradiction = True
         anomalies.append("exit_zero_with_failures")
-    elif receipt_data is not None and (
-        "receipt_ok_exit_mismatch" in receipt_anomalies
-        or any(a.startswith("receipt_exit_status_mismatch:") for a in receipt_anomalies)
-    ):
+    elif receipt_contradictions:
         exit_zero_contradiction = True
     elif resolved_exit_status is not None and resolved_exit_status != 0 and not has_failure_evidence:
         anomalies.append(f"nonzero_exit_without_failure:{resolved_exit_status}")
@@ -994,20 +1073,20 @@ def summarize_bs_cargo_receipt(
 ) -> dict[str, Any]:
     """Summarize a bs_cargo ChoreResult (dict, JSON string, or receipt JSON file), reading its log_path if needed."""
     loaded = _load_bs_cargo_receipt(receipt)
-    receipt_source: Location | None = None
-    if isinstance(receipt, Path) or (isinstance(receipt, str) and not receipt.lstrip().startswith("{")):
-        receipt_source = receipt
-    log_text = (
-        text
-        if text is not None
-        else _read_text(_resolve_receipt_log_path(loaded["log_path"], receipt_source))
-    )
+    receipt_source = _receipt_source_path(receipt)
+    actual_log_path: Location | None = None
+    if text is None:
+        actual_log_path = _resolve_receipt_log_path(loaded["log_path"], receipt_source)
+        log_text = _read_text(actual_log_path)
+    else:
+        log_text = text
     return summarize_test_output(
         log_text,
         exit_status=exit_status,
         expected_suites=expected_suites,
         truncated=truncated,
-        cargo_receipt=loaded,
+        cargo_receipt=receipt if receipt_source is not None else loaded,
+        log_path=actual_log_path,
         job=job,
         lane=lane,
         project=project,
@@ -1062,22 +1141,25 @@ def test_failure_summary(
     """Index test outcomes, coverage, suites, and failure line references from CI logs or bs_cargo receipts."""
     run = Run("failure-summary", log_dir)
     try:
-        receipt_obj: dict[str, Any] | None = None
+        receipt_arg: Mapping[str, Any] | Location | None = None
+        actual_log_path: Location | None = None
         if isinstance(path, Mapping):
-            receipt_obj = _load_bs_cargo_receipt(path)
-            text = _read_text(receipt_obj["log_path"])
-            if cargo_receipt is not None:
-                receipt_obj = _load_bs_cargo_receipt(cargo_receipt)
+            path_receipt = _load_bs_cargo_receipt(path)
+            actual_log_path = _resolve_receipt_log_path(path_receipt["log_path"])
+            text = _read_text(actual_log_path)
+            receipt_arg = cargo_receipt if cargo_receipt is not None else path_receipt
         else:
             raw_text = _read_text(path)
             if cargo_receipt is not None:
-                receipt_obj = _load_bs_cargo_receipt(cargo_receipt)
+                receipt_arg = cargo_receipt
+                actual_log_path = path
                 text = raw_text
             else:
                 detected = _maybe_parse_receipt_text(raw_text)
                 if detected is not None:
-                    receipt_obj = detected
-                    text = _read_text(_resolve_receipt_log_path(detected["log_path"], path))
+                    actual_log_path = _resolve_receipt_log_path(detected["log_path"], path)
+                    text = _read_text(actual_log_path)
+                    receipt_arg = path if str(path) != "-" else detected
                 else:
                     text = raw_text
         record = summarize_test_output(
@@ -1085,7 +1167,8 @@ def test_failure_summary(
             exit_status=exit_status,
             expected_suites=list(expected_suites) if expected_suites else None,
             truncated=truncated,
-            cargo_receipt=receipt_obj,
+            cargo_receipt=receipt_arg,
+            log_path=actual_log_path,
             job=job,
             lane=lane,
             project=project,
