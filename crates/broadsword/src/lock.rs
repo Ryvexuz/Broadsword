@@ -21,7 +21,9 @@ pub struct Lock {
 
 impl Drop for Lock {
     fn drop(&mut self) {
-        let _ = self.file.unlock(); // closing the handle (or the process ending) would release it anyway
+        // Unlock explicitly: closing only drops this handle, and a child being spawned by another thread holds a copy
+        // (sharing the lock) until it execs. The process ending still releases it however it ends.
+        let _ = self.file.unlock();
     }
 }
 
@@ -149,7 +151,7 @@ fn live_waiters(dir: &Path, own: Option<&Path>) -> Result<Vec<(Priority, u64)>, 
             .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
         match file.try_lock() {
             Ok(()) => {
-                drop(file);
+                drop(Lock { file });
                 std::fs::remove_file(&path).map_err(|e| {
                     format!("cannot remove stale lock waiter {}: {e}", path.display())
                 })?;
@@ -178,8 +180,10 @@ pub fn acquire_priority(
     let (gate_path, dir) = queue_paths(path)?;
     let mut file = open(path)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    // The lease closes on every return (or process death). The next scanner removes the now-stale marker.
-    let mut lease: Option<(PathBuf, File, u64)> = None;
+    // The lease is unlocked on every return (or process death). The next scanner removes the now-stale marker. It is
+    // a `Lock`, not a bare `File`: a child another thread is spawning shares the handle until it execs, so closing
+    // alone could leave the marker locked and show a phantom earlier waiter to the next zero-wait probe.
+    let mut lease: Option<(PathBuf, Lock, u64)> = None;
     loop {
         let gate_file = open(&gate_path)?;
         match gate_file.try_lock() {
@@ -210,7 +214,7 @@ pub fn acquire_priority(
                         })?;
                     f.try_lock()
                         .map_err(|e| format!("cannot lock new waiter {}: {e}", marker.display()))?;
-                    lease = Some((marker, f, n));
+                    lease = Some((marker, Lock { file: f }, n));
                     live.push((priority, n));
                 }
                 let own = lease.as_ref().map(|(_, _, n)| (priority, *n));
@@ -421,6 +425,59 @@ mod tests {
         for h in hs {
             h.join().unwrap();
         }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// A child spawned by another thread holds a copy of every open handle until it execs, and closing our copy does
+    /// not release an OS lock the copy still shares. A finished waiter's marker must therefore be unlocked, not only
+    /// closed, or a zero-wait probe sees a phantom earlier waiter and reports a free lock as busy.
+    #[cfg(unix)]
+    #[test]
+    fn a_child_forked_mid_wait_does_not_keep_the_finished_waiter_queued() {
+        use std::io::{Read, Write};
+        use std::os::unix::process::CommandExt;
+        let d = dir("fork-lease");
+        let path = d.join("build.lock");
+        let holder = acquire_priority(&path, Duration::ZERO, Priority::Human, &busy).unwrap();
+        let waiting = path.clone();
+        let waiter = std::thread::spawn(move || {
+            acquire_priority(&waiting, Duration::from_secs(60), Priority::Agent, &busy)
+        });
+        // Wait for the waiter's marker: a held one, not the holder's stale marker awaiting removal.
+        let registered = || {
+            std::fs::read_dir(d.join("build.lock.waiters"))
+                .unwrap()
+                .flatten()
+                .any(|e| {
+                    File::open(e.path()).is_ok_and(|f| match f.try_lock() {
+                        Ok(()) => f.unlock().map(|_| false).unwrap(),
+                        Err(_) => true,
+                    })
+                })
+        };
+        while !registered() {
+            std::thread::sleep(POLL);
+        }
+        // The child signals once forked, then stays between fork and exec until released.
+        let (forked_r, forked_w) = std::io::pipe().unwrap();
+        let (release_r, release_w) = std::io::pipe().unwrap();
+        let mut cmd = std::process::Command::new("true");
+        // SAFETY: the hook only reads and writes pipes already open; it does not allocate or take locks.
+        unsafe {
+            cmd.pre_exec(move || {
+                (&forked_w).write_all(b"f")?;
+                (&release_r).read_exact(&mut [0u8])
+            });
+        }
+        let child = std::thread::spawn(move || cmd.status());
+        (&forked_r).read_exact(&mut [0u8]).unwrap();
+        drop(holder);
+        drop(waiter.join().unwrap().unwrap());
+        let probe = acquire_priority(&path, Duration::ZERO, Priority::Agent, &busy);
+        (&release_w).write_all(b"r").unwrap();
+        assert!(child.join().unwrap().unwrap().success());
+        assert!(probe.is_ok(), "{:?}", probe.err());
+        drop(probe);
         std::fs::remove_dir_all(d).unwrap();
     }
 }

@@ -698,6 +698,9 @@ mod tests {
             );
             assert!(!r.paused_now);
             assert_eq!(fs::read(&evidence).unwrap(), b"trace");
+            // Release explicitly, as `lock::Lock` does: a child that another test thread is spawning shares this
+            // handle until it execs, so closing alone can leave the lock held into the next step.
+            file.unlock().unwrap();
         }
         let active = crate::lock::acquire_priority(
             &c.state_dir.join("build.lock"),
