@@ -11,7 +11,7 @@ for every model, and output already has its own column. Cache writes count only 
 rate gives `cache_write` (Claude) and the row has `tok_cache_write`; otherwise they stay in
 uncached input at weight 1. Claude defaults weight cache writes x2.0: Claude Code writes 1-hour
 caches (W5N.json has only cacheCreationEphemeral1hInputTokens), and the ledger's own cost_usd
-matches Opus 5.5 at cached x0.05 and writes x2.0 on 129 of 133 checkable Opus rows.
+matches Opus 5.5 at cached x0.05 and writes x2.0 on 130 of 133 checkable Opus rows.
 
 A row has no cost-weighted value (None) when a count is negative, not a number, or a bool, or
 when input is less than cached plus cache writes: rows logged on Dec 15-16, before
@@ -52,7 +52,7 @@ _CLAUDE_TABLE = ("Claude API skill price table (cached 2026-11-03): Opus 5.5 $4 
 _CLAUDE = ("Claude API skill prompt-caching notes: cache reads ~0.1x and 1-hour cache writes 2x the base "
            "input price (model not identified, so the generic multipliers)")
 _WRITES = ("; cache writes x2.0 as 1-hour writes: W5N.json has only 1h cache creation, and the ledger's "
-           "cost_usd matches x2.0 on 129/133 checkable Opus rows (checked 2026-12-17)")
+           "cost_usd matches x2.0 on 130/133 checkable Opus rows (checked 2026-12-17)")
 _OPUS = (_CLAUDE_TABLE + _WRITES + ". Unversioned Opus names (claude-opus, opus, agent opus) are the "
          "Broadsword launchers' Opus 5.5: their cost_usd matches the Opus 5.5 rates, not the generic ones")
 _CODEX = ("DEFAULT, not verified: no OpenAI/Codex price for gpt-6.3-astra in local docs. Assumes the 90% "
