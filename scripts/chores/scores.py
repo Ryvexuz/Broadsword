@@ -454,6 +454,24 @@ def _sensitivity_deltas(used: list[dict[str, Any]], other: list[dict[str, Any]])
     return cells + [flip]
 
 
+_LEGACY_PATH = re.compile(r"(?:^|[\\/])backlog-wave[\\/]")
+_LEGACY_NOTE = ("Legacy logger rows are agent rows written directly by review/backlog-wave/logjob.py before "
+                "Stage 0 reached it: a row with legacy_logger true, or one with no scripts_called key at all "
+                "whose job_id starts with backlog- and whose log_path lies under a backlog-wave directory. "
+                "They lack the Stage 0 fields (scripts_called, model_calls, tool_calls, behaviour), so they "
+                "count in Jobs and in the Legacy logger rows column but are left out of every median, range, "
+                "success rate, per-success figure, delta, adoption and coverage figure. log_job rows with "
+                "scripts_called null (no transcript) are not legacy. The ledger is not changed.")
+
+
+def _legacy(row: dict[str, Any]) -> bool:
+    """A row written by review/backlog-wave/logjob.py, which lacks the Stage 0 fields (see _LEGACY_NOTE)."""
+    if row.get("legacy_logger") is True:
+        return True
+    return ("scripts_called" not in row and str(row.get("job_id") or "").startswith("backlog-")
+            and bool(_LEGACY_PATH.search(str(row.get("log_path") or ""))))
+
+
 def _agent_job(row: dict[str, Any]) -> bool:
     """A model run, as opposed to a bs-cargo or bs-lock command row."""
     return "scripts_called" in row or _tokens(row) is not None
@@ -527,6 +545,7 @@ def _behavior_cells(group: list[dict[str, Any]]) -> list[str]:
 
 def _window(rows: list[dict[str, Any]], start: datetime | None, end: datetime | None) -> list[str]:
     jobs = [r for r in rows if _agent_job(r) and _within(r, start, end)]
+    legacy = sum(map(_legacy, jobs))
     groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     names: dict[str, str] = {}
     for row in jobs:
@@ -548,10 +567,11 @@ def _window(rows: list[dict[str, Any]], start: datetime | None, end: datetime | 
              "Rows that pool agents or chore types mix CLIs whose turns differ in meaning.", "",
              _MEASURE_NOTE + " " + _LOCK_NOTE, "",
              _SOURCE_NOTE, "",
-             _weight_note(jobs), "",
+             _LEGACY_NOTE + f" This window has {legacy} legacy logger row(s).", "",
+             _weight_note([r for r in jobs if not _legacy(r)]), "",
              _RANGES, "",
-             f"| Chore | Agent | Jobs | {_MEDIAN_HEADS} |",
-             "|---|---|---:|" + "---:|" * len(_COLUMNS)]
+             f"| Chore | Agent | Jobs | {_MEDIAN_HEADS} | Legacy logger rows |",
+             "|---|---|---:|" + "---:|" * (len(_COLUMNS) + 1)]
     behaviour = ["", "### Window: behaviour per job", "", _BEHAVIOR_NOTE, "",
                  f"| Chore | Agent | Jobs with counts | {_BEHAVIOR_HEADS} |",
                  "|---|---|---:|" + "---:|" * len(_BEHAVIOR)]
@@ -566,10 +586,12 @@ def _window(rows: list[dict[str, Any]], start: datetime | None, end: datetime | 
             continue  # the single agent row already shows it
         if kind == "writer-*" and len({fold(r.get("chore_type")) for r in members}) < 2:
             continue  # the single writer type row already shows it
-        lines.append(f"| {names[kind]} | {agent} | {len(members)} | " + " | ".join(_cells(_summary(members))) + " |")
-        behaviour.append(f"| {names[kind]} | {agent} | " + " | ".join(_behavior_cells(members)) + " |")
-        sensitivity.append(f"| {names[kind]} | {agent} | {len(members)} | "
-                           + " | ".join(_sensitivity_cells(members)) + " |")
+        scored = [r for r in members if not _legacy(r)]
+        lines.append(f"| {names[kind]} | {agent} | {len(members)} | " + " | ".join(_cells(_summary(scored)))
+                     + f" | {len(members) - len(scored)} |")
+        behaviour.append(f"| {names[kind]} | {agent} | " + " | ".join(_behavior_cells(scored)) + " |")
+        sensitivity.append(f"| {names[kind]} | {agent} | {len(scored)} | "
+                           + " | ".join(_sensitivity_cells(scored)) + " |")
     return lines + behaviour + sensitivity
 
 
@@ -670,13 +692,16 @@ def _staged(run: Run, repo: Location, stages: Any, rows: list[dict[str, Any]],
              "tokens per success; the cost-weighted columns and deltas sit beside it.", "",
              _MEASURE_NOTE + " " + _LOCK_NOTE, "",
              _SOURCE_NOTE, "",
-             _weight_note([r for r in jobs if any(s["start"] and _within(r, s["start"], None) for s in plan)]), "",
+             _LEGACY_NOTE, "",
+             _weight_note([r for r in jobs if not _legacy(r)
+                           and any(s["start"] and _within(r, s["start"], None) for s in plan)]), "",
              _RANGES, "",
-             f"| Stage | Commit | Landed | Chore | Agent | Group | Jobs | Adoption | {_MEDIAN_HEADS} | Δ tokens "
+             f"| Stage | Commit | Landed | Chore | Agent | Group | Jobs | Adoption | {_MEDIAN_HEADS} "
+             "| Legacy logger rows | Δ tokens "
              "| Δ uncached | Δ turns | Δ wall (s) | Δ model requests | Δ tool calls | Δ lock wait (s) | Δ success "
              "| Δ tokens per success | Δ cost-weighted tokens | Δ cost-weighted per success "
              "| Δ cost-weighted incl. output | Δ cost-weighted incl. output per success | Read |",
-             "|---|---|---|---|---|---|---:|---:|" + "---:|" * len(_COLUMNS) + "---:|" * len(_DELTAS) + "---|"]
+             "|---|---|---|---|---|---|---:|---:|" + "---:|" * (len(_COLUMNS) + 1) + "---:|" * len(_DELTAS) + "---|"]
     behaviour = ["", "### Staged rollout: behaviour per job", "", _BEHAVIOR_NOTE, "",
                  f"| Stage | Chore | Agent | Group | Jobs with counts | {_BEHAVIOR_HEADS} |",
                  "|---|---|---|---|---:|" + "---:|" * len(_BEHAVIOR)]
@@ -694,7 +719,8 @@ def _staged(run: Run, repo: Location, stages: Any, rows: list[dict[str, Any]],
     none = ["—"] * len(_COLUMNS)
     blank = ["—"] * (len(_DELTAS) + 1)
     def line(head: str, kind: str, agent: str, label: str, group: list[Any], cells: list[str], tail: list[str],
-             adoption: str = "—", other: list[Any] | None = None) -> str:
+             adoption: str = "—", other: list[Any] | None = None, legacy: int | None = None) -> str:
+        """group excludes legacy logger rows; legacy counts them (None: no stratum)."""
         if group or other:
             deltas = (_sensitivity_deltas(group, other) if group and other
                       else ["—"] * (width + 1))
@@ -702,7 +728,9 @@ def _staged(run: Run, repo: Location, stages: Any, rows: list[dict[str, Any]],
                                           + _sensitivity_cells(group) + deltas) + " |")
         if group:
             behaviour.append(" | ".join([f"| {stage['stage']}", kind, agent, label] + _behavior_cells(group)) + " |")
-        return " | ".join([head, kind, agent, label, str(len(group)), adoption] + cells + tail) + " |"
+        jobs = len(group) + (legacy or 0)
+        return " | ".join([head, kind, agent, label, str(jobs), adoption] + cells
+                          + ["—" if legacy is None else str(legacy)] + tail) + " |"
     for i, stage in enumerate(plan):
         landed = stage["landed_at"] or ("pending (commit not found)" if stage["unresolved"] else "pending")
         head = f"| {stage['stage']} | {str(stage.get('commit') or '—')[:12]} | {landed}"
@@ -717,14 +745,20 @@ def _staged(run: Run, repo: Location, stages: Any, rows: list[dict[str, Any]],
             strata[_stratum(row)].append(row)
         if not strata:
             lines.append(line(head, "—", "—", "baseline" if not stage["marks"] else "—", [], none, blank))
-        for (kind, agent), group in sorted(strata.items()):
+        for (kind, agent), whole in sorted(strata.items()):
+            group = [r for r in whole if not _legacy(r)]
             if not stage["marks"]:
                 lines.append(line(head, names[kind], agent, "baseline", group, _cells(_summary(group)), blank,
-                                  _coverage(group)))
+                                  _coverage(group), legacy=len(whole) - len(group)))
                 continue
             split: dict[bool | None, list[dict[str, Any]]] = {True: [], False: [], None: []}
-            for row in group:
-                split[_uses(row, stage["marks"])].append(row)
+            old: dict[bool | None, int] = {True: 0, False: 0, None: 0}
+            for row in whole:
+                arm = _uses(row, stage["marks"])
+                if _legacy(row):
+                    old[arm] += 1
+                else:
+                    split[arm].append(row)
             used, other = _summary(split[True]), _summary(split[False])
             tail = blank[:-1] + ["inconclusive: an arm has no jobs"]
             if split[True] and split[False]:
@@ -735,13 +769,17 @@ def _staged(run: Run, repo: Location, stages: Any, rows: list[dict[str, Any]],
                     texts.append(text)
                 tail = texts + [_read(used, other, spans)]
             lines.append(line(head, names[kind], agent, "used", split[True], _cells(used), tail,
-                              _adoption(len(split[True]), len(split[True]) + len(split[False])), split[False]))
-            lines.append(line(head, names[kind], agent, "not used", split[False], _cells(other), blank))
-            if split[None]:
-                lines.append(line(head, names[kind], agent, "unknown", split[None], _cells(_summary(split[None])), blank))
+                              _adoption(len(split[True]), len(split[True]) + len(split[False])), split[False],
+                              old[True]))
+            lines.append(line(head, names[kind], agent, "not used", split[False], _cells(other), blank,
+                              legacy=old[False]))
+            if split[None] or old[None]:
+                lines.append(line(head, names[kind], agent, "unknown", split[None], _cells(_summary(split[None])),
+                                  blank, legacy=old[None]))
         if not stage["marks"] and len(strata) > 1:
-            lines.append(line(head, "all agent jobs", "all", "baseline", members, _cells(_summary(members)), blank,
-                              _coverage(members)))
+            scored = [r for r in members if not _legacy(r)]
+            lines.append(line(head, "all agent jobs", "all", "baseline", scored, _cells(_summary(scored)), blank,
+                              _coverage(scored), legacy=len(members) - len(scored)))
     return lines + behaviour + sensitivity
 
 
@@ -818,6 +856,8 @@ def scoreboard(*, target: Location | None = None, repo: Location = ".",
         if since or until or window:
             lines += _window(rows, start, end)
             run.counts["window_jobs"] = sum(1 for r in rows if _agent_job(r) and _within(r, start, end))
+            run.counts["window_legacy_logger"] = sum(1 for r in rows if _agent_job(r) and _within(r, start, end)
+                                                     and _legacy(r))
         if stages is not None:
             lines += _staged(run, repo, stages, rows, start, end)
         report(run, output, lines)
