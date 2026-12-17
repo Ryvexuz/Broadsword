@@ -5,7 +5,8 @@ Bash ``tool_use`` blocks give commands; ``mcp__*`` tool names are kept as tools.
 Model calls count distinct assistant message ids.
 agy: ``<agy_dir>/<conversation_id>/.system_generated/logs/transcript_full.jsonl`` plus
 the transcripts of swarm members it added. ``run_command`` calls give commands.
-Model calls count PLANNER_RESPONSE steps.
+Model calls count PLANNER_RESPONSE steps. Their per-step token counts give
+transcript_tokens for the whole swarm, since agy's JSON usage covers the lead only.
 Codex: ``codex exec --json`` logs carry ``command_execution`` items inline. Plain
 text logs do not, so their commands stay unknown. Codex does not report model calls.
 """
@@ -231,6 +232,7 @@ def claude_trace(session_id: str, claude_dir: Path) -> dict[str, Any] | None:
 def agy_trace(conversation_id: str, agy_dir: Path) -> dict[str, Any] | None:
     pending, seen = [conversation_id], set()
     commands, calls, found = [], 0, False
+    sums = dict(input=0, cached=0, output=0)
     while pending:
         cid = pending.pop(0)
         if cid in seen or not _UUID.fullmatch(cid):
@@ -243,6 +245,12 @@ def agy_trace(conversation_id: str, agy_dir: Path) -> dict[str, Any] | None:
         for step in _jsonl(path, '"type"'):
             if step.get("type") == "PLANNER_RESPONSE":
                 calls += 1
+                for key, name in (("input", "input_tokens"), ("cached", "cache_read_tokens"),
+                                  ("output", "output_tokens")):
+                    try:
+                        sums[key] += int(step.get(name) or 0)
+                    except (TypeError, ValueError):
+                        pass
                 for call in step.get("tool_calls") or ():
                     args = call.get("args") if isinstance(call, dict) else None
                     if not isinstance(args, dict):
@@ -256,7 +264,10 @@ def agy_trace(conversation_id: str, agy_dir: Path) -> dict[str, Any] | None:
                 pending += re.findall(r'"conversation_id":"([0-9a-fA-F-]+)"', step["content"])
     if not found:
         return None
-    return dict(scripts_called=tools(commands), model_calls=calls)
+    # agy's JSON usage covers the lead conversation only. Input includes cache reads,
+    # as in the ledger's tokens.
+    sums["input"] += sums["cached"]
+    return dict(scripts_called=tools(commands), model_calls=calls, transcript_tokens=sums)
 
 
 def codex_commands(text: str) -> list[str] | None:

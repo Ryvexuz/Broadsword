@@ -31,7 +31,9 @@ _TRACE = ("scripts_called lists the distinct tools the job ran (first word of ea
           "from the Claude session transcript with its subagents, the agy conversation with its swarm "
           "members, or Codex --json command items. null when no transcript is found or the log is plain "
           "Codex text. model_calls counts Claude assistant messages or agy planner steps; Codex reports "
-          "none. turns stays the CLI's own count. Agent names are lowercased.")
+          "none. turns stays the CLI's own count. agy's JSON usage covers the swarm lead only, so agy "
+          "rows add transcript_tokens (input with cache reads, cached, output) summed over the lead and "
+          "the swarm members it added. Agent names are lowercased.")
 _CLAUDE = f"Claude projects directory for session transcripts. Defaults to BS_CLAUDE_PROJECTS or {CLAUDE_DIR}."
 _AGY = f"agy brain directory for conversation transcripts. Defaults to BS_AGY_BRAIN or {AGY_DIR}."
 

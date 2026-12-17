@@ -29,7 +29,7 @@ def job_row(path: Path, data: dict[str, Any], *, job_id: str, agent: str, model:
             hold_s: float | None = None, peak_rss_mb: float | None = None,
             backfilled: bool = False) -> dict[str, Any]:
     """Agent names are lowercased. A traced record adds scripts_called and model_calls,
-    each None when the transcript is unavailable."""
+    each None when the transcript is unavailable, and transcript_tokens for agy."""
     c = data["counts"]
     end = Path(exit_file) if exit_file else path.with_suffix(".exit")
     code = int(end.read_text().strip()) if end.is_file() else None
@@ -50,7 +50,7 @@ def job_row(path: Path, data: dict[str, Any], *, job_id: str, agent: str, model:
         git_sha=git_sha, wait_s=wait_s, hold_s=hold_s, peak_rss_mb=peak_rss_mb,
         log_path=str(path.absolute()), backfilled=backfilled)
     if "trace" in data:
-        row.update(scripts_called=data["trace"]["scripts_called"], model_calls=data["trace"]["model_calls"])
+        row.update(data["trace"])
     if backfilled:
         # Keep the identity even if the archive is moved before the next scan.
         row["log_sha256"] = data.get("log_sha256") or source_hash(path)

@@ -5,8 +5,8 @@ parsers read (tool names, commands, message and step ids, usage):
 - GAP-11.json and claude-projects/-forge-GAP11: Claude writer, result_index 2 after
   two background subagents. First four assistant messages and two of one subagent.
 - OP-G10.json and claude-projects/-review-OP-G10: read-only Claude review, no shell.
-- GAP-10.json and agy-brain: agy swarm lead (steps 0-15) and the eda-fab member it
-  added (its first two planner steps that ran commands).
+- GAP-10.json and agy-brain: agy swarm lead (all 17 planner steps and the result
+  adding the eda-fab member) and that member's first two planner steps that ran commands.
 - OCIO2-codex.jsonl: codex exec --json, first four commands, one MCP call, the turn.
 - shell-commands.json: four complete Codex commands from OCIO.log and OCIO2.log.
 - agy-env.txt: ANTIGRAVITY_SOURCE_METADATA as printed by `env` inside an agy run.
@@ -79,19 +79,24 @@ class MeasurementTests(unittest.TestCase):
         self.assertIsNone(row["model_calls"])
         self.assertEqual(row["tokens"]["output"], 223215)
 
-    def test_agy_swarm_member_commands(self):
+    def test_agy_swarm_member_commands_and_tokens(self):
         row = self.log("GAP-10.json", agent="Neon", chore_type="implementation")
         self.assertEqual(row["agent"], "neon")
         self.assertEqual(row["tokens"], dict(input=887582, cached=752978, output=19831, reasoning=7738))
         self.assertIsNone(row["tok_cache_write"])  # agy reports no cache writes
         self.assertEqual(row["turns"], 1)
-        self.assertEqual(row["scripts_called"], ["git", "head", "ls", "rg"])  # rg ran in the member
-        self.assertEqual(row["model_calls"], 4 + 2)
+        self.assertEqual(row["scripts_called"], ["git", "head", "ls", "df", "rg"])  # rg ran in the member
+        self.assertEqual(row["model_calls"], 17 + 2)
+        # The member's two steps: 42,640 + 34,609 input, 13,428 + 56,066 cache reads, 404 + 399 output.
+        self.assertEqual(row["transcript_tokens"], dict(input=887582 + 42640 + 13428 + 34609 + 56066,
+                                                        cached=752978 + 13428 + 56066, output=19831 + 404 + 399))
         lead = self.root / "brain"
         name = "569c0052-f3cd-419d-824c-1d49bc33b1b7"
         shutil.copytree(AGY / name, lead / name)
         alone = self.log("GAP-10.json", agy_dir=lead)
-        self.assertEqual((alone["scripts_called"], alone["model_calls"]), (["git", "head", "ls"], 4))
+        self.assertEqual((alone["scripts_called"], alone["model_calls"]), (["git", "head", "ls", "df"], 17))
+        # All 17 lead steps sum to the usage agy reported: its JSON covers the lead only.
+        self.assertEqual(alone["transcript_tokens"], dict(input=887582, cached=752978, output=19831))
 
     def test_codex_json_and_plain_text(self):
         row = self.log("OCIO2-codex.jsonl", agent="Astra", chore_type="implementation")
@@ -102,6 +107,7 @@ class MeasurementTests(unittest.TestCase):
         self.assertEqual(row["scripts_called"], ["cat", "git", "grep", "df", "head", "tail", "ls", "rg",
                                                  "mcp__codex_apps__github.get_pr_info"])
         self.assertIsNone(row["model_calls"])  # Codex reports no per-call count
+        self.assertNotIn("transcript_tokens", row)
         plain = self.root / "plain.log"
         plain.write_bytes(b"tokens used\n1\n" + (FIXTURES / "AS-01.txt").read_bytes())
         row = self.log("plain.log", files=[plain])
