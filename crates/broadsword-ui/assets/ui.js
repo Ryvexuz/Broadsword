@@ -123,16 +123,29 @@ const detail = (name, text) =>
   `<details><summary>${name}</summary><div class="detail">${text}</div></details>`;
 const latestWave = () => data.review.waves.filter((w) => w.value?.survey).sort((a, b) => b.time - a.time)[0];
 const surveyDateInfo = (wave) => {
-  const recorded = wave?.value?.survey?.date;
-  if (recorded)
+  const survey = wave?.value?.survey;
+  const recorded = survey?.date;
+  const inferred = survey?.date_inferred === true;
+  if (recorded) {
+    const label = inferred ? `${recorded} (inferred)` : recorded;
+    const short = inferred ? `${recorded}, inferred` : recorded;
     return {
-      label: recorded,
-      tag: `${recorded} survey`,
-      historic: `Historical (${recorded})`,
+      label,
+      short,
+      inferred,
+      tip: inferred
+        ? "Date inferred from the STATE.md wave header and HH:MM line clocks (not an inline survey date)."
+        : "",
+      tag: `${label} survey`,
+      historic: `Historical (${short})`,
     };
+  }
   const updatedLabel = `STATE.md updated ${shortDate(wave?.time)}`;
   return {
     label: updatedLabel,
+    short: updatedLabel,
+    inferred: false,
+    tip: "",
     tag: updatedLabel,
     historic: `Historical (${updatedLabel})`,
   };
@@ -266,7 +279,7 @@ function hero() {
   return `<section class="card hero">${landscape}<div class="hero-inner"><div class="ring">
     <svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="53"/><circle class="arc" cx="60" cy="60" r="53" pathLength="100" stroke-dasharray="${percent || 0} 100"/></svg>
     <strong>${percent == null ? "—" : percent.toFixed(1)}<small>%</small></strong><span>Pass rate</span></div>
-    <div class="reading"><div class="eyebrow">Linux port <i></i> Historical ${esc(wave.source.split("/")[1].replace("team-wave", "Wave "))} survey · ${esc(info.label)}</div>
+    <div class="reading"><div class="eyebrow"${info.tip ? ` title="${esc(info.tip)}"` : ""}>Linux port <i></i> Historical ${esc(wave.source.split("/")[1].replace("team-wave", "Wave "))} survey · ${esc(info.label)}</div>
     <h2>Desktop Studio</h2><div class="stats"><span>${icon("check", 16)}${v.passed} passed</span><span>${icon("fail", 16)}${v.failed} failed</span></div>
     ${link("tests", "Inspect results")}</div></div>${file(wave)}</section>`;
 }
@@ -674,10 +687,10 @@ function tests() {
           title(
             "tests",
             "Desktop Studio · Historical survey",
-            badge("Historical · " + surveyInfo.label, "amber"),
+            badge("Historical · " + surveyInfo.label, "amber", surveyInfo.tip),
           ),
-          `<div class="numbers"><div>${num(survey.passed + survey.failed)}<p>Tests reported</p></div><div class="green">${num(survey.passed)}<p>Passed</p></div><div class="amber">${num(survey.failed)}<p>Failed (${esc(surveyInfo.label)})</p></div></div>
-      <p>${esc(survey.scope)}</p>${survey.classes.map((c) => row(esc(c.label), `<meter class="amber" min="0" max="${survey.failed}" value="${c.count}" aria-label="Share of historical failures"></meter>${badge(c.count + " failed · " + surveyInfo.label, "amber")}`)).join("")}`,
+          `<div class="numbers"><div>${num(survey.passed + survey.failed)}<p>Tests reported</p></div><div class="green">${num(survey.passed)}<p>Passed</p></div><div class="amber">${num(survey.failed)}<p>Failed (${esc(surveyInfo.short)})</p></div></div>
+      <p>${esc(survey.scope)}</p>${survey.classes.map((c) => row(esc(c.label), `<meter class="amber" min="0" max="${survey.failed}" value="${c.count}" aria-label="Share of historical failures"></meter>${badge(c.count + " failed · " + surveyInfo.label, "amber", surveyInfo.tip)}`)).join("")}`,
           file(wave),
         )
       : hero()) +

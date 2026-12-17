@@ -86,8 +86,13 @@ const FULL_MONTHS: [&str; 12] = [
 const TIMEZONES: [&str; 14] = [
     "UTC", "GMT", "PST", "PDT", "MST", "MDT", "CST", "CDT", "EST", "EDT", "PT", "MT", "CT", "ET",
 ];
-// Backward clock steps smaller than 6 hours are treated as out-of-order entries on the
-// same day rather than midnight rollovers.
+// Heuristic limit for HH:MM-only STATE.md entries: backward clock steps smaller than 6 hours
+// are treated as out-of-order entries on the same day rather than midnight rollovers. Because
+// bare HH:MM timestamps carry no calendar date, this cannot distinguish a same-day late entry
+// from a >18-hour gap crossing midnight (e.g. 23:00 followed by 18:00 the next day); such gaps
+// stay on the previous day unless a `# ... started <date>` header or an inline ISO date
+// (`YYYY-MM-DD`) on the survey line supplies the calendar date. All header/clock-derived dates
+// are emitted with `date_inferred: true` so the UI marks them as inferred.
 const MIDNIGHT_ROLLOVER_MIN_BACKWARD_MINS: u32 = 6 * 60;
 
 fn parse_month(token: &str) -> Option<u8> {
@@ -343,6 +348,9 @@ fn state(raw: &str) -> J {
             if tz_switched {
                 last_mins = Some(mins);
             } else {
+                // See MIDNIGHT_ROLLOVER_MIN_BACKWARD_MINS: bare HH:MM lines only roll the day
+                // forward on >= 6h backward jumps, so < 6h dips keep the high-water `last_mins`
+                // and cannot detect > 18h multi-hour overnight gaps without a new date header.
                 match last_mins {
                     Some(prev) if mins < prev => {
                         if prev - mins >= MIDNIGHT_ROLLOVER_MIN_BACKWARD_MINS {
@@ -1049,6 +1057,22 @@ mod tests {
             Some(&J::Bool(false))
         );
 
+        // Known limit of the 6-hour rollover heuristic: a <6h backward jump across a real day
+        // boundary (e.g. 23:00 -> 18:00 the next day) without a new `# ... started` header or
+        // inline ISO date stays on the prior day and remains flagged `date_inferred: true`.
+        let ambiguous_gap = state(&format!(
+            "# Wave 5 state (started 22:00 PST Dec 15)\n- 23:00 prep\n- 18:00 {}",
+            line.trim_start_matches("22:45 ")
+        ));
+        assert_eq!(
+            field(ambiguous_gap.get("survey").unwrap(), "date"),
+            "Dec 15, 18:00 PST"
+        );
+        assert_eq!(
+            ambiguous_gap.get("survey").unwrap().get("date_inferred"),
+            Some(&J::Bool(true))
+        );
+
         // Lowercase prose words like "may" / "mar" in a `#` header must not be read as months,
         // and a capitalized "May" not followed by a day must not block parsing a real date later.
         assert_eq!(
@@ -1062,6 +1086,36 @@ mod tests {
         assert_eq!(
             field(prose_then_date.get("survey").unwrap(), "date"),
             "Dec 15, 22:45 PST"
+        );
+    }
+
+    #[test]
+    fn ui_marks_inferred_survey_dates() {
+        let ui_js = include_str!("../assets/ui.js");
+        let helper = ui_js
+            .split_once("const surveyDateInfo = (wave) => {")
+            .expect("ui.js defines surveyDateInfo")
+            .1
+            .split_once("const sdkOk =")
+            .expect("surveyDateInfo ends before sdkOk")
+            .0;
+        assert!(
+            helper.contains("date_inferred"),
+            "surveyDateInfo must read survey.date_inferred from the API: {helper}"
+        );
+        assert!(
+            helper.contains("(inferred)") && helper.contains(", inferred"),
+            "surveyDateInfo must visibly mark inferred dates: {helper}"
+        );
+        assert!(
+            ui_js.contains("surveyDateInfo(wave)"),
+            "UI survey views must format dates via surveyDateInfo"
+        );
+        // Verify all three survey rendering sites (hero, priorities, tests) use surveyDateInfo.
+        assert_eq!(
+            ui_js.matches("surveyDateInfo(wave)").count(),
+            3,
+            "expected hero(), priorities(), and tests() to format survey dates via surveyDateInfo"
         );
     }
     #[test]
