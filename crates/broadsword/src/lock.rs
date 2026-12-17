@@ -434,7 +434,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_child_forked_mid_wait_does_not_keep_the_finished_waiter_queued() {
-        use std::io::{Read, Write};
+        use std::io::Read;
         use std::os::unix::process::CommandExt;
         let d = dir("fork-lease");
         let path = d.join("build.lock");
@@ -443,25 +443,48 @@ mod tests {
         let waiter = std::thread::spawn(move || {
             acquire_priority(&waiting, Duration::from_secs(60), Priority::Agent, &busy)
         });
-        // Wait for the waiter's marker: a held one, not the holder's stale marker awaiting removal.
+        // Wait for the waiter's own agent marker to be held. The holder's stale `h-` marker is briefly locked while a
+        // scan probes it before removal, so only `a-` markers count, and only a real WouldBlock means held.
         let registered = || {
             std::fs::read_dir(d.join("build.lock.waiters"))
                 .unwrap()
                 .flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with("a-"))
                 .any(|e| {
                     File::open(e.path()).is_ok_and(|f| match f.try_lock() {
                         Ok(()) => f.unlock().map(|_| false).unwrap(),
-                        Err(_) => true,
+                        Err(TryLockError::WouldBlock) => true,
+                        Err(TryLockError::Error(e)) => panic!("cannot probe {e}"),
                     })
                 })
         };
+        let deadline = Instant::now() + Duration::from_secs(30);
         while !registered() {
+            if waiter.is_finished() {
+                let early = waiter.join().unwrap().map(|_| "a lock");
+                panic!("the waiter returned before registering: {early:?}");
+            }
+            assert!(Instant::now() < deadline, "the waiter never registered");
             std::thread::sleep(POLL);
         }
         // The child signals once forked, then stays between fork and exec until released.
         let (forked_r, forked_w) = std::io::pipe().unwrap();
         let (release_r, release_w) = std::io::pipe().unwrap();
-        let mut cmd = std::process::Command::new("true");
+        // Releases the parked child on every exit path, unwinding included: its pre-exec copy of the write end means
+        // dropping ours alone never delivers EOF.
+        struct Release(std::io::PipeWriter);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                let _ = self.0.write_all(b"r");
+            }
+        }
+        let release = Release(release_w);
+        let cfg = crate::config::Config::from_text(
+            &crate::config::Config::default_test_toml(),
+            Path::new("p"),
+        )
+        .unwrap();
+        let mut cmd = crate::scrub::command(&cfg, "true");
         // SAFETY: the hook only reads and writes pipes already open; it does not allocate or take locks.
         unsafe {
             cmd.pre_exec(move || {
@@ -474,7 +497,7 @@ mod tests {
         drop(holder);
         drop(waiter.join().unwrap().unwrap());
         let probe = acquire_priority(&path, Duration::ZERO, Priority::Agent, &busy);
-        (&release_w).write_all(b"r").unwrap();
+        drop(release);
         assert!(child.join().unwrap().unwrap().success());
         assert!(probe.is_ok(), "{:?}", probe.err());
         drop(probe);
