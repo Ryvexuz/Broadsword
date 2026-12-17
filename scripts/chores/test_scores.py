@@ -3,6 +3,7 @@ import os
 from unittest.mock import patch
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 import shutil
@@ -13,6 +14,9 @@ if not __package__:  # `discover -s scripts/chores` without `-t scripts`; see _d
 from statistics import median
 
 from . import log_job, scoreboard
+from ._common import Run
+from .scores import _overlap
+from .usage import append_live
 from ._ranges import bootstrap, median_range, rate_difference, wilson
 from .test_usage import FIXTURES
 from .test_transcript import AGY, CLAUDE, CODEX
@@ -209,7 +213,8 @@ class RolloutTests(unittest.TestCase):
     def test_staged_rollout(self):
         result, text = self.score(stages=json.dumps(self.stages))
         self.assertEqual(result["counts"]["staged_jobs"], 6)
-        rows = [line.split(" | ") for line in text.splitlines() if line.startswith(("| 0 |", "| rg test |"))]
+        main, behaviour = text.split("### Staged rollout: behaviour per job")
+        rows = [line.split(" | ") for line in main.splitlines() if line.startswith(("| 0 |", "| rg test |"))]
         # One row group per chore type and agent; no stratum has both arms, so no delta is pooled.
         self.assertEqual([r[3:7] for r in rows],
                          [["implementation", "neon", "baseline", "1"],
@@ -220,14 +225,30 @@ class RolloutTests(unittest.TestCase):
                           ["writer-claude", "opus", "used", "0"], ["writer-claude", "opus", "not used", "1"]])
         self.assertEqual(rows[0][:3], ["| 0", self.sha[:12], "2026-12-17T05:00:00Z"])
         # GAP-10-pre: 907,413 tokens, 134,604 uncached; one job has no 95% median range.
-        self.assertEqual(rows[0][7:9], ["907,413 [n<6]", "134,604 [n<6]"])
-        self.assertEqual(rows[0][13:15], ["100.0% [20.7% to 100.0%]", "907,413 [n<6]"])  # Wilson for 1 of 1
+        self.assertEqual(rows[0][8:10], ["907,413 [n<6]", "134,604 [n<6]"])
+        self.assertEqual(rows[0][17:19], ["100.0% [20.7% to 100.0%]", "907,413 [n<6]"])  # Wilson for 1 of 1
+        self.assertEqual(rows[0][7], "scripts_called 1/1")  # Stage 0 baseline: coverage
+        # GAP-10: 19 planner steps (lead and member), 38 tool calls; no bs-cargo, so no lock wait.
+        self.assertEqual(rows[0][14:17], ["19.0 [n<6]", "38.0 [n<6]", "0.0 [n<6]"])
+        self.assertEqual(rows[1][7], "1/1 = 100.0% [20.7% to 100.0%]")  # astra adoption of rg
+        self.assertEqual(rows[2][7], "—")  # the not-used row
         # Astra (OCIO2, 4,575,414 tokens) uses rg; GAP-10 (neon) too; GAP-06b predates scripts_called.
-        self.assertEqual(rows[1][7], "4,575,414 [n<6]")
-        self.assertEqual(rows[5][7], "1,763,286 [n<6]")
+        self.assertEqual(rows[1][8], "4,575,414 [n<6]")
+        self.assertEqual(rows[5][8], "1,763,286 [n<6]")
+        # Codex without a rollout: no model requests; GAP-06b predates tool_calls and behaviour.
+        self.assertEqual(rows[1][14:16], ["—", "5.0 [n<6]"])
+        self.assertEqual(rows[5][14:16], ["—", "—"])
+        brows = [line.split(" | ") for line in behaviour.splitlines() if line.startswith("| rg test |")]
+        self.assertEqual(brows[0][1:5], ["implementation", "astra", "used", "1"])
+        self.assertEqual(brows[0][5:13], ["0.0 [n<6]", "0.0 [n<6]", "4.0 [n<6]", "0.0 [n<6]", "0.0 [n<6]",
+                                          "2.0 [n<6]", "—", "— |"])  # no rollout: cache and compaction unknown
+        # GAP-06b predates the counts.
+        self.assertIn("| rg test | implementation | neon | unknown | 0" + " | —" * 8 + " |", behaviour)
         self.assertEqual(rows[1][-1], "inconclusive: an arm has no jobs |")
         self.assertNotIn("%) [", text)  # no delta was computed
         self.assertIn("[ideas-ledger.md](ideas-ledger.md)", text)
+        self.assertIn("final Stage 0 to Stage 12 numbering of [stage-specs.md](../stage-specs.md)", text)
+        self.assertNotIn("(Revised stage order)", text)
         self.assertIn("Stage order in this plan file: 0; rg test.", text)
 
     def test_unresolved_stage_commit_is_pending(self):
@@ -243,7 +264,8 @@ class RolloutTests(unittest.TestCase):
         result, text = self.score(since="2026-12-17T06:00:00Z", window="3h", stages=self.stages)
         self.assertEqual(result["counts"]["window_jobs"], 5)
         self.assertIn("from 2026-12-17T06:00:00+00:00 to 2026-12-17T09:00:00+00:00", text)
-        table = {tuple(line.split(" | ")[:3]): line.split(" | ") for line in text.splitlines()
+        main = text.split("### Window: behaviour per job")[0]
+        table = {tuple(line.split(" | ")[:3]): line.split(" | ") for line in main.splitlines()
                  if line.startswith("| ") and " | " in line}
         neon = table[("| implementation", "neon", "2")]
         # GAP-10 907,413 and GAP-06b 1,763,286 tokens; uncached 134,604 and 125,656.
@@ -252,6 +274,9 @@ class RolloutTests(unittest.TestCase):
         self.assertIn(("| implementation", "all", "3"), table)
         self.assertIn(("| review", "opus", "1"), table)
         self.assertEqual(table[("| writer-claude", "opus", "1")][7:9], ["2.0 [n<6]", "—"])  # turns; no wall
+        # GAP-11: 6 model requests and 6 tool calls in the excerpt; no locking tool, so 0 lock wait.
+        self.assertEqual(table[("| writer-claude", "opus", "1")][9:12], ["6.0 [n<6]", "6.0 [n<6]", "0.0 [n<6]"])
+        self.assertIn("| writer-claude | opus | 1 | 0.0 [n<6] |", text)  # the behaviour table
         self.assertIn(("| all agent jobs", "all", "5"), table)
         self.assertNotIn("writer-* (all writer types)", text)  # only one writer type
         # The stage 0 interval (05:00-06:00) lies outside this window.
@@ -318,27 +343,129 @@ class StratifiedRolloutTests(unittest.TestCase):
         text = self.report()
         self.assertEqual(text, self.report())  # the bootstrap is seeded
         rows = {tuple(line.split(" | ")[4:6]): line.split(" | ") for line in text.splitlines()
-                if line.startswith("| 1 |")}
+                if line.startswith("| 1 | — |")}
         used, other = rows[("astra", "used")], rows[("astra", "not used")]
         self.assertEqual(used[6], "7")
-        self.assertEqual(used[7], "1,025 [1,000 to 1,050]")  # order-statistic range of 6 values
-        self.assertEqual(other[7], "2,025 [2,000 to 2,050]")
-        self.assertEqual(used[13], "100.0% [64.6% to 100.0%]")  # Wilson, 7 of 7
+        self.assertEqual(used[7], "7/13 = 53.8% [29.1% to 76.8%]")  # adoption of rg among astra's 13 jobs
+        self.assertEqual(used[8], "1,025 [1,000 to 1,050]")  # order-statistic range of 6 values
+        self.assertEqual(other[8], "2,025 [2,000 to 2,050]")
+        self.assertEqual(used[17], "100.0% [64.6% to 100.0%]")  # Wilson, 7 of 7
         # Tokens per success uses only rows with tokens and an outcome: 6,150 / 6, not / 7.
-        self.assertEqual(used[14].split(" [")[0], "1,025")
-        delta = used[15]
+        self.assertEqual(used[18].split(" [")[0], "1,025")
+        delta = used[19]
         self.assertTrue(delta.startswith("-1,000 (-49.4%) ["), delta)
         low, high = (float(x.replace(",", "")) for x in delta.split(" [")[1].rstrip("]").split(" to "))
         self.assertTrue(-1050 <= low <= high <= -950, delta)  # within the arms' median ranges
-        self.assertTrue(used[19].startswith("+0.0 pp ["), used[19])
-        self.assertTrue(used[20].startswith("-1,000 (-49.4%) ["), used[20])
-        self.assertEqual(used[21], "fewer tokens per success when used |")
-        self.assertEqual(rows[("neon", "used")][21], "inconclusive: an arm has no jobs |")
+        self.assertTrue(used[26].startswith("+0.0 pp ["), used[26])
+        self.assertTrue(used[27].startswith("-1,000 (-49.4%) ["), used[27])
+        self.assertEqual(used[28], "fewer tokens per success when used |")
+        self.assertEqual(rows[("neon", "used")][28], "inconclusive: an arm has no jobs |")
 
     def test_small_arms_are_inconclusive(self):
         self.target.write_text("".join(line + "\n" for line in self.target.read_text().splitlines()
                                        if 'T06:0' not in line or 'T06:05' in line))
         text = self.report()
         row = next(line.split(" | ") for line in text.splitlines() if line.startswith("| 1 | — | 2026-12-17T06:00:00Z | implementation | astra | used"))
-        self.assertTrue(row[15].endswith("[n<6]"), row[15])
-        self.assertEqual(row[21], "inconclusive: under 6 jobs with tokens and outcome in an arm |")
+        self.assertTrue(row[19].endswith("[n<6]"), row[19])
+        self.assertEqual(row[28], "inconclusive: under 6 jobs with tokens and outcome in an arm |")
+
+
+class LockWaitTests(unittest.TestCase):
+    """bs-cargo/bs-lock rows written by append_live(identify=True), the path locking.phase
+    uses, joined onto log_job rows of real recorded runs."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.target = self.root / "ledger.jsonl"
+        self.now = time.time()
+        self.enterContext(patch.dict(os.environ, BS_USAGE_LOG=str(self.target)))
+        for name in ("BS_JOB_ID", "BS_JOB_AGENT", "BS_JOB_MODEL", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID",
+                     "CODEX_SESSION_ID", "ANTIGRAVITY_SOURCE_METADATA"):
+            self.enterContext(patch.dict(os.environ, {name: ""}))
+            del os.environ[name]
+
+    def lock_row(self, branch, wait_s, **env):
+        repo = self.root / branch.replace("/", "_")
+        if not repo.exists():
+            init(repo)
+            git(repo, "checkout", "-qb", branch)
+        here = os.getcwd()
+        os.chdir(repo)
+        try:
+            with patch.dict(os.environ, env):
+                append_live(Run("bs-cargo", self.root), self.target, "cargo-test", "cargo test", 0, 1.0,
+                            identify=True, wait_s=wait_s, hold_s=1.0)
+        finally:
+            os.chdir(here)
+
+    def job(self, source, name, agent, kind, start, end, **options):
+        path = self.root / name
+        shutil.copy(FIXTURES / source, path)
+        path.with_suffix(".start").write_text(str(start))
+        path.with_suffix(".exit").write_text("0")
+        os.utime(path.with_suffix(".exit"), (end, end))
+        params = dict(claude_dir=CLAUDE, agy_dir=AGY, codex_dir=CODEX) | options
+        result = log_job(job_id=name.split(".")[0], agent=agent, model="model", chore_type=kind, files=[path],
+                         target=self.target, log_dir=self.root, **params)
+        self.assertTrue(result["ok"], result)
+
+    def test_lock_wait_by_session_branch_and_job_id(self):
+        session = "70087fcb-5f18-4d93-aa67-cfe4c983d8f9"  # GAP-11's Claude session
+        # A Codex orchestrator's thread leaks in; the opus branch picks the Claude session.
+        self.lock_row("linux/opus/GAP11-r", 12.5, CLAUDE_CODE_SESSION_ID=session,
+                      CODEX_THREAD_ID="01a2823f-d65a-7152-a35e-b07f1eb213ac")
+        self.lock_row("linux/neon/GAP10-r", 30.0)  # no session: the branch is the job id
+        self.lock_row("main", 2.0, BS_JOB_ID="OP-G10")
+        rows = [json.loads(line) for line in self.target.read_text().splitlines()]
+        self.assertEqual([(r["job_id"], r.get("job_source")) for r in rows],
+                         [(session, "CLAUDE_CODE_SESSION_ID"), ("linux/neon/GAP10-r", "branch"), ("OP-G10", "BS_JOB_ID")])
+        now = self.now
+        self.job("GAP-11.json", "GAP-11.json", "Opus", "writer-claude", now - 600, now + 300)
+        self.job("GAP-10.json", "GAP-10.json", "Neon", "implementation", now - 600, now + 300)
+        # The same branch an hour earlier: its run does not cover the lock row. No bs-cargo in
+        # its scripts_called, so its lock wait is 0.
+        self.job("GAP-10.json", "GAP10b.json", "Neon", "implementation", now - 7200, now - 3600)
+        self.job("OP-G10.json", "OP-G10.json", "Opus", "review", now - 600, now + 300)
+        self.job("OCIO2-codex.jsonl", "OCIO2.jsonl", "Astra", "implementation", now - 600, now + 300)
+        # No transcript: scripts_called is unknown, so no lock wait can be inferred.
+        self.job("GAP-11.json", "GAP11c.json", "Opus", "writer-claude", now - 600, now + 300,
+                 claude_dir=self.root / "none")
+        out = self.root / "scoreboard.md"
+        since = datetime.fromtimestamp(now - 3 * 3600, timezone.utc).isoformat()
+        result = scoreboard(target=self.target, repo=self.root / "main", output=out, log_dir=self.root,
+                            since=since, window="4h")
+        self.assertTrue(result["ok"], result)
+        main = out.read_text(encoding="utf-8").split("### Window: behaviour per job")[0]
+        table = {tuple(line.split(" | ")[:2]): line.split(" | ") for line in main.splitlines()
+                 if line.startswith("| ") and " | " in line}
+        self.assertEqual(table[("| writer-claude", "opus")][2], "2")
+        self.assertEqual(table[("| writer-claude", "opus")][11], "12.5 [n<6]")  # GAP11c is unknown
+        self.assertEqual(table[("| implementation", "neon")][11], "15.0 [n<6]")  # median of 30 and 0
+        self.assertEqual(table[("| review", "opus")][11], "2.0 [n<6]")
+        self.assertEqual(table[("| implementation", "astra")][11], "0.0 [n<6]")
+
+
+class OverlapTests(unittest.TestCase):
+    def test_heavy_overlap(self):
+        self.assertEqual(_overlap((0, 10), (5, 15)), 0.5)
+        self.assertEqual(_overlap((0, 10), (20, 30)), 0.0)
+        self.assertEqual(_overlap((0, 10), (2, 4)), 1.0)
+        self.assertIsNone(_overlap(None, (0, 1)))
+
+    def test_read_marks_heavily_overlapping_arms_inconclusive(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        target = root / "ledger.jsonl"
+        rows = []
+        for i in range(8):
+            for minute, called, tokens in ((i, ["rg"], 1000 + 40 * i), (20 + i, ["git"], 1030 + 40 * i)):
+                rows.append(dict(ts=f"2026-12-17T06:{minute:02d}:00Z", chore_type="implementation", agent="astra",
+                                 scripts_called=called, result="pass", exit_code=0,
+                                 tokens=dict(input=tokens, cached=0, output=0)))
+        target.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        out = root / "scoreboard.md"
+        result = scoreboard(target=target, repo=root, output=out, log_dir=root,
+                            landed={"implementation": "2026-12-17T06:00:00Z"}, stages=[dict(stage="1", landed_at="2026-12-17T06:00:00Z", marks=["rg"])])
+        self.assertTrue(result["ok"], result)
+        used = next(line for line in out.read_text(encoding="utf-8").splitlines()
+                    if line.startswith("| 1 | — |") and "| used |" in line)
+        self.assertRegex(used, r"inconclusive: arm ranges overlap heavily \(\d+% of the narrower range\) \|$")

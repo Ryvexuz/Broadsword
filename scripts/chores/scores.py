@@ -126,15 +126,89 @@ def _stats(kind: str, landed: str | None, period: str, rows: list[dict[str, Any]
     return f"| {kind} | {landed or '—'} | {period} | {len(rows)} | {seconds} | {total} | {rate} |"
 
 
+# Lock wait joined from bs-cargo and bs-lock rows onto agent job copies (_with_lock_wait).
+_LOCK = "_lock_wait_s"
+_LOCK_TOOLS = re.compile(r"^(?:bs-cargo|bs-lock)$|^python -m scripts\.chores\.(?:suite|cargo|locking|sdk)$"
+                         r"|check_suite|bs_cargo|bs_lock|pre_push_report|sdk_build")
+_SLACK_S = 60.0
+_LOCK_NOTE = ("Lock wait is the summed wait_s of bs-cargo and bs-lock rows attributed to the job: rows whose "
+              "job_id equals the job's job_id or session_id (BS_JOB_ID, or the agent session that ran bs-cargo), "
+              "or whose branch ends in the job id (linux/<agent>/<JOB>-r), with the same or no agent. Rows must "
+              f"fall inside the job's run (finish minus wall time, plus {_SLACK_S:.0f} s either side) when the "
+              "job has a wall time; branch matches always need one. A job with no attributed rows counts 0 when "
+              "its scripts_called shows no locking tool (bs-cargo, bs-lock, check_suite and the like), and is "
+              "unknown otherwise.")
+
+
+def _key(text: Any) -> str:
+    return re.sub(r"[^0-9a-z]", "", fold(text))
+
+
+def _branch_job(branch: str) -> str:
+    """linux/opus/GAP11-r -> gap11; linux/astra/AS-99-f -> as99."""
+    return _key(re.sub(r"-[A-Za-z]$", "", branch.rsplit("/", 1)[-1]))
+
+
+def _with_lock_wait(rows: list[dict[str, Any]], receipts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Agent job rows become copies with _LOCK set (see _LOCK_NOTE). receipts are the rows
+    before cargo test phases are merged, so both phases' waits count."""
+    locks = [r for r in receipts if not _agent_job(r) and isinstance(r.get("wait_s"), (int, float))
+             and not isinstance(r.get("wait_s"), bool)]
+    out = []
+    for row in rows:
+        if not _agent_job(row):
+            out.append(row)
+            continue
+        ids = {fold(row.get("job_id")), fold(row.get("session_id"))} - {""}
+        try:
+            end: datetime | None = _stamp(row["ts"])
+        except (KeyError, TypeError, ValueError):
+            end = None
+        wall = row.get("wall_s")
+        start = stop = None
+        if end is not None and isinstance(wall, (int, float)):
+            start = end - timedelta(seconds=wall + _SLACK_S)
+            stop = end + timedelta(seconds=_SLACK_S)
+        agent, job = fold(row.get("agent")), _key(row.get("job_id"))
+        waits, matched = 0.0, False
+        for lock in locks:
+            inside = start is not None and _within(lock, start, stop)
+            same = fold(lock.get("job_id")) in ids and (start is None or inside)
+            branch = (inside and bool(job) and isinstance(lock.get("branch"), str)
+                      and _branch_job(lock["branch"]) == job and fold(lock.get("agent")) in {"", agent})
+            if same or branch:
+                waits += lock["wait_s"]
+                matched = True
+        called = row.get("scripts_called")
+        value: float | None = waits if matched else None
+        if not matched and isinstance(called, list) and not any(_LOCK_TOOLS.search(str(c)) for c in called):
+            value = 0.0
+        out.append(dict(row, **{_LOCK: value}))
+    return out
+
+
 # Agent job medians: name, value of one row, format. Success is a rate, not a median.
 _MEASURES: list[tuple[str, Callable[[dict[str, Any]], Any], str]] = [
     ("tokens", _tokens, ",.0f"), ("uncached", _uncached, ",.0f"),
     ("cached", lambda r: (r.get("tokens") or {}).get("cached"), ",.0f"),
     ("output", lambda r: (r.get("tokens") or {}).get("output"), ",.0f"),
-    ("turns", lambda r: r.get("turns"), ",.1f"), ("wall_s", lambda r: r.get("wall_s"), ",.1f")]
+    ("turns", lambda r: r.get("turns"), ",.1f"), ("wall_s", lambda r: r.get("wall_s"), ",.1f"),
+    ("model_calls", lambda r: r.get("model_calls"), ",.1f"), ("tool_calls", lambda r: r.get("tool_calls"), ",.1f"),
+    ("lock_wait_s", lambda r: r.get(_LOCK), ",.1f")]
 _FORMATS = {name: fmt for name, _, fmt in _MEASURES} | {"success": ".1%", "per_success": ",.0f"}
 _COLUMNS = [name for name, _, _ in _MEASURES] + ["success", "per_success"]
-_DELTAS = ["tokens", "uncached", "turns", "wall_s", "success", "per_success"]
+_DELTAS = ["tokens", "uncached", "turns", "wall_s", "model_calls", "tool_calls", "lock_wait_s", "success",
+           "per_success"]
+# Per-job behaviour counts (MS0c rows; definitions in _behavior.py): name, value of one row, heading.
+_BEHAVIOR: list[tuple[str, Callable[[dict[str, Any]], Any], str]] = [
+    *((name, (lambda key: lambda r: (r.get("behavior") or {}).get(key))(name), head) for name, head in (
+        ("wait_calls", "Wait/poll calls"), ("empty_wait_yields", "Empty wait yields"),
+        ("reads_whole", "Whole-file reads"), ("reads_targeted", "Targeted reads"),
+        ("build_test_calls", "Build/test calls"), ("orientation_calls", "Orientation calls"))),
+    ("cache_miss_full", lambda r: r.get("cache_miss_full"), "Full cache misses"),
+    ("compaction_calls", lambda r: r.get("compaction_calls"), "Compactions")]
+# Arms whose tokens-per-success ranges share at least this much of the narrower range are inconclusive.
+HEAVY_OVERLAP = 0.5
 _RANGES = (f"Brackets give 95% ranges. Medians use the distribution-free order-statistic range, success "
            f"uses the Wilson interval, and tokens per success and every delta (except success, which uses "
            f"Newcombe's interval) use a bootstrap of {RESAMPLES} resamples from a fixed seed, so a ledger "
@@ -215,10 +289,24 @@ def _difference(name: str, used: dict[str, _Measure], other: dict[str, _Measure]
     return text + _span(span, min(len(a.sample), len(b.sample)), fmt), span
 
 
+def _overlap(a: Range | None, b: Range | None) -> float | None:
+    """Shared length of two ranges as a share of the narrower one (1.0 when one is a point inside the other)."""
+    if not a or not b:
+        return None
+    shared = min(a[1], b[1]) - max(a[0], b[0])
+    if shared < 0:
+        return 0.0
+    narrow = min(a[1] - a[0], b[1] - b[0])
+    return 1.0 if narrow <= 0 else shared / narrow
+
+
 def _read(used: dict[str, _Measure], other: dict[str, _Measure], spans: dict[str, Range | None]) -> str:
     """Plain reading of tokens per success (the ledger's headline measure) and success."""
     if min(len(used["per_success"].sample), len(other["per_success"].sample)) < SMALL:
         return f"inconclusive: under {SMALL} jobs with tokens and outcome in an arm"
+    shared = _overlap(used["per_success"].range, other["per_success"].range)
+    if shared is not None and shared >= HEAVY_OVERLAP:
+        return f"inconclusive: arm ranges overlap heavily ({shared:.0%} of the narrower range)"
     span = spans["per_success"]
     if span is None:
         return "inconclusive: no range for tokens per success"
@@ -270,7 +358,28 @@ def _stratum(row: dict[str, Any]) -> tuple[str, str]:
 
 
 _MEDIAN_HEADS = ("Median tokens | Median uncached | Median cached | Median output | Median turns "
-                 "| Median wall (s) | Success | Tokens per success")
+                 "| Median wall (s) | Median model requests | Median tool calls | Median lock wait (s) "
+                 "| Success | Tokens per success")
+_MEASURE_NOTE = ("Model requests are model_calls (Claude assistant messages, agy planner steps, Codex "
+                 "rollout requests) and tool calls are tool_calls, both from the job's transcript; use them "
+                 "rather than turns, which is the CLI's own count (1 per agy or Codex job).")
+_BEHAVIOR_HEADS = " | ".join(head for _, _, head in _BEHAVIOR)
+_BEHAVIOR_NOTE = ("Medians per job over rows that carry the counts (written since MS0c), with the same 95% "
+                  "ranges. Definitions are in scripts/chores/_behavior.py: wait/poll calls (sleep, tail -f, "
+                  "ScheduleWakeup, manage_task status, swarm_wait, Codex write_stdin ...), empty wait yields "
+                  "(a request with no tool call that is then woken by a background task or wake-up), whole-file "
+                  "vs targeted reads (offset/limit or line ranges), build/test calls, orientation calls before "
+                  "the first edit, full cache misses (at most 5% of 4,096+ input tokens cached, after a "
+                  "conversation's first request) and compactions (Codex and Claude; agy logs none).")
+
+
+def _behavior_cells(group: list[dict[str, Any]]) -> list[str]:
+    cells = [str(sum(1 for r in group if isinstance(r.get("behavior"), dict)))]
+    for _, value, _ in _BEHAVIOR:
+        values = _numbers(group, value)
+        cells.append(format(median(values), ",.1f") + _span(median_range(values), len(values), ",.1f")
+                     if values else "—")
+    return cells
 
 
 def _window(rows: list[dict[str, Any]], start: datetime | None, end: datetime | None) -> list[str]:
@@ -294,9 +403,13 @@ def _window(rows: list[dict[str, Any]], start: datetime | None, end: datetime | 
              "is input minus cached; output already includes reasoning. Tokens per success is the sum of "
              "tokens over jobs with both tokens and a known outcome, divided by those jobs' successes. "
              "Rows that pool agents or chore types mix CLIs whose turns differ in meaning.", "",
+             _MEASURE_NOTE + " " + _LOCK_NOTE, "",
              _RANGES, "",
              f"| Chore | Agent | Jobs | {_MEDIAN_HEADS} |",
-             "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
+             "|---|---|---:|" + "---:|" * len(_COLUMNS)]
+    behaviour = ["", "### Window: behaviour per job", "", _BEHAVIOR_NOTE, "",
+                 f"| Chore | Agent | Jobs with counts | {_BEHAVIOR_HEADS} |",
+                 "|---|---|---:|" + "---:|" * len(_BEHAVIOR)]
     def order(key: tuple[str, str]) -> tuple[int, str, int, str]:
         kind, agent = key
         return (kind == "all", "~" if kind == "writer-*" else kind, agent == "all", agent)
@@ -306,7 +419,8 @@ def _window(rows: list[dict[str, Any]], start: datetime | None, end: datetime | 
         if kind == "writer-*" and len({fold(r.get("chore_type")) for r in members}) < 2:
             continue  # the single writer type row already shows it
         lines.append(f"| {names[kind]} | {agent} | {len(members)} | " + " | ".join(_cells(_summary(members))) + " |")
-    return lines
+        behaviour.append(f"| {names[kind]} | {agent} | " + " | ".join(_behavior_cells(members)) + " |")
+    return lines + behaviour
 
 
 def _load(value: Any) -> Any:
@@ -364,6 +478,19 @@ def _uses(row: dict[str, Any], marks: list[str]) -> bool | None:
     return any(fold(m) in names or any(n.startswith(fold(m) + " ") for n in names) for m in marks)
 
 
+def _coverage(group: list[dict[str, Any]]) -> str:
+    """Jobs with scripts_called (any list, even empty) out of all jobs."""
+    known = sum(1 for r in group if isinstance(r.get("scripts_called"), list))
+    return f"scripts_called {known}/{len(group)}"
+
+
+def _adoption(used: int, known: int) -> str:
+    if not known:
+        return "—"
+    span = wilson(used, known)
+    return f"{used}/{known} = {used / known:.1%}" + (f" [{span[0]:.1%} to {span[1]:.1%}]" if span else "")
+
+
 def _staged(run: Run, repo: Location, stages: Any, rows: list[dict[str, Any]],
             start: datetime | None, end: datetime | None) -> list[str]:
     plan = _stage_list(run, repo, stages)
@@ -374,8 +501,9 @@ def _staged(run: Run, repo: Location, stages: Any, rows: list[dict[str, Any]],
     order = "; ".join(f"{s['stage']}" + (f" {s['name']}" if s.get("name") else "")
                       for s in sorted(plan, key=lambda s: s["position"]))
     lines = ["", "## Staged rollout", "",
-             "Ideas, variations and the revised stage order with its reasons: [ideas-ledger.md](ideas-ledger.md) "
-             f"(Revised stage order). Stage order in this plan file: {order}.", "",
+             "Stages use the final Stage 0 to Stage 12 numbering of [stage-specs.md](../stage-specs.md), which "
+             "supersedes earlier orders (including the revised stage order in the ideas ledger); ideas and "
+             f"variations: [ideas-ledger.md](ideas-ledger.md). Stage order in this plan file: {order}.", "",
              "Each stage covers agent jobs from its landing until the next stage lands, inside any window. "
              "Rows are per chore type and agent, because CLIs count turns differently and job types differ "
              "by an order of magnitude. Used means scripts_called names one of the stage's marks; unknown "
@@ -384,15 +512,27 @@ def _staged(run: Run, repo: Location, stages: Any, rows: list[dict[str, Any]],
              "not used within one chore type and agent; there is no pooled delta. Tokens per success is "
              "the sum of tokens over jobs with both tokens and a known outcome, divided by their successes. "
              "Pending means the stage has no landing yet; pending (commit not found) means its commit is "
-             "not in this repository.", "",
+             "not in this repository. Adoption, on the used row, is the share of the stratum's jobs with "
+             "scripts_called that called one of the stage's marks (Wilson range); a baseline row shows how "
+             "many jobs have scripts_called at all. Read is inconclusive when an arm has under "
+             f"{SMALL} jobs, when the arms' tokens-per-success ranges overlap by at least "
+             f"{HEAVY_OVERLAP:.0%} of the narrower range, or when the delta's range includes 0.", "",
+             _MEASURE_NOTE + " " + _LOCK_NOTE, "",
              _RANGES, "",
-             f"| Stage | Commit | Landed | Chore | Agent | Group | Jobs | {_MEDIAN_HEADS} | Δ tokens "
-             "| Δ uncached | Δ turns | Δ wall (s) | Δ success | Δ tokens per success | Read |",
-             "|---|---|---|---|---|---|---:|" + "---:|" * 8 + "---:|" * 6 + "---|"]
+             f"| Stage | Commit | Landed | Chore | Agent | Group | Jobs | Adoption | {_MEDIAN_HEADS} | Δ tokens "
+             "| Δ uncached | Δ turns | Δ wall (s) | Δ model requests | Δ tool calls | Δ lock wait (s) | Δ success "
+             "| Δ tokens per success | Read |",
+             "|---|---|---|---|---|---|---:|---:|" + "---:|" * len(_COLUMNS) + "---:|" * len(_DELTAS) + "---|"]
+    behaviour = ["", "### Staged rollout: behaviour per job", "", _BEHAVIOR_NOTE, "",
+                 f"| Stage | Chore | Agent | Group | Jobs with counts | {_BEHAVIOR_HEADS} |",
+                 "|---|---|---|---|---:|" + "---:|" * len(_BEHAVIOR)]
     none = ["—"] * len(_COLUMNS)
     blank = ["—"] * (len(_DELTAS) + 1)
-    def line(head: str, kind: str, agent: str, label: str, group: list[Any], cells: list[str], tail: list[str]) -> str:
-        return " | ".join([head, kind, agent, label, str(len(group))] + cells + tail) + " |"
+    def line(head: str, kind: str, agent: str, label: str, group: list[Any], cells: list[str], tail: list[str],
+             adoption: str = "—") -> str:
+        if group:
+            behaviour.append(" | ".join([f"| {stage['stage']}", kind, agent, label] + _behavior_cells(group)) + " |")
+        return " | ".join([head, kind, agent, label, str(len(group)), adoption] + cells + tail) + " |"
     for i, stage in enumerate(plan):
         landed = stage["landed_at"] or ("pending (commit not found)" if stage["unresolved"] else "pending")
         head = f"| {stage['stage']} | {str(stage.get('commit') or '—')[:12]} | {landed}"
@@ -409,7 +549,8 @@ def _staged(run: Run, repo: Location, stages: Any, rows: list[dict[str, Any]],
             lines.append(line(head, "—", "—", "baseline" if not stage["marks"] else "—", [], none, blank))
         for (kind, agent), group in sorted(strata.items()):
             if not stage["marks"]:
-                lines.append(line(head, names[kind], agent, "baseline", group, _cells(_summary(group)), blank))
+                lines.append(line(head, names[kind], agent, "baseline", group, _cells(_summary(group)), blank,
+                                  _coverage(group)))
                 continue
             split: dict[bool | None, list[dict[str, Any]]] = {True: [], False: [], None: []}
             for row in group:
@@ -423,13 +564,15 @@ def _staged(run: Run, repo: Location, stages: Any, rows: list[dict[str, Any]],
                     text, spans[name] = _difference(name, used, other)
                     texts.append(text)
                 tail = texts + [_read(used, other, spans)]
-            lines.append(line(head, names[kind], agent, "used", split[True], _cells(used), tail))
+            lines.append(line(head, names[kind], agent, "used", split[True], _cells(used), tail,
+                              _adoption(len(split[True]), len(split[True]) + len(split[False]))))
             lines.append(line(head, names[kind], agent, "not used", split[False], _cells(other), blank))
             if split[None]:
                 lines.append(line(head, names[kind], agent, "unknown", split[None], _cells(_summary(split[None])), blank))
         if not stage["marks"] and len(strata) > 1:
-            lines.append(line(head, "all agent jobs", "all", "baseline", members, _cells(_summary(members)), blank))
-    return lines
+            lines.append(line(head, "all agent jobs", "all", "baseline", members, _cells(_summary(members)), blank,
+                              _coverage(members)))
+    return lines + behaviour
 
 
 @header("Counts included runs, chore types, known landing dates and archived duplicates, plus window_jobs "
@@ -494,6 +637,8 @@ def scoreboard(*, target: Location | None = None, repo: Location = ".",
             lines.append(_stats(kind, date, "Before", before))
             lines.append(_stats(kind, date, "After", after))
         start, end = _bounds(since, until, window)
+        if since or until or window or stages is not None:
+            rows = _with_lock_wait(rows, receipts)
         if since or until or window:
             lines += _window(rows, start, end)
             run.counts["window_jobs"] = sum(1 for r in rows if _agent_job(r) and _within(r, start, end))
