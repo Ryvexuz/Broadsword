@@ -17,3 +17,4 @@ from .repeats import find_repeats
 from .scores import scoreboard
 from .failure_summary import test_failure_summary
 from .pilot_accounting import ppm_accounting
+from .ppm_benchmark import run_ppm_benchmark

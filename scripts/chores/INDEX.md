@@ -477,3 +477,20 @@ CLI `python -m scripts.chores.pilot_accounting`
 |---|---|---|---|
 | `path` | `Location` | `required` | JSONL file of pilot accounting records or usage-log.jsonl rows. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
+
+## run_ppm_benchmark
+
+Replay unseen CI runs through current_agent, one_off_parser, and test_failure_summary.
+
+Three-path read-only PPM pilot benchmark (current_agent vs one_off_parser vs test_failure_summary) over unseen CI logs; writes full JSON report to log_path and optionally exports JSON/Markdown/JSONL to output_dir.
+
+CLI `python -m scripts.chores.ppm_benchmark`
+
+| Argument | Type | Default | Meaning |
+|---|---|---|---|
+| `manifest` | `Location \| None` | `None` | Path to unseen CI fixture manifest.json (defaults to scripts/chores/fixtures/ppm/benchmark_ci/manifest.json). |
+| `warm_passes` | `int` | `20` | In-process warm timing passes per job for p50/p95 warm latency. |
+| `cold_passes` | `int` | `1` | Fresh-process cold timing passes per job for p50/p95 cold latency (0 skips cold subprocess timing). |
+| `tokenizer` | `str` | `'auto'` | Payload token estimator: 'auto' (tiktoken o200k_base if installed else chars_div_4_ceil), 'o200k_base', or 'chars_div_4_ceil'. |
+| `output_dir` | `Location \| None` | `None` | Optional directory to write results.json, results.md, and accounting.jsonl (omitted = strictly read-only). |
+| `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
