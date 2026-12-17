@@ -251,6 +251,8 @@ class FailureSummaryControlledRustTests(unittest.TestCase):
     def _run_case(self, name: str, **kwargs) -> dict:
         entry = self.by_name[name]
         text = (RUST_DIR / entry["file"]).read_text(encoding="utf-8")
+        if "expected_suites" not in kwargs:
+            kwargs["expected_suites"] = ("unittests src/lib.rs",)
         rec = summarize_test_output(
             text,
             exit_status=kwargs.pop("exit_status", entry["exit_code"]),
@@ -273,6 +275,12 @@ class FailureSummaryControlledRustTests(unittest.TestCase):
         self.assertEqual(clean["counts"], {"passed": 2, "failed": 0, "ignored": 0, "skipped": 0})
         self.assertEqual(clean["failures"], [])
 
+        # Without suite inventory, a passing Rust log must NEVER return pass.
+        clean_no_inv = self._run_case("01_clean", expected_suites=None)
+        self.assertEqual(clean_no_inv["outcome"], "unknown")
+        self.assertEqual(clean_no_inv["coverage"], "unknown")
+        self.assertIn("rust_inventory_unchecked", clean_no_inv["anomalies"])
+
         one = self._run_case("02_one_failure")
         self.assertEqual(one["outcome"], "failure")
         self.assertEqual([f["id"] for f in one["failures"]], ["tests::beta_fails"])
@@ -280,13 +288,19 @@ class FailureSummaryControlledRustTests(unittest.TestCase):
         self.assertEqual(one["failures"][0]["suite"], "unittests src/lib.rs")
         self.assertGreaterEqual(len(one["failures"][0]["evidence_lines"]), 2)
 
+        # Known failure still returns failure even without suite inventory (coverage stays unknown).
+        one_no_inv = self._run_case("02_one_failure", expected_suites=None)
+        self.assertEqual(one_no_inv["outcome"], "failure")
+        self.assertEqual(one_no_inv["coverage"], "unknown")
+        self.assertIn("rust_inventory_unchecked", one_no_inv["anomalies"])
+
         two = self._run_case("03_two_failures")
         self.assertEqual(two["outcome"], "failure")
         self.assertEqual({f["id"] for f in two["failures"]}, {"tests::beta_fails", "tests::gamma_fails"})
 
-        e0308 = self._run_case("04_compile_error_e0308")
-        self.assertIn(e0308["outcome"], ("failure", "unknown"))
-        self.assertNotEqual(e0308["outcome"], "pass")
+        e0308 = self._run_case("04_compile_error_e0308", expected_suites=None)
+        self.assertEqual(e0308["outcome"], "failure")
+        self.assertEqual(e0308["coverage"], "unknown")
         self.assertEqual([f["id"] for f in e0308["failures"]], ["error[E0308]"])
 
         ignored = self._run_case("05_ignored_test")
@@ -308,16 +322,117 @@ class FailureSummaryControlledRustTests(unittest.TestCase):
         self.assertEqual(rerun["coverage"], "complete")
         self.assertEqual(rerun["previous_failures"], one["failures"])
 
+    def test_nits_and_edge_cases(self) -> None:
+        # Nit 7: importing this test module must not shadow the exported chore callable.
+        import importlib
+        chores_pkg = importlib.import_module(__package__)
+        self.assertTrue(callable(chores_pkg.test_failure_summary))
+        self.assertIs(chores_pkg.test_failure_summary, test_failure_summary)
+
+        # Nit 1: Python separator check ignores stray ERROR/FAIL lines printed inside test stdout.
+        py_with_stray = (
+            "test_logging (test_demo.DemoTest) ... ERROR: fake_test (test_demo.DemoTest)\n"
+            "ok\n"
+            "----------------------------------------------------------------------\n"
+            "Ran 1 test in 0.001s\n\n"
+            "OK\n"
+        )
+        rec_py = summarize_test_output(py_with_stray, exit_status=0, lane="python-scripts")
+        self.assertEqual(rec_py["outcome"], "pass")
+        self.assertEqual(rec_py["failures"], [])
+
+        # Nit 2: When multiple crates compile and artifact path does not identify the crate,
+        # do not fall back to the last compiled dependency crate.
+        multi_dep = (
+            "   Compiling dep_alpha v0.1.0\n"
+            "   Compiling dep_beta v0.2.0\n"
+            "     Running tests/custom.rs (target/debug/deps/custom-deadbeef01)\n"
+            "\n"
+            "running 1 test\n"
+            "test t1 ... FAILED\n"
+            "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n"
+        )
+        rec_dep = summarize_test_output(
+            multi_dep, exit_status=101, expected_suites=("tests/custom.rs",), lane="build-test"
+        )
+        self.assertEqual(rec_dep["outcome"], "failure")
+        self.assertIsNone(rec_dep["suites"][0]["crate"])
+        self.assertIsNone(rec_dep["failures"][0]["crate"])
+
+        # Compile error with multiple compiled crates uses Cargo's `could not compile` crate name.
+        multi_ce = (
+            "   Compiling dep_alpha v0.1.0\n"
+            "   Compiling my_real_crate v0.1.0\n"
+            "   Compiling dep_gamma v0.3.0\n"
+            "error[E0308]: mismatched types\n"
+            "error: could not compile `my_real_crate` (lib test) due to 1 previous error\n"
+        )
+        rec_ce = summarize_test_output(multi_ce, exit_status=101, lane="build-test")
+        self.assertEqual(rec_ce["outcome"], "failure")
+        self.assertEqual(rec_ce["failures"][0]["crate"], "my_real_crate")
+
+        # Nit 3: Full GitHub Actions job logs with multiple distinct ##[group]Run steps
+        # (including two non-test actions/checkout steps, as in ci.yml) parse cleanly.
+        clean_text = (RUST_DIR / "01_clean.log").read_text(encoding="utf-8")
+        full_job = (
+            "##[group]Run actions/checkout@11bd7190\n"
+            "checked out Broadsword\n"
+            "##[endgroup]\n"
+            "##[group]Run actions/checkout@11bd7190\n"
+            "checked out Forge\n"
+            "##[endgroup]\n"
+            "##[group]Run cargo fmt --check\n"
+            "##[endgroup]\n"
+            "##[group]Run cargo test --lib\n"
+            + clean_text
+            + "\n##[endgroup]\n"
+            "##[group]Run echo done\n"
+            "done\n"
+            "##[endgroup]\n"
+        )
+        rec_full = summarize_test_output(
+            full_job, exit_status=0, expected_suites=("unittests src/lib.rs",), lane="build-test"
+        )
+        self.assertEqual(rec_full["outcome"], "pass")
+        self.assertEqual(rec_full["coverage"], "complete")
+        self.assertEqual(rec_full["anomalies"], [])
+
+        # Nit 4: Test binary crash (SIGSEGV / signal 11) counts as concrete failure evidence.
+        crash_log = (
+            "   Compiling ppm_crash v0.1.0 (/tmp/ppm/crash)\n"
+            "     Running unittests src/lib.rs (/tmp/target/debug/build/ppm_crash/abcdef1234/out/ppm_crash-abcdef1234)\n"
+            "\n"
+            "running 2 tests\n"
+            "test tests::ok_first ... ok\n"
+            "error: test failed, to rerun pass `--lib`\n\n"
+            "Caused by:\n"
+            "  process didn't exit successfully: `/tmp/target/debug/build/ppm_crash/abcdef1234/out/ppm_crash-abcdef1234` (signal: 11, SIGSEGV: invalid memory reference)\n"
+        )
+        rec_crash = summarize_test_output(
+            crash_log, exit_status=101, expected_suites=("unittests src/lib.rs",), lane="build-test"
+        )
+        self.assertEqual(rec_crash["outcome"], "failure")
+        self.assertEqual(rec_crash["coverage"], "unknown")
+        self.assertEqual(len(rec_crash["failures"]), 1)
+        self.assertEqual(rec_crash["failures"][0]["kind"], "crash")
+        self.assertEqual(rec_crash["failures"][0]["crate"], "ppm_crash")
+        self.assertEqual(rec_crash["failures"][0]["suite"], "unittests src/lib.rs")
+        # Contradiction (exit_status=0 with a crash) returns unknown, never pass.
+        rec_crash_zero = summarize_test_output(
+            crash_log, exit_status=0, expected_suites=("unittests src/lib.rs",), lane="build-test"
+        )
+        self.assertEqual(rec_crash_zero["outcome"], "unknown")
+
 
 class FailureSummaryChallengeTests(unittest.TestCase):
-    """850 mechanically derived challenge inputs from the 33 real CI logs; none may return pass."""
+    """1,334 mechanically derived challenge inputs from the 33 real CI logs; none may return pass."""
 
     @classmethod
     def setUpClass(cls) -> None:
         cls.manifest = json.loads((CI_DIR / "manifest.json").read_text(encoding="utf-8"))
         cls.texts = {e["file"]: _read_ci(e) for e in cls.manifest}
 
-    def test_850_mechanical_challenge_cases_never_return_pass(self) -> None:
+    def test_1334_mechanical_challenge_cases_never_return_pass(self) -> None:
         rust_entries = [e for e in self.manifest if e["lane"] == "build-test"]
         py_entries = [e for e in self.manifest if e["lane"] != "build-test"]
         self.assertEqual(len(rust_entries), 11)
@@ -341,18 +456,39 @@ class FailureSummaryChallengeTests(unittest.TestCase):
                 )
                 record("missing_rust_summary", rec, f"{e['file']} drop L{idx + 1}")
 
-        # 2. 242 early stops (11 logs * 22 cut points before final suite completes)
+        # 2. 242 mid-suite early stops (11 logs * 22 cut points right after `running N tests`)
         for e in rust_entries:
             lines = normalize_lines(self.texts[e["file"]])
             run_indices = [i for i, l in enumerate(lines) if re.match(r"^running \d+ tests?$", l)]
             self.assertEqual(len(run_indices), 23)
             for cut_idx in run_indices[1:]:
-                # Stop right after the running header (mid-run) or right before it (incomplete inventory)
+                # Stop right after the running header (leaves an unclosed suite).
                 truncated_log = "\n".join(lines[: cut_idx + 1])
                 rec = summarize_test_output(
                     truncated_log, expected_suites=EXPECTED_RUST_SUITES, lane="build-test"
                 )
-                record("early_stop", rec, f"{e['file']} cut L{cut_idx + 1}")
+                record("early_stop_mid_suite", rec, f"{e['file']} cut L{cut_idx + 1}")
+
+        # 2b. 242 suite-boundary cuts WITH inventory (11 logs * 22 cuts right after `test result: ok.`)
+        # 2c. 242 suite-boundary cuts WITHOUT inventory (11 logs * 22 cuts right after `test result: ok.`)
+        for e in rust_entries:
+            lines = normalize_lines(self.texts[e["file"]])
+            res_indices = [i for i, l in enumerate(lines) if l.startswith("test result: ok.")]
+            self.assertEqual(len(res_indices), 23)
+            for res_idx in res_indices[:-1]:
+                boundary_log = "\n".join(lines[: res_idx + 1])
+                rec_with = summarize_test_output(
+                    boundary_log, expected_suites=EXPECTED_RUST_SUITES, lane="build-test"
+                )
+                record("early_stop_boundary_with_inventory", rec_with, f"{e['file']} boundary+inv L{res_idx + 1}")
+                self.assertEqual(rec_with["coverage"], "unknown")
+
+                rec_without = summarize_test_output(
+                    boundary_log, expected_suites=None, lane="build-test"
+                )
+                record("early_stop_boundary_no_inventory", rec_without, f"{e['file']} boundary-noinv L{res_idx + 1}")
+                self.assertEqual(rec_without["coverage"], "unknown")
+                self.assertIn("rust_inventory_unchecked", rec_without["anomalies"])
 
         # 3. 231 single test outcomes flipped to FAILED with unchanged totals (11 logs * 21 non-empty suites)
         for e in rust_entries:
@@ -466,8 +602,21 @@ class FailureSummaryChallengeTests(unittest.TestCase):
         for label, txt, kw in focused_cases:
             record("focused_duplicates_mixed", summarize_test_output(txt, **kw), label)
 
+        expected_category_outcomes = {
+            "missing_rust_summary": {"unknown": 253},
+            "early_stop_mid_suite": {"unknown": 242},
+            "early_stop_boundary_with_inventory": {"unknown": 242},
+            "early_stop_boundary_no_inventory": {"unknown": 242},
+            "flipped_rust_outcome": {"failure": 231},
+            "damaged_python": {"failure": 4, "unknown": 84},
+            "exit_or_transport": {"unknown": 16},
+            "focused_duplicates_mixed": {"failure": 2, "unknown": 18},
+        }
+        actual_category_outcomes = {k: dict(v) for k, v in outcomes_by_category.items()}
+        self.assertEqual(actual_category_outcomes, expected_category_outcomes)
+
         total_cases = sum(sum(c.values()) for c in outcomes_by_category.values())
-        self.assertEqual(total_cases, 850)
+        self.assertEqual(total_cases, 1334)
         total_pass = sum(c["pass"] for c in outcomes_by_category.values())
         self.assertEqual(total_pass, 0)
 

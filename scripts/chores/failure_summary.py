@@ -40,6 +40,11 @@ _RUST_STDOUT_HEAD_RE = re.compile(r"^---- (.+?) stdout ----$")
 _RUST_COMPILE_ERR_RE = re.compile(
     r"^(?:error\[(?P<code>E\d+)\]:\s*(?P<msg>.*)|error:\s+(?P<cargo>could not compile `[^`]+`.*|aborting due to \d+ previous error.*))$"
 )
+_CARGO_COULD_NOT_COMPILE_RE = re.compile(r"^error:\s+could not compile `([^`]+)`")
+_RUST_CRASH_RE = re.compile(
+    r"^\s*process didn't exit successfully:\s*`?([^`(]+?)`?\s*\(([^)]*(?:signal[: ]+\d+|SIG[A-Z0-9]+|STATUS_[A-Z0-9_]+|0xc000[0-9a-f]+)[^)]*)\)",
+    re.IGNORECASE,
+)
 _RUST_EXPLICIT_SKIP_RE = re.compile(r"^SKIPPED\s+(.+)$")
 
 _PY_RAN_LINE_RE = re.compile(r"^Ran (\d+) tests?(?:\s+in\s+(.*))?$")
@@ -47,6 +52,7 @@ _PY_STATUS_LINE_RE = re.compile(r"^(OK|FAILED)(?:\s*\(([^)\n]*)\))?\s*$")
 _PY_MALFORMED_STATUS_RE = re.compile(r"^(OK|FAILED)\s*\([^)]*$")
 _PY_FAILURE_HEAD_RE = re.compile(r"^(FAIL|ERROR):\s+(\S+)\s+\(([^)]+)\)\s*$")
 _PY_SEP_LINE = "=" * 70
+_PY_DASH_LINE = "-" * 70
 
 _ATTEMPT_MARKER_RE = re.compile(
     r"^(?:##\[group\]Run\s+|===\s*attempt\s+|run_attempt\s*[:=]\s*)(.+)$",
@@ -83,7 +89,7 @@ def _crate_from_artifact(artifact: str | None, fallback_crates: list[str]) -> st
             return stem
     if len(fallback_crates) == 1:
         return fallback_crates[0]
-    return fallback_crates[-1] if fallback_crates else None
+    return None
 
 
 def _parse_rust(
@@ -170,7 +176,7 @@ def _parse_rust(
                 anomalies.append(f"unclosed_rust_suite:{active['suite']}")
             heading = pending_headings.popleft() if pending_headings else None
             suite_name = heading["suite"] if heading else f"rust-suite#{len(suites) + 1}"
-            crate = heading["crate"] if heading else (compiled_crates[-1] if compiled_crates else None)
+            crate = heading["crate"] if heading else (compiled_crates[0] if len(compiled_crates) == 1 else None)
             active = {
                 "runner": "rust",
                 "crate": crate,
@@ -310,17 +316,48 @@ def _parse_rust(
             failures_section_seen = 0
             continue
 
+        crash_m = _RUST_CRASH_RE.match(line)
+        if crash_m:
+            binary_path = crash_m.group(1).strip()
+            crash_reason = crash_m.group(2).strip()
+            crash_suite = active["suite"] if active is not None else None
+            crash_crate = (
+                active["crate"]
+                if active is not None
+                else _crate_from_artifact(binary_path, compiled_crates)
+            )
+            record_failure(
+                f"process_crash({crash_reason})",
+                kind="crash",
+                crate=crash_crate,
+                suite=crash_suite,
+                line_no=lineno,
+                heading=line.strip(),
+            )
+            if active is not None:
+                active["complete"] = False
+                active["status"] = "crashed"
+                suites.append(active)
+                anomalies.append(f"crashed_rust_suite:{active['suite']}")
+                active = None
+                in_failures_list = False
+                failures_section_seen = 0
+            continue
+
         # Compiler errors only outside an active libtest execution block, so
         # error lines printed by unit tests exercising error paths are ignored.
         if active is None:
             ce_m = _RUST_COMPILE_ERR_RE.match(line)
             if ce_m:
                 code = ce_m.group("code")
+                single_crate = compiled_crates[0] if len(compiled_crates) == 1 else None
+                could_not_m = _CARGO_COULD_NOT_COMPILE_RE.match(line)
+                failed_crate = could_not_m.group(1) if could_not_m else single_crate
                 if code:
                     compile_errors.append({
                         "id": f"error[{code}]",
                         "kind": "compile_error",
-                        "crate": compiled_crates[-1] if compiled_crates else None,
+                        "crate": single_crate,
                         "suite": None,
                         "lane": lane,
                         "line": lineno,
@@ -328,13 +365,17 @@ def _parse_rust(
                         "heading": line.strip(),
                     })
                 elif compile_errors:
+                    if failed_crate:
+                        for ce in compile_errors:
+                            if ce["crate"] is None:
+                                ce["crate"] = failed_crate
                     if lineno not in compile_errors[-1]["evidence_lines"]:
                         compile_errors[-1]["evidence_lines"].append(lineno)
                 else:
                     compile_errors.append({
                         "id": "compile_error",
                         "kind": "compile_error",
-                        "crate": compiled_crates[-1] if compiled_crates else None,
+                        "crate": failed_crate,
                         "suite": None,
                         "lane": lane,
                         "line": lineno,
@@ -386,9 +427,11 @@ def _parse_python(
     for lineno, line in enumerate(lines, 1):
         fm = _PY_FAILURE_HEAD_RE.match(line)
         if fm:
-            # Verify standard unittest separator line when present (or accept direct heading).
+            # Verify standard unittest block framing (`=`*70 above or `-`*70 below)
+            # so stray `ERROR: ... (...)` text inside test stdout is not misindexed.
             prev_is_sep = lineno >= 2 and lines[lineno - 2] == _PY_SEP_LINE
-            if prev_is_sep or fm.group(1) in ("FAIL", "ERROR"):
+            next_is_dash = lineno < len(lines) and lines[lineno] == _PY_DASH_LINE
+            if prev_is_sep or next_is_dash:
                 kind = "error" if fm.group(1) == "ERROR" else "fail"
                 test_id = f"{fm.group(2)} ({fm.group(3)})"
                 suite_name = fm.group(3).split(".", 1)[0]
@@ -490,16 +533,33 @@ def _detect_duplicate_or_mixed_attempts(
     if rust_suites and py_suites and lane is not None:
         found.append(f"mixed_runners_in_single_lane:{lane}")
     attempt_values: set[str] = set()
-    run_groups = 0
-    for line in lines:
+    run_group_counts: dict[str, int] = {}
+    test_run_groups: set[str] = set()
+    test_lines: set[int] = set()
+    for s in rust_suites:
+        for key in ("running_line", "result_line"):
+            if s.get(key) is not None:
+                test_lines.add(int(s[key]))
+    for s in py_suites:
+        for key in ("ran_line", "result_line"):
+            if s.get(key) is not None:
+                test_lines.add(int(s[key]))
+
+    current_run_group: str | None = None
+    for lineno, line in enumerate(lines, 1):
         m = _ATTEMPT_MARKER_RE.match(line)
-        if not m:
-            continue
-        if line.startswith("##[group]Run "):
-            run_groups += 1
-        else:
-            attempt_values.add(m.group(1).strip())
-    if run_groups > 1 or len(attempt_values) > 1:
+        if m:
+            if line.startswith("##[group]Run "):
+                cmd = m.group(1).strip()
+                current_run_group = cmd
+                run_group_counts[cmd] = run_group_counts.get(cmd, 0) + 1
+            else:
+                attempt_values.add(m.group(1).strip())
+        if lineno in test_lines and current_run_group is not None:
+            test_run_groups.add(current_run_group)
+
+    repeated_test_run_group = any(run_group_counts.get(g, 0) > 1 for g in test_run_groups)
+    if repeated_test_run_group or len(attempt_values) > 1:
         found.append("mixed_attempt_markers")
     return found
 
@@ -566,6 +626,13 @@ def summarize_test_output(
         }
         if missing:
             anomalies.append(f"missing_expected_suites:{len(missing)}")
+        if rust_suites and not exp_norm:
+            anomalies.append("empty_expected_suites")
+    elif rust_suites:
+        # Rust/Cargo runs multiple test binaries sequentially; without checking an
+        # expected suite inventory, a log cut cleanly after `test result: ok.` is
+        # indistinguishable from a full run and must never return `pass`.
+        anomalies.append("rust_inventory_unchecked")
 
     if is_truncated and not inventory_complete:
         anomalies.append("truncated_without_complete_inventory")
@@ -616,6 +683,7 @@ def summarize_test_output(
         and parse_error is None
         and counts["passed"] > 0
         and not anomalies
+        and (not rust_suites or inventory_complete)
         and (exit_status is None or exit_status == 0)
     ):
         outcome = "pass"
