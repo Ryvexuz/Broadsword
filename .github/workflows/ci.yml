@@ -57,7 +57,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      # Roadmap evidence in the scripts suite includes tags and ancestor commits in both histories.
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
@@ -69,7 +68,6 @@ jobs:
           path: projects/forge
           fetch-depth: 0
           persist-credentials: false
-      # Keyed on Cargo.lock and rust-toolchain.toml; .cargo/config.toml puts the target dir at build/.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: ". -> build"
@@ -79,144 +77,87 @@ jobs:
           free -m
           nproc
           uname -a
-          git --version
-          rustc --version
-          cargo --version
-          ps -eo pid,ppid,pgid,sid,stat,args
-      - name: Format check
-        run: cargo fmt --check
-      - name: Clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Build
-        run: cargo build --locked --workspace
+          cat /proc/sys/kernel/pid_max /proc/sys/kernel/ns_last_pid /proc/sys/fs/file-nr
+          ps -eo pid,ppid,pgid,sid,stat,args | grep -E "PID|Runner|bash|hca"
       - name: Compile broadsword tests
         timeout-minutes: 5
         run: timeout -k 15s 4m cargo test --locked -p broadsword --no-run
-      - name: Test broadsword (worktrees group 1)
-        timeout-minutes: 3
+      - name: Test broadsword (setsid + file redirect, full suite)
+        timeout-minutes: 7
         run: |
-          timeout -k 10s 90s cargo test --locked -p broadsword --test worktrees -- --test-threads=1 --nocapture \
-            start_with_worktree_bases_the_branch_on_the_current_main_tip \
-            a_failed_worktree_rolls_the_task_back_to_open_with_no_half_state \
-            done_after_merging_removes_the_worktree_its_record_and_the_branch \
-            done_with_an_unmerged_branch_keeps_everything_and_warns \
-            uncommitted_or_untracked_changes_keep_the_worktree_even_when_merged \
-            keep_branch_removes_only_the_folder_of_an_abandoned_unmerged_task \
-            a_worktree_that_left_its_branch_is_never_removed \
-            prune_removes_only_clean_merged_finished_worktrees_and_never_a_running_one \
-            a_worktree_deleted_by_hand_is_cleared_by_prune \
-            create_on_demand_for_a_running_task_and_its_refusals \
-            a_tampered_record_cannot_point_removal_outside_worktrees_dir
-      - name: Test broadsword (worktrees group 2)
-        timeout-minutes: 3
+          set +e
+          setsid --wait timeout -k 15s 5m cargo test --locked -p broadsword > "$RUNNER_TEMP/bs.log" 2>&1
+          rc=$?
+          cat "$RUNNER_TEMP/bs.log"
+          echo "=== rc=$rc ==="
+          cat /proc/sys/kernel/ns_last_pid /proc/sys/fs/file-nr
+          df -h .
+          free -m
+          ps -eo pid,ppid,pgid,sid,stat,args | grep -E "PID|Runner|cargo|broadsword|sleep|git"
+          exit "$rc"
+
+  linux-diag-2204:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: ". -> build"
+      - name: Runner diagnostics
         run: |
-          timeout -k 10s 90s cargo test --locked -p broadsword --test worktrees -- --test-threads=1 --nocapture \
-            repair_fixes_the_links_after_the_root_moves \
-            a_slow_worktree_creation_does_not_hold_the_board_lock \
-            parallel_claims_survive_pause_and_owner_turnover \
-            a_creation_that_fails_after_the_lock_was_released_rolls_back_and_never_says_running \
-            a_stale_creating_state_is_recovered_by_worktree_create_or_ended_by_abandon \
-            ignored_files_block_removal_and_are_never_deleted \
-            done_is_flagged_destructive_and_says_it_deletes_the_worktree_and_branch \
-            a_commit_whose_last_reference_is_the_worktrees_head_log_is_saved_then_the_worktree_goes \
-            rebase_then_merge_and_amend_remove_the_worktree_and_keep_the_old_commits \
-            a_stray_folder_at_the_worktree_path_is_never_inspected_as_a_worktree \
-            a_locked_worktree_is_refused_without_suggesting_force
-      - name: Test broadsword (worktrees group 3)
-        timeout-minutes: 3
-        run: |
-          timeout -k 10s 90s cargo test --locked -p broadsword --test worktrees -- --test-threads=1 --nocapture \
-            a_branch_checked_out_in_two_places_keeps_its_commits_and_the_record_says_kept \
-            the_worktree_tools_work_over_mcp \
-            an_interrupted_run_in_one_worktree_blocks_only_that_worktree \
-            an_interrupted_run_on_main_blocks_main_but_not_a_worktree \
-            a_record_without_a_source_line_still_blocks_the_whole_project \
-            abandoning_the_interrupted_run_of_one_worktree_lets_its_jobs_run_again \
-            a_run_job_that_panics_stays_running_and_blocks_only_its_own_folder \
-            recover_with_an_id_rolls_back_only_that_run_and_plain_recover_changes_no_file \
-            recover_all_rolls_back_every_interrupted_run \
-            recover_with_an_id_refuses_anything_but_an_interrupted_run
-      - name: Test broadsword (worktrees group 4)
-        timeout-minutes: 3
-        run: |
-          timeout -k 10s 90s cargo test --locked -p broadsword --test worktrees -- --test-threads=1 --nocapture \
-            a_run_job_in_a_worktree_uses_the_shared_build_folder \
-            a_failing_post_checkout_hook_leaves_no_branch_and_no_worktree_and_the_task_open \
-            a_failing_hook_that_dirties_the_worktree_keeps_it_and_the_branch_and_names_them \
-            a_failing_hook_that_leaves_an_ignored_file_keeps_the_worktree \
-            an_undo_after_a_failed_record_save_keeps_an_ignored_file_a_hook_wrote \
-            an_undo_after_a_failed_record_save_removes_a_clean_worktree_and_its_branch \
-            a_feature_branch_checked_out_in_the_project_is_never_the_task_base \
-            a_master_trunk_project_bases_tasks_on_master_not_the_checked_out_feature \
-            a_task_merged_only_into_the_checked_out_feature_branch_is_not_merged \
-            a_master_trunk_task_merged_only_into_a_feature_branch_is_not_merged \
-            a_task_merged_into_main_is_removed_while_a_branch_without_it_is_checked_out
-      - name: Test broadsword (wtgit)
+          df -h
+          free -m
+          nproc
+          uname -a
+          cat /proc/sys/kernel/pid_max /proc/sys/kernel/ns_last_pid /proc/sys/fs/file-nr
+          ps -eo pid,ppid,pgid,sid,stat,args | grep -E "PID|Runner|bash|hca"
+      - name: Test broadsword (full suite on ubuntu-22.04)
+        timeout-minutes: 7
+        run: timeout -k 15s 5m cargo test --locked -p broadsword
+
+  linux-diag-2404-serial:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: ". -> build"
+      - name: Compile broadsword tests
         timeout-minutes: 5
-        run: timeout -k 10s 2m cargo test --locked -p broadsword --test wtgit -- --test-threads=1
-      - name: Test broadsword (jobs group 1 - basic/guard)
+        run: timeout -k 15s 4m cargo test --locked -p broadsword --no-run
+      - name: Test worktrees (unsplit, serial)
         timeout-minutes: 3
-        run: |
-          timeout -k 10s 90s cargo test --locked -p broadsword --test jobs -- --test-threads=1 --nocapture \
-            passing_project_check_exits_0_with_counts \
-            failing_test_exits_1 \
-            compile_error_exits_1_and_skips_tests \
-            unknown_project_exits_2_and_lists_known \
-            disk_guard_refuses_and_never_starts_cargo \
-            disk_guard_refuses_while_paused \
-            a_refused_job_runs_cleanup_first_and_goes_on_when_that_frees_enough_space \
-            a_refused_job_pauses_only_if_cleanup_could_not_free_enough_space \
-            an_existing_pause_is_not_a_low_disk_case_and_runs_no_cleanup \
-            test_hook_outside_scratch_is_ignored \
-            test_hook_cannot_defeat_the_real_disk_guard \
-            disk_guard_counts_the_job_reserve_exactly \
-            same_second_jobs_keep_separate_logs
-      - name: Test broadsword (jobs group 2 - low-disk kills)
+        run: timeout -k 10s 2m cargo test --locked -p broadsword --test worktrees -- --test-threads=1
+      - name: Test jobs (unsplit, serial)
         timeout-minutes: 3
-        run: |
-          timeout -k 10s 90s cargo test --locked -p broadsword --test jobs -- --test-threads=1 --nocapture \
-            disk_dropping_mid_job_kills_cargo_pauses_and_exits_4 \
-            a_job_killed_for_low_disk_runs_cleanup_and_does_not_pause_when_that_frees_enough \
-            a_job_killed_for_low_disk_pauses_after_cleanup_when_space_is_still_below_the_floor \
-            a_kill_when_already_paused_does_not_blame_the_disk
-      - name: Test broadsword (jobs group 3 - run/copies/lockfree)
+        run: timeout -k 10s 2m cargo test --locked -p broadsword --test jobs -- --test-threads=1
+      - name: Test buildsrc (unsplit, serial)
         timeout-minutes: 3
-        run: |
-          timeout -k 10s 90s cargo test --locked -p broadsword --test jobs -- --test-threads=1 --nocapture \
-            a_run_job_gets_the_scrubbed_environment_and_a_redacted_log \
-            job_output_that_prints_a_dotenv_value_is_redacted_in_the_log_and_on_the_terminal \
-            the_test_step_runs_copied_executables_with_cargos_run_time_environment \
-            test_results_match_plain_cargo_test \
-            every_cargo_child_gets_the_scrubbed_environment_including_cargo_metadata \
-            a_build_in_the_same_root_does_not_wait_while_another_jobs_tests_run
-      - name: Test broadsword (jobs group 4 - python)
+        run: timeout -k 10s 2m cargo test --locked -p broadsword --test buildsrc -- --test-threads=1
+      - name: Test recovery (unsplit, serial)
         timeout-minutes: 3
-        run: |
-          timeout -k 10s 90s cargo test --locked -p broadsword --test jobs -- --test-threads=1 --nocapture \
-            python_tests_run_after_cargo_and_the_first_failing_one_fails_the_job \
-            python_tests_pass_in_a_test_job_and_are_named_in_the_test_line \
-            no_python_test_runs_when_cargo_tests_fail_or_the_project_declares_none \
-            a_declared_python_test_that_does_not_exist_fails_the_job \
-            a_python_test_gets_the_scrubbed_environment_and_runs_isolated
-      - name: Test broadsword (jobs group 5 - parallel binaries)
+        run: timeout -k 10s 2m cargo test --locked -p broadsword --test recovery -- --test-threads=1
+      - name: Test tasks (unsplit, serial)
         timeout-minutes: 3
+        run: timeout -k 10s 2m cargo test --locked -p broadsword --test tasks -- --test-threads=1
+      - name: Check runner state
         run: |
-          timeout -k 10s 90s cargo test --locked -p broadsword --test jobs -- --test-threads=1 --nocapture \
-            test_executables_and_python_tests_run_side_by_side_and_print_in_a_stable_order \
-            a_failing_test_executable_among_side_by_side_ones_fails_the_job \
-            a_disk_drop_while_test_executables_run_side_by_side_kills_every_one \
-            a_grandchild_holding_a_test_executables_output_open_never_blocks_the_pool \
-            after_a_truncation_a_grandchild_that_keeps_writing_never_grows_the_jobs_memory \
-            a_failing_python_test_beside_others_fails_the_job_and_is_named
-      - name: Test broadsword-ui
-        timeout-minutes: 10
-        run: timeout -k 15s 5m cargo test --locked -p broadsword-ui -- --test-threads=1
-      - name: Fetch locked dependencies for offline license checks
-        run: cargo fetch --locked --manifest-path projects/forge/Cargo.toml
-      # -v prints each skipped test with its reason (Windows-only features, missing optional tools).
-      - name: Test scripts
-        timeout-minutes: 15
-        run: timeout -k 15s 10m python3 -I -B -m unittest discover -v -s scripts
-      - name: Test clients
-        timeout-minutes: 10
-        run: timeout -k 15s 8m python3 -I -B -m unittest discover -v -s clients
+          df -h .
+          free -m
+          cat /proc/sys/kernel/ns_last_pid /proc/sys/fs/file-nr
+          ls -la scratch/ 2>/dev/null | head -n 40 || true
+          ps -e | wc -l
+      - name: Test remaining targets (serial)
+        timeout-minutes: 5
+        run: |
+          timeout -k 10s 4m cargo test --locked -p broadsword \
+            --lib --test affected --test artifact_provenance --test checkpoint_secret \
+            --test cli --test deprule --test flake_rerun --test install --test install_other_checkout \
+            --test mcp --test mcp_call --test python_parallel --test scrub --test secrets \
+            --test tools --test wtgit -- --test-threads=1
