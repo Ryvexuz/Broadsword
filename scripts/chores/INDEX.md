@@ -33,7 +33,7 @@ Use `--check` to compare without writing.
 
 Read one agent run. wall_s times the parser, wall_ms times the agent.
 
-Provider fields, total_tokens, duration_ms and wall_ms when known. Cost in key_lines and JSON log. Input includes cache hits. Codex uses the last cumulative turn.completed input. Claude adds cache creation and reads to input. cached uses Codex cached_input_tokens, Claude cache_read_input_tokens or agy cache_read_tokens. agy adds cache reads to input and maps thinking_tokens to reasoning. Output already includes reasoning. Cache writes use Claude cache_creation_input_tokens or Codex cache_write_input_tokens. Unknown fields are null. Plain Codex totals exclude cache hits unless a matching session is supplied.
+Provider fields, total_tokens, duration_ms and wall_ms when known. Cost in key_lines and JSON log. Input includes cache hits. Codex uses the last cumulative turn.completed input. Claude adds cache creation and reads to input. cached uses Codex cached_input_tokens, Claude cache_read_input_tokens or agy cache_read_tokens. agy adds cache reads to input and maps thinking_tokens to reasoning. Output already includes reasoning. Cache writes use Claude cache_creation_input_tokens or Codex cache_write_input_tokens. Unknown fields are null. Plain Codex totals exclude cache hits unless a matching session is supplied. A Claude result with result_index > 0 (a later result of a resumed session) reports usage for its last segment only, so tokens come from modelUsage, matching total_cost_usd.
 
 CLI `python -m scripts.chores.usage usage_log`
 
@@ -61,7 +61,7 @@ CLI `python -m scripts.chores.usage usage_scan`
 
 Append a finished job to the usage ledger. ok describes logging, independent of the job verdict.
 
-Appended and skipped rows. Key lines give the ledger path. Input includes cache hits. Codex uses the last cumulative turn.completed input. Claude adds cache creation and reads to input. cached uses Codex cached_input_tokens, Claude cache_read_input_tokens or agy cache_read_tokens. agy adds cache reads to input and maps thinking_tokens to reasoning. Output already includes reasoning. Cache writes use Claude cache_creation_input_tokens or Codex cache_write_input_tokens. Unknown fields are null. Plain Codex totals exclude cache hits unless a matching session is supplied.
+Appended and skipped rows. Key lines give the ledger path. Input includes cache hits. Codex uses the last cumulative turn.completed input. Claude adds cache creation and reads to input. cached uses Codex cached_input_tokens, Claude cache_read_input_tokens or agy cache_read_tokens. agy adds cache reads to input and maps thinking_tokens to reasoning. Output already includes reasoning. Cache writes use Claude cache_creation_input_tokens or Codex cache_write_input_tokens. Unknown fields are null. Plain Codex totals exclude cache hits unless a matching session is supplied. A Claude result with result_index > 0 (a later result of a resumed session) reports usage for its last segment only, so tokens come from modelUsage, matching total_cost_usd. scripts_called lists the distinct tools the job ran (first word of each shell command, python -m module, scripts/ path, bin wrapper name such as bs-cargo, mcp__server__tool), from the Claude session transcript with its subagents, the agy conversation with its swarm members, or Codex --json command items. null when no transcript is found or the log is plain Codex text. model_calls counts Claude assistant messages, agy planner steps or Codex token_usage_record entries in the thread's session rollout (null without a rollout). tool_calls counts every tool call (Codex: --json command, file change, MCP and web search items). behavior holds wait_calls, empty_wait_yields, reads_whole, reads_targeted, build_test_calls and orientation_calls; cache_miss_full, gap_before_s, compaction_calls and compaction_tokens follow (definitions in scripts/chores/_behavior.py). session_id is the CLI's session (Claude session_id, agy conversation_id, Codex thread_id), the job_id of bs-cargo rows run without BS_JOB_ID. turns stays the CLI's own count. agy's JSON usage covers the swarm lead only, so agy rows add transcript_tokens (input with cache reads, cached, output) summed over the lead and the swarm members it added. Agent names are lowercased.
 
 CLI `python -m scripts.chores.usage log_job`
 
@@ -83,13 +83,16 @@ CLI `python -m scripts.chores.usage log_job`
 | `backfilled` | `bool` | `False` | Historical job. Skip an existing log_path or matching receipt SHA-256 (log_sha256). |
 | `target` | `Location \| None` | `None` | Append-only JSONL destination. Defaults to BS_USAGE_LOG or ~/Desktop/Broadsword/review/usage-log.jsonl. Feed link in feed/. |
 | `sessions` | `Location \| None` | `None` | Optional local Codex sessions directory to recover cache and output from plain logs by session ID. |
+| `claude_dir` | `Location \| None` | `None` | Claude projects directory for session transcripts. Defaults to BS_CLAUDE_PROJECTS or ~/.claude/projects. |
+| `agy_dir` | `Location \| None` | `None` | agy brain directory for conversation transcripts. Defaults to BS_AGY_BRAIN or ~/.gemini/antigravity-cli/brain. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
+| `codex_dir` | `Location \| None` | `None` | Codex sessions directory for rollouts of --json jobs (model_calls, cache misses, compactions). Defaults to BS_CODEX_SESSIONS or ~/.codex/sessions. |
 
 ## backfill
 
 Append team jobs, CH1 and OP-C1 once by log path or SHA-256. Qualify repeated names by wave.
 
-Appended and skipped rows. Key lines give the ledger path. Same token definitions as log_job.
+Appended and skipped rows. Key lines give the ledger path. Same token and scripts_called definitions as log_job.
 
 CLI `python -m scripts.chores.usage backfill`
 
@@ -98,7 +101,10 @@ CLI `python -m scripts.chores.usage backfill`
 | `review_dir` | `Location` | `required` | Archive containing team-wave* and chores-wave1. |
 | `target` | `Location \| None` | `None` | Append-only JSONL destination. Defaults to BS_USAGE_LOG or ~/Desktop/Broadsword/review/usage-log.jsonl. Feed link in feed/. |
 | `sessions` | `Location \| None` | `None` | Optional local Codex sessions directory to recover cache and output from plain logs by session ID. |
+| `claude_dir` | `Location \| None` | `None` | Claude projects directory for session transcripts. Defaults to BS_CLAUDE_PROJECTS or ~/.claude/projects. |
+| `agy_dir` | `Location \| None` | `None` | agy brain directory for conversation transcripts. Defaults to BS_AGY_BRAIN or ~/.gemini/antigravity-cli/brain. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
+| `codex_dir` | `Location \| None` | `None` | Codex sessions directory for rollouts of --json jobs (model_calls, cache misses, compactions). Defaults to BS_CODEX_SESSIONS or ~/.codex/sessions. |
 
 ## check_suite
 
@@ -311,7 +317,7 @@ The standalone run phase is unlocked, including rustdoc compiling doctests.
 Only compilation sets a private BROADSWORD_HEAVY_LOCK, so build scripts
 watching that variable may trigger an unlocked rebuild in the run phase.
 
-Phase count and final exit_code. Key lines show timings or the first failure. The ledger records cmd, wait_s, hold_s, peak_rss_mb (largest child RSS) and MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run. Without BS_JOB_ID each log is a separate holder. Setup errors exit 125, launch errors 126 or 127 (command missing). A started command supplies its own exit status (128 + signal if terminated by a signal), or 1 if the command exited 0 but chore logging failed.
+Phase count and final exit_code. Key lines show timings or the first failure. The ledger records cmd, wait_s, hold_s, peak_rss_mb (largest child RSS) and MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run. Without them job_id falls back to the calling agent's session (agy ANTIGRAVITY_SOURCE_METADATA rootConversationId, CODEX_THREAD_ID or CODEX_SESSION_ID, CLAUDE_CODE_SESSION_ID), then the git branch of the working directory, and agent to the branch's linux/<agent>/ segment, then the session's CLI (lowercased). job_source and branch record which was used. With none of these each log is a separate holder. Setup errors exit 125, launch errors 126 or 127 (command missing). A started command supplies its own exit status (128 + signal if terminated by a signal), or 1 if the command exited 0 but chore logging failed.
 
 CLI `python -m scripts.chores.cargo`
 
@@ -351,7 +357,7 @@ and repeats a "still waiting" line every BS_LOCK_REPORT_S seconds (30).
 The default waits forever. --lock-wait-s or BS_LOCK_WAIT_S gives up with
 exit 125 and says how to proceed.
 
-Phase count and final exit_code. Key lines show timings or the first failure. The ledger records cmd, wait_s, hold_s, peak_rss_mb (largest child RSS) and MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run. Without BS_JOB_ID each log is a separate holder. Setup errors exit 125, launch errors 126 or 127 (command missing). A started command supplies its own exit status (128 + signal if terminated by a signal), or 1 if the command exited 0 but chore logging failed.
+Phase count and final exit_code. Key lines show timings or the first failure. The ledger records cmd, wait_s, hold_s, peak_rss_mb (largest child RSS) and MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run. Without them job_id falls back to the calling agent's session (agy ANTIGRAVITY_SOURCE_METADATA rootConversationId, CODEX_THREAD_ID or CODEX_SESSION_ID, CLAUDE_CODE_SESSION_ID), then the git branch of the working directory, and agent to the branch's linux/<agent>/ segment, then the session's CLI (lowercased). job_source and branch record which was used. With none of these each log is a separate holder. Setup errors exit 125, launch errors 126 or 127 (command missing). A started command supplies its own exit status (128 + signal if terminated by a signal), or 1 if the command exited 0 but chore logging failed.
 
 CLI `python -m scripts.chores.locking`
 
@@ -430,8 +436,9 @@ Executable `scripts/chores/bin/find-repeats`
 ## scoreboard
 
 Report runs, median seconds and tokens, and success rates before and after each module landed.
+Optional sections summarize agent jobs over a time window and per rollout stage.
 
-Counts included runs, chore types, known landing dates and archived duplicates. Key lines give the report.
+Counts included runs, chore types, known landing dates and archived duplicates, plus window_jobs and staged_jobs when those sections are requested. Key lines give the report.
 
 CLI `python -m scripts.chores.scores`
 
@@ -443,6 +450,11 @@ Executable `scripts/chores/bin/scoreboard`
 | `repo` | `Location` | `'.'` | Broadsword checkout for git log. |
 | `landed` | `dict[str, str] \| Location \| None` | `None` | Override chore types with ISO dates or timestamps in a JSON object or JSON file. |
 | `output` | `Location` | `'~/Desktop/Broadsword/review/feed/scoreboard.md'` | Markdown destination. |
+| `since` | `str \| None` | `None` | Window start (ISO date or timestamp, naive means UTC). Adds a Window section with medians by chore type and agent with 95% ranges, and limits the Staged rollout section. |
+| `until` | `str \| None` | `None` | Window end, exclusive. Same format as since. |
+| `window` | `str \| None` | `None` | Window length such as 4h, 90m or 1d. Counts back from until (default now), or forward from since. |
+| `stages` | `list[Any] \| dict[str, Any] \| Location \| None` | `None` | Staged rollout plan: a JSON list, or an object with a stages list, inline or in a file. Each stage has stage, commit, landed_at (defaults to the commit date in repo) and marks: scripts_called names (such as find-repeats or python -m scripts.chores.ci) that show a job used it. No marks makes a baseline row. Rows are per chore type and agent, with 95% ranges, tokens per success and a plain reading; an unresolvable commit shows as pending. |
+| `rates` | `list[Any] \| dict[str, Any] \| Location \| None` | `None` | Cost-weighted token rates (Window and Staged rollout): a JSON list, or an object with a rates list, inline or in a file. Each rate has model (prefix) and/or agent, cached (weight of cached input, such as 0.05), optional cache_write and output weights, and source. They take precedence over the defaults in scripts/chores/_rates.py. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
 
 ## test_failure_summary
