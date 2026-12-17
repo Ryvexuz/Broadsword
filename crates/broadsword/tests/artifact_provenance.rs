@@ -440,6 +440,209 @@ fn teststep_recovers_once_and_fails_loudly_if_contamination_persists() {
     );
 }
 
+/// The extension-less ELF test executables `manifest_dir-<hash>` under `<build>/debug/build/provprobe/<unit>/out/`
+/// (Cargo's unit output layout; the `.d` dep-info files beside them are skipped).
+#[cfg(unix)]
+fn unix_manifest_dir_test_exes(build_dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(rd) = fs::read_dir(build_dir.join("debug/build/provprobe")) {
+        for unit in rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+            if let Ok(out_rd) = fs::read_dir(unit.join("out")) {
+                for f in out_rd.flatten().map(|e| e.path()) {
+                    if f.is_file()
+                        && f.extension().is_none()
+                        && f.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.starts_with("manifest_dir-"))
+                    {
+                        out.push(f);
+                    }
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// An executable `/bin/sh` stand-in for `$CARGO`: runs the real cargo with all arguments, and after a successful
+/// `cargo test ...` overwrites every compiled `manifest_dir-<hash>` test executable with `bad` (a copy built in a
+/// foreign worktree). With `once_marker`, it poisons only the first `test` invocation (creating the marker), so the
+/// teststep's rebuild after its selective clean comes out clean; without it, every `test` invocation is poisoned.
+#[cfg(unix)]
+fn write_unix_poisoning_cargo(
+    wrapper: &Path,
+    prov_build: &Path,
+    bad: &Path,
+    once_marker: Option<&Path>,
+) {
+    use std::os::unix::fs::PermissionsExt;
+    fn q(p: &Path) -> String {
+        format!("'{}'", p.to_string_lossy().replace('\'', r"'\''"))
+    }
+    let real_cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let poison = format!(
+        "find {prov} -path '*/out/manifest_dir-*' -type f ! -name '*.*' -exec cp -f {bad} {{}} \\;\n",
+        prov = q(prov_build),
+        bad = q(bad),
+    );
+    let poison = match once_marker {
+        Some(m) => format!(
+            "if [ ! -e {m} ]; then\n  echo poisoned > {m}\n  {poison}fi\n",
+            m = q(m)
+        ),
+        None => poison,
+    };
+    let script = format!(
+        "#!/bin/sh\nPATH=\"$PATH:/usr/bin:/bin\"\n{real} \"$@\" || exit $?\n[ \"$1\" = test ] || exit 0\n[ -d {prov} ] || exit 0\n{poison}exit 0\n",
+        real = q(Path::new(&real_cargo)),
+        prov = q(prov_build),
+    );
+    fs::write(wrapper, script).unwrap();
+    fs::set_permissions(wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Linux counterpart of the Windows-only `teststep_recovers_once_and_fails_loudly_if_contamination_persists`: the
+/// teststep's own provenance gate (`inspect_compiled_artifacts` on the ELF test executables cargo reports) must
+/// detect a foreign-worktree artifact that appears only after `prepare`, selectively `cargo clean -p` and rebuild
+/// once, pass when the rebuild is clean, and fail loudly when the rebuild is contaminated again.
+#[cfg(unix)]
+#[test]
+fn teststep_recovers_once_and_fails_loudly_if_contamination_persists_unix() {
+    let r = SandboxRoot::new("teststep-gate-unix");
+    let real_cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+
+    // 1. Build `proj` raw from a worktree into the shared build folder, keep its manifest_dir test ELF, drop the worktree.
+    let wt = r.dir.join("worktrees/proj/wt-plant");
+    fs::create_dir_all(wt.parent().unwrap()).unwrap();
+    git(
+        &r.proj_dir(),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "wt-plant",
+            &wt.to_string_lossy(),
+        ],
+    );
+    run_raw_cargo_test_no_run(&wt, &r.build_dir());
+    let planted = unix_manifest_dir_test_exes(&r.build_dir());
+    assert_eq!(
+        planted.len(),
+        1,
+        "expected exactly one manifest_dir test ELF from the worktree build: {planted:?}"
+    );
+    let bad_bytes = fs::read(&planted[0]).unwrap();
+    let wt_str = wt.to_string_lossy().into_owned();
+    assert!(
+        bad_bytes
+            .windows(wt_str.len())
+            .any(|w| w == wt_str.as_bytes()),
+        "the planted ELF must embed the foreign worktree path {wt_str}"
+    );
+    let saved_bad = r.dir.join("scratch").join("bad_manifest_dir");
+    fs::copy(&planted[0], &saved_bad).unwrap();
+    git(
+        &r.proj_dir(),
+        &["worktree", "remove", "--force", &wt.to_string_lossy()],
+    );
+    assert!(!wt.exists());
+
+    // 2. Clean `provprobe` so `prepare` sees no contamination before the teststep runs.
+    let clean = Command::new(&real_cargo)
+        .args(["clean", "-p", "provprobe", "--offline"])
+        .current_dir(r.proj_dir())
+        .env("CARGO_TARGET_DIR", r.build_dir())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        clean.status.success(),
+        "cargo clean -p provprobe failed: {}",
+        String::from_utf8_lossy(&clean.stderr)
+    );
+    assert!(
+        unix_manifest_dir_test_exes(&r.build_dir()).is_empty(),
+        "cargo clean -p provprobe must remove the planted test ELF"
+    );
+
+    // 3. Contamination appears once, after the teststep's compile: one selective clean + rebuild recovers and the test passes.
+    let prov_build = r.build_dir().join("debug").join("build").join("provprobe");
+    let marker = r.dir.join("scratch").join("poisoned-once.flag");
+    let once = r.dir.join("scratch").join("cargo_poison_once.sh");
+    write_unix_poisoning_cargo(&once, &prov_build, &saved_bad, Some(&marker));
+    let o = r
+        .cmd(&["test", "proj"])
+        .env("CARGO", &once)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        marker.is_file(),
+        "the wrapper must have poisoned the first compile:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "teststep should recover via selective clean + rebuild:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("artifact provenance mismatch for `provprobe`")
+            && stderr.contains("running selective `cargo clean -p provprobe`")
+            && stderr.contains(&wt_str),
+        "expected teststep provenance diagnostic naming the foreign worktree:\n{stderr}"
+    );
+    assert_eq!(
+        stderr
+            .matches("artifact provenance mismatch for `provprobe`")
+            .count(),
+        1,
+        "the teststep must recover exactly once:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("contamination persisted"),
+        "a clean rebuild must not be reported as persistent:\n{stderr}"
+    );
+    assert!(
+        stdout.contains("test: ok") && stdout.contains("1 passed, 0 failed"),
+        "{stdout}"
+    );
+    let rebuilt = unix_manifest_dir_test_exes(&r.build_dir());
+    assert!(
+        !rebuilt.is_empty() && rebuilt.iter().all(|f| fs::read(f).unwrap() != bad_bytes),
+        "the recovered build must not keep the planted ELF: {rebuilt:?}"
+    );
+
+    // 4. Contamination persists: every compile is poisoned, so the rebuild is still foreign and the step fails loudly.
+    let always = r.dir.join("scratch").join("cargo_poison_always.sh");
+    write_unix_poisoning_cargo(&always, &prov_build, &saved_bad, None);
+    let o = r
+        .cmd(&["test", "proj"])
+        .env("CARGO", &always)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert_ne!(
+        o.status.code(),
+        Some(0),
+        "persistent contamination must fail loudly:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("artifact provenance mismatch for `provprobe`")
+            && stderr.contains("running selective `cargo clean -p provprobe`"),
+        "the teststep must still attempt one selective recovery:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("contamination persisted after selective `cargo clean -p` and rebuild")
+            && stderr.contains(&wt_str),
+        "expected loud fail message naming the foreign worktree:\n{stderr}"
+    );
+    assert!(!stdout.contains("test: ok"), "{stdout}");
+}
+
 #[test]
 fn worktree_remove_and_prune_invalidate_build_sources_and_clean_artifacts() {
     let r = SandboxRoot::new("wt-cleanup");
