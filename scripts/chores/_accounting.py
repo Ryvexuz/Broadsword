@@ -41,8 +41,9 @@ def model_counts(data: dict[str, Any]) -> dict[str, int]:
 
 
 def _claude_session(data: dict[str, Any]) -> dict[str, Any]:
-    """A Claude result after a background wakeup (result_index > 0) reports usage
-    for its last segment only. modelUsage and total_cost_usd cover the session."""
+    """A Claude result after a background wakeup (result_index > 0) reports usage,
+    duration_ms and num_turns for its last segment only. modelUsage and
+    total_cost_usd cover the session. Wall time then needs the .start marker."""
     models = data.get("modelUsage")
     index = data.get("result_index")
     if not isinstance(index, int) or index <= 0 or not isinstance(models, dict) or not models:
@@ -60,7 +61,9 @@ def _claude_session(data: dict[str, Any]) -> dict[str, Any]:
         usage["output_tokens_details"] = dict(thinking_tokens=sum(thinking))
     if "input_tokens" not in usage or "output_tokens" not in usage:
         return data
-    return dict(data, usage=usage)
+    session = dict(data, usage=usage)
+    session.pop("duration_ms", None)
+    return session
 
 
 def _session_counts(text: str, sessions: Path) -> dict[str, int]:

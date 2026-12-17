@@ -149,10 +149,12 @@ def _session(env: dict[str, str]) -> tuple[str, str, str] | None:
     meta = env.get("ANTIGRAVITY_SOURCE_METADATA")
     if meta:
         try:
-            conversation = json.loads(meta)["tool"]["conversationId"]
+            data = json.loads(meta)
+            # Swarm members share the lead's rootConversationId, the agy job's conversation_id.
+            conversation = data.get("rootConversationId") or data.get("conversationId") or data["tool"]["conversationId"]
             if isinstance(conversation, str) and conversation:
                 return "agy", "ANTIGRAVITY_SOURCE_METADATA", conversation
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, AttributeError):
             pass
     for cli_name, name in (("codex", "CODEX_THREAD_ID"), ("codex", "CODEX_SESSION_ID"),
                            ("claude", "CLAUDE_CODE_SESSION_ID")):
@@ -163,7 +165,7 @@ def _session(env: dict[str, str]) -> tuple[str, str, str] | None:
 
 def caller(env: dict[str, str] | None = None, cwd: str | None = None) -> dict[str, str]:
     """Job and agent of the process calling a chore. job_id: BS_JOB_ID, then the agent's session
-    (agy conversation, Codex thread, Claude session), then the git branch of cwd. agent:
+    (agy root conversation, Codex thread, Claude session), then the git branch of cwd. agent:
     BS_JOB_AGENT, then the branch's agent segment, then the session's CLI. A session whose CLI
     disagrees with the branch's agent is an outer orchestrator's and is ignored. Empty when unknown."""
     env = dict(os.environ if env is None else env)

@@ -1,0 +1,195 @@
+"""Stage 0 measurement fields from real recorded runs.
+
+Fixtures are excerpts of real runs from 2026-12-16, projected to the fields the
+parsers read (tool names, commands, message and step ids, usage):
+- GAP-11.json and claude-projects/-forge-GAP11: Claude writer, result_index 2 after
+  two background subagents. First four assistant messages and two of one subagent.
+- OP-G10.json and claude-projects/-review-OP-G10: read-only Claude review, no shell.
+- GAP-10.json and agy-brain: agy swarm lead (steps 0-15) and the eda-fab member it
+  added (its first two planner steps that ran commands).
+- OCIO2-codex.jsonl: codex exec --json, first four commands, one MCP call, the turn.
+- shell-commands.json: four complete Codex commands from OCIO.log and OCIO2.log.
+- agy-env.txt: ANTIGRAVITY_SOURCE_METADATA as printed by `env` inside an agy run.
+"""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+if not __package__:  # `discover -s scripts/chores` without `-t scripts`; see _discover.py
+    __import__("_discover").adopt(globals())
+
+from . import log_job, usage_log
+from ._transcript import tools
+from .usage import caller
+from .test_publish import git, init
+from .test_usage import FIXTURES
+
+CLAUDE = FIXTURES / "claude-projects"
+AGY = FIXTURES / "agy-brain"
+AGENT_ENV = ("BS_JOB_ID", "BS_JOB_AGENT", "BS_JOB_MODEL", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID",
+             "CODEX_SESSION_ID", "ANTIGRAVITY_SOURCE_METADATA")
+
+
+class MeasurementTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.target = self.root / "usage-log.jsonl"
+
+    def log(self, name, **options):
+        params = dict(job_id=name, agent="Opus", model="model", chore_type="writer-claude",
+                      files=[FIXTURES / name], target=self.target, log_dir=self.root,
+                      claude_dir=CLAUDE, agy_dir=AGY)
+        params.update(options)
+        result = log_job(**params)
+        self.assertTrue(result["ok"], result)
+        return json.loads(self.target.read_text().splitlines()[-1])
+
+    def test_claude_resumed_session_tokens_and_scripts(self):
+        row = self.log("GAP-11.json")
+        self.assertEqual(row["agent"], "opus")
+        # usage covers only the last result (6 + 1,860 + 512,192 in, 471 out). modelUsage
+        # covers the session and matches total_cost_usd.
+        self.assertEqual(row["tokens"], dict(input=322 + 505545 + 21081722, cached=21081722,
+                                             output=223215, reasoning=84608))
+        self.assertEqual(row["tok_cache_write"], 505545)
+        self.assertEqual(row["cost_usd"], 11.945566399999997)
+        self.assertEqual(row["turns"], 2)  # the CLI's own count for the last result
+        self.assertEqual(row["scripts_called"], ["ls", "awk", "head", "grep", "git", "wc", "cat"])
+        self.assertEqual(row["model_calls"], 4 + 2)  # main session plus one subagent
+        counts = usage_log(FIXTURES / "GAP-11.json", log_dir=self.root)["counts"]
+        self.assertEqual(counts["total_tokens"], 322 + 505545 + 21081722 + 223215)
+
+    def test_first_result_keeps_usage_and_no_shell_is_empty(self):
+        row = self.log("OP-G10.json", chore_type="review")
+        # The same split the live ledger recorded for backlog-OP-G10.
+        self.assertEqual(row["tokens"], dict(input=768069, cached=699008, output=6882, reasoning=2410))
+        self.assertEqual(row["tok_cache_write"], 69031)
+        self.assertEqual(row["turns"], 20)
+        self.assertEqual(row["scripts_called"], [])
+        self.assertEqual(row["model_calls"], 3)
+
+    def test_missing_transcript_is_unknown(self):
+        row = self.log("GAP-11.json", claude_dir=self.root / "none")
+        self.assertIsNone(row["scripts_called"])
+        self.assertIsNone(row["model_calls"])
+        self.assertEqual(row["tokens"]["output"], 223215)
+
+    def test_agy_swarm_member_commands(self):
+        row = self.log("GAP-10.json", agent="Neon", chore_type="implementation")
+        self.assertEqual(row["agent"], "neon")
+        self.assertEqual(row["tokens"], dict(input=887582, cached=752978, output=19831, reasoning=7738))
+        self.assertIsNone(row["tok_cache_write"])  # agy reports no cache writes
+        self.assertEqual(row["turns"], 1)
+        self.assertEqual(row["scripts_called"], ["git", "head", "ls", "rg"])  # rg ran in the member
+        self.assertEqual(row["model_calls"], 4 + 2)
+        lead = self.root / "brain"
+        name = "569c0052-f3cd-419d-824c-1d49bc33b1b7"
+        shutil.copytree(AGY / name, lead / name)
+        alone = self.log("GAP-10.json", agy_dir=lead)
+        self.assertEqual((alone["scripts_called"], alone["model_calls"]), (["git", "head", "ls"], 4))
+
+    def test_codex_json_and_plain_text(self):
+        row = self.log("OCIO2-codex.jsonl", agent="Astra", chore_type="implementation")
+        self.assertEqual(row["agent"], "astra")
+        self.assertEqual(row["tokens"], dict(input=4561056, cached=4475065, output=14358, reasoning=1477))
+        self.assertEqual(row["tok_cache_write"], 0)
+        self.assertEqual(row["turns"], 1)
+        self.assertEqual(row["scripts_called"], ["cat", "git", "grep", "df", "head", "tail", "ls", "rg",
+                                                 "mcp__codex_apps__github.get_pr_info"])
+        self.assertIsNone(row["model_calls"])  # Codex reports no per-call count
+        plain = self.root / "plain.log"
+        plain.write_bytes(b"tokens used\n1\n" + (FIXTURES / "AS-01.txt").read_bytes())
+        row = self.log("plain.log", files=[plain])
+        self.assertIsNone(row["scripts_called"])
+        self.assertIsNone(row["turns"])
+
+    def test_real_shell_commands(self):
+        commands = json.loads((FIXTURES / "shell-commands.json").read_text(encoding="utf-8"))
+        expected = dict(
+            heredoc=["cat", "tail", "ls", "head", "rg", "sed", "python"],
+            redirect=["mkdir", "scripts/test_check_native_suites.py", "bs-cargo", "python"],
+            case=["mkdir", "awk", "sleep", "grep", "bs-cargo", "tee"],
+            substitution=["git", "ls", "findmnt", "tail", "grep"])
+        for name, tools_used in expected.items():
+            with self.subTest(name):
+                self.assertEqual(tools([commands[name]["command"]]), tools_used)
+
+
+class CallerTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def repo(self, branch):
+        path = self.root / branch.replace("/", "_")
+        init(path)
+        git(path, "checkout", "-qb", branch)
+        return str(path)
+
+    def test_precedence(self):
+        astra = self.repo("linux/astra/AS-99-f")
+        thread = "01a2823f-d65a-7152-a35e-b07f1eb213ac"  # OCIO2's codex thread
+        self.assertEqual(caller({}, astra), dict(job_id="linux/astra/AS-99-f", job_source="branch",
+                                                 agent="astra", branch="linux/astra/AS-99-f"))
+        self.assertEqual(caller({"CODEX_THREAD_ID": thread}, astra),
+                         dict(job_id=thread, job_source="CODEX_THREAD_ID", agent="astra",
+                              branch="linux/astra/AS-99-f"))
+        # An orchestrating Claude session leaks into a Codex job's environment.
+        leaked = caller({"CLAUDE_CODE_SESSION_ID": "70087fcb-5f18-4d93-aa67-cfe4c983d8f9"}, astra)
+        self.assertEqual((leaked["job_id"], leaked["agent"]), ("linux/astra/AS-99-f", "astra"))
+        self.assertEqual(caller({"BS_JOB_ID": "OCIO", "BS_JOB_AGENT": "Astra"}, astra),
+                         dict(job_id="OCIO", job_source="BS_JOB_ID", agent="astra"))
+
+    def test_agy_root_conversation_and_claude_branch(self):
+        neon = self.repo("linux/neon/NX-1-f")
+        name, _, value = (FIXTURES / "agy-env.txt").read_text(encoding="utf-8").strip().partition("=")
+        found = caller({name: value}, neon)
+        self.assertEqual((found["job_id"], found["job_source"], found["agent"]),
+                         ("6799fc9e-2c19-472b-a382-6fb1e4f72ce6", "ANTIGRAVITY_SOURCE_METADATA", "neon"))
+        claude = self.repo("linux/claude/MS0-r")
+        found = caller({"CLAUDE_CODE_SESSION_ID": "70087fcb-5f18-4d93-aa67-cfe4c983d8f9"}, claude)
+        self.assertEqual((found["job_id"], found["agent"]), ("70087fcb-5f18-4d93-aa67-cfe4c983d8f9", "opus"))
+
+    def test_nothing_known(self):
+        plain = self.root / "plain"
+        plain.mkdir()
+        self.assertEqual(caller({}, str(plain)), {})
+
+    @unittest.skipUnless(os.name == "posix", "bs-cargo needs POSIX flock")
+    def test_bs_cargo_rows(self):
+        work = self.repo("linux/astra/AS-99-f")
+        cargo = self.root / "bin" / "cargo"
+        cargo.parent.mkdir()
+        cargo.write_text(f"#!{sys.executable}\nimport sys\nprint(sys.argv)\n")
+        cargo.chmod(0o755)
+        target = self.root / "usage.jsonl"
+        env = {k: v for k, v in os.environ.items() if k not in AGENT_ENV}
+        env.update(PATH=str(cargo.parent) + os.pathsep + env["PATH"], BS_USAGE_LOG=str(target),
+                   BS_CHORES_LOG_DIR=str(self.root / "logs"))
+        wrapper = [sys.executable, "-B", str(Path(__file__).parent / "bin" / "bs-cargo"),
+                   "--lock-path", str(self.root / "lock")]
+        runs = [(work, {}), (work, {"CODEX_THREAD_ID": "01a2823f-d65a-7152-a35e-b07f1eb213ac"}),
+                (str(self.root), {})]
+        for cwd, extra in runs:
+            p = subprocess.run([*wrapper, "check", "--offline"], cwd=cwd, env=dict(env, **extra),
+                               capture_output=True, text=True, timeout=60)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertEqual(json.loads(p.stdout)["counts"], dict(phases=1, exit_code=0))
+        branch, thread, unknown = [json.loads(line) for line in target.read_text().splitlines()]
+        self.assertEqual((branch["job_id"], branch["agent"], branch["job_source"], branch["branch"]),
+                         ("linux/astra/AS-99-f", "astra", "branch", "linux/astra/AS-99-f"))
+        self.assertEqual((thread["job_id"], thread["agent"], thread["job_source"]),
+                         ("01a2823f-d65a-7152-a35e-b07f1eb213ac", "astra", "CODEX_THREAD_ID"))
+        # Outside a repository with no agent environment the row is unchanged.
+        self.assertTrue(unknown["job_id"].startswith("bs-cargo-"), unknown)
+        self.assertEqual(unknown["agent"], "")
+        self.assertNotIn("job_source", unknown)
+        self.assertEqual(unknown["chore_type"], "cargo-check")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -23,7 +23,7 @@ OUTPUT = ("Phase count and final exit_code. Key lines show timings or the first 
           "The ledger records cmd, wait_s, hold_s, peak_rss_mb (largest child RSS) and "
           "MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run. "
           "Without them job_id falls back to the calling agent's session (agy ANTIGRAVITY_SOURCE_METADATA "
-          "conversationId, CODEX_THREAD_ID or CODEX_SESSION_ID, CLAUDE_CODE_SESSION_ID), then the git "
+          "rootConversationId, CODEX_THREAD_ID or CODEX_SESSION_ID, CLAUDE_CODE_SESSION_ID), then the git "
           "branch of the working directory, and agent to the branch's linux/<agent>/ segment, then the "
           "session's CLI (lowercased). job_source and branch record which was used. "
           "With none of these each log is a separate holder. Setup errors exit 125, launch errors 126 "

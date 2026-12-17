@@ -40,7 +40,7 @@ def _tool(word: str) -> str:
     match = re.search(r"(?:^|/)(scripts/\S+)$", word)
     if match:
         return match[1]
-    if word.startswith("/") or word.startswith("~") or re.match(r"^[A-Za-z]:/", word):
+    if word.startswith(("/", "~", "$")) or re.match(r"^[A-Za-z]:/", word):
         return word.rsplit("/", 1)[1]
     return word.removeprefix("./")
 
@@ -62,7 +62,8 @@ def program(words: list[str]) -> str | None:
                 words.pop(0)
         else:
             break
-    if not words or words[0] in _BUILTIN or words[0].startswith(("$", "#", "-", "<(", "`")) or "=" in words[0]:
+    if (not words or words[0] in _BUILTIN or words[0].startswith(("#", "-", "<(", "`")) or "=" in words[0]
+            or (words[0].startswith("$") and "/" not in words[0])):
         return None
     name = _tool(words[0])
     if _PYTHON.fullmatch(name.rsplit("/", 1)[-1]):

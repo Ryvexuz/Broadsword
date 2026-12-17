@@ -1,0 +1,14 @@
+{
+ "conversation_id": "569c0052-f3cd-419d-824c-1d49bc33b1b7",
+ "status": "SUCCESS",
+ "response": "Started the **GAP-10** swarm (`GAP-10 EDA Gerber X2 & Studio Wiring`) on Forge w",
+ "duration_seconds": 2808.951846808,
+ "num_turns": 1,
+ "usage": {
+  "input_tokens": 134604,
+  "output_tokens": 19831,
+  "thinking_tokens": 7738,
+  "cache_read_tokens": 752978,
+  "total_tokens": 154435
+ }
+}
