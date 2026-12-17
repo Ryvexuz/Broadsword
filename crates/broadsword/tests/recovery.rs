@@ -421,14 +421,15 @@ fn kill_mid_run_job_then_recover_rolls_back_and_keeps_partial_work() {
 fn kill_mid_check_job_then_recover_resumes_and_completes() {
     let _permit = support::SandboxPermit::acquire();
     let mut r = Root::new("killcheck");
-    // Short log lines can stay buffered until exit. Signal from inside the running test instead.
+    // The test step records cargo --no-run first. The copied executable can
+    // signal before its own PID reaches the record, so match both identities.
     r.project(
         r#"#[cfg(test)]
 mod t {
     #[test]
     fn slow() {
         if std::path::Path::new("sleep.flag").exists() {
-            std::fs::write("test.started", "ready").unwrap();
+            std::fs::write("test.started", format!("ready {}", std::process::id())).unwrap();
             std::thread::sleep(std::time::Duration::from_secs(60));
         }
     }
@@ -444,10 +445,15 @@ mod t {
         recs.len() == 1
             && Root::field(&recs[0].1, "step") == "test"
             && !Root::field(&recs[0].1, "child_pid").is_empty()
-            && fs::read_to_string(p.join("test.started")).is_ok_and(|s| s == "ready")
+            && fs::read_to_string(p.join("test.started"))
+                .is_ok_and(|s| s == format!("ready {}", Root::field(&recs[0].1, "child_pid")))
     });
     let rec = r.only_record();
     let (old_id, child) = (Root::field(&rec, "id"), recorded_child(&rec));
+    assert_eq!(
+        fs::read_to_string(p.join("test.started")).unwrap(),
+        format!("ready {}", child.pid)
+    );
     assert!(
         child.alive(),
         "test child exited before the crash: {child:?}"
