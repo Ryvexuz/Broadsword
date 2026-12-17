@@ -438,7 +438,7 @@ Executable `scripts/chores/bin/find-repeats`
 Report runs, median seconds and tokens, and success rates before and after each module landed.
 Optional sections summarize agent jobs over a time window and per rollout stage.
 
-Counts included runs, chore types, known landing dates and archived duplicates, plus window_jobs and staged_jobs when those sections are requested. Key lines give the report.
+Counts included runs, chore types, known landing dates and archived duplicates, plus window_jobs, window_legacy_logger (legacy logger rows among window_jobs) and staged_jobs when those sections are requested. Key lines give the report.
 
 CLI `python -m scripts.chores.scores`
 
@@ -455,6 +455,26 @@ Executable `scripts/chores/bin/scoreboard`
 | `window` | `str \| None` | `None` | Window length such as 4h, 90m or 1d. Counts back from until (default now), or forward from since. |
 | `stages` | `list[Any] \| dict[str, Any] \| Location \| None` | `None` | Staged rollout plan: a JSON list, or an object with a stages list, inline or in a file. Each stage has stage, commit, landed_at (defaults to the commit date in repo) and marks: scripts_called names (such as find-repeats or python -m scripts.chores.ci) that show a job used it. No marks makes a baseline row. Rows are per chore type and agent, with 95% ranges, tokens per success and a plain reading; an unresolvable commit shows as pending. |
 | `rates` | `list[Any] \| dict[str, Any] \| Location \| None` | `None` | Cost-weighted token rates (Window and Staged rollout): a JSON list, or an object with a rates list, inline or in a file. Each rate has model (prefix) and/or agent, cached (weight of cached input, such as 0.05), optional cache_write and output weights, and source. output is the output/input price ratio used only by the incl.-output figures. They take precedence over the defaults in scripts/chores/_rates.py. |
+| `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
+
+## swarm_breakdown
+
+Break agy (Neon) jobs down by swarm member: swarm or single, member count, and per member uncached
+input, cached input, output, model calls and empty wait yields, lead first.
+
+Counts agy_jobs, swarm_jobs, single_jobs, members (conversations read, leads included), missing (agy jobs with no lead transcript) and legacy_logger rows among agy_jobs. Key lines give the report.
+
+CLI `python -m scripts.chores.swarms`
+
+Executable `scripts/chores/bin/swarm-breakdown`
+
+| Argument | Type | Default | Meaning |
+|---|---|---|---|
+| `target` | `Location \| None` | `None` | Read Usage JSONL. Defaults to BS_USAGE_LOG or ~/Desktop/Broadsword/review/usage-log.jsonl. |
+| `output` | `Location` | `'~/Desktop/Broadsword/review/feed/swarm-breakdown.md'` | Markdown destination. |
+| `since` | `str \| None` | `None` | Window start (ISO date or timestamp, naive means UTC); rows finished at or after it. |
+| `until` | `str \| None` | `None` | Window end, exclusive. Same format as since. |
+| `agy_dir` | `Location \| None` | `None` | agy brain directory, defaults to BS_AGY_BRAIN or ~/.gemini/antigravity-cli/brain. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
 
 ## test_failure_summary

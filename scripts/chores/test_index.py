@@ -145,3 +145,19 @@ class IndexTests(unittest.TestCase):
                     obj = json.loads(proc.stdout)
                     self.assertFalse(obj["ok"])
                     self.assertEqual(obj["counts"]["exit_code"], expected)
+
+    def test_bin_wrappers_are_committed_executable(self):
+        # core.filemode = false checkouts do not stage a local chmod +x, so check the mode Git records: a 100644
+        # wrapper fails with "Permission denied" when run directly on a fresh Linux checkout.
+        bin_dir = Path(__file__).parent / "bin"
+        try:
+            listed = subprocess.run(["git", "ls-files", "-s", "--", "."], cwd=bin_dir, capture_output=True,
+                                    text=True, timeout=30)
+        except FileNotFoundError:
+            self.skipTest("git is not installed")
+        if listed.returncode != 0:
+            self.skipTest(f"not a Git checkout: {listed.stderr.strip()}")
+        modes = {line.split("\t")[1]: line.split()[0] for line in listed.stdout.splitlines()}
+        self.assertEqual(sorted(modes), sorted(p.name for p in bin_dir.iterdir() if p.is_file()))
+        self.assertIn("swarm-breakdown", modes)
+        self.assertEqual({name: mode for name, mode in modes.items() if mode != "100755"}, {})

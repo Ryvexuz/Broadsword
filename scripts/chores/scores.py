@@ -409,10 +409,12 @@ _SENSITIVITY_HEADS = ("Median cost-weighted tokens | " + " | ".join(f"at cached 
                       + " | ".join(f"at cached {r:.2f}" for r in _rates.SENSITIVITY))
 _SENSITIVITY_NOTE = ("Cost-weighted tokens (input only, as in the main table) with the cached weight of every "
                      "Codex (model gpt*, agent astra) and Gemini (model gemini*, agent neon) rate set to "
-                     + " and ".join(f"{r:.2f}" for r in _rates.SENSITIVITY) + ", each provider's other "
+                     + ", ".join(f"{r:.2f}" for r in _rates.SENSITIVITY[:-1]) + f" and {_rates.SENSITIVITY[-1]:.2f}, each provider's other "
                      "weights kept; Claude rows keep their rates. The default columns use the rates named "
-                     "above (Codex and Gemini 4: cached 0.05 from the providers' price pages). Re-rated "
-                     "counts the jobs whose rate was changed. Figures are point values without ranges.")
+                     "above (Codex and Gemini 4: cached 0.05 from the providers' price pages), so they match "
+                     "the 0.05 columns unless a rates option changes a Codex or Gemini cached weight. Re-rated "
+                     "counts the jobs whose rate was changed and that have a cost-weighted value (rows without "
+                     "usable token counts are left out). Figures are point values without ranges.")
 
 
 def _sensitivity_values(rows: list[dict[str, Any]]) -> list[float | None]:
@@ -427,31 +429,80 @@ def _sensitivity_values(rows: list[dict[str, Any]]) -> list[float | None]:
 
 
 def _sensitivity_cells(rows: list[dict[str, Any]]) -> list[str]:
-    re_rated = sum(1 for r in rows if _rates.resensitive(r.get(_RATE)))
+    re_rated = sum(1 for r in rows if _rates.resensitive(r.get(_RATE)) and r.get(_WEIGHTED) is not None)
     return [str(re_rated)] + ["—" if v is None else format(v, ",.0f") for v in _sensitivity_values(rows)]
 
 
-def _sign(value: float) -> int:
-    return (value > 0) - (value < 0)
+# Output/input price ratio the break-even cached rate assumes (Opus/Sonnet 5.5, Gemini 4, gpt-6.3-astra).
+_BREAK_EVEN_OUTPUT = 5.0
+_CACHE_LABELS = ("cache-sensitive: win@0.05, lose@0.10/0.25", "lose@0.05, win@higher", "flips 0.10→0.25", "stable")
+_CACHE_NOTE = (
+    "Flip labels each stratum from the sign of its cost-weighted per-success delta (used minus not used, input "
+    "only, as in the table) at cached 0.05, 0.10 and 0.25: a win is a negative delta (fewer cost-weighted tokens "
+    "per success when used), and anything else, including a tie at exactly 0, is a lose. The label is "
+    f"{_CACHE_LABELS[0]} (win at 0.05 only), {_CACHE_LABELS[1]} (lose at 0.05, win at 0.10 and 0.25), "
+    f"{_CACHE_LABELS[2]} (the result at 0.25 differs from 0.10, either way) or {_CACHE_LABELS[3]} (the same at "
+    "all three). The delta is linear in the cached rate, so it changes sign at most once and exactly one label "
+    f"applies. A label from an arm with under {SMALL} jobs with cost-weighted tokens and an outcome adds "
+    f"\"inconclusive [n<{SMALL}]\" and is not a result; — means an arm has no per-success figure. Break-even r* is "
+    "the cached rate at which the arms cost the same per success including output: r* = -(Δuncached + "
+    f"{_BREAK_EVEN_OUTPUT:g}·Δoutput) / Δcached, with each Δ the used-minus-not-used per-success sum (tokens "
+    "over the jobs with uncached, cached and output counts and an outcome, divided by their successes; "
+    "uncached is input minus cached, so Claude cache writes count at weight 1). It assumes output costs "
+    f"{_BREAK_EVEN_OUTPUT:g}x input (the verified ratio for Codex, Gemini 4 and Opus/Sonnet 5.5), so it can "
+    "differ from the sign change of the input-only deltas. It is shown only when cached tokens rise "
+    "(Δcached > 0): using the tool then wins below r* and loses above it. Otherwise r* is —.")
+
+
+def _flip_label(gaps: list[float]) -> str:
+    """One of _CACHE_LABELS from the per-success deltas at cached 0.05, 0.10 and 0.25 (see _CACHE_NOTE)."""
+    low, mid, high = (g < 0 for g in gaps)  # a win is strictly fewer tokens; a tie is a lose
+    if low == mid == high:
+        return _CACHE_LABELS[3]
+    if low and not mid and not high:
+        return _CACHE_LABELS[0]
+    if not low and mid and high:
+        return _CACHE_LABELS[1]
+    return _CACHE_LABELS[2]
+
+
+def _components(rows: list[dict[str, Any]]) -> tuple[float, float, float] | None:
+    """Per-success uncached, cached and output tokens (scored counts) over rows with all three and an outcome."""
+    sums, wins = [0.0, 0.0, 0.0], 0
+    for row in rows:
+        usage, outcome = _usage(row), _outcome(row)
+        parts = (_uncached(_scored(row)), usage.get("cached"), usage.get("output"))
+        if outcome is None or not all(_rates._count(v) for v in parts):
+            continue
+        sums = [a + b for a, b in zip(sums, parts)]
+        wins += outcome
+    return (sums[0] / wins, sums[1] / wins, sums[2] / wins) if wins else None
+
+
+def _break_even(used: list[dict[str, Any]], other: list[dict[str, Any]]) -> str:
+    a, b = _components(used), _components(other)
+    if a is None or b is None or a[1] - b[1] <= 0:
+        return "—"
+    uncached, cached, output = (x - y for x, y in zip(a, b))
+    return format(round(-(uncached + _BREAK_EVEN_OUTPUT * output) / cached, 3) or 0.0, ".3f")  # no "-0.000"
 
 
 def _sensitivity_deltas(used: list[dict[str, Any]], other: list[dict[str, Any]]) -> list[str]:
-    """Used minus not used of each sensitivity figure, and whether a sign flips between the weights."""
+    """Used minus not used of each sensitivity figure, the Flip label and the break-even cached rate."""
     a, b = _sensitivity_values(used), _sensitivity_values(other)
     gaps = [None if x is None or y is None else x - y for x, y in zip(a, b)]
     cells = ["—" if g is None else format(g, "+,.0f") for g in gaps]
     width = 1 + len(_rates.SENSITIVITY)
-    flips = []
-    for name, group in (("median", gaps[:width]), ("per success", gaps[width:])):
-        low, high = group[1], group[-1]  # the first and last sensitivity weights
-        if low is not None and high is not None and _sign(low) != _sign(high):
-            flips.append(name)
-    weights = "/".join(f"{r:.2f}" for r in _rates.SENSITIVITY)
-    if all(g is None for g in gaps):
+    at = dict(zip(_rates.SENSITIVITY, gaps[width + 1:]))  # per success at each re-rated weight
+    picked = [at.get(rate) for rate in (0.05, 0.10, 0.25)]
+    if any(g is None for g in picked):
         flip = "—"
     else:
-        flip = f"flips at {weights} ({', '.join(flips)})" if flips else "no flip"
-    return cells + [flip]
+        flip = _flip_label(picked)  # type: ignore[arg-type]
+        counted = min(len(_pairs(group, lambda r: r.get(_WEIGHTED))) for group in (used, other))
+        if counted < SMALL:
+            flip += f"; inconclusive [n<{SMALL}]"
+    return cells + [flip, _break_even(used, other)]
 
 
 _LEGACY_PATH = re.compile(r"(?:^|[\\/])backlog-wave[\\/]")
@@ -708,22 +759,20 @@ def _staged(run: Run, repo: Location, stages: Any, rows: list[dict[str, Any]],
     width = 2 * (1 + len(_rates.SENSITIVITY))
     sensitivity = ["", "### Staged rollout: cost sensitivity to the cached rate", "", _SENSITIVITY_NOTE + (
                        " Deltas are used minus not used, in the order of the figures (median at the default rates "
-                       "and each weight, then per success likewise). Flip marks a stratum whose cost-weighted "
-                       "win or loss (the sign of a delta) differs between cached "
-                       + " and ".join(f"{r:.2f}" for r in _rates.SENSITIVITY) + "."), "",
+                       "and each weight, then per success likewise). " + _CACHE_NOTE), "",
                    f"| Stage | Chore | Agent | Group | Jobs | Re-rated | {_SENSITIVITY_HEADS} | "
                    + " | ".join(["Δ median"] + [f"Δ median at {r:.2f}" for r in _rates.SENSITIVITY]
                                 + ["Δ per success"] + [f"Δ per success at {r:.2f}" for r in _rates.SENSITIVITY])
-                   + " | Flip |",
-                   "|---|---|---|---|---:|---:|" + "---:|" * 2 * width + "---|"]
+                   + " | Flip | Break-even cached rate r* |",
+                   "|---|---|---|---|---:|---:|" + "---:|" * 2 * width + "---|---:|"]
     none = ["—"] * len(_COLUMNS)
     blank = ["—"] * (len(_DELTAS) + 1)
     def line(head: str, kind: str, agent: str, label: str, group: list[Any], cells: list[str], tail: list[str],
              adoption: str = "—", other: list[Any] | None = None, legacy: int | None = None) -> str:
         """group excludes legacy logger rows; legacy counts them (None: no stratum)."""
-        if group or other:
-            deltas = (_sensitivity_deltas(group, other) if group and other
-                      else ["—"] * (width + 1))
+        if group:  # an empty arm gets no all-dash row; its stratum's other arm shows no deltas
+            deltas = (_sensitivity_deltas(group, other) if other
+                      else ["—"] * (width + 2))
             sensitivity.append(" | ".join([f"| {stage['stage']}", kind, agent, label, str(len(group))]
                                           + _sensitivity_cells(group) + deltas) + " |")
         if group:
@@ -783,8 +832,9 @@ def _staged(run: Run, repo: Location, stages: Any, rows: list[dict[str, Any]],
     return lines + behaviour + sensitivity
 
 
-@header("Counts included runs, chore types, known landing dates and archived duplicates, plus window_jobs "
-        "and staged_jobs when those sections are requested. Key lines give the report.",
+@header("Counts included runs, chore types, known landing dates and archived duplicates, plus window_jobs, "
+        "window_legacy_logger (legacy logger rows among window_jobs) and staged_jobs when those sections are "
+        "requested. Key lines give the report.",
         target="Read " + LIVE_TARGET, repo="Broadsword checkout for git log.",
         landed="Override chore types with ISO dates or timestamps in a JSON object or JSON file.",
         output="Markdown destination.",

@@ -69,8 +69,9 @@ _CODEX = ("OpenAI API pricing (https://platform.openai.com/docs/pricing), verifi
           "tokens, so cached x0.05 (output x5). Replaces the unverified MS0d default of x0.10. The gpt prefix "
           "also covers other GPT models, whose prices were not checked")
 
-# Cached weights the scoreboard's cost-sensitivity tables re-rate Codex and Gemini rows at (MS0f).
-SENSITIVITY = (0.10, 0.25)
+# Cached weights the scoreboard's cost-sensitivity tables re-rate Codex and Gemini rows at (MS0f;
+# 0.05, the verified Codex and Gemini 4 default, added in MS0g so the labels compare all three).
+SENSITIVITY = (0.05, 0.10, 0.25)
 
 # Specific models first, then agent fallbacks for rows whose model names no version
 # ("gemini", "claude-opus", "opus", "model"). Neon runs gemini-4-neon / gemini-4-neon-high;

@@ -317,24 +317,32 @@ def claude_trace(session_id: str, claude_dir: Path) -> dict[str, Any] | None:
     return dict(scripts_called=tools(commands), model_calls=len(messages), **summarize(convs))
 
 
-def agy_trace(conversation_id: str, agy_dir: Path) -> dict[str, Any] | None:
-    from ._behavior import Conversation, summarize
+_ADDED = re.compile(r'\{[^{}]*"status":"added"[^{}]*\}')
 
-    pending, seen = [conversation_id], set()
-    commands, calls, found = [], 0, False
-    sums = dict(input=0, cached=0, output=0)
-    convs = []
+
+def agy_members(conversation_id: str, agy_dir: Path) -> list[dict[str, Any]] | None:
+    """Each conversation of an agy job, lead first, then the swarm members it added (breadth first):
+    conversation_id, name ("lead", or the member name from the "added" result), parent, commands,
+    model_calls, tokens (uncached input, cached input and output summed over PLANNER_RESPONSE steps)
+    and conv (a _behavior.Conversation). None when the lead's transcript is missing; a member
+    whose transcript is missing is left out, as in agy_trace."""
+    from ._behavior import Conversation
+
+    pending: list[tuple[str, str, str | None]] = [(conversation_id, "lead", None)]
+    seen: set[str] = set()
+    members = []
     while pending:
-        cid = pending.pop(0)
+        cid, name, parent = pending.pop(0)
         if cid in seen or not _UUID.fullmatch(cid):
             continue
         seen.add(cid)
         path = agy_dir / cid / ".system_generated" / "logs" / "transcript_full.jsonl"
         if not path.is_file():
             continue
-        found = True
         conv = Conversation()
-        convs.append(conv)
+        commands: list[str] = []
+        calls = 0
+        tokens = dict(uncached=0, cached=0, output=0)
         idle = False  # the previous step was a planner step without tool calls
         for step in _jsonl(path, '"type"'):
             kind = step.get("type")
@@ -343,9 +351,9 @@ def agy_trace(conversation_id: str, agy_dir: Path) -> dict[str, Any] | None:
             idle = False
             if kind == "PLANNER_RESPONSE":
                 calls += 1
-                for key, name in (("input", "input_tokens"), ("cached", "cache_read_tokens"),
-                                  ("output", "output_tokens")):
-                    sums[key] += _int(step.get(name))
+                for key, field in (("uncached", "input_tokens"), ("cached", "cache_read_tokens"),
+                                   ("output", "output_tokens")):
+                    tokens[key] += _int(step.get(field))
                 conv.request(step.get("created_at"),
                              _int(step.get("input_tokens")) + _int(step.get("cache_read_tokens")),
                              _int(step.get("cache_read_tokens")))
@@ -358,27 +366,50 @@ def agy_trace(conversation_id: str, agy_dir: Path) -> dict[str, Any] | None:
                         args = {}  # a zero-argument tool call is still a tool call
                     if not isinstance(args, dict):
                         continue
-                    name = str(call.get("name", ""))
-                    command = args.get("CommandLine") if name == "run_command" else None
+                    tool = str(call.get("name", ""))
+                    command = args.get("CommandLine") if tool == "run_command" else None
                     if isinstance(command, str):
                         commands.append(command)
-                    elif name.startswith("mcp"):
-                        commands.append("mcp__" + name.removeprefix("mcp").strip("_"))
-                    conv.call(name, command=command if isinstance(command, str) else None,
+                    elif tool.startswith("mcp"):
+                        commands.append("mcp__" + tool.removeprefix("mcp").strip("_"))
+                    conv.call(tool, command=command if isinstance(command, str) else None,
                               targeted=any(k in args for k in ("StartLine", "EndLine", "ByteOffset")),
-                              wait=name == "manage_task" and str(args.get("Action")).lower() != "kill")
+                              wait=tool == "manage_task" and str(args.get("Action")).lower() != "kill")
                 continue
             conv.trigger(step.get("created_at"))
-            if kind == "GENERIC" and '"status":"added"' in str(step.get("content")):
-                # Swarm members run in their own conversations.
-                pending += re.findall(r'"conversation_id":"([0-9a-fA-F-]+)"', step["content"])
-    if not found:
+            content = step.get("content")
+            if kind == "GENERIC" and '"status":"added"' in str(content):
+                # Swarm members run in their own conversations. Names come from flat "added" objects.
+                names = {}
+                for added in _ADDED.findall(str(content)):
+                    found = re.search(r'"conversation_id":"([0-9a-fA-F-]+)"', added)
+                    label = re.search(r'"name":"([^"\\]*)"', added)
+                    if found and label:
+                        names[found[1]] = label[1]
+                pending += [(member, names.get(member, "member"), cid) for member in
+                            re.findall(r'"conversation_id":"([0-9a-fA-F-]+)"', str(content))]
+        members.append(dict(conversation_id=cid, name=name, parent=parent, commands=commands,
+                            model_calls=calls, tokens=tokens, conv=conv))
+    return members or None
+
+
+def agy_trace(conversation_id: str, agy_dir: Path) -> dict[str, Any] | None:
+    from ._behavior import summarize
+
+    members = agy_members(conversation_id, agy_dir)
+    if members is None:
         return None
     # agy's JSON usage covers the lead conversation only. Input includes cache reads,
     # as in the ledger's tokens.
-    sums["input"] += sums["cached"]
-    return dict(scripts_called=tools(commands), model_calls=calls, transcript_tokens=sums,
-                **summarize(convs, compaction="none"))
+    sums = dict(input=0, cached=0, output=0)
+    for member in members:
+        tokens = member["tokens"]
+        sums["input"] += tokens["uncached"] + tokens["cached"]
+        sums["cached"] += tokens["cached"]
+        sums["output"] += tokens["output"]
+    commands = [command for member in members for command in member["commands"]]
+    return dict(scripts_called=tools(commands), model_calls=sum(m["model_calls"] for m in members),
+                transcript_tokens=sums, **summarize([m["conv"] for m in members], compaction="none"))
 
 
 def _codex_events(text: str) -> Iterator[dict[str, Any]]:
