@@ -1,0 +1,15 @@
+{
+  "ok": false,
+  "summary": "run failed | cargo-test | exit 101",
+  "counts": {
+    "phases": 2,
+    "exit_code": 101
+  },
+  "key_lines": [
+    "run: thread 'tests::beta_fails' (44574) panicked at src/lib.rs:3:31:",
+    "compile exit 0 in 0.129s | wait 0.000s hold 0.129s",
+    "run exit 101 in 0.029s"
+  ],
+  "wall_s": 0.1593,
+  "log_path": "03_failing_test.log"
+}

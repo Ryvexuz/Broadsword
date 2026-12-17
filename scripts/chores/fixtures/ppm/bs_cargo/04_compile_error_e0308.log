@@ -1,0 +1,14 @@
+[compile] $ cargo test --no-run --manifest-path /tmp/ppm-bs-cargo-capture/ppm_bs_e0308/Cargo.toml --target-dir /tmp/ppm-bs-cargo-capture/target --offline -j 1 --lib
+   Compiling ppm_bs_e0308 v0.1.0 (/tmp/ppm-bs-cargo-capture/ppm_bs_e0308)
+error[E0308]: mismatched types
+ --> src/lib.rs:1:23
+  |
+1 | pub fn bad() -> i32 { "nope" }
+  |                 ---   ^^^^^^ expected `i32`, found `&str`
+  |                 |
+  |                 expected `i32` because of return type
+
+For more information about this error, try `rustc --explain E0308`.
+error: could not compile `ppm_bs_e0308` (lib test) due to 1 previous error
+compile: error[E0308]: mismatched types
+compile exit 101 in 0.064s | wait 0.000s hold 0.064s

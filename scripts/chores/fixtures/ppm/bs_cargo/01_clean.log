@@ -1,0 +1,15 @@
+[compile] $ cargo test --no-run --manifest-path /tmp/ppm-bs-cargo-capture/ppm_bs_clean/Cargo.toml --target-dir /tmp/ppm-bs-cargo-capture/target --offline -j 1 --lib
+   Compiling ppm_bs_clean v0.1.0 (/tmp/ppm-bs-cargo-capture/ppm_bs_clean)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s
+  Executable unittests src/lib.rs (/tmp/ppm-bs-cargo-capture/target/debug/build/ppm_bs_clean/2ff074890c9da1dc/out/ppm_bs_clean-2ff074890c9da1dc)
+compile exit 0 in 0.161s | wait 0.000s hold 0.161s
+[run] $ cargo test --manifest-path /tmp/ppm-bs-cargo-capture/ppm_bs_clean/Cargo.toml --target-dir /tmp/ppm-bs-cargo-capture/target --offline -j 1 --lib
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running unittests src/lib.rs (/tmp/ppm-bs-cargo-capture/target/debug/build/ppm_bs_clean/2ff074890c9da1dc/out/ppm_bs_clean-2ff074890c9da1dc)
+
+running 1 test
+test tests::ok ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+run exit 0 in 0.032s

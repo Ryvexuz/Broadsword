@@ -1,0 +1,14 @@
+{
+  "ok": false,
+  "summary": "compile failed | cargo-test | exit 101",
+  "counts": {
+    "phases": 1,
+    "exit_code": 101
+  },
+  "key_lines": [
+    "compile: error[E0308]: mismatched types",
+    "compile exit 101 in 0.064s | wait 0.000s hold 0.064s"
+  ],
+  "wall_s": 0.0647,
+  "log_path": "04_compile_error_e0308.log"
+}

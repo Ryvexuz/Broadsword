@@ -1,0 +1,46 @@
+[
+  {
+    "name": "01_clean",
+    "description": "Clean 2-phase bs_cargo test (compile --no-run + run)",
+    "receipt_file": "01_clean.receipt.json",
+    "log_file": "01_clean.log",
+    "ok": true,
+    "counts": {
+      "phases": 2,
+      "exit_code": 0
+    }
+  },
+  {
+    "name": "02_no_run",
+    "description": "Compile-only 1-phase bs_cargo test --no-run",
+    "receipt_file": "02_no_run.receipt.json",
+    "log_file": "02_no_run.log",
+    "ok": true,
+    "counts": {
+      "phases": 1,
+      "exit_code": 0
+    }
+  },
+  {
+    "name": "03_failing_test",
+    "description": "Failing 2-phase bs_cargo test (compile exit 0, run exit 101)",
+    "receipt_file": "03_failing_test.receipt.json",
+    "log_file": "03_failing_test.log",
+    "ok": false,
+    "counts": {
+      "phases": 2,
+      "exit_code": 101
+    }
+  },
+  {
+    "name": "04_compile_error_e0308",
+    "description": "Compile-error 1-phase bs_cargo test (E0308, compile exit 101)",
+    "receipt_file": "04_compile_error_e0308.receipt.json",
+    "log_file": "04_compile_error_e0308.log",
+    "ok": false,
+    "counts": {
+      "phases": 1,
+      "exit_code": 101
+    }
+  }
+]

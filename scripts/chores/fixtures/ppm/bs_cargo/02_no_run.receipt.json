@@ -1,0 +1,13 @@
+{
+  "ok": true,
+  "summary": "cargo-test | exit 0",
+  "counts": {
+    "phases": 1,
+    "exit_code": 0
+  },
+  "key_lines": [
+    "locked exit 0 in 0.032s | wait 0.000s hold 0.032s"
+  ],
+  "wall_s": 0.0325,
+  "log_path": "02_no_run.log"
+}

@@ -628,9 +628,24 @@ def _command_is_no_run(command: str | None) -> bool:
         tokens = tokens[: tokens.index("--")]
     if "--no-run" in tokens:
         return True
-    if len(tokens) >= 2 and tokens[0] == "cargo" and tokens[1] in ("build", "check", "clippy"):
-        return True
+    if len(tokens) >= 2 and Path(tokens[0].replace("\\", "/")).name.lower() in ("cargo", "cargo.exe"):
+        if tokens[1] in ("build", "check", "clippy"):
+            return True
     return False
+
+
+def _resolve_receipt_log_path(log_path: str, receipt_source: Location | None = None) -> Path:
+    p = Path(log_path)
+    if (
+        not p.is_absolute()
+        and not p.exists()
+        and receipt_source is not None
+        and str(receipt_source) != "-"
+    ):
+        candidate = Path(receipt_source).parent / p
+        if candidate.exists():
+            return candidate
+    return p
 
 
 def _parse_bs_cargo_phases(
@@ -979,7 +994,14 @@ def summarize_bs_cargo_receipt(
 ) -> dict[str, Any]:
     """Summarize a bs_cargo ChoreResult (dict, JSON string, or receipt JSON file), reading its log_path if needed."""
     loaded = _load_bs_cargo_receipt(receipt)
-    log_text = text if text is not None else _read_text(loaded["log_path"])
+    receipt_source: Location | None = None
+    if isinstance(receipt, Path) or (isinstance(receipt, str) and not receipt.lstrip().startswith("{")):
+        receipt_source = receipt
+    log_text = (
+        text
+        if text is not None
+        else _read_text(_resolve_receipt_log_path(loaded["log_path"], receipt_source))
+    )
     return summarize_test_output(
         log_text,
         exit_status=exit_status,
@@ -1055,7 +1077,7 @@ def test_failure_summary(
                 detected = _maybe_parse_receipt_text(raw_text)
                 if detected is not None:
                     receipt_obj = detected
-                    text = _read_text(detected["log_path"])
+                    text = _read_text(_resolve_receipt_log_path(detected["log_path"], path))
                 else:
                     text = raw_text
         record = summarize_test_output(
