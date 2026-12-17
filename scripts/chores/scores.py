@@ -152,6 +152,8 @@ def _stats(kind: str, landed: str | None, period: str, rows: list[dict[str, Any]
 # Cost-weighted tokens and the rate used, set on agent job copies (_with_weights; see _rates.py).
 _WEIGHTED = "_weighted_tokens"
 _RATE = "_rate"
+# Cost-weighted tokens at each _rates.SENSITIVITY cached weight (Codex and Gemini rows re-rated, others as is).
+_SENSITIVE = "_weighted_sensitivity"
 
 
 def _with_weights(rows: list[dict[str, Any]], table: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -161,7 +163,10 @@ def _with_weights(rows: list[dict[str, Any]], table: list[dict[str, Any]]) -> li
             out.append(row)
             continue
         entry = _rates.match(row, table)
-        out.append(dict(row, **{_WEIGHTED: _rates.weighted(_scored(row), entry), _RATE: entry}))
+        value = _rates.weighted(_scored(row), entry)
+        sensitive = {rate: (_rates.weighted(_scored(row), dict(entry, cached=rate)) if _rates.resensitive(entry)
+                            else value) for rate in _rates.SENSITIVITY}
+        out.append(dict(row, **{_WEIGHTED: value, _RATE: entry, _SENSITIVE: sensitive}))
     return out
 
 
@@ -386,6 +391,56 @@ def _read(used: dict[str, _Measure], other: dict[str, _Measure], spans: dict[str
     return text
 
 
+_SENSITIVITY_HEADS = ("Median cost-weighted tokens | " + " | ".join(f"at cached {r:.2f}" for r in _rates.SENSITIVITY)
+                      + " | Cost-weighted tokens per success | "
+                      + " | ".join(f"at cached {r:.2f}" for r in _rates.SENSITIVITY))
+_SENSITIVITY_NOTE = ("Cost-weighted tokens (input only, as in the main table) with the cached weight of every "
+                     "Codex (model gpt*, agent astra) and Gemini (model gemini*, agent neon) rate set to "
+                     + " and ".join(f"{r:.2f}" for r in _rates.SENSITIVITY) + ", each provider's other "
+                     "weights kept; Claude rows keep their rates. The default columns use the rates named "
+                     "above (Codex and Gemini 4: cached 0.05 from the providers' price pages). Re-rated "
+                     "counts the jobs whose rate was changed. Figures are point values without ranges.")
+
+
+def _sensitivity_values(rows: list[dict[str, Any]]) -> list[float | None]:
+    """Median and per-success cost-weighted tokens at the default rates, then at each SENSITIVITY weight."""
+    getters = [lambda r: r.get(_WEIGHTED)] + [
+        (lambda rate: lambda r: (r.get(_SENSITIVE) or {}).get(rate))(rate) for rate in _rates.SENSITIVITY]
+    medians = []
+    for value in getters:
+        values = _numbers(rows, value)
+        medians.append(median(values) if values else None)
+    return medians + [_per_success(_pairs(rows, value)) for value in getters]
+
+
+def _sensitivity_cells(rows: list[dict[str, Any]]) -> list[str]:
+    re_rated = sum(1 for r in rows if _rates.resensitive(r.get(_RATE)))
+    return [str(re_rated)] + ["—" if v is None else format(v, ",.0f") for v in _sensitivity_values(rows)]
+
+
+def _sign(value: float) -> int:
+    return (value > 0) - (value < 0)
+
+
+def _sensitivity_deltas(used: list[dict[str, Any]], other: list[dict[str, Any]]) -> list[str]:
+    """Used minus not used of each sensitivity figure, and whether a sign flips between the weights."""
+    a, b = _sensitivity_values(used), _sensitivity_values(other)
+    gaps = [None if x is None or y is None else x - y for x, y in zip(a, b)]
+    cells = ["—" if g is None else format(g, "+,.0f") for g in gaps]
+    width = 1 + len(_rates.SENSITIVITY)
+    flips = []
+    for name, group in (("median", gaps[:width]), ("per success", gaps[width:])):
+        low, high = group[1], group[-1]  # the first and last sensitivity weights
+        if low is not None and high is not None and _sign(low) != _sign(high):
+            flips.append(name)
+    weights = "/".join(f"{r:.2f}" for r in _rates.SENSITIVITY)
+    if all(g is None for g in gaps):
+        flip = "—"
+    else:
+        flip = f"flips at {weights} ({', '.join(flips)})" if flips else "no flip"
+    return cells + [flip]
+
+
 def _agent_job(row: dict[str, Any]) -> bool:
     """A model run, as opposed to a bs-cargo or bs-lock command row."""
     return "scripts_called" in row or _tokens(row) is not None
@@ -486,6 +541,9 @@ def _window(rows: list[dict[str, Any]], start: datetime | None, end: datetime | 
     behaviour = ["", "### Window: behaviour per job", "", _BEHAVIOR_NOTE, "",
                  f"| Chore | Agent | Jobs with counts | {_BEHAVIOR_HEADS} |",
                  "|---|---|---:|" + "---:|" * len(_BEHAVIOR)]
+    sensitivity = ["", "### Window: cost sensitivity to the cached rate", "", _SENSITIVITY_NOTE, "",
+                   f"| Chore | Agent | Jobs | Re-rated | {_SENSITIVITY_HEADS} |",
+                   "|---|---|---:|---:|" + "---:|" * 2 * (1 + len(_rates.SENSITIVITY))]
     def order(key: tuple[str, str]) -> tuple[int, str, int, str]:
         kind, agent = key
         return (kind == "all", "~" if kind == "writer-*" else kind, agent == "all", agent)
@@ -496,7 +554,9 @@ def _window(rows: list[dict[str, Any]], start: datetime | None, end: datetime | 
             continue  # the single writer type row already shows it
         lines.append(f"| {names[kind]} | {agent} | {len(members)} | " + " | ".join(_cells(_summary(members))) + " |")
         behaviour.append(f"| {names[kind]} | {agent} | " + " | ".join(_behavior_cells(members)) + " |")
-    return lines + behaviour
+        sensitivity.append(f"| {names[kind]} | {agent} | {len(members)} | "
+                           + " | ".join(_sensitivity_cells(members)) + " |")
+    return lines + behaviour + sensitivity
 
 
 def _load(value: Any) -> Any:
@@ -605,10 +665,26 @@ def _staged(run: Run, repo: Location, stages: Any, rows: list[dict[str, Any]],
     behaviour = ["", "### Staged rollout: behaviour per job", "", _BEHAVIOR_NOTE, "",
                  f"| Stage | Chore | Agent | Group | Jobs with counts | {_BEHAVIOR_HEADS} |",
                  "|---|---|---|---|---:|" + "---:|" * len(_BEHAVIOR)]
+    width = 2 * (1 + len(_rates.SENSITIVITY))
+    sensitivity = ["", "### Staged rollout: cost sensitivity to the cached rate", "", _SENSITIVITY_NOTE + (
+                       " Deltas are used minus not used, in the order of the figures (median at the default rates "
+                       "and each weight, then per success likewise). Flip marks a stratum whose cost-weighted "
+                       "win or loss (the sign of a delta) differs between cached "
+                       + " and ".join(f"{r:.2f}" for r in _rates.SENSITIVITY) + "."), "",
+                   f"| Stage | Chore | Agent | Group | Jobs | Re-rated | {_SENSITIVITY_HEADS} | "
+                   + " | ".join(["Δ median"] + [f"Δ median at {r:.2f}" for r in _rates.SENSITIVITY]
+                                + ["Δ per success"] + [f"Δ per success at {r:.2f}" for r in _rates.SENSITIVITY])
+                   + " | Flip |",
+                   "|---|---|---|---|---:|---:|" + "---:|" * 2 * width + "---|"]
     none = ["—"] * len(_COLUMNS)
     blank = ["—"] * (len(_DELTAS) + 1)
     def line(head: str, kind: str, agent: str, label: str, group: list[Any], cells: list[str], tail: list[str],
-             adoption: str = "—") -> str:
+             adoption: str = "—", other: list[Any] | None = None) -> str:
+        if group or other:
+            deltas = (_sensitivity_deltas(group, other) if group and other
+                      else ["—"] * (width + 1))
+            sensitivity.append(" | ".join([f"| {stage['stage']}", kind, agent, label, str(len(group))]
+                                          + _sensitivity_cells(group) + deltas) + " |")
         if group:
             behaviour.append(" | ".join([f"| {stage['stage']}", kind, agent, label] + _behavior_cells(group)) + " |")
         return " | ".join([head, kind, agent, label, str(len(group)), adoption] + cells + tail) + " |"
@@ -644,14 +720,14 @@ def _staged(run: Run, repo: Location, stages: Any, rows: list[dict[str, Any]],
                     texts.append(text)
                 tail = texts + [_read(used, other, spans)]
             lines.append(line(head, names[kind], agent, "used", split[True], _cells(used), tail,
-                              _adoption(len(split[True]), len(split[True]) + len(split[False]))))
+                              _adoption(len(split[True]), len(split[True]) + len(split[False])), split[False]))
             lines.append(line(head, names[kind], agent, "not used", split[False], _cells(other), blank))
             if split[None]:
                 lines.append(line(head, names[kind], agent, "unknown", split[None], _cells(_summary(split[None])), blank))
         if not stage["marks"] and len(strata) > 1:
             lines.append(line(head, "all agent jobs", "all", "baseline", members, _cells(_summary(members)), blank,
                               _coverage(members)))
-    return lines + behaviour
+    return lines + behaviour + sensitivity
 
 
 @header("Counts included runs, chore types, known landing dates and archived duplicates, plus window_jobs "

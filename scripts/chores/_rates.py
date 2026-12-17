@@ -44,8 +44,10 @@ from typing import Any
 
 from ._reports import fold
 
-_GEMINI = ("Google AI Studio context-caching docs (https://aistudio.google.com/docs/caching), looked up "
-           "2026-12-16 by Idea/Lazlo: Gemini 4 bills cached input at a 95% discount")
+_GEMINI = ("Google AI Studio pricing (https://aistudio.google.com/docs/pricing), verified 2026-12-17 01:0x PST "
+           "by the orchestrator: Gemini 4 Neon input $3.00, context caching (implicit) $0.15, output incl. "
+           "thinking $15.00 per 1M tokens, so cached x0.05 (output x5). Agrees with the AI Studio caching docs "
+           "(95% discount; Idea/Lazlo, 2026-12-16)")
 _GEMINI3 = ("Google AI Studio context-caching docs (https://aistudio.google.com/docs/caching), looked up "
             "2026-12-16 by Idea/Lazlo: Gemini 3.x bills cached input at a 90% discount")
 _CLAUDE_TABLE = ("Claude API skill price table (cached 2026-11-03): Opus 5.5 $4 input, cache reads $0.20; "
@@ -56,8 +58,13 @@ _WRITES = ("; cache writes x2.0 as 1-hour writes: W5N.json has only 1h cache cre
            "cost_usd matches x2.0 on 130/133 checkable Opus rows (checked 2026-12-17)")
 _OPUS = (_CLAUDE_TABLE + _WRITES + ". Unversioned Opus names (claude-opus, opus, agent opus) are the "
          "Broadsword launchers' Opus 5.5: their cost_usd matches the Opus 5.5 rates, not the generic ones")
-_CODEX = ("DEFAULT, not verified: no OpenAI/Codex price for gpt-6.3-astra in local docs. Assumes the 90% "
-          "cached-input discount OpenAI has published for recent GPT models; override with a rates file")
+_CODEX = ("OpenAI API pricing (https://platform.openai.com/docs/pricing), verified 2026-12-17 01:0x PST by "
+          "the orchestrator: gpt-6.3-astra (Standard) input $8.00, cached input $0.40, output $40.00 per 1M "
+          "tokens, so cached x0.05 (output x5). Replaces the unverified MS0d default of x0.10. The gpt prefix "
+          "also covers other GPT models, whose prices were not checked")
+
+# Cached weights the scoreboard's cost-sensitivity tables re-rate Codex and Gemini rows at (MS0f).
+SENSITIVITY = (0.10, 0.25)
 
 # Specific models first, then agent fallbacks for rows whose model names no version
 # ("gemini", "claude-opus", "opus", "model"). Neon runs gemini-4-neon / gemini-4-neon-high;
@@ -72,10 +79,10 @@ DEFAULT_RATES: list[dict[str, Any]] = [
     dict(model="claude", cached=0.1, cache_write=2.0, source=_CLAUDE),
     dict(model="gemini-4", cached=0.05, source=_GEMINI),
     dict(model="gemini-3", cached=0.1, source=_GEMINI3),
-    dict(model="gpt", cached=0.1, source=_CODEX),
+    dict(model="gpt", cached=0.05, source=_CODEX),
     dict(agent="neon", cached=0.05, source=_GEMINI + " (agent neon runs gemini-4-neon)"),
     dict(agent="opus", cached=0.05, cache_write=2.0, source=_OPUS),
-    dict(agent="astra", cached=0.1, source=_CODEX),
+    dict(agent="astra", cached=0.05, source=_CODEX),
 ]
 
 _KEYS = {"model", "agent", "cached", "cache_write", "output", "source"}
@@ -132,6 +139,15 @@ def match(row: dict[str, Any], table: list[dict[str, Any]]) -> dict[str, Any] | 
             continue
         return entry
     return None
+
+
+def resensitive(entry: dict[str, Any] | None) -> bool:
+    """A Codex or Gemini rate (model gpt*/gemini*, or agent astra/neon), which the cost-sensitivity
+    tables re-rate at each SENSITIVITY cached weight. Claude rates are left alone."""
+    if entry is None:
+        return False
+    model, agent = fold(entry.get("model")), fold(entry.get("agent"))
+    return model.startswith(("gpt", "gemini")) or (not model and agent in ("astra", "neon"))
 
 
 def label(entry: dict[str, Any]) -> str:

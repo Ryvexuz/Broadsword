@@ -291,11 +291,11 @@ class RolloutTests(unittest.TestCase):
         self.assertIn(("| all agent jobs", "all", "5"), table)
         # Cost-weighted: GAP-10 252,976.6 (agent neon) and GAP-06b (gemini-4-neon-high) 125,656 + 0.05 x
         # 1,621,543 = 206,733.15. GAP-11 (agent opus, Opus 5.5 defaults): 322 uncached + 505,545 cache
-        # writes x 2.0 + 21,081,722 cached x 0.05 = 2,065,498.1. OCIO2 (astra): 85,991 + 0.1 x 4,475,065.
+        # writes x 2.0 + 21,081,722 cached x 0.05 = 2,065,498.1. OCIO2 (astra): 85,991 + 0.05 x 4,475,065.
         self.assertEqual(neon[14], "229,855 [n<6]")
         claude = table[("| writer-claude", "opus", "1")]
         self.assertEqual(claude[14:16], ["2,065,498 [n<6]", "2,065,498 [n<6]"])
-        self.assertEqual(table[("| implementation", "astra", "1")][14], "533,498 [n<6]")
+        self.assertEqual(table[("| implementation", "astra", "1")][14], "309,744 [n<6]")
         self.assertIn("transcript_tokens on agy (Neon) rows that carry it (whole swarm), else tokens", text)
         self.assertIn("Token source: agy (Neon) rows that carry transcript_tokens are scored on it", text)
         self.assertIn("model gemini-4: cached x0.05, output excluded (Google AI Studio", text)
@@ -325,6 +325,16 @@ class RolloutTests(unittest.TestCase):
                                 window="3h", rates=bad)
             self.assertFalse(result["ok"])
             self.assertIn("rates", result["key_lines"][0])
+        # Cost sensitivity: Codex and Gemini rows re-rated at cached 0.10 and 0.25, Claude rows kept.
+        sens = {tuple(line.split(" | ")[:2]): line.split(" | ")[2:] for line in
+                text.split("### Window: cost sensitivity to the cached rate")[1].split("## Staged rollout")[0]
+                .splitlines() if line.startswith("| ") and " | " in line}
+        # OCIO2: 85,991 + 4,475,065 x 0.05 / 0.10 / 0.25 = 309,744.25 / 533,497.5 / 1,204,757.25.
+        self.assertEqual(sens[("| implementation", "astra")][:5], ["1", "1", "309,744", "533,498", "1,204,757"])
+        # Neon at 0.10 is the x0.1 override figure below (290,955); GAP-06b's model rate is re-rated too.
+        self.assertEqual(sens[("| implementation", "neon")][:5], ["2", "2", "229,855", "290,955", "474,256"])
+        self.assertEqual(sens[("| writer-claude", "opus")][:5], ["1", "0", "2,065,498", "2,065,498", "2,065,498"])
+        self.assertEqual(sens[("| all agent jobs", "all")][:2], ["5", "3"])
         self.assertNotIn("writer-* (all writer types)", text)  # only one writer type
         # The stage 0 interval (05:00-06:00) lies outside this window.
         self.assertIn("| 0 | " + self.sha[:12], text)
@@ -344,7 +354,8 @@ class RateTests(unittest.TestCase):
         self.assertEqual(table, DEFAULT_RATES)
         cases = [("gemini-4-neon-high", "neon", 0.05), ("Gemini-4-Neon", "", 0.05), ("gemini-3.1-pro", "neon", 0.1),
                  ("gemini", "neon", 0.05), ("claude-opus-5-5", "opus", 0.05), ("claude-sonnet-5-5", "", 0.05),
-                 ("claude-fable-5-2", "", 0.025), ("gpt-6.3-astra-high", "astra", 0.1), ("model", "astra", 0.1),
+                 ("claude-fable-5-2", "", 0.025), ("gpt-6.3-astra-high", "astra", 0.05), ("model", "astra", 0.05),
+                 # gpt-6.3-astra: $8 input, $0.40 cached (OpenAI pricing page, verified 2026-12-17).
                  # The launchers' unversioned Opus names are Opus 5.5 (their cost_usd matches its rates).
                  ("claude-opus", "opus", 0.05), ("opus", "opus", 0.05), ("opus", "", 0.05), ("", "OPUS", 0.05),
                  ("claude-haiku-4-5", "", 0.1)]
@@ -376,7 +387,7 @@ class RateTests(unittest.TestCase):
         self.assertAlmostEqual(weighted(neon, match(neon, table)), 452658 + 9000510 * 0.05)
         astra = dict(model="gpt-6.3-astra", agent="astra", tok_cache_write=0,
                      tokens=dict(input=516949, cached=487185, output=3205))
-        self.assertAlmostEqual(weighted(astra, match(astra, table)), 29764 + 48718.5)
+        self.assertAlmostEqual(weighted(astra, match(astra, table)), 29764 + 487185 * 0.05)
         # Without tok_cache_write, writes stay in uncached input at weight 1.
         self.assertAlmostEqual(weighted(dict(opus, tok_cache_write=None), match(opus, table)), 49413 + 171059 * 0.05)
         self.assertIsNone(weighted(dict(neon, tokens=dict(input=5, output=1)), match(neon, table)))
@@ -487,10 +498,10 @@ class StratifiedRolloutTests(unittest.TestCase):
         self.assertEqual(used[17], "100.0% [64.6% to 100.0%]")  # Wilson, 7 of 7
         # Tokens per success uses only rows with tokens and an outcome: 6,150 / 6, not / 7.
         self.assertEqual(used[18].split(" [")[0], "1,025")
-        # Cost-weighted tokens (astra: the Codex default, cached x0.1): 100 uncached + 0.1 x (900 + 10 i).
-        self.assertEqual(used[19], "192 [190 to 195]")
-        self.assertEqual(other[19], "292 [290 to 295]")
-        self.assertEqual(used[20].split(" [")[0], "192")  # per success: 1,155 / 6
+        # Cost-weighted tokens (astra: the Codex default, cached x0.05): 100 uncached + 0.05 x (900 + 10 i).
+        self.assertEqual(used[19], "146 [145 to 148]")
+        self.assertEqual(other[19], "196 [195 to 198]")
+        self.assertEqual(used[20].split(" [")[0], "146")  # per success: 877.5 / 6
         self.assertEqual(used[21], "1,025 [1,000 to 1,050]")  # lead-only: no transcript_tokens
         delta = used[22]
         self.assertTrue(delta.startswith("-1,000 (-49.4%) ["), delta)
@@ -498,13 +509,35 @@ class StratifiedRolloutTests(unittest.TestCase):
         self.assertTrue(-1050 <= low <= high <= -950, delta)  # within the arms' median ranges
         self.assertTrue(used[29].startswith("+0.0 pp ["), used[29])
         self.assertTrue(used[30].startswith("-1,000 (-49.4%) ["), used[30])
-        for cell in used[31:33]:  # cost-weighted median and per-success deltas: -100 of 292.5
-            self.assertTrue(cell.startswith("-100 (-34.2%) ["), cell)
+        for cell in used[31:33]:  # cost-weighted median and per-success deltas: -50 of 196.25
+            self.assertTrue(cell.startswith("-50 (-25.5%) ["), cell)
             low, high = (float(x.replace(",", "")) for x in cell.split(" [")[1].rstrip("]").split(" to "))
-            self.assertTrue(-105 <= low <= high <= -95, cell)
+            self.assertTrue(-52.5 <= low <= high <= -47.5, cell)
         self.assertEqual(used[33], "fewer tokens per success when used |")
         self.assertEqual(rows[("neon", "used")][33], "inconclusive: an arm has no jobs |")
-        self.assertIn("Rates used: agent astra: cached x0.1, output excluded (DEFAULT, not verified", text)
+        self.assertIn("Rates used: agent astra: cached x0.05, output excluded (OpenAI API pricing", text)
+
+    def test_cost_sensitivity_flags_a_flip(self):
+        # Used: 200 uncached, nothing cached. Not used: 100 uncached + 600 cached. At cached 0.05 and 0.10
+        # the used arm costs more (+70, +40); at 0.25 it costs less (-50): the win or loss flips.
+        rows = []
+        for i in range(6):
+            for minute, called, total, cached in ((i, ["rg"], 200, 0), (10 + i, ["git"], 700, 600)):
+                rows.append(dict(ts=f"2026-12-17T06:{minute:02d}:00Z", chore_type="implementation", agent="astra",
+                                 model="gpt-6.3-astra", scripts_called=called, result="pass", exit_code=0,
+                                 tokens=dict(input=total, cached=cached, output=0)))
+        self.target.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        text = self.report().split("### Staged rollout: cost sensitivity to the cached rate")[1]
+        used = next(line.split(" | ") for line in text.splitlines() if line.startswith("| 1 | implementation | astra | used"))
+        self.assertEqual(used[4:12], ["6", "6", "200", "200", "200", "200", "200", "200"])
+        self.assertEqual(used[12:18], ["+70", "+40", "-50", "+70", "+40", "-50"])
+        self.assertEqual(used[18], "flips at 0.10/0.25 (median, per success) |")
+        other = next(line.split(" | ") for line in text.splitlines() if line.startswith("| 1 | implementation | astra | not used"))
+        self.assertEqual(other[6:9], ["130", "160", "250"])
+        # The stratified ledger of setUp has no flip: used is cheaper at every weight.
+        self.setUp()
+        text = self.report().split("### Staged rollout: cost sensitivity to the cached rate")[1]
+        self.assertIn("| -50 | -100 | -250 | -50 | -100 | -250 | no flip |", text)
 
     def test_small_arms_are_inconclusive(self):
         self.target.write_text("".join(line + "\n" for line in self.target.read_text().splitlines()
