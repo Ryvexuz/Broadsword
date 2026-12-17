@@ -5,6 +5,8 @@ Forge resolves native packages at `<forge root>/shared/native/<pkg>` (or under
 are built under `~/.local/share/broadsword-sdk/<install-prefix>` by
 `native/build/build-all.sh`. This tool hardlinks (or copies, across
 filesystems) each verified SDK into the Forge package directory.
+When staging into Forge, also build and seal its Linux OCIO bridge.
+An explicit --native-root without a checkout stages SDKs only.
 
 The package mapping comes from `native/manifest.toml`: each package's
 `rel_dir` names the Forge directory and its `[packages.targets.linux-x86_64]`
@@ -23,7 +25,7 @@ import sys
 sys.dont_write_bytecode = True
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import errno
 import hashlib
 import json
@@ -31,11 +33,16 @@ import os
 from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
+import tempfile
 import tomllib
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import native_deps
+from chores.locking import bs_lock
 
 TARGET = "linux-x86_64"
 BUILD_RECEIPT = "build-receipt.json"
-NEUTRAL_RECEIPT = ".broadsword-native.json"
+NATIVE_RECEIPT = native_deps.RECEIPT_NAME
 STAGE_MARKER = ".broadsword-linux-stage.json"
 BUILD_ALL = "native/build/build-all.sh"
 ELF_MAGIC = b"\x7fELF"
@@ -65,6 +72,7 @@ class Plan:
     source: Path
     receipt_sha256: str
     entries: tuple[dict, ...]  # files/symlinks to stage, relative to source
+    sdk: native_deps.PackageSpec | None = None
 
 
 def repo_root() -> Path:
@@ -280,7 +288,7 @@ def plan_neutral(pkg: Package, neutral_root: Path) -> Plan:
     fix = _hint(pkg)
     if source.is_symlink() or not source.is_dir():
         raise StageError(f"{pkg.id}: platform-neutral package {source} not found; {fix}")
-    receipt_path = source / NEUTRAL_RECEIPT
+    receipt_path = source / NATIVE_RECEIPT
     if receipt_path.is_symlink() or not receipt_path.is_file():
         raise StageError(f"{pkg.id}: {receipt_path} is missing, so the package is unverified; {fix}")
     raw = receipt_path.read_bytes()
@@ -316,12 +324,15 @@ def _marker_core(data: dict) -> dict:
 
 
 def _marker(plan: Plan) -> dict:
+    files = [entry["path"] for entry in plan.entries]
+    if plan.sdk:
+        files.append(NATIVE_RECEIPT)
     return {
         "package": plan.package.id,
         "platform": "any" if plan.package.neutral else TARGET,
         "source": str(plan.source),
         "receipt_sha256": plan.receipt_sha256,
-        "files": sorted(entry["path"] for entry in plan.entries),
+        "files": sorted(files),
     }
 
 
@@ -337,12 +348,14 @@ def _read_marker(dest: Path) -> dict | None:
 def _matches(plan: Plan, dest: Path) -> bool:
     """True when dest was staged from this exact source and receipt and still holds every entry."""
     marker = _read_marker(dest)
-    if marker is None or _marker_core(marker) != _marker_core(_marker(plan)):
+    expected = _marker(plan)
+    if marker is None or _marker_core(marker) != _marker_core(expected):
         return False
-    expected = {entry["path"] for entry in plan.entries}
+    if plan.sdk and not native_deps._receipt_matches(dest, plan.sdk):
+        return False
     found = _walk(dest)
     found.pop(STAGE_MARKER, None)
-    if set(found) != expected:
+    if set(found) != set(expected["files"]):
         return False
     for entry in plan.entries:
         full = dest / entry["path"]
@@ -357,7 +370,7 @@ def _matches(plan: Plan, dest: Path) -> bool:
 
 
 def _write_marker(path: Path, data: dict) -> None:
-    """Create the stage marker exclusively without following symlinks."""
+    """Create staging metadata exclusively without following symlinks."""
     flags = (
         os.O_WRONLY
         | os.O_CREAT
@@ -396,6 +409,17 @@ def _materialize(plan: Plan, tmp: Path) -> tuple[int, int]:
             shutil.copy2(src, dst, follow_symlinks=False)
             copied += 1
     _write_marker(tmp / STAGE_MARKER, _marker(plan))
+    if plan.sdk:
+        # Preserve the source hashes and account for both staging metadata files.
+        hashes, modes, links = native_deps._verify_source_build_receipt(tmp, plan.sdk)
+        hashes[BUILD_RECEIPT] = plan.receipt_sha256
+        hashes[STAGE_MARKER] = hashlib.sha256((tmp / STAGE_MARKER).read_bytes()).hexdigest()
+        for name in (BUILD_RECEIPT, STAGE_MARKER):
+            modes[name] = native_deps._file_mode_str(tmp / name)
+        native_deps._scan_tree_integrity(tmp, hashes, modes, links)
+        receipt = native_deps._build_receipt(plan.sdk)
+        receipt.update(files_sha256=hashes, files_mode=modes, symlinks=links)
+        _write_marker(tmp / NATIVE_RECEIPT, receipt)
     return linked, copied
 
 
@@ -515,12 +539,61 @@ def stage(plan: Plan, native_root: Path, *, replace: bool, dry_run: bool) -> str
     )
 
 
+def plan_ocio_sdk(plan: Plan, manifest: native_deps.ManifestData) -> Plan:
+    """Verify the installed SDK against the target checkout before issuing a native receipt."""
+    sdk = next((p for p in manifest.packages if p.id == plan.package.id), None)
+    if not sdk or sdk.rel_dir != plan.package.rel_dir or sdk.version != plan.package.version:
+        raise StageError("opencolorio: sync the Forge and Broadsword Linux native manifests")
+    expected = native_deps._verify_source_build_receipt(plan.source, sdk)
+    native_deps._scan_tree_integrity(plan.source, *expected, receipt_name=BUILD_RECEIPT)
+    missing = native_deps.verify_staged_tree(plan.source, sdk)
+    if missing:
+        raise StageError(f"opencolorio: invalid SDK paths {missing}; {_hint(plan.package)}")
+    return replace(plan, sdk=sdk)
+
+
+def stage_ocio_bridge(manifest: native_deps.ManifestData, sdk: native_deps.PackageSpec, *, dry_run: bool) -> str:
+    forge = manifest.root
+    out = native_deps.bridge_output_dir(manifest, sdk.id)
+    if out != forge / manifest.native_dir / native_deps.BRIDGES_SUBDIR / sdk.id:
+        raise StageError(f"opencolorio: refusing redirected bridge output {out}")
+    library = out / "libocio_c_bridge.so"
+    stamp = out / ".inputs.sha256"
+    receipt = out / native_deps.BRIDGE_RECEIPT_NAME
+    if out.exists():
+        for path in out.iterdir():
+            if (path not in (library, stamp, receipt) or path.is_symlink()
+                    or not path.is_file() or path.stat().st_nlink > 1):
+                raise StageError(f"opencolorio: move unexpected or linked bridge file aside: {path}")
+    builder = forge / "platform/color/native/build_bridge.py"
+    inputs = hashlib.sha256(builder.read_bytes() + builder.with_name("ocio_c_bridge.cpp").read_bytes()).hexdigest()
+    if dry_run:
+        return f"opencolorio: would verify or build and seal {library}"
+    if (library.is_file() and stamp.is_file() and stamp.read_bytes() == inputs.encode()
+            and native_deps.verify_bridge_layer(manifest, sdk) == "staged"):
+        return f"opencolorio: sealed bridge up to date at {library}"
+
+    # Compile beside the destination so a compiler failure leaves the previous bridge intact.
+    # Pin both paths even when the caller has overrides for another checkout.
+    out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out.parent, prefix=".ocio-") as tmp:
+        command = ["env", f"FORGE_OCIO_DIR={sdk.rel_dir}", sys.executable, "-I", "-B", str(builder),
+                   "--output-dir", str(Path(tmp).relative_to(forge))]
+        result = bs_lock("ocio-bridge", command)
+        if not result["ok"]:
+            raise StageError(f"opencolorio: {result['summary']}; see {result['log_path']}")
+        (Path(tmp) / library.name).replace(library)
+    stamp.write_text(inputs, encoding="ascii")
+    native_deps.seal_bridge_layer(manifest, sdk)
+    return f"opencolorio: built and sealed {library}"
+
+
 def main(argv: list[str] | None = None) -> int:
     root = repo_root()
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     where = parser.add_mutually_exclusive_group()
     where.add_argument("--forge", type=Path, help="Forge checkout to stage into (default: projects/forge)")
-    where.add_argument("--native-root", type=Path, help="Explicit target native root (e.g. <dir>/shared/native)")
+    where.add_argument("--native-root", type=Path, help="Stage SDKs only into this directory (no Forge bridge build)")
     parser.add_argument("--sdk-root", type=Path, default=None,
                         help="Linux SDK installs (default: $BROADSWORD_SDK_PREFIX or ~/.local/share/broadsword-sdk)")
     parser.add_argument("--neutral-source", type=Path, default=None,
@@ -537,6 +610,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         packages = load_packages(args.manifest)
         if args.native_root is not None:
+            forge = None
             native_root = args.native_root.expanduser()
             wanted_dirs = None
         else:
@@ -568,8 +642,14 @@ def main(argv: list[str] | None = None) -> int:
     for pkg in packages:
         try:
             plan = plan_neutral(pkg, neutral_root) if pkg.neutral else plan_linux(pkg, sdk_root)
+            manifest = None
+            if pkg.id == "opencolorio" and forge is not None:
+                manifest = native_deps.verify_manifest(forge, target_platform=TARGET)
+                plan = plan_ocio_sdk(plan, manifest)
             print(stage(plan, native_root, replace=args.replace, dry_run=args.dry_run))
-        except StageError as exc:
+            if manifest and plan.sdk:
+                print(stage_ocio_bridge(manifest, plan.sdk, dry_run=args.dry_run))
+        except (StageError, native_deps.NativeDepsError) as exc:
             failures += 1
             print(f"error: {exc}", file=sys.stderr)
         except OSError as exc:

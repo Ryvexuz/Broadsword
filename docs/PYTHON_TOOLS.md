@@ -22,8 +22,24 @@ filesystems) instead of linking the directory.
 python3 -I -B scripts/stage_linux_native.py --dry-run          # verify only
 python3 -I -B scripts/stage_linux_native.py                    # stage into projects/forge
 python3 -I -B scripts/stage_linux_native.py --forge <checkout> --package ffmpeg-lgpl
+python3 -I -B scripts/stage_linux_native.py --forge <checkout> --package opencolorio
 python3 -I -B scripts/stage_linux_native.py --native-root <FORGE_NATIVE_ROOT>/shared/native
 ```
+
+Staging OpenColorIO into a Forge checkout also builds and seals the Linux
+C-ABI bridge. This uses Forge's `platform/color/native/build_bridge.py` under
+`bs-lock` with `$CXX` or `c++`. The loader finds
+`shared/native/bridges/opencolorio/libocio_c_bridge.so` beside the SDK.
+No environment setting is needed. For a custom build, `FORGE_OCIO_BRIDGE_DIR`
+selects a Forge-relative directory at build time and runtime. Staging always
+targets the canonical directory.
+
+The staged OCIO package has a separate `.broadsword-native.json` covering the
+SDK files, original build receipt and staging marker. Rerunning staging checks
+the bridge seal and rebuilds on SDK or bridge source changes. From Forge,
+`python3 -I -B scripts/native_deps.py status` reports `bridge=staged` for OCIO.
+Use `--forge` for Studio. The standalone `--native-root` mode stages SDKs
+only because it has no Forge source checkout.
 
 - The name mapping comes from `native/manifest.toml`: `rel_dir` names the
   Forge directory and the `linux-x86_64` target's `install_prefix` (or
@@ -43,9 +59,7 @@ python3 -I -B scripts/stage_linux_native.py --native-root <FORGE_NATIVE_ROOT>/sh
   (such as a Windows build), or a staged directory with extra non-SDK files
   (such as a bridge `.so` written into `shared/native/<pkg>/lib` by
   `build_bridge.py`), is not deleted silently: the tool refuses and lists the
-  extra files unless `--replace` is passed. Build Forge bridges out-of-tree
-  (for example via `FORGE_OCIO_BRIDGE_DIR` or
-  `python3 -I scripts/native_deps.py bridge-dir <id>`).
+  extra files unless `--replace` is passed.
 - The staged files are hardlinks to the SDK install, so don't edit them in
   place.
 - Tests: `test_stage_linux_native.py`.

@@ -5,6 +5,7 @@ import sys
 sys.dont_write_bytecode = True
 
 import contextlib
+from dataclasses import replace
 import errno
 import importlib.util
 import io
@@ -127,6 +128,31 @@ class StageLinuxNative(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.fx = Fixture(Path(self._tmp.name))
+
+    def test_ocio_bridge_rejects_output_redirected_into_sdk(self):
+        manifest = sln.native_deps.verify_manifest(ROOT, target_platform=sln.TARGET)
+        manifest = replace(manifest, root=self.fx.forge.resolve())
+        sdk = next(pkg for pkg in manifest.packages if pkg.id == "opencolorio")
+        lib = manifest.root / sdk.rel_dir / "lib"
+        lib.mkdir(parents=True)
+        bridges = self.fx.native / "bridges"
+        bridges.mkdir()
+        (bridges / sdk.id).symlink_to(lib, target_is_directory=True)
+        with self.assertRaisesRegex(sln.native_deps.NativeDepsError, "escapes"):
+            sln.stage_ocio_bridge(manifest, sdk, dry_run=False)
+        self.assertEqual(list(lib.iterdir()), [])
+
+    def test_ocio_bridge_refuses_hardlinked_seal(self):
+        manifest = sln.native_deps.verify_manifest(ROOT, target_platform=sln.TARGET)
+        manifest = replace(manifest, root=self.fx.forge.resolve())
+        sdk = next(pkg for pkg in manifest.packages if pkg.id == "opencolorio")
+        out = sln.native_deps.bridge_output_dir(manifest, sdk.id)
+        out.mkdir(parents=True)
+        original = self.fx.manifest.read_bytes()
+        os.link(self.fx.manifest, out / sln.native_deps.BRIDGE_RECEIPT_NAME)
+        with self.assertRaisesRegex(sln.StageError, "linked bridge file"):
+            sln.stage_ocio_bridge(manifest, sdk, dry_run=False)
+        self.assertEqual(self.fx.manifest.read_bytes(), original)
 
     def test_stages_hardlinks_symlinks_receipt_and_neutral_package(self):
         code, out, err = self.fx.run()
