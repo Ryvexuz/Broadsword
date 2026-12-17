@@ -19,6 +19,14 @@ pub struct Lock {
     file: File,
 }
 
+impl Lock {
+    /// Lock an existing file without writing a Broadsword owner pid into it.
+    pub(crate) fn try_lock(file: File) -> std::io::Result<Self> {
+        file.try_lock()?;
+        Ok(Self { file })
+    }
+}
+
 impl Drop for Lock {
     fn drop(&mut self) {
         // Unlock explicitly: closing only drops this handle, and a child being spawned by another thread holds a copy
@@ -234,6 +242,44 @@ pub fn acquire_priority(
     }
 }
 
+/// Run a lock probe while a child still shares the file descriptions inherited at fork.
+#[cfg(all(test, unix))]
+pub(crate) fn with_forked_child<T>(probe: impl FnOnce() -> T) -> T {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    // The child signals once forked, then stays between fork and exec until released.
+    let (forked_r, forked_w) = std::io::pipe().unwrap();
+    let (release_r, release_w) = std::io::pipe().unwrap();
+    // Releases the parked child on every exit path, unwinding included: its pre-exec copy of the write end means
+    // dropping ours alone never delivers EOF.
+    struct Release(std::io::PipeWriter);
+    impl Drop for Release {
+        fn drop(&mut self) {
+            let _ = self.0.write_all(b"r");
+        }
+    }
+    let release = Release(release_w);
+    let cfg = crate::config::Config::from_text(
+        &crate::config::Config::default_test_toml(),
+        Path::new("p"),
+    )
+    .unwrap();
+    let mut cmd = crate::scrub::command(&cfg, "true");
+    // SAFETY: the hook only reads and writes pipes already open; it does not allocate or take locks.
+    unsafe {
+        cmd.pre_exec(move || {
+            (&forked_w).write_all(b"f")?;
+            (&release_r).read_exact(&mut [0u8])
+        });
+    }
+    let child = std::thread::spawn(move || cmd.status());
+    (&forked_r).read_exact(&mut [0u8]).unwrap();
+    let result = probe();
+    drop(release);
+    assert!(child.join().unwrap().unwrap().success());
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -434,8 +480,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_child_forked_mid_wait_does_not_keep_the_finished_waiter_queued() {
-        use std::io::Read;
-        use std::os::unix::process::CommandExt;
         let d = dir("fork-lease");
         let path = d.join("build.lock");
         let holder = acquire_priority(&path, Duration::ZERO, Priority::Human, &busy).unwrap();
@@ -467,38 +511,11 @@ mod tests {
             assert!(Instant::now() < deadline, "the waiter never registered");
             std::thread::sleep(POLL);
         }
-        // The child signals once forked, then stays between fork and exec until released.
-        let (forked_r, forked_w) = std::io::pipe().unwrap();
-        let (release_r, release_w) = std::io::pipe().unwrap();
-        // Releases the parked child on every exit path, unwinding included: its pre-exec copy of the write end means
-        // dropping ours alone never delivers EOF.
-        struct Release(std::io::PipeWriter);
-        impl Drop for Release {
-            fn drop(&mut self) {
-                let _ = self.0.write_all(b"r");
-            }
-        }
-        let release = Release(release_w);
-        let cfg = crate::config::Config::from_text(
-            &crate::config::Config::default_test_toml(),
-            Path::new("p"),
-        )
-        .unwrap();
-        let mut cmd = crate::scrub::command(&cfg, "true");
-        // SAFETY: the hook only reads and writes pipes already open; it does not allocate or take locks.
-        unsafe {
-            cmd.pre_exec(move || {
-                (&forked_w).write_all(b"f")?;
-                (&release_r).read_exact(&mut [0u8])
-            });
-        }
-        let child = std::thread::spawn(move || cmd.status());
-        (&forked_r).read_exact(&mut [0u8]).unwrap();
-        drop(holder);
-        drop(waiter.join().unwrap().unwrap());
-        let probe = acquire_priority(&path, Duration::ZERO, Priority::Agent, &busy);
-        drop(release);
-        assert!(child.join().unwrap().unwrap().success());
+        let probe = with_forked_child(|| {
+            drop(holder);
+            drop(waiter.join().unwrap().unwrap());
+            acquire_priority(&path, Duration::ZERO, Priority::Agent, &busy)
+        });
         assert!(probe.is_ok(), "{:?}", probe.err());
         drop(probe);
         std::fs::remove_dir_all(d).unwrap();
