@@ -5,6 +5,8 @@ from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 import json
 import os
+import re
+import subprocess
 import time
 from pathlib import Path
 from typing import Any
@@ -12,6 +14,7 @@ from typing import Any
 from ._accounting import record
 from ._common import ChoreResult, Location, LOG_HELP, Run, cli, header
 from ._ledger import ARCHIVE, DEFAULT_TARGET, append_rows, job_row, source_hash
+from ._transcript import AGY_DIR, CLAUDE_DIR
 
 _SESSIONS = "Optional local Codex sessions directory to recover cache and output from plain logs by session ID."
 _TARGET = f"Append-only JSONL destination. Defaults to BS_USAGE_LOG or {DEFAULT_TARGET}. Feed link in feed/."
@@ -20,7 +23,17 @@ _TOKENS = ("Input includes cache hits. Codex uses the last cumulative turn.compl
            "Claude cache_read_input_tokens or agy cache_read_tokens. agy adds cache reads to input "
            "and maps thinking_tokens to reasoning. Output already includes reasoning. "
            "Cache writes use Claude cache_creation_input_tokens or Codex cache_write_input_tokens. "
-           "Unknown fields are null. Plain Codex totals exclude cache hits unless a matching session is supplied.")
+           "Unknown fields are null. Plain Codex totals exclude cache hits unless a matching session is supplied. "
+           "A Claude result with result_index > 0 (a later result of a resumed session) reports usage for its "
+           "last segment only, so tokens come from modelUsage, matching total_cost_usd.")
+_TRACE = ("scripts_called lists the distinct tools the job ran (first word of each shell command, "
+          "python -m module, scripts/ path, bin wrapper name such as bs-cargo, mcp__server__tool), "
+          "from the Claude session transcript with its subagents, the agy conversation with its swarm "
+          "members, or Codex --json command items. null when no transcript is found or the log is plain "
+          "Codex text. model_calls counts Claude assistant messages or agy planner steps; Codex reports "
+          "none. turns stays the CLI's own count. Agent names are lowercased.")
+_CLAUDE = f"Claude projects directory for session transcripts. Defaults to BS_CLAUDE_PROJECTS or {CLAUDE_DIR}."
+_AGY = f"agy brain directory for conversation transcripts. Defaults to BS_AGY_BRAIN or {AGY_DIR}."
 
 
 @header("Provider fields, total_tokens, duration_ms and wall_ms when known. Cost in key_lines and JSON log. "
@@ -43,8 +56,8 @@ def usage_log(path: Location, *, sessions: Location | None = None, log_dir: Loca
         return run.finish(Path(path).name)
 
 
-def _records(run: Run, root: Path, paths: Iterable[Path],
-             sessions: Location | None) -> Iterator[tuple[Path, dict[str, Any]]]:
+def _records(run: Run, root: Path, paths: Iterable[Path], sessions: Location | None,
+             transcripts: dict[str, Any] | None = None) -> Iterator[tuple[Path, dict[str, Any]]]:
     if not root.is_dir():
         run.fail("scan", f"no directory {root}")
         return
@@ -60,7 +73,7 @@ def _records(run: Run, root: Path, paths: Iterable[Path],
     for path in sorted(candidates, key=priority):
         name = path.relative_to(root).as_posix()
         try:
-            data = record(path, sessions=Path(sessions) if sessions else None)
+            data = record(path, sessions=Path(sessions) if sessions else None, transcripts=transcripts)
             if not data:
                 continue
             digest = source_hash(path)
@@ -115,24 +128,91 @@ def _append(run: Run, target: Location | None, rows: list[dict[str, Any]]) -> No
 LIVE_TARGET = "Usage JSONL. Defaults to BS_USAGE_LOG or " + DEFAULT_TARGET + "."
 
 
+# CLI name -> ledger agent name, as in ARCHIVE. Branches look like linux/<agent>/<JOB>-<suffix>.
+_AGENTS = {"claude": ARCHIVE["Claude"][0], "codex": ARCHIVE["Codex"][0], "agy": ARCHIVE["agy"][0]}
+_BRANCHES: dict[str, str | None] = {}
+
+
+def _branch(cwd: str) -> str | None:
+    if cwd not in _BRANCHES:
+        try:
+            out = subprocess.run(["git", "symbolic-ref", "--short", "-q", "HEAD"], cwd=cwd, timeout=10,
+                                 capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            _BRANCHES[cwd] = out.stdout.strip() if out.returncode == 0 and out.stdout.strip() else None
+        except (OSError, subprocess.SubprocessError):
+            _BRANCHES[cwd] = None
+    return _BRANCHES[cwd]
+
+
+def _session(env: dict[str, str]) -> tuple[str, str, str] | None:
+    """(cli, variable, id) of the agent session running this process, innermost CLI first."""
+    meta = env.get("ANTIGRAVITY_SOURCE_METADATA")
+    if meta:
+        try:
+            conversation = json.loads(meta)["tool"]["conversationId"]
+            if isinstance(conversation, str) and conversation:
+                return "agy", "ANTIGRAVITY_SOURCE_METADATA", conversation
+        except (ValueError, KeyError, TypeError):
+            pass
+    for cli_name, name in (("codex", "CODEX_THREAD_ID"), ("codex", "CODEX_SESSION_ID"),
+                           ("claude", "CLAUDE_CODE_SESSION_ID")):
+        if env.get(name):
+            return cli_name, name, env[name]
+    return None
+
+
+def caller(env: dict[str, str] | None = None, cwd: str | None = None) -> dict[str, str]:
+    """Job and agent of the process calling a chore. job_id: BS_JOB_ID, then the agent's session
+    (agy conversation, Codex thread, Claude session), then the git branch of cwd. agent:
+    BS_JOB_AGENT, then the branch's agent segment, then the session's CLI. A session whose CLI
+    disagrees with the branch's agent is an outer orchestrator's and is ignored. Empty when unknown."""
+    env = dict(os.environ if env is None else env)
+    found: dict[str, str] = {}
+    branch = None
+    if not env.get("BS_JOB_ID") or not env.get("BS_JOB_AGENT"):
+        branch = _branch(cwd or os.getcwd())
+    owner = None
+    if branch and (match := re.fullmatch(r"[^/]+/([^/]+)/.+", branch)):
+        owner = _AGENTS.get(match[1].lower(), match[1].lower())
+    session = _session(env)
+    if session and owner and _AGENTS[session[0]] != owner:
+        session = None
+    if env.get("BS_JOB_ID"):
+        found.update(job_id=env["BS_JOB_ID"], job_source="BS_JOB_ID")
+    elif session:
+        found.update(job_id=session[2], job_source=session[1])
+    elif branch:
+        found.update(job_id=branch, job_source="branch")
+    agent = env.get("BS_JOB_AGENT") or owner or (_AGENTS[session[0]] if session else "")
+    if agent:
+        found["agent"] = agent.lower()
+    if branch:
+        found["branch"] = branch
+    return found
+
+
 def append_live(run: Run, target: Location | None, chore_type: str, command: str, code: int,
                 wall_s: float, *, agent: str = "", model: str = "", result: str | None = None,
                 cost: float | None = None, git_sha: str | None = None,
-                counts: dict[str, int] | None = None, **metrics: Any) -> None:
-    """Use the archive schema without parsing arbitrary command output as agent usage."""
+                counts: dict[str, int] | None = None, identify: bool = False, **metrics: Any) -> None:
+    """Use the archive schema without parsing arbitrary command output as agent usage.
+    identify fills job_id and agent from caller() and records job_source and branch."""
     data = dict(counts=counts or {}, finish=time.time(), total_cost_usd=cost)
-    row = job_row(run.path, data, job_id=os.getenv("BS_JOB_ID") or run.path.stem,
-                  agent=agent or os.getenv("BS_JOB_AGENT", ""), model=model or os.getenv("BS_JOB_MODEL", ""),
+    who = caller() if identify else {}
+    job_id = os.getenv("BS_JOB_ID") or who.get("job_id") or run.path.stem
+    agent = agent or os.getenv("BS_JOB_AGENT", "") or who.get("agent", "")
+    row = job_row(run.path, data, job_id=job_id, agent=agent, model=model or os.getenv("BS_JOB_MODEL", ""),
                   chore_type=chore_type, commands=[command], git_sha=git_sha,
                   result=result or ("fail" if code else "pass"))
     row.update(exit_code=code, wall_s=round(wall_s, 6), **metrics)
+    row.update({k: who[k] for k in ("job_source", "branch") if k in who})
     try:
         append_rows(ledger_path(target), [row])
     except (OSError, ValueError) as exc:
         run.fail("usage log", str(exc))
 
 
-@header("Appended and skipped rows. Key lines give the ledger path. " + _TOKENS,
+@header("Appended and skipped rows. Key lines give the ledger path. " + _TOKENS + " " + _TRACE,
         job_id="Agent job identifier.", agent="Agent name.", model="Model used.", chore_type="Job category.",
         files="Output files in preference order. Uses the first with usage. With only a result or exit "
         "code, logs the first file with null counters.",
@@ -141,22 +221,24 @@ def append_live(run: Run, target: Location | None, chore_type: str, command: str
         git_sha="Tip revision if known.", commands="Short command descriptions. Defaults to provider command.",
         wait_s="Seconds waiting for a lock.", hold_s="Seconds holding the lock.", peak_rss_mb="Peak RSS in MB.",
         backfilled="Historical job. Skip an existing log_path or matching receipt SHA-256 (log_sha256).",
-        target=_TARGET, sessions=_SESSIONS,
+        target=_TARGET, sessions=_SESSIONS, claude_dir=_CLAUDE, agy_dir=_AGY,
         log_dir=LOG_HELP)
 def log_job(*, job_id: str, agent: str, model: str, chore_type: str, files: Sequence[Location],
             start_file: Location | None = None, exit_file: Location | None = None,
             result: str | None = None, git_sha: str | None = None, commands: Sequence[str] = (),
             wait_s: float | None = None, hold_s: float | None = None, peak_rss_mb: float | None = None,
             backfilled: bool = False, target: Location | None = None,
-            sessions: Location | None = None, log_dir: Location | None = None) -> ChoreResult:
+            sessions: Location | None = None, claude_dir: Location | None = None,
+            agy_dir: Location | None = None, log_dir: Location | None = None) -> ChoreResult:
     """Append a finished job to the usage ledger. ok describes logging, independent of the job verdict."""
     run = Run("log-job", log_dir)
     try:
         start = Path(start_file) if start_file else None
         end = Path(exit_file) if exit_file else None
+        traced = dict(claude_dir=claude_dir, agy_dir=agy_dir)
         for file in files:
             path = Path(file)
-            data = record(path, start, end, Path(sessions) if sessions else None)
+            data = record(path, start, end, Path(sessions) if sessions else None, transcripts=traced)
             if data:
                 break
         else:
@@ -165,7 +247,7 @@ def log_job(*, job_id: str, agent: str, model: str, chore_type: str, files: Sequ
             path = Path(files[0])
             if not result and not (end or path.with_suffix(".exit")).is_file():
                 raise ValueError("no recorded usage, result or exit code")
-            data = record(path, start, end, finished=True)
+            data = record(path, start, end, finished=True, transcripts=traced)
             if data is None:
                 raise ValueError("no job record")
         row = job_row(path, data, job_id=job_id, agent=agent, model=model, chore_type=chore_type,
@@ -178,17 +260,19 @@ def log_job(*, job_id: str, agent: str, model: str, chore_type: str, files: Sequ
         return run.finish(job_id)
 
 
-@header("Appended and skipped rows. Key lines give the ledger path. Same token definitions as log_job.",
+@header("Appended and skipped rows. Key lines give the ledger path. Same token and scripts_called "
+        "definitions as log_job.",
         review_dir="Archive containing team-wave* and chores-wave1.", target=_TARGET,
-        sessions=_SESSIONS, log_dir=LOG_HELP)
+        sessions=_SESSIONS, claude_dir=_CLAUDE, agy_dir=_AGY, log_dir=LOG_HELP)
 def backfill(review_dir: Location, *, target: Location | None = None,
-             sessions: Location | None = None, log_dir: Location | None = None) -> ChoreResult:
+             sessions: Location | None = None, claude_dir: Location | None = None,
+             agy_dir: Location | None = None, log_dir: Location | None = None) -> ChoreResult:
     """Append team jobs, CH1 and OP-C1 once by log path or SHA-256. Qualify repeated names by wave."""
     run = Run("backfill", log_dir)
     root = Path(review_dir)
     paths = list(root.glob("team-wave*/**/*"))
     paths.extend(root / "chores-wave1" / name for name in ("CH1.log", "OP-C1.json"))
-    records = list(_records(run, root, paths, sessions))
+    records = list(_records(run, root, paths, sessions, dict(claude_dir=claude_dir, agy_dir=agy_dir)))
     names = Counter(p.stem for p, _ in records)
     rows = []
     try:

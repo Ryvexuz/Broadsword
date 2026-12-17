@@ -1,13 +1,12 @@
 """Summarize observed lock contention."""
 from __future__ import annotations
 
-from collections import defaultdict
 import math
 from statistics import median
 
 from ._common import ChoreResult, LOG_HELP, Location, Run, cli, header
 from .usage import LIVE_TARGET
-from ._reports import REVIEW, ledger, report
+from ._reports import REVIEW, Folded, ledger, report
 
 
 def _table(title: str, groups: dict[str, list[tuple[float, float]]]) -> list[str]:
@@ -28,23 +27,26 @@ def lock_stats(*, target: Location | None = None, output: Location = REVIEW + "/
     """Report the ten jobs holding the lock longest and wait times by chore."""
     run = Run("lock-stats", log_dir)
     try:
-        jobs = defaultdict(list)
-        types = defaultdict(list)
+        jobs, types, agents = Folded(), Folded(), Folded()
         all_pairs = []
         for row in ledger(run, target):
             if row.get("wait_s") is None or row.get("hold_s") is None:
                 continue
             pair = (float(row["wait_s"]), float(row["hold_s"]))
-            jobs[row["job_id"]].append(pair)
-            types[row["chore_type"]].append(pair)
+            jobs.add(row["job_id"], pair)
+            types.add(row["chore_type"], pair)
+            agents.add(row.get("agent") or "unknown", pair)
             all_pairs.append(pair)
         top = sorted(jobs, key=lambda j: (-sum(h for _, h in jobs[j]), j))[:10]
-        lines = ["# Heavy build lock", "", "Measured holds only. P90 uses nearest rank.",
-                 "Set BS_JOB_ID to group commands by job. Otherwise each wrapper log counts separately.", ""]
+        lines = ["# Heavy build lock", "", "Measured holds only. P90 uses nearest rank. "
+                 "Job IDs, chore types and agents group without regard to case.",
+                 "Set BS_JOB_ID to group commands by job. Otherwise bs-cargo and bs-lock use the calling "
+                 "agent's session or the worktree branch, and failing that each wrapper log counts separately.", ""]
         if all_pairs:
             lines += _table("Overall", {"All": all_pairs})
-        lines += _table("Top 10 holders by job", {j: jobs[j] for j in top})
-        lines += _table("By chore type", dict(sorted(types.items())))
+        lines += _table("Top 10 holders by job", {jobs.names[j]: jobs[j] for j in top})
+        lines += _table("By chore type", {types.names[k]: types[k] for k in sorted(types)})
+        lines += _table("By agent", {agents.names[k]: agents[k] for k in sorted(agents)})
         run.counts.update(holds=len(all_pairs), jobs=len(jobs), types=len(types))
         report(run, output, lines)
     except (OSError, ValueError, KeyError, TypeError) as exc:
