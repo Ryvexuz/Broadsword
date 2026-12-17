@@ -10,7 +10,7 @@ stale_claim_hours = 4           # hours without commit/change before stale-claim
 
 # Paths (relative to root)
 scratch_dir = "scratch"         # disposable temp/logs/copied test executables
-build_dir = "build"             # shared CARGO_TARGET_DIR
+build_dir = "build"             # managed main Cargo target (tasks use ~/.cache/bs-target-*)
 projects_dir = "projects"       # workload repositories
 state_dir = "state"             # durable job, lock, and task records
 native_dir = "shared/native"    # root of native C/C++ packages

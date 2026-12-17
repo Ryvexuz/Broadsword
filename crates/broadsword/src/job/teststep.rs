@@ -418,7 +418,7 @@ impl TestStep<'_> {
         )
     }
 
-    /// The test step (see the module comment). `cmd` is the prepared `cargo test --offline` (scrubbed environment, shared build
+    /// The test step (see the module comment). `cmd` is the prepared `cargo test --offline` (scrubbed environment, job build
     /// folder); `hold` is the job's build lock, released here once the executables are copied. Returns one `StepRun` that reads
     /// like the old single `cargo test`: the kept stdout of every executable, cargo's exit code, the whole step's time; and the
     /// result of the project's Python tests `scripts` (SCALING F9), `None` when cargo's tests did not pass (then none counts).
@@ -593,7 +593,7 @@ impl TestStep<'_> {
             if scrub::is_forge_project(self.project, self.project_dir) {
                 scrub::apply_forge_env(&mut doc, self.cfg);
             }
-            doc.env("CARGO_TARGET_DIR", &self.cfg.build_dir);
+            doc.env("CARGO_TARGET_DIR", self.cfg.cargo_target());
             let r = self.child(doc);
             drop(lock);
             let r = r?;
@@ -689,7 +689,7 @@ impl TestStep<'_> {
                 cmd.env_remove(k.as_ref());
             }
         }
-        cmd.env("CARGO_TARGET_DIR", &self.cfg.build_dir);
+        cmd.env("CARGO_TARGET_DIR", self.cfg.cargo_target());
         cmd.env(
             "CARGO",
             std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()),

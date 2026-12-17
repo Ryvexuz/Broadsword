@@ -47,9 +47,16 @@ impl Root {
             fs::create_dir_all(p.parent().unwrap()).unwrap();
             // Avoid opening the executable for writing while another test forks.
             // An inherited writer can otherwise make exec fail with ETXTBSY on Linux.
-            if !cfg!(unix) || fs::hard_link(bin(), &p).is_err() {
-                fs::copy(bin(), &p).unwrap();
+            #[cfg(unix)]
+            if fs::hard_link(bin(), &p).is_err() {
+                // A private Cargo cache can be on another mount. Open the
+                // destination in a separate process so a concurrent fork of
+                // the test harness cannot inherit the copy's writable fd.
+                let copy = Command::new("cp").arg(bin()).arg(&p).output().unwrap();
+                assert!(copy.status.success(), "{copy:?}");
             }
+            #[cfg(not(unix))]
+            fs::copy(bin(), &p).unwrap();
         }
         p.to_string_lossy().into_owned()
     }
@@ -67,6 +74,8 @@ impl Root {
         Command::new(exe)
             .args(args)
             .current_dir(&self.dir)
+            // The repair fixture builds its own "broadsword" and must never replace the test driver.
+            .env_remove("CARGO_TARGET_DIR")
             .stdin(Stdio::null())
             .output()
             .unwrap()

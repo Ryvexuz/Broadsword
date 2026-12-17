@@ -54,6 +54,7 @@ impl Root {
 
     fn cmd(&self) -> Command {
         let mut cmd = Command::new(support::bin());
+        cmd.env_remove("CARGO_TARGET_DIR");
         cmd.args(["test", "p"])
             .current_dir(&self.dir)
             .stdin(Stdio::null())

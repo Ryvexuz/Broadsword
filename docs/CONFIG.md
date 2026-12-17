@@ -9,7 +9,7 @@ Tasks can start without a headcount limit. Overlapping file claims still conflic
 | Setting | Effect |
 | --- | --- |
 | `root`, `projects_dir`, `worktrees_dir` | Workspace base, project checkouts and task worktrees. |
-| `build_dir`, `install_dir` | Shared Cargo output in `build/` and installed binaries in `build/bin/`. |
+| `build_dir`, `install_dir` | Main Cargo output in `build/` and installed binaries in `build/bin/`. Task worktrees default to private [Cargo targets](../scripts/chores/INDEX.md#cargo-targets) under `~/.cache/`. |
 | `state_dir`, `scratch_dir` | Durable jobs, tasks and locks live in state. Temporary files and logs live in scratch. |
 | `native_dir`, `native_manifest`, `native_*_dir` | SDK root, package manifest and per-package directories for FFmpeg, OpenColorIO, CLAP, LLDB, OCCT, PROJ/GDAL, USD fixtures, OpenUSD, OIDN and Embree. |
 | `disk_floor_gb`, `job_disk_reserve_gb` | Keep 20 GB free. Jobs need 2 GB of additional headroom to start. |

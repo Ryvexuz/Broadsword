@@ -73,6 +73,14 @@ pub(super) fn run_job_recorded(
     let name =
         canonical_project(&cfg.projects_dir, &spec.name).unwrap_or_else(|_| spec.name.clone()); // records store the canonical name
     let name = name.as_str();
+    let job_cfg = match cfg.for_job(&project_dir, spec.task.is_some(), argv) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("broadsword: {e}");
+            return EXIT_FAILED;
+        }
+    };
+    let cfg = &job_cfg;
     let steps = steps_for(kind);
     let mut free_src = hooked_free_source(cfg);
     let poll = Duration::from_secs(cfg.job_disk_poll_seconds);
@@ -157,6 +165,11 @@ pub(super) fn run_job_recorded(
     rec.set("project", name);
     rec.set("kind", kind);
     rec.set("source", source.as_str());
+    let target = secrets.redact(&cfg.cargo_target().to_string_lossy());
+    rec.set("cargo_target_dir", target.clone());
+    if let Ok(mut f) = log.lock() {
+        let _ = writeln!(f, "cargo target: {target}");
+    }
     rec.set("task", spec.task.as_deref().unwrap_or(""));
     rec.set(
         "started_from_terminal",
@@ -531,14 +544,14 @@ pub(super) fn run_job_recorded(
                 (None, Some(line), "run") => shell_command(&project_dir, line),
                 _ => cargo_command(cfg, &project_dir, step),
             };
-            // The one place every job's child gets the shared build folder: cargo steps, and any `cargo ...` inside `run`
+            // The job target covers cargo steps and any `cargo ...` inside `run`
             // (a worktree's .cargo/config.toml with a relative target-dir would otherwise build inside the worktree).
             // The same place gives the child the scrubbed environment (`scrub.rs`): no secret-named variable, nothing holding a `.env` value.
             scrub::apply(&mut cmd, cfg);
             if scrub::is_forge_project(name, &project_dir) {
                 scrub::apply_forge_env(&mut cmd, cfg);
             }
-            cmd.env("CARGO_TARGET_DIR", &cfg.build_dir);
+            cmd.env("CARGO_TARGET_DIR", cfg.cargo_target());
             if let (true, Some(hold)) = (kind == "run", build_hold.as_mut()) {
                 // this process holds the build lock for the whole command: once it has proved that (buildsrc::run_proof, kept in
                 // the hold and let go just before the build lock), a Broadsword call inside it refuses at once (buildsrc::lock)

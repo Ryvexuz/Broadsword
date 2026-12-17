@@ -209,6 +209,8 @@ pub struct Config {
     pub alert_command: String,
     pub scratch_dir: PathBuf,
     pub build_dir: PathBuf,
+    /// Per-job output outside the managed main build. Never a cleanup setting.
+    pub(crate) private_target: Option<PathBuf>,
     pub projects_dir: PathBuf,
     pub state_dir: PathBuf,
     /// Root folder of native wrap-first dependencies (`shared/native` by default).
@@ -497,6 +499,7 @@ impl Config {
             alert_command: get_str(&m, "alert_command")?,
             scratch_dir,
             build_dir,
+            private_target: None,
             projects_dir,
             state_dir,
             native_dir,
@@ -701,7 +704,7 @@ pub fn load() -> Result<Config> {
             cwd.display()
         ))
     })?;
-    // Pause flag, scratch, logs and build all live in the main checkout, shared by every worktree.
+    // Pause flag, scratch, logs and build lock all live in the main checkout, shared by every worktree.
     Config::load_from(&main_checkout_root(&dir))
 }
 

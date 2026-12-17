@@ -163,6 +163,7 @@ impl Root {
 
     fn cmd(&self, args: &[&str]) -> Command {
         let mut c = Command::new(bin());
+        c.env_remove("CARGO_TARGET_DIR");
         c.args(args).current_dir(&self.dir).stdin(Stdio::null());
         c
     }
@@ -420,14 +421,15 @@ fn kill_mid_run_job_then_recover_rolls_back_and_keeps_partial_work() {
 fn kill_mid_check_job_then_recover_resumes_and_completes() {
     let _permit = support::SandboxPermit::acquire();
     let mut r = Root::new("killcheck");
-    // Short log lines can stay buffered until exit. Signal from inside the running test instead.
+    // The test step records cargo --no-run first. The copied executable can
+    // signal before its own PID reaches the record, so match both identities.
     r.project(
         r#"#[cfg(test)]
 mod t {
     #[test]
     fn slow() {
         if std::path::Path::new("sleep.flag").exists() {
-            std::fs::write("test.started", "ready").unwrap();
+            std::fs::write("test.started", format!("ready {}", std::process::id())).unwrap();
             std::thread::sleep(std::time::Duration::from_secs(60));
         }
     }
@@ -443,10 +445,15 @@ mod t {
         recs.len() == 1
             && Root::field(&recs[0].1, "step") == "test"
             && !Root::field(&recs[0].1, "child_pid").is_empty()
-            && fs::read_to_string(p.join("test.started")).is_ok_and(|s| s == "ready")
+            && fs::read_to_string(p.join("test.started"))
+                .is_ok_and(|s| s == format!("ready {}", Root::field(&recs[0].1, "child_pid")))
     });
     let rec = r.only_record();
     let (old_id, child) = (Root::field(&rec, "id"), recorded_child(&rec));
+    assert_eq!(
+        fs::read_to_string(p.join("test.started")).unwrap(),
+        format!("ready {}", child.pid)
+    );
     assert!(
         child.alive(),
         "test child exited before the crash: {child:?}"
@@ -1378,6 +1385,7 @@ fn a_check_job_that_panics_ends_failed_and_its_child_is_gone() {
     let gate = r.dir.join("scratch/panic.gate");
     // without the gate file the hook does nothing: the env var alone is ignored
     let out = Command::new(bin())
+        .env_remove("CARGO_TARGET_DIR")
         .args(["run", "p", "--", "echo", "hi"])
         .env("BROADSWORD_INTERNAL_TEST_PANIC_IN_JOB", &gate)
         .current_dir(&r.dir)
@@ -1391,6 +1399,7 @@ fn a_check_job_that_panics_ends_failed_and_its_child_is_gone() {
     );
     fs::write(&gate, "").unwrap();
     let out = Command::new(bin())
+        .env_remove("CARGO_TARGET_DIR")
         .args(["check", "p"])
         .env("BROADSWORD_INTERNAL_TEST_PANIC_IN_JOB", &gate)
         .current_dir(&r.dir)
@@ -1536,7 +1545,9 @@ fn a_call_for_another_task_never_resumes_an_interrupted_job() {
         );
     }
     // task A's own call does resume it, and marks where the resumed job's output ends
-    let out = r.run(&["run", "p", "--task", &a, "--", "echo from-a"]);
+    let mut cmd = r.cmd(&["run", "p", "--task", &a, "--", "echo from-a"]);
+    support::worktree_cache(&mut cmd, &r.dir);
+    let out = cmd.output().unwrap();
     let (so, se) = (text(&out.stdout), text(&out.stderr));
     println!("{so}{se}");
     assert_eq!(out.status.code(), Some(0), "{so}{se}");
@@ -1557,6 +1568,10 @@ fn a_call_for_another_task_never_resumes_an_interrupted_job() {
         "the marker comes before the caller's own job: {so}"
     );
     assert_eq!(Root::field(&r.record(&new), "task"), a);
+    let resumed = broadsword::record::load(&r.dir.join(format!("state/jobs/{new}.rec"))).unwrap();
+    let target = PathBuf::from(resumed.get("cargo_target_dir"));
+    assert_eq!(target.parent().unwrap(), r.dir.join(".cache"));
+    assert!(target.join("debug").is_dir());
 }
 
 /// `recover --abandon <id>` of a dead job is not refused by an unrelated recover holding `state/recover.lock`; it is

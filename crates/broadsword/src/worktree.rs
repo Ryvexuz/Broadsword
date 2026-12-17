@@ -34,6 +34,7 @@
 //! Nothing here deletes files recursively and nothing forces anything: Broadsword can only refuse. All git calls are in
 //! wtgit.rs.
 
+pub use crate::cargo_target::cargo_cache_name;
 use crate::config::Config;
 use crate::record::Record;
 use crate::task::{self, DONE};

@@ -99,6 +99,7 @@ macro_rules! eprint {
 
 pub mod affected;
 pub mod buildsrc;
+mod cargo_target;
 pub mod cleanup;
 pub mod config;
 pub mod deprule;

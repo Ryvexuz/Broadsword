@@ -8,6 +8,7 @@ import subprocess
 import sys
 from typing import Any
 
+from ._cargo_target import cargo_env, cargo_target, log_target
 from ._common import (ChoreResult, Location, LOCK, LOG_HELP, LOCK_HELP, PATH_HELP, WAIT_HELP, Run, cli, done,
                       header, locked, lock_wait_limit)
 from ._jobs import DETACH_HELP, launch
@@ -159,9 +160,9 @@ def _suite(run: Run, worktree: Location, steps: list[tuple[str, list[str]]],
     except ValueError as exc:
         run.fail("lock wait", str(exc))
         return done(run, "0/0 checks run")
-    env = os.environ.copy()
-    if target_dir is not None:
-        env["CARGO_TARGET_DIR"] = os.fspath(target_dir)
+    output = cargo_target(worktree, override=target_dir)
+    log_target(run, worktree, output)
+    env = cargo_env(output)
     passed = total = 0
     for name, args in steps:
         if name == "scripts":

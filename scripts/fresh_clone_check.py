@@ -24,10 +24,9 @@
 
 Exit 0 PASS, 1 FAIL (command failed or timed out), 2 refused or could not run (nothing was judged).
 
-NEVER run this inside a Broadsword job (a nested run deadlocked builds for 15 minutes, PROGRESS.md). The variable set in every job child is CARGO_TARGET_DIR = the shared build folder
-(build_dir in broadsword.toml, joined to the root). So the script refuses when CARGO_TARGET_DIR resolves to the
-build_dir of the --root, --repo or this checkout, or of the main checkout
-the git common dir of any of them points to (a job in a worktree gets the main root's folder, not the worktree's); a shell that sets CARGO_TARGET_DIR to some other folder is not refused.
+NEVER run this inside a Broadsword job (a nested run deadlocked builds for 15 minutes, PROGRESS.md).
+Check the run lock marker as well as the managed build_dir of --root, --repo, this checkout and
+their main checkouts. A worktree job can hold the same lock while using a private target.
 The orchestrator runs it directly.
 No network (the clone is local), no model calls.
 """
@@ -72,7 +71,7 @@ def build_dir_of(root):
 
 def main_checkout_of(path):
     """The main checkout of the repo `path` belongs to (the parent of `git rev-parse --git-common-dir`), or None.
-    A job started in a worktree gets the MAIN root's build folder, so a worktree must be mapped back to it."""
+    A job in a worktree can explicitly select the managed main build folder."""
     try:
         r = subprocess.run(["git", "-C", str(path), "rev-parse", "--path-format=absolute", "--git-common-dir"],
                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60)
@@ -349,6 +348,9 @@ def main(argv=None, env=None):
     ap.add_argument("--timeout", type=int, help="seconds for each bootstrap step and for the one command (default unlimited)")
     args = ap.parse_args(argv)
     args.repo, args.root = str(pathlib.Path(args.repo).resolve()), str(pathlib.Path(args.root).resolve())  # the command runs elsewhere: no relative paths
+    if env.get("BROADSWORD_RUN_HOLDS_BUILD_LOCK"):
+        print("fresh_clone_check refuses nested execution while broadsword run holds the build lock.")
+        return 2
     shared = in_job(env, [args.root, args.repo, here_root])
     if shared:
         print(f"fresh_clone_check: refusing to run: CARGO_TARGET_DIR is {shared}, the shared build folder a Broadsword job "

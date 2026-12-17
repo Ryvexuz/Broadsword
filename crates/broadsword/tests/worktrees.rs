@@ -94,7 +94,16 @@ impl Root {
     }
 
     fn run(&self, args: &[&str]) -> Out {
-        let o = Command::new(bin())
+        self.run_with_target(args, None)
+    }
+
+    fn run_with_target(&self, args: &[&str], target: Option<&Path>) -> Out {
+        let mut cmd = Command::new(bin());
+        support::worktree_cache(&mut cmd, &self.dir);
+        if let Some(dir) = target {
+            cmd.env("CARGO_TARGET_DIR", dir);
+        }
+        let o = cmd
             .args(args)
             .current_dir(&self.dir)
             .stdin(Stdio::null())
@@ -1951,37 +1960,49 @@ fn recover_with_an_id_refuses_anything_but_an_interrupted_run() {
     assert_eq!(r.status_in_record(&id), "running");
 }
 
-/// A `run` job's command sees CARGO_TARGET_DIR = the main root's shared build folder, so a `cargo ...` inside `run` from
-/// a worktree never builds into the worktree (found when `run -- cargo test` in a Broadsword worktree made its own build/).
+/// An inherited value must not select main. A real alias of the managed build
+/// folder still gets the original, guarded path even from a worktree.
 #[test]
-fn a_run_job_in_a_worktree_uses_the_shared_build_folder() {
+fn a_run_job_in_a_worktree_selects_its_target_before_launch() {
     let r = Root::new("runtarget");
     let a = r.started("a");
-    let o = r.run(&[
-        "run",
-        "p",
-        "--task",
-        &a,
-        "--",
-        if cfg!(windows) {
-            "echo TD=%CARGO_TARGET_DIR%"
-        } else {
-            "echo TD=$CARGO_TARGET_DIR"
-        },
-    ]);
-    assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
-    let td = o
-        .stdout
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("TD="))
-        .unwrap_or_else(|| panic!("no TD= line: {}", o.stdout))
-        .trim()
-        .to_string();
+    let target = |dir: Option<&Path>| {
+        let o = r.run_with_target(
+            &[
+                "run",
+                "p",
+                "--task",
+                &a,
+                "--",
+                if cfg!(windows) {
+                    "echo TD=%CARGO_TARGET_DIR%"
+                } else {
+                    "echo TD=$CARGO_TARGET_DIR"
+                },
+            ],
+            dir,
+        );
+        assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
+        let td = o
+            .stdout
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("TD="))
+            .unwrap_or_else(|| panic!("no TD= line: {}", o.stdout));
+        PathBuf::from(td.trim())
+    };
+    let automatic = target(None);
+    assert_eq!(automatic.parent().unwrap(), r.dir.join(".cache"));
+    assert!(automatic
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .starts_with("bs-target-"));
     let want = r.dir.join("build");
-    let norm = |s: &str| s.replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    assert_eq!(target(Some(&want)), automatic);
+    support::share_worktree_target(&r.dir, &r.wt(&a));
     assert_eq!(
-        norm(&td),
-        norm(&want.to_string_lossy()),
+        target(Some(&want)),
+        want,
         "run must point cargo at the main root's build folder"
     );
     assert!(!r.wt(&a).join("build").join("debug").exists());

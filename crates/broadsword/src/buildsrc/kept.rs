@@ -61,7 +61,7 @@ pub fn read_kept_note(cfg: &Config, project: &str, profile: Profile, bin: &str) 
 
 /// The cargo output path of `bin` for `profile` (cargo's cache: what the last build of any checkout left there).
 pub(super) fn built_exe(cfg: &Config, profile: Profile, bin: &str) -> PathBuf {
-    cfg.build_dir
+    cfg.cargo_target()
         .join(profile.dir())
         .join(format!("{bin}{}", std::env::consts::EXE_SUFFIX))
 }

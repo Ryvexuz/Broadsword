@@ -12,6 +12,8 @@ use std::time::{Duration, SystemTime};
 #[derive(Debug, Default)]
 pub struct Report {
     pub sweep_note: String,
+    /// List only. These are outside cargo-sweep's remit, even when idle.
+    pub private_targets: Vec<PathBuf>,
     /// True only if `cargo sweep` really ran on the build folder; false when it was skipped, missing or failed (the note says which).
     pub swept: bool,
     pub deleted: Vec<(PathBuf, u64)>,
@@ -145,9 +147,73 @@ fn reject_link(md: &fs::Metadata) -> std::io::Result<()> {
     Ok(())
 }
 
+fn real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && reject_link(&m).is_ok())
+}
+
+fn subdirs(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| real_dir(path))
+}
+
+/// Include Cargo's previous worktree-local build/ folders alongside the
+/// automatic and hand-selected caches. Never feed these paths to a clean.
+fn private_targets(cfg: &Config) -> Vec<PathBuf> {
+    let mut targets = Vec::new();
+    if let Some(cache) = crate::cargo_target::cache_root() {
+        targets.extend(subdirs(&cache).filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("bs-target-"))
+        }));
+    }
+    if real_dir(&cfg.worktrees_dir) {
+        for project in subdirs(&cfg.worktrees_dir) {
+            for tree in subdirs(&project) {
+                let build = tree.join("build");
+                if tree.join(".git").is_file() && real_dir(&build) {
+                    targets.push(build);
+                }
+            }
+        }
+    }
+    targets.sort();
+    targets
+}
+
+/// Logical file bytes, including each hard link. Never follow symlinks or
+/// junctions. Report an unavailable size if the tree changes or is unreadable.
+fn target_bytes(root: &Path) -> std::io::Result<u64> {
+    let mut pending = vec![root.to_path_buf()];
+    let mut bytes = 0u64;
+    while let Some(dir) = pending.pop() {
+        reject_link(&fs::symlink_metadata(&dir)?)?;
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let md = entry.metadata()?;
+            if reject_link(&md).is_err() {
+                continue;
+            }
+            if md.is_dir() {
+                pending.push(entry.path());
+            } else if md.is_file() {
+                bytes = bytes.saturating_add(md.len());
+            }
+        }
+    }
+    Ok(bytes)
+}
+
 // Direct Cargo invocations lock the profile directory, including custom profiles
-// and <target>/<profile>. Keep the handles until the sweep process exits.
-fn lock_cargo_outputs(dir: &Path, depth: u8, held: &mut Vec<fs::File>) -> std::io::Result<()> {
+// and <target>/<profile>. Keep the locks through the sweep and unlock on every return.
+fn lock_cargo_outputs(
+    dir: &Path,
+    depth: u8,
+    held: &mut Vec<crate::lock::Lock>,
+) -> std::io::Result<()> {
     let entries = match fs::read_dir(dir) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         other => other?,
@@ -167,8 +233,7 @@ fn lock_cargo_outputs(dir: &Path, depth: u8, held: &mut Vec<fs::File>) -> std::i
                 .read(true)
                 .write(true)
                 .open(entry.path())?;
-            file.try_lock()?;
-            held.push(file);
+            held.push(crate::lock::Lock::try_lock(file)?);
         } else if depth > 0 && kind.is_dir() {
             lock_cargo_outputs(&entry.path(), depth - 1, held)?;
         }
@@ -326,6 +391,7 @@ pub fn cleanup_pass_in(
 ) -> Report {
     let mut r = Report {
         free_before: free(),
+        private_targets: private_targets(cfg),
         ..Default::default()
     };
     (r.sweep_note, r.swept) = if run_sweep {
@@ -389,7 +455,24 @@ pub fn cleanup_pass_in(
 }
 
 pub fn print_report(r: &Report) {
+    print_report_with_sizes(r, false);
+}
+
+// Only an explicit cleanup requests the walk. A monitor or low-space job
+// must not wait for every file in every private Cargo cache to be counted.
+pub(crate) fn print_report_with_sizes(r: &Report, sizes: bool) {
     println!("{}", r.sweep_note);
+    for path in &r.private_targets {
+        let size = if sizes {
+            match target_bytes(path) {
+                Ok(bytes) => format!(" ({bytes} bytes)"),
+                Err(_) => " (size unavailable)".to_string(),
+            }
+        } else {
+            String::new()
+        };
+        println!("private Cargo target (list only): {}{size}", path.display());
+    }
     for (p, s) in &r.deleted {
         println!("deleted {} ({} bytes)", p.display(), s);
     }
@@ -662,6 +745,38 @@ mod tests {
         assert!(sweep(&c).0.contains("linked cleanup path"));
         assert!(!target.join("locks").exists());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_forked_child_does_not_keep_cargo_outputs_locked() {
+        let root = tmp("sweep-fork");
+        let probes = [
+            "debug/.cargo-build-lock",
+            "release/.cargo-artifact-lock",
+            "target-triplet/custom/.cargo-lock",
+        ]
+        .map(|name| {
+            let path = root.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            File::create(path).unwrap()
+        });
+        let mut held = Vec::new();
+        lock_cargo_outputs(&root, 2, &mut held).unwrap();
+        for file in &probes {
+            assert!(matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)));
+        }
+
+        let result = crate::lock::with_forked_child(|| {
+            drop(held);
+            for file in &probes {
+                file.try_lock()?;
+                file.unlock().unwrap();
+            }
+            Ok::<_, fs::TryLockError>(())
+        });
+        fs::remove_dir_all(root).unwrap();
+        result.expect("Cargo must be able to lock before exec");
     }
 
     #[test]
