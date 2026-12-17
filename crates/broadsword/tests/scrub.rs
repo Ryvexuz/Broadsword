@@ -72,6 +72,12 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
         1,
         "test-only (#[cfg(test)]): a child that exits at once",
     ),
+    (
+        "sys.rs",
+        "Command::new(\"sh\")",
+        1,
+        "test-only (#[cfg(test)]): a shell with a grandchild, to prove kill_tree waits for the tree to die",
+    ),
 ];
 
 /// Every problem with `sources` ((path relative to src/ with `/`, text) pairs) against `allowed`; empty means all spawns are covered.
