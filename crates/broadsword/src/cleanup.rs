@@ -146,8 +146,12 @@ fn reject_link(md: &fs::Metadata) -> std::io::Result<()> {
 }
 
 // Direct Cargo invocations lock the profile directory, including custom profiles
-// and <target>/<profile>. Keep the handles until the sweep process exits.
-fn lock_cargo_outputs(dir: &Path, depth: u8, held: &mut Vec<fs::File>) -> std::io::Result<()> {
+// and <target>/<profile>. Keep the locks through the sweep and unlock on every return.
+fn lock_cargo_outputs(
+    dir: &Path,
+    depth: u8,
+    held: &mut Vec<crate::lock::Lock>,
+) -> std::io::Result<()> {
     let entries = match fs::read_dir(dir) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         other => other?,
@@ -167,8 +171,7 @@ fn lock_cargo_outputs(dir: &Path, depth: u8, held: &mut Vec<fs::File>) -> std::i
                 .read(true)
                 .write(true)
                 .open(entry.path())?;
-            file.try_lock()?;
-            held.push(file);
+            held.push(crate::lock::Lock::try_lock(file)?);
         } else if depth > 0 && kind.is_dir() {
             lock_cargo_outputs(&entry.path(), depth - 1, held)?;
         }
@@ -662,6 +665,38 @@ mod tests {
         assert!(sweep(&c).0.contains("linked cleanup path"));
         assert!(!target.join("locks").exists());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_forked_child_does_not_keep_cargo_outputs_locked() {
+        let root = tmp("sweep-fork");
+        let probes = [
+            "debug/.cargo-build-lock",
+            "release/.cargo-artifact-lock",
+            "target-triplet/custom/.cargo-lock",
+        ]
+        .map(|name| {
+            let path = root.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            File::create(path).unwrap()
+        });
+        let mut held = Vec::new();
+        lock_cargo_outputs(&root, 2, &mut held).unwrap();
+        for file in &probes {
+            assert!(matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)));
+        }
+
+        let result = crate::lock::with_forked_child(|| {
+            drop(held);
+            for file in &probes {
+                file.try_lock()?;
+                file.unlock().unwrap();
+            }
+            Ok::<_, fs::TryLockError>(())
+        });
+        fs::remove_dir_all(root).unwrap();
+        result.expect("Cargo must be able to lock before exec");
     }
 
     #[test]
