@@ -185,7 +185,74 @@ mod os_metrics {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(any(target_os = "linux", test))]
+fn parse_proc_status_kb(rest: &str) -> Option<u64> {
+    let mut parts = rest.split_whitespace();
+    let val = parts.next()?.parse::<u64>().ok()?;
+    match parts.next() {
+        None | Some("kB") => Some(val),
+        Some(_) => None,
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_proc_status_rss_mb(contents: &str) -> (f64, f64) {
+    let mut rss_kb: Option<u64> = None;
+    let mut hwm_kb: Option<u64> = None;
+    for line in contents.lines() {
+        if let Some(rest) = line.strip_prefix("VmRSS:") {
+            rss_kb = parse_proc_status_kb(rest);
+        } else if let Some(rest) = line.strip_prefix("VmHWM:") {
+            hwm_kb = parse_proc_status_kb(rest);
+        }
+    }
+    (
+        rss_kb.unwrap_or(0) as f64 / 1024.0,
+        hwm_kb.unwrap_or(0) as f64 / 1024.0,
+    )
+}
+
+#[cfg(target_os = "linux")]
+mod os_metrics {
+    use std::ffi::{c_int, c_long};
+
+    // Linux `<linux/time.h>`: `#define CLOCK_THREAD_CPUTIME_ID 3`.
+    const CLOCK_THREAD_CPUTIME_ID: c_int = 3;
+
+    #[repr(C)]
+    struct Timespec {
+        tv_sec: c_long,
+        tv_nsec: c_long,
+    }
+
+    extern "C" {
+        fn clock_gettime(clk_id: c_int, tp: *mut Timespec) -> c_int;
+    }
+
+    pub fn thread_cycles() -> u64 {
+        let mut ts = Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `ts` is a valid, stack-allocated out pointer for `clock_gettime`.
+        let rc = unsafe { clock_gettime(CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+        if rc != 0 || ts.tv_sec < 0 || ts.tv_nsec < 0 {
+            return 0;
+        }
+        (ts.tv_sec as u64)
+            .saturating_mul(1_000_000_000)
+            .saturating_add(ts.tv_nsec as u64)
+    }
+
+    pub fn working_set_mb() -> (f64, f64) {
+        match std::fs::read_to_string("/proc/self/status") {
+            Ok(contents) => super::parse_proc_status_rss_mb(&contents),
+            Err(_) => (0.0, 0.0),
+        }
+    }
+}
+
+#[cfg(all(not(windows), not(target_os = "linux")))]
 mod os_metrics {
     pub fn thread_cycles() -> u64 {
         0
@@ -1022,5 +1089,87 @@ fn main() {
             print_row(&r);
         }
         println!("{}", "-".repeat(160));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_proc_status_normal() {
+        let sample = "\
+Name:\ttransport_bench\n\
+State:\tR (running)\n\
+VmPeak:\t   51200 kB\n\
+VmSize:\t   40960 kB\n\
+VmHWM:\t   10240 kB\n\
+VmRSS:\t    4096 kB\n\
+RssAnon:\t    3072 kB\n";
+        let (ws_mb, peak_mb) = parse_proc_status_rss_mb(sample);
+        assert!((ws_mb - 4.0).abs() < 1e-9, "ws_mb={ws_mb}");
+        assert!((peak_mb - 10.0).abs() < 1e-9, "peak_mb={peak_mb}");
+    }
+
+    #[test]
+    fn parse_proc_status_edge_cases() {
+        // Empty input yields zeros.
+        assert_eq!(parse_proc_status_rss_mb(""), (0.0, 0.0));
+
+        // Missing VmHWM still parses VmRSS cleanly.
+        let (ws_mb, peak_mb) = parse_proc_status_rss_mb("VmRSS:   2048 kB\n");
+        assert!((ws_mb - 2.0).abs() < 1e-9, "ws_mb={ws_mb}");
+        assert_eq!(peak_mb, 0.0);
+
+        // Missing VmRSS still parses VmHWM cleanly (including CRLF).
+        let (ws_mb, peak_mb) = parse_proc_status_rss_mb("VmHWM:\t3072 kB\r\n");
+        assert_eq!(ws_mb, 0.0);
+        assert!((peak_mb - 3.0).abs() < 1e-9, "peak_mb={peak_mb}");
+
+        // Malformed numbers, negative values, unexpected units, and similar-prefix keys do not panic.
+        let malformed = "\
+VmRSSExtra:\t9999 kB\n\
+VmHWMExtra:\t8888 kB\n\
+VmRSS:\tnot_a_number kB\n\
+VmHWM:\t-512 kB\n";
+        assert_eq!(parse_proc_status_rss_mb(malformed), (0.0, 0.0));
+
+        let bad_unit = "VmRSS:\t1024 MB\nVmHWM:\t2048 GB\n";
+        assert_eq!(parse_proc_status_rss_mb(bad_unit), (0.0, 0.0));
+
+        // Zero values and unitless numeric values parse without error.
+        let (ws_mb, peak_mb) = parse_proc_status_rss_mb("VmRSS:\t0 kB\nVmHWM:\t512\n");
+        assert_eq!(ws_mb, 0.0);
+        assert!((peak_mb - 0.5).abs() < 1e-9, "peak_mb={peak_mb}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_live_os_metrics_are_nonzero() {
+        let (ws_mb, peak_mb) = os_metrics::working_set_mb();
+        assert!(
+            ws_mb.is_finite() && ws_mb > 0.0,
+            "expected positive live VmRSS MiB, got {ws_mb}"
+        );
+        assert!(
+            peak_mb.is_finite() && peak_mb > 0.0,
+            "expected positive live VmHWM MiB, got {peak_mb}"
+        );
+
+        let before = os_metrics::thread_cycles();
+        let mut acc: u64 = 0x9E37_79B9_7F4A_7C15;
+        for i in 0..1_000_000u64 {
+            acc = hint::black_box(acc.wrapping_mul(0x0100_0000_01b3) ^ i);
+        }
+        let _ = hint::black_box(acc);
+        let after = os_metrics::thread_cycles();
+        assert!(
+            after > 0,
+            "expected positive CLOCK_THREAD_CPUTIME_ID ns, got {after}"
+        );
+        assert!(
+            after > before,
+            "expected thread CPU time to advance after CPU work: before={before}, after={after}"
+        );
     }
 }

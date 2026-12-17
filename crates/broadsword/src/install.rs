@@ -279,6 +279,74 @@ mod tests {
         assert_eq!(fs::read_to_string(&again.target).unwrap(), "new");
     }
 
+    #[cfg(unix)]
+    struct ModeGuard {
+        path: PathBuf,
+        prev_mode: u32,
+    }
+
+    #[cfg(unix)]
+    impl ModeGuard {
+        fn set(path: &Path, mode: u32) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let prev_mode = fs::metadata(path).unwrap().permissions().mode();
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+            Self {
+                path: path.to_path_buf(),
+                prev_mode,
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for ModeGuard {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(self.prev_mode));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_target_dir_that_blocks_rename_fails_cleanly() {
+        // On Unix, atomic rename and staging into `bin` require write permission on the target
+        // directory; making `bin` read-only (0o500) under non-root blocks replacement cleanly,
+        // leaving the old binary intact and zero stray temp/aside files.
+        let d = Dir::new("rodir");
+        let bin = d.0.join("bin");
+        let first = install(&source(&d, "old"), &bin, "s1").unwrap();
+        let src_new = source(&d, "new");
+        let guard = ModeGuard::set(&bin, 0o500);
+        let err = install(&src_new, &bin, "s2").unwrap_err();
+        assert!(
+            err.contains("cannot copy") || err.contains("cannot move the new binary into place"),
+            "{err}"
+        );
+        assert_eq!(
+            fs::read_to_string(&first.target).unwrap(),
+            "old",
+            "the old binary is untouched while the directory is read-only"
+        );
+        assert_eq!(
+            fs::read_dir(&bin).unwrap().count(),
+            1,
+            "no temp file or aside file is left behind"
+        );
+        drop(guard);
+        assert_eq!(
+            fs::read_to_string(&first.target).unwrap(),
+            "old",
+            "the old binary remains intact after restoring permissions"
+        );
+        assert_eq!(
+            fs::read_dir(&bin).unwrap().count(),
+            1,
+            "still no stray temp or aside file after restoring permissions"
+        );
+        let again = install(&src_new, &bin, "s3").unwrap();
+        assert_eq!(fs::read_to_string(&again.target).unwrap(), "new");
+    }
+
     #[test]
     fn install_dir_inside_build_distinguishes_build_bin_and_tools_bin() {
         let mut cfg = Config::from_text(&Config::default_test_toml(), Path::new("C:/dummy"))
