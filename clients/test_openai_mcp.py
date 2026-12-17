@@ -614,6 +614,29 @@ class Units(unittest.TestCase):
         self.assertIn("90 lines omitted", p)
         self.assertNotIn("line50", p)
 
+    def test_opt_in_capture_failure_headings_before_truncation(self):
+        # Default bridge behavior must remain unchanged and opt-in flag defaults to False.
+        self.assertFalse(oc.build_parser().get_default("capture_failure_headings"))
+        repo_root = Path(__file__).resolve().parents[1]
+        failed_gz = repo_root / "scripts" / "chores" / "fixtures" / "ppm" / "ci" / "49478411107_152315582581_python-scripts.log.gz"
+        import gzip
+        full_text = gzip.decompress(failed_gz.read_bytes()).decode("utf-8", errors="replace")
+        raw_tail = oc.truncate_tail(full_text, 20000)
+        # Default helper call without capture_headings=True is identical to truncate_tail.
+        self.assertEqual(oc.truncate_tail_with_headings(full_text, 20000), raw_tail)
+        # Raw 20k tail drops most of the 18 diagnostics; opt-in capture keeps all 18 with line refs.
+        headings = oc.capture_failure_headings(full_text)
+        self.assertEqual(len(headings), 18)
+        preserved = oc.truncate_tail_with_headings(full_text, 20000, capture_headings=True)
+        self.assertIn("[failure headings captured before truncation: 18]", preserved)
+        for h in headings:
+            self.assertIn(f"L{h['line']}: {h['heading']}", preserved)
+        # Controlled Rust long panic (>25KB) also preserves failing test ID under 20k truncation.
+        long_panic = (repo_root / "scripts" / "chores" / "fixtures" / "ppm" / "rust" / "07_long_panic.log").read_text(encoding="utf-8")
+        rust_preserved = oc.truncate_tail_with_headings(long_panic, 20000, capture_headings=True)
+        self.assertIn("tests::long_panic_test", rust_preserved)
+        self.assertIn("[failure headings captured before truncation: 1]", rust_preserved)
+
     def test_child_env_drops_by_value_and_by_key_suffix(self):
         oc._SECRETS.add("valuesecret-xyz")
         env = {"MYVAR": "a valuesecret-xyz b", "OPENAI_KEY": "q", "PATH": "p"}

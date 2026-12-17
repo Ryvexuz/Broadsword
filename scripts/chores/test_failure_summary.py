@@ -1,0 +1,476 @@
+"""Tests for test.failure_summary against real CI logs, controlled Rust fixtures, and challenge cases."""
+from __future__ import annotations
+
+from collections import Counter
+import gzip
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+if not __package__:  # `discover -s scripts/chores` without `-t scripts`; see _discover.py
+    __import__("_discover").adopt(globals())
+
+from . import test_failure_summary
+from .failure_summary import (
+    PROCEDURE_NAME,
+    PROCEDURE_VERSION,
+    normalize_lines,
+    summarize_test_output,
+)
+
+try:
+    from ..verify_swarm import parse_test_counts
+except ImportError:
+    _scripts_dir = str(Path(__file__).resolve().parents[1])
+    if _scripts_dir not in sys.path:
+        sys.path.insert(0, _scripts_dir)
+    from verify_swarm import parse_test_counts
+
+PPM_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "ppm"
+CI_DIR = PPM_FIXTURES / "ci"
+RUST_DIR = PPM_FIXTURES / "rust"
+
+EXPECTED_RUST_SUITES: tuple[str, ...] = (
+    "unittests src/lib.rs",
+    "unittests src/main.rs",
+    "tests/affected.rs",
+    "tests/artifact_provenance.rs",
+    "tests/buildsrc.rs",
+    "tests/checkpoint_secret.rs",
+    "tests/cli.rs",
+    "tests/deprule.rs",
+    "tests/flake_rerun.rs",
+    "tests/install.rs",
+    "tests/install_other_checkout.rs",
+    "tests/jobs.rs",
+    "tests/mcp.rs",
+    "tests/mcp_call.rs",
+    "tests/python_parallel.rs",
+    "tests/recovery.rs",
+    "tests/scrub.rs",
+    "tests/secrets.rs",
+    "tests/tasks.rs",
+    "tests/tools.rs",
+    "tests/worktrees.rs",
+    "tests/wtgit.rs",
+    "Doc-tests broadsword",
+)
+
+
+def _read_ci(entry: dict) -> str:
+    return gzip.decompress((CI_DIR / entry["file"]).read_bytes()).decode("utf-8", errors="replace")
+
+
+class FailureSummaryRealCITests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.manifest = json.loads((CI_DIR / "manifest.json").read_text(encoding="utf-8"))
+        cls.texts = {e["file"]: _read_ci(e) for e in cls.manifest}
+
+    def test_all_33_ci_jobs_and_held_out_zero_missed_zero_false_pass(self) -> None:
+        self.assertEqual(len(self.manifest), 33)
+        held_out = [e for e in self.manifest if e["split"] == "held_out"]
+        self.assertEqual(len(held_out), 12)
+
+        missed_failures = 0
+        false_passes = 0
+
+        for e in self.manifest:
+            raw = self.texts[e["file"]]
+            exp_suites = EXPECTED_RUST_SUITES if e["lane"] == "build-test" else None
+            rec = summarize_test_output(
+                raw,
+                exit_status=e["exit_code"],
+                expected_suites=exp_suites,
+                job=str(e["job_id"]),
+                lane=e["lane"],
+                project="Broadsword",
+                revision=e["head_sha"],
+                run_id=str(e["run_id"]),
+                attempt=e["run_attempt"],
+            )
+            # Provenance fields
+            self.assertEqual(rec["procedure"], {"name": PROCEDURE_NAME, "version": PROCEDURE_VERSION})
+            self.assertRegex(rec["input_sha256"], r"^[0-9a-f]{64}$")
+            self.assertEqual(rec["context"]["run_id"], str(e["run_id"]))
+            self.assertEqual(rec["context"]["job"], str(e["job_id"]))
+            self.assertEqual(rec["context"]["lane"], e["lane"])
+            self.assertEqual(rec["context"]["revision"], e["head_sha"])
+            self.assertEqual(rec["context"]["attempt"], e["run_attempt"])
+
+            # Exact agreement with verify_swarm.parse_test_counts
+            norm_text = "\n".join(normalize_lines(raw))
+            expected_counts, _ = parse_test_counts(
+                norm_text, "", expect_tests=True, allow_known_ignored=True
+            )
+            self.assertEqual(rec["counts"], expected_counts, e["file"])
+
+            if e["conclusion"] == "failure":
+                if rec["outcome"] != "failure":
+                    missed_failures += 1
+                self.assertEqual(rec["outcome"], "failure", e["file"])
+            else:
+                self.assertEqual(rec["outcome"], "pass", e["file"])
+                self.assertEqual(rec["coverage"], "partial", e["file"])
+                self.assertEqual(rec["anomalies"], [], e["file"])
+                if e["lane"] == "build-test":
+                    self.assertEqual(len(rec["suites"]), 23, e["file"])
+                    self.assertEqual(len(rec["skip_notices"]), 5, e["file"])
+                    self.assertTrue(rec["expected_suites"]["complete"], e["file"])
+
+            if e["conclusion"] != "success" and rec["outcome"] == "pass":
+                false_passes += 1
+
+        self.assertEqual(missed_failures, 0)
+        self.assertEqual(false_passes, 0)
+
+    def test_ordering_anomaly_dev_jobs_group_by_running_header(self) -> None:
+        # Both dev logs print the next Cargo Running heading before the previous test result.
+        for run_id in (49756054707, 49759884360):
+            entry = next(
+                e for e in self.manifest if e["run_id"] == run_id and e["lane"] == "build-test"
+            )
+            rec = summarize_test_output(
+                self.texts[entry["file"]],
+                exit_status=0,
+                expected_suites=EXPECTED_RUST_SUITES,
+                lane="build-test",
+            )
+            self.assertEqual(rec["outcome"], "pass")
+            self.assertEqual(rec["coverage"], "partial")
+            self.assertEqual(rec["anomalies"], [])
+            self.assertEqual(len(rec["suites"]), 23)
+            self.assertTrue(rec["expected_suites"]["complete"])
+            self.assertEqual([s["suite"] for s in rec["suites"]], list(EXPECTED_RUST_SUITES))
+
+    def test_failed_ci_job_extracts_all_18_diagnostics_with_line_refs(self) -> None:
+        entry = next(
+            e for e in self.manifest if e["run_id"] == 49478411107 and e["lane"] == "python-scripts"
+        )
+        raw = self.texts[entry["file"]]
+        norm = normalize_lines(raw)
+        rec = summarize_test_output(
+            raw,
+            exit_status=1,
+            job=str(entry["job_id"]),
+            lane=entry["lane"],
+            run_id=str(entry["run_id"]),
+        )
+        self.assertEqual(rec["outcome"], "failure")
+        self.assertEqual(rec["counts"]["failed"], 18)
+        self.assertEqual(len(rec["failures"]), 18)
+        kinds = Counter(f["kind"] for f in rec["failures"])
+        self.assertEqual(kinds, {"error": 10, "fail": 8})
+        for f in rec["failures"]:
+            self.assertEqual(f["lane"], "python-scripts")
+            self.assertTrue(f["suite"])
+            self.assertGreaterEqual(f["line"], 1)
+            self.assertLessEqual(f["line"], len(norm))
+            line_text = norm[f["line"] - 1]
+            self.assertTrue(
+                line_text.startswith("ERROR: ") or line_text.startswith("FAIL: "),
+                f"L{f['line']}: {line_text!r}",
+            )
+            self.assertIn(f["id"], line_text)
+
+    def test_normalization_lf_crlf_ansi_and_timestamps_digest_invariant(self) -> None:
+        entry = next(
+            e for e in self.manifest if e["run_id"] == 49478411107 and e["lane"] == "python-scripts"
+        )
+        raw_lf = self.texts[entry["file"]]
+        raw_crlf = "\ufeff" + raw_lf.replace("\n", "\r\n")
+        raw_ansi = "\x1b[31m" + raw_lf.replace("ERROR:", "\x1b[1;31mERROR:\x1b[0m").rstrip("\n") + "\x1b[0m\n"
+
+        r_lf = summarize_test_output(raw_lf, exit_status=1, lane="python-scripts")
+        r_crlf = summarize_test_output(raw_crlf, exit_status=1, lane="python-scripts")
+        r_ansi = summarize_test_output(raw_ansi, exit_status=1, lane="python-scripts")
+
+        self.assertEqual(r_lf["input_sha256"], r_crlf["input_sha256"])
+        self.assertEqual(r_lf["input_sha256"], r_ansi["input_sha256"])
+        self.assertEqual(r_lf["failures"], r_crlf["failures"])
+        self.assertEqual(r_lf["failures"], r_ansi["failures"])
+
+    def test_chore_api_and_cli_on_real_ci_fixture(self) -> None:
+        entry = next(
+            e for e in self.manifest if e["run_id"] == 49478411107 and e["lane"] == "python-scripts"
+        )
+        fixture_path = CI_DIR / entry["file"]
+        with tempfile.TemporaryDirectory() as tmp:
+            res = test_failure_summary(
+                fixture_path,
+                exit_status=1,
+                lane="python-scripts",
+                job=str(entry["job_id"]),
+                run_id=str(entry["run_id"]),
+                log_dir=tmp,
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["counts"]["failed"], 18)
+            self.assertEqual(res["counts"]["failures_indexed"], 18)
+            logged = json.loads(Path(res["log_path"]).read_text(encoding="utf-8"))
+            self.assertEqual(logged["outcome"], "failure")
+            self.assertEqual(len(logged["failures"]), 18)
+
+            cli_proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "-m",
+                    "scripts.chores.failure_summary",
+                    str(fixture_path),
+                    "--exit-status",
+                    "1",
+                    "--lane",
+                    "python-scripts",
+                    "--log-dir",
+                    tmp,
+                ],
+                cwd=Path(__file__).resolve().parents[2],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(cli_proc.stderr, "")
+            cli_obj = json.loads(cli_proc.stdout)
+            self.assertEqual(
+                set(cli_obj), {"ok", "summary", "counts", "key_lines", "wall_s", "log_path"}
+            )
+            self.assertEqual(cli_obj["counts"]["failures_indexed"], 18)
+
+
+class FailureSummaryControlledRustTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.manifest = json.loads((RUST_DIR / "manifest.json").read_text(encoding="utf-8"))
+        cls.by_name = {e["name"]: e for e in cls.manifest}
+
+    def _run_case(self, name: str, **kwargs) -> dict:
+        entry = self.by_name[name]
+        text = (RUST_DIR / entry["file"]).read_text(encoding="utf-8")
+        rec = summarize_test_output(
+            text,
+            exit_status=kwargs.pop("exit_status", entry["exit_code"]),
+            lane="rust-controlled",
+            **kwargs,
+        )
+        norm_text = "\n".join(normalize_lines(text))
+        expected_counts, _ = parse_test_counts(
+            norm_text, "", expect_tests=True, allow_known_ignored=True
+        )
+        self.assertEqual(rec["counts"], expected_counts, name)
+        return rec
+
+    def test_eight_controlled_rust_fixtures(self) -> None:
+        self.assertEqual(len(self.manifest), 8)
+
+        clean = self._run_case("01_clean")
+        self.assertEqual(clean["outcome"], "pass")
+        self.assertEqual(clean["coverage"], "complete")
+        self.assertEqual(clean["counts"], {"passed": 2, "failed": 0, "ignored": 0, "skipped": 0})
+        self.assertEqual(clean["failures"], [])
+
+        one = self._run_case("02_one_failure")
+        self.assertEqual(one["outcome"], "failure")
+        self.assertEqual([f["id"] for f in one["failures"]], ["tests::beta_fails"])
+        self.assertEqual(one["failures"][0]["crate"], "ppm_02_one_failure")
+        self.assertEqual(one["failures"][0]["suite"], "unittests src/lib.rs")
+        self.assertGreaterEqual(len(one["failures"][0]["evidence_lines"]), 2)
+
+        two = self._run_case("03_two_failures")
+        self.assertEqual(two["outcome"], "failure")
+        self.assertEqual({f["id"] for f in two["failures"]}, {"tests::beta_fails", "tests::gamma_fails"})
+
+        e0308 = self._run_case("04_compile_error_e0308")
+        self.assertIn(e0308["outcome"], ("failure", "unknown"))
+        self.assertNotEqual(e0308["outcome"], "pass")
+        self.assertEqual([f["id"] for f in e0308["failures"]], ["error[E0308]"])
+
+        ignored = self._run_case("05_ignored_test")
+        self.assertEqual(ignored["outcome"], "pass")
+        self.assertEqual(ignored["coverage"], "partial")
+        self.assertEqual(ignored["counts"]["ignored"], 1)
+
+        zero = self._run_case("06_zero_tests")
+        self.assertEqual(zero["outcome"], "unknown")
+        self.assertEqual(zero["coverage"], "unknown")
+        self.assertIn("zero_tests_executed", zero["anomalies"])
+
+        long_panic = self._run_case("07_long_panic")
+        self.assertEqual(long_panic["outcome"], "failure")
+        self.assertEqual([f["id"] for f in long_panic["failures"]], ["tests::long_panic_test"])
+
+        rerun = self._run_case("08_passing_rerun", previous_failures=one["failures"])
+        self.assertEqual(rerun["outcome"], "pass")
+        self.assertEqual(rerun["coverage"], "complete")
+        self.assertEqual(rerun["previous_failures"], one["failures"])
+
+
+class FailureSummaryChallengeTests(unittest.TestCase):
+    """850 mechanically derived challenge inputs from the 33 real CI logs; none may return pass."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.manifest = json.loads((CI_DIR / "manifest.json").read_text(encoding="utf-8"))
+        cls.texts = {e["file"]: _read_ci(e) for e in cls.manifest}
+
+    def test_850_mechanical_challenge_cases_never_return_pass(self) -> None:
+        rust_entries = [e for e in self.manifest if e["lane"] == "build-test"]
+        py_entries = [e for e in self.manifest if e["lane"] != "build-test"]
+        self.assertEqual(len(rust_entries), 11)
+        self.assertEqual(len(py_entries), 22)
+
+        outcomes_by_category: dict[str, Counter[str]] = {}
+
+        def record(cat: str, rec: dict, detail: str) -> None:
+            outcomes_by_category.setdefault(cat, Counter())[rec["outcome"]] += 1
+            self.assertNotEqual(rec["outcome"], "pass", f"{cat} returned pass: {detail}")
+
+        # 1. 253 single missing Rust summaries (11 logs * 23 summaries)
+        for e in rust_entries:
+            lines = normalize_lines(self.texts[e["file"]])
+            res_indices = [i for i, l in enumerate(lines) if l.startswith("test result:")]
+            self.assertEqual(len(res_indices), 23)
+            for idx in res_indices:
+                damaged = "\n".join(lines[:idx] + lines[idx + 1:])
+                rec = summarize_test_output(
+                    damaged, expected_suites=EXPECTED_RUST_SUITES, lane="build-test"
+                )
+                record("missing_rust_summary", rec, f"{e['file']} drop L{idx + 1}")
+
+        # 2. 242 early stops (11 logs * 22 cut points before final suite completes)
+        for e in rust_entries:
+            lines = normalize_lines(self.texts[e["file"]])
+            run_indices = [i for i, l in enumerate(lines) if re.match(r"^running \d+ tests?$", l)]
+            self.assertEqual(len(run_indices), 23)
+            for cut_idx in run_indices[1:]:
+                # Stop right after the running header (mid-run) or right before it (incomplete inventory)
+                truncated_log = "\n".join(lines[: cut_idx + 1])
+                rec = summarize_test_output(
+                    truncated_log, expected_suites=EXPECTED_RUST_SUITES, lane="build-test"
+                )
+                record("early_stop", rec, f"{e['file']} cut L{cut_idx + 1}")
+
+        # 3. 231 single test outcomes flipped to FAILED with unchanged totals (11 logs * 21 non-empty suites)
+        for e in rust_entries:
+            lines = normalize_lines(self.texts[e["file"]])
+            suite_ok_indices: list[int] = []
+            in_suite = False
+            picked = False
+            for i, line in enumerate(lines):
+                if re.match(r"^running \d+ tests?$", line):
+                    in_suite = True
+                    picked = False
+                elif in_suite and not picked and re.match(r"^test .+ \.\.\. ok$", line):
+                    suite_ok_indices.append(i)
+                    picked = True
+                elif line.startswith("test result:"):
+                    in_suite = False
+            self.assertEqual(len(suite_ok_indices), 21, e["file"])
+            for idx in suite_ok_indices:
+                mutated = list(lines)
+                mutated[idx] = re.sub(r" \.\.\. ok$", " ... FAILED", mutated[idx])
+                rec = summarize_test_output(
+                    "\n".join(mutated), expected_suites=EXPECTED_RUST_SUITES, lane="build-test"
+                )
+                record("flipped_rust_outcome", rec, f"{e['file']} flip L{idx + 1}")
+                self.assertTrue(rec["failures"], f"flipped failure ID missing for {e['file']} L{idx + 1}")
+
+        # 4. 88 damaged Python reports (22 logs * 4 mechanical damages)
+        for e in py_entries:
+            lines = normalize_lines(self.texts[e["file"]])
+            ran_idx = next(i for i, l in enumerate(lines) if re.match(r"^Ran \d+ tests? in ", l))
+            stat_idx = next(
+                i for i in range(ran_idx + 1, len(lines)) if re.match(r"^(OK|FAILED)\b", lines[i])
+            )
+            # Damage A: remove Ran line
+            rec_a = summarize_test_output("\n".join(lines[:ran_idx] + lines[ran_idx + 1:]), lane=e["lane"])
+            record("damaged_python", rec_a, f"{e['file']} drop Ran")
+            # Damage B: remove OK/FAILED line
+            rec_b = summarize_test_output("\n".join(lines[:stat_idx] + lines[stat_idx + 1:]), lane=e["lane"])
+            record("damaged_python", rec_b, f"{e['file']} drop status")
+            # Damage C: corrupt status line (missing closing paren or garbage)
+            mut_c = list(lines)
+            mut_c[stat_idx] = mut_c[stat_idx].rstrip(")") if ")" in mut_c[stat_idx] else mut_c[stat_idx] + " (broken"
+            rec_c = summarize_test_output("\n".join(mut_c), lane=e["lane"])
+            record("damaged_python", rec_c, f"{e['file']} corrupt status")
+            # Damage D: zero tests reported
+            mut_d = list(lines)
+            mut_d[ran_idx] = re.sub(r"^Ran \d+ tests?", "Ran 0 tests", mut_d[ran_idx])
+            rec_d = summarize_test_output("\n".join(mut_d), lane=e["lane"])
+            record("damaged_python", rec_d, f"{e['file']} zero tests")
+
+        # 5. 16 exit or transport inconsistencies
+        sample_rust = self.texts[rust_entries[0]["file"]]
+        sample_py_ok = self.texts[next(e for e in py_entries if e["conclusion"] == "success")["file"]]
+        sample_py_fail = self.texts[next(e for e in py_entries if e["conclusion"] == "failure")["file"]]
+        sample_clients = self.texts[next(e for e in py_entries if e["lane"] == "python-clients")["file"]]
+        ctrl_one_fail = (RUST_DIR / "02_one_failure.log").read_text(encoding="utf-8")
+        ctrl_e0308 = (RUST_DIR / "04_compile_error_e0308.log").read_text(encoding="utf-8")
+
+        exit_transport_cases = [
+            ("nonzero_exit_rust_ok", sample_rust, {"exit_status": 1, "expected_suites": EXPECTED_RUST_SUITES}),
+            ("nonzero_exit_rust_101", sample_rust, {"exit_status": 101, "expected_suites": EXPECTED_RUST_SUITES}),
+            ("nonzero_exit_py_ok", sample_py_ok, {"exit_status": 1}),
+            ("nonzero_exit_clients_ok", sample_clients, {"exit_status": 2}),
+            ("zero_exit_py_fail", sample_py_fail, {"exit_status": 0}),
+            ("zero_exit_rust_fail", ctrl_one_fail, {"exit_status": 0}),
+            ("zero_exit_compile_err", ctrl_e0308, {"exit_status": 0}),
+            ("truncated_rust_no_inv", sample_rust, {"exit_status": 0, "truncated": True}),
+            ("truncated_py_no_inv", sample_py_ok, {"exit_status": 0, "truncated": True}),
+            ("truncated_clients_no_inv", sample_clients, {"exit_status": 0, "truncated": True}),
+            ("banner_trunc_rust_no_inv", "[tool result truncated: only the last 20000 of 98000 characters are shown]\n" + sample_rust, {"exit_status": 0}),
+            ("banner_trunc_py_no_inv", "[tool result truncated: only the last 20000 of 35000 characters are shown]\n" + sample_py_ok, {"exit_status": 0}),
+            ("truncated_incomplete_inv", "\n".join(normalize_lines(sample_rust)[:-30]), {"exit_status": 0, "truncated": True, "expected_suites": EXPECTED_RUST_SUITES}),
+            ("embedded_exit_1_rust", sample_rust + "\n##[error]Process completed with exit code 1.\n", {"exit_status": 0}),
+            ("embedded_exit_1_py", sample_py_ok + "\n##[error]Process completed with exit code 1.\n", {"exit_status": 0}),
+            ("embedded_exit_2_no_arg", sample_clients + "\n##[error]Process completed with exit code 2.\n", {}),
+        ]
+        self.assertEqual(len(exit_transport_cases), 16)
+        for label, txt, kw in exit_transport_cases:
+            record("exit_or_transport", summarize_test_output(txt, **kw), label)
+
+        # 6. 20 focused cases including duplicates and mixed attempts
+        ctrl_clean = (RUST_DIR / "01_clean.log").read_text(encoding="utf-8")
+        ctrl_rerun = (RUST_DIR / "08_passing_rerun.log").read_text(encoding="utf-8")
+        py_ok_norm = "\n".join(normalize_lines(sample_py_ok))
+        py_fail_norm = "\n".join(normalize_lines(sample_py_fail))
+        rust_norm_lines = normalize_lines(sample_rust)
+
+        focused_cases = [
+            ("dup_rust_clean", ctrl_clean + "\n" + ctrl_clean, {"exit_status": 0}),
+            ("dup_rust_ci_suite", sample_rust + "\n     Running tests\\cli.rs (cli)\nrunning 1 test\ntest x ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n", {"exit_status": 0}),
+            ("dup_py_ok", py_ok_norm + "\n" + py_ok_norm, {"exit_status": 0, "lane": "python-scripts"}),
+            ("dup_py_clients", sample_clients + "\n" + sample_clients, {"exit_status": 0, "lane": "python-clients"}),
+            ("mixed_rust_fail_then_pass", ctrl_one_fail + "\n" + ctrl_rerun, {"exit_status": 0}),
+            ("mixed_rust_pass_then_fail", ctrl_rerun + "\n" + ctrl_one_fail, {"exit_status": 101}),
+            ("mixed_py_fail_then_pass", py_fail_norm + "\n" + py_ok_norm, {"exit_status": 0, "lane": "python-scripts"}),
+            ("mixed_py_pass_then_fail", py_ok_norm + "\n" + py_fail_norm, {"exit_status": 1, "lane": "python-scripts"}),
+            ("mixed_runners_single_lane", ctrl_clean + "\n" + py_ok_norm, {"exit_status": 0, "lane": "build-test"}),
+            ("mixed_attempt_markers", "run_attempt: 1\n" + ctrl_clean + "\nrun_attempt: 2\n", {"exit_status": 0}),
+            ("double_actions_run_group", "##[group]Run cargo test\n" + ctrl_clean + "\n##[group]Run cargo test\n", {"exit_status": 0}),
+            ("conflicting_same_test_outcomes", "running 2 tests\ntest a ... FAILED\ntest a ... ok\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n", {}),
+            ("malformed_rust_summary", "running 1 test\ntest a ... ok\ntest result: ok. broken summary\n", {"exit_status": 0}),
+            ("orphan_rust_summary", "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n", {"exit_status": 0}),
+            ("rust_declared_mismatch", "running 3 tests\ntest a ... ok\ntest b ... ok\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n", {"exit_status": 0}),
+            ("py_ok_with_failures_detail", "Ran 5 tests in 0.01s\n\nOK (failures=1)\n", {"exit_status": 0}),
+            ("py_skipped_exceeds_ran", "Ran 5 tests in 0.01s\n\nOK (skipped=99)\n", {"exit_status": 0}),
+            ("py_failed_zero_counts", "Ran 5 tests in 0.01s\n\nFAILED (failures=0)\n", {"exit_status": 1}),
+            ("py_headings_with_ok_summary", py_fail_norm.replace("FAILED (failures=8, errors=10)", "OK (skipped=0)"), {}),
+            ("empty_log_exit_0", "", {"exit_status": 0}),
+        ]
+        self.assertEqual(len(focused_cases), 20)
+        for label, txt, kw in focused_cases:
+            record("focused_duplicates_mixed", summarize_test_output(txt, **kw), label)
+
+        total_cases = sum(sum(c.values()) for c in outcomes_by_category.values())
+        self.assertEqual(total_cases, 850)
+        total_pass = sum(c["pass"] for c in outcomes_by_category.values())
+        self.assertEqual(total_pass, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

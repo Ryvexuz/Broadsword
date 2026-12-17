@@ -702,7 +702,7 @@ def _read_text(path: Location) -> str:
     attempt="Optional attempt number.",
     log_dir=LOG_HELP,
 )
-def failure_summary(
+def test_failure_summary(
     path: Location,
     *,
     exit_status: int | None = None,
@@ -763,9 +763,9 @@ def failure_summary(
             f"{len(record['failures'])} failure refs"
         )
     except (OSError, ValueError, TypeError) as exc:
-        run.fail("failure_summary", str(exc))
+        run.fail("test_failure_summary", str(exc))
         return run.finish(str(path))
 
 
 if __name__ == "__main__":
-    cli(failure_summary)
+    cli(test_failure_summary)

@@ -442,7 +442,7 @@ Executable `scripts/chores/bin/scoreboard`
 | `output` | `Location` | `'~/Desktop/Broadsword/review/feed/scoreboard.md'` | Markdown destination. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
 
-## failure_summary
+## test_failure_summary
 
 Index test outcomes, coverage, suites, and failure line references from CI or local test output.
 
