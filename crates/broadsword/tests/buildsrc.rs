@@ -492,7 +492,8 @@ impl Root {
     }
 
     fn worktree(&self, id: &str) -> PathBuf {
-        self.dir.join("worktrees/proj").join(id)
+        // Cleanup prints this path with native separators, including between worktrees and proj.
+        self.dir.join("worktrees").join("proj").join(id)
     }
 
     /// What the binary in the shared build folder prints.
