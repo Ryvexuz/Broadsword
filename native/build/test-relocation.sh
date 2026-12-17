@@ -786,13 +786,20 @@ for symbol in ("vkNegotiateLoaderLayerInterfaceVersion", "vkGetInstanceProcAddr"
 PYVKVAL
         if command -v vulkaninfo >/dev/null 2>&1; then
             # Load strictly from the relocated copy without LD_LIBRARY_PATH to prove
-            # relative library_path resolution works anywhere on disk.
+            # relative library_path resolution works anywhere on disk, and verify
+            # validation + sync-validation actually activate.
             VK_ADD_LAYER_PATH="$tmp/sdk/usr/share/vulkan/explicit_layer.d" \
             VK_INSTANCE_LAYERS="VK_LAYER_KHRONOS_validation" \
+            VK_KHRONOS_VALIDATION_VALIDATE_SYNC="1" \
+            VK_KHRONOS_VALIDATION_DEBUG_ACTION="VK_DBG_LAYER_ACTION_LOG_MSG" \
+            VK_KHRONOS_VALIDATION_LOG_FILENAME="stdout" \
+            VK_KHRONOS_VALIDATION_REPORT_FLAGS="info,warn,error" \
             VK_LOADER_DEBUG=layer \
                 vulkaninfo --summary >"$tmp/vkval.out" 2>"$tmp/vkval.err"
             grep -Fq "$tmp/sdk/usr/lib/x86_64-linux-gnu/libVkLayer_khronos_validation.so" "$tmp/vkval.err"
             grep -Fq "VK_LAYER_KHRONOS_validation" "$tmp/vkval.out"
+            grep -Fq "Khronos Validation Layer Active" "$tmp/vkval.out"
+            grep -Fq "VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT" "$tmp/vkval.out"
             if grep -Fq "$original" "$tmp/vkval.err"; then
                 echo "Relocated vkval unexpectedly loaded original path $original" >&2
                 exit 1
