@@ -55,7 +55,7 @@ QUERIES = {
     "camera": "", "selected": "", "key": "binding", "asset_version": "uri",
     "part_mass": "part_id", "part_sf": "part_id",
 }
-APP_QUERIES = {"biome", "nodegraph", "graph", "model", "study", "eda"}
+APP_QUERIES = {"biome", "nodegraph", "graph", "model", "study", "eda", "eda_doc"}
 
 # Related behavior does not establish identical edits or shared state.
 RELATED = {
@@ -336,9 +336,12 @@ def inventory_scripts(src):
         ("eda", "eda_project", "fn eda_command(", "pub(crate) fn present("),
     ]:
         handler = between(src[HOST + module + ".rs"], start, end)
-        route = (f'if tokens[0].starts_with("{prefix}_") || tokens == ["query", "{prefix}"] {{ '
-                 f'let reply = self.{prefix}_command(line)')
-        require(route in " ".join(wrapper.split()), f"missing {prefix} dispatch")
+        # The route may also forward extra `query <prefix>_<subject>` forms
+        # (for example `query eda_doc`); those still reach the same delegate.
+        route = (rf'if tokens\[0\]\.starts_with\("{prefix}_"\) \|\| tokens == \["query", "{prefix}"\]'
+                 rf'(?: \|\| tokens == \["query", "{prefix}_\w+"\])* \{{ '
+                 rf'let reply = self\.{prefix}_command\(line\)')
+        require(re.search(route, " ".join(wrapper.split())), f"missing {prefix} dispatch")
         require(f'["query", "{prefix}"]' in handler, f"missing {prefix} query handler")
         # Ignore repeated literals inside a handler, such as the inner
         # save/open choice after the outer dispatch has already matched.

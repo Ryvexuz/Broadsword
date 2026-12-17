@@ -50,7 +50,7 @@ pub trait CapabilityProvider: Send + Sync {
 | `providers/simulation.rs` | `simulation.fem` | `fem_direct_factor`, `fem_nonlinear_nedo` |
 | `providers/studio_workflows.rs` | Studio UI & multi-stage helpers | CAD/CAM (`brep-kernel` + `cam`), EDA (`eda-pcb`), GIS (`gis-core`), Audio (`audio-dsp`) |
 
-Layer-0 operations (`scenes.configure`, `materials.configure`, `lighting.configure`, `asset_db.query` query mode) execute in `core/agent-api/src/headless.rs`, while dedicated typed compute operations (`InvokeRender`, `InvokeEnhancement`, `RunControlledComparison`) execute in `CapabilityPipeline` (`host/desktop-studio`). All `15` registered capabilities (`30` backend descriptors across `14` domains) and all `20` Layer-3 `CapabilityProvider` contracts are exported deterministically to `CAPABILITY_CONTRACT_SPEC.json`.
+Layer-0 operations (`scenes.configure`, `materials.configure`, `lighting.configure`, `asset_db.query` query mode) execute in `core/agent-api/src/headless.rs`, while dedicated typed compute operations (`InvokeRender`, `InvokeEnhancement`, `RunControlledComparison`) execute in `CapabilityPipeline` (`host/desktop-studio`). All `19` registered capabilities (`30` backend descriptors across `14` domains) and all `24` Layer-3 `CapabilityProvider` contracts are exported deterministically to `CAPABILITY_CONTRACT_SPEC.json`.
 
 ---
 
@@ -127,7 +127,7 @@ All errors serialize deterministically to `AgentErrorPayload { code, message, re
 
 ---
 
-## 5. Registered Capabilities & Provider Contracts (`15` Capabilities, `20` Layer-3 Providers)
+## 5. Registered Capabilities & Provider Contracts (`19` Capabilities, `24` Layer-3 Providers)
 
 ### 5.1 Layer-3 `ProviderRegistry` Capabilities (`InvokeBackend`)
 
@@ -160,6 +160,15 @@ All errors serialize deterministically to `AgentErrorPayload { code, message, re
    - `fem_direct_factor` (`Integrated`): `[]`; outputs `dof_count`, `tet_max_disp_m`, `multi_loadcase_ratio`, `factorizer`.
    - `fem_nonlinear_nedo` (`Evaluated`): `model` (`string` enum `stable_neohookean|st_venant_kirchhoff`, default `"stable_neohookean"`); outputs `min_tet_jacobian`, `max_disp_m`, `initial_energy`, `final_energy`, `initial_grad_rms`, `final_grad_rms`, `iterations`, `model`, `solver`.
 
+### 5.1b Studio UI Pipeline Providers (GAP-08)
+
+These four providers take exactly the Studio inspector field names from `host/desktop-studio/src/studio_shell/schema.rs`, reject out-of-range values (`strict_reject`), run the same workflow as the Studio panel, publish one output whose `sha256` detail matches the stored payload, and use a scratch document when `dry_run` is true. Each descriptor uses `max_memory_mb: 1024`, `max_timeout_ms: 120000` and denies `host_fs_access` and `network_access`.
+
+- **`cad.brep_solid_and_export`** (`domain: geometry`, `scope: scene_mutate`) — `brep_kernel` (`integrated`), action `build_and_export_step`: `solid_kind` (`string` enum `filleted_bracket|flanged_plate|chamfered_block`, required), `length_mm` (`number`, strict `1..=10000`, required), `fillet_r_mm` (`number`, strict `0..=500`, optional); outputs `face_count`, `edge_count`, `vertex_count`, `volume_m3`, `mass_kg`, `step_bytes`, `sha256`, `part_id`, `format`.
+- **`dcc.physics_pathtrace_export`** (`domain: physics`, `scope: scene_mutate`) — `path_tracer_cpu` (`integrated`), action `drop_render_png`: `samples_per_pixel` (`integer`, strict `1..=1024`, required), `denoise` (`boolean`, optional); outputs `final_y_m`, `steps`, `png_bytes`, `width`, `height`, `sha256`, `denoise`.
+- **`eda.pcb_drc_and_fab`** (`domain: geometry`, `scope: compute`) — `eda_pcb` (`integrated`), action `drc_and_gerber`: `min_clearance_mm` (`number`, strict `0.05..=5`, required), `min_edge_clearance_mm` (`number`, strict `0.05..=5`, required), `active_layer` (`string` enum `top|bottom`, required); outputs `drc_violations`, `gerber_bytes`, `drill_bytes`, `sha256`, `layer`.
+- **`sim.fem_elasticity_solve`** (`domain: simulation`, `scope: compute`) — `fem_tet_linear` (`integrated`), action `solve_static`: `load_kn` (`number`, strict `0.1..=500`, required), `stiffness_gpa` (`number`, strict `1..=1000`, required), `length_m` (`number`, strict `0.05..=20`, required); outputs `max_deflection_m`, `max_von_mises_pa`, `tet_count`, `dof_count`, `sha256`, `solver`.
+
 ### 5.2 Layer-0 & Typed `AgentOperation` Capabilities
 
 10. **`scenes.configure`** (`domain: scenes`, `scope: scene_mutate`) — `live_document` (`Integrated`); dispatched via `AgentOperation::ConfigureScene`.
@@ -176,6 +185,7 @@ All errors serialize deterministically to `AgentErrorPayload { code, message, re
 * `HostEvent` and `ModeUiAction` enumerate input and mode dispatch variants. `StudioAction` lists Rust helpers. Eight model controls send literal commands to the same model editor as the host script. Source enumeration does not prove that every gesture is reachable or that a script reproduces the same edit.
 * `DesktopStudioApp::run_script_text` extends `studio_shell::exec_script` with graph, model, session and game commands. Scripts execute sequentially and can retain earlier changes on failure. `attach_fem` stores caller-supplied values. The simulation preset produces a beam preview. `build_level` publishes a summary. None of these demonstrates an editable level or full simulation through the wire API.
 * `AgentRequest` rejects blank IDs, duplicate JSON keys and undeclared request or operation fields. `invoke_backend` requires an action in the selected provider's contract. Only the direct Rust helper accepts `default_dispatch` with no specified backend and one unambiguous action. Descriptor scope describes potential access. Check the specific operation, provider and session policy before assuming authorization.
+* `broadsword-studio --agent [--mcp]` is a separate local stdio JSON-RPC surface (no network listener). Its tools (`studio.capabilities`, `habit.build_level`, `habit.playtest_level`, `capability.invoke`) check the `--deny` list, the granted `PermissionScope` (default `read_only`) and the `PolicyBudget` command budget before any work, and refused calls have no side effects.
 * The matrix keeps registered providers separate from descriptor-only backends. Each observed action used its own fresh session with default inputs. Output URI, metric keys, detail keys, backend labels and fallback flags describe this local run. A missing Embree runtime is recorded as unavailable and causes drift from a capture with Embree installed.
 
 From the Broadsword root with the shared Cargo target and native SDKs configured, capture a single complete test binary. Use a raw UTF-8 or BOM-marked UTF-16 transcript.
