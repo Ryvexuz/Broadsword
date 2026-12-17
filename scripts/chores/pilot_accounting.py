@@ -259,7 +259,7 @@ def dedupe_key(rec: Mapping[str, Any]) -> tuple[Any, ...]:
         rec.get("retries"),
         wall_norm,
         diag_norm,
-        _opt_str(rec.get("provider")),
+        (_opt_str(rec.get("provider")) or "").casefold() or None,  # "Astra" and "astra" are one agent
     )
 
 

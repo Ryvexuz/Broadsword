@@ -350,6 +350,18 @@ subprocess.run(sys.argv[1:], timeout=30, check=True)
         self.assertLess(text.index("| 1 | 2 | 21.000"), text.index("| 10 | 1 | 10.000"))
         self.assertNotIn("| 0 | 1 |", text)
 
+    def test_stats_fold_agent_case(self):
+        # Real rows: CH4 as "astra" (Dec 15), OCIO as "Astra" (Dec 16).
+        fixture = Path(__file__).with_name("fixtures") / "ledger-agent-case.jsonl"
+        self.target.write_text(fixture.read_text())
+        out = self.root / "stats.md"
+        result = lock_stats(target=self.target, output=out, log_dir=self.root)
+        self.assertEqual(result["counts"], dict(holds=3, jobs=2, types=3))
+        text = out.read_text(encoding="utf-8")
+        agents = text[text.index("## By agent"):]
+        self.assertIn("| astra | 3 | 7.658 | 0.000 | 50.195 |", agents)
+        self.assertNotIn("| Astra |", agents)
+
     @unittest.skipUnless(os.name == "posix", "needs POSIX flock")
     def test_bs_lock_usage_log_failure_exits_nonzero(self):
         bad_target = self.root / "not-a-file"

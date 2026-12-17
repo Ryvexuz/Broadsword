@@ -220,6 +220,17 @@ class PilotAccountingTests(unittest.TestCase):
         )
         self.assertAlmostEqual(job1["wall_s"], 924.674 + 102.294, places=3)
 
+    def test_exact_replay_folds_agent_case(self) -> None:
+        # The real OCIO bs-lock row was written with agent "Astra"; other rows use "astra".
+        rows = [json.loads(line) for line in (FIXTURES / "ledger-agent-case.jsonl").read_text().splitlines()]
+        row = {k: v for k, v in rows[1].items() if k not in ("ts", "log_path")}
+        upper = pilot_record_from_usage_row(row)
+        lower = pilot_record_from_usage_row(dict(row, agent="astra"))
+        self.assertTrue(upper["attempt_ambiguous"])
+        self.assertEqual(dedupe_records([upper, lower])[1], 1)
+        other = pilot_record_from_usage_row(dict(row, agent="neon"))
+        self.assertEqual(dedupe_records([upper, other])[1], 0)
+
     def test_missing_counter_in_one_attempt_keeps_aggregate_null(self) -> None:
         a1 = make_pilot_record(
             task="T-partial",

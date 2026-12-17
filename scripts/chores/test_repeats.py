@@ -48,6 +48,29 @@ class RepeatTests(unittest.TestCase):
             log.write_text(log.read_text().replace("AS-B", "W5C") * 3)
             self.assertEqual(find_repeats(**opts)["counts"]["reported"], 0)
 
+    def test_job_ids_differing_in_case_are_one_job(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Recorded field layout of W5C.log, as above.
+            cmd = "/bin/bash -lc 'cat /home/a/file && git show abc1234'"
+            event = dict(type="item.completed", item=dict(id="item_1", type="command_execution",
+                         command=cmd, aggregated_output="sample", exit_code=0, status="completed"))
+            index = root / "INDEX.md"
+            index.write_text("")
+            opts = dict(review_dir=root, claude_dir=root / "none", index=index, log_dir=root)
+            # Separate folders: Windows and macOS folders do not distinguish case.
+            for folder, job in [("a", "W5C"), ("b", "w5c"), ("c", "AS-B")]:
+                (root / folder).mkdir()
+                (root / folder / f"{job}.log").write_text(json.dumps(event) + "\n")
+            self.assertEqual(find_repeats(**opts)["counts"]["qualifying"], 0)
+            (root / "d").mkdir()
+            (root / "d/OP-1.log").write_text(json.dumps(event) + "\n")
+            result = find_repeats(**opts)
+            self.assertEqual(result["counts"]["reported"], 1)
+            text = (root / "feed/repeats.md").read_text(encoding="utf-8")
+            self.assertIn("4 occurrences in 3 jobs", text)
+            self.assertIn("Jobs AS-B, OP-1, W5C", text)
+
     def test_weights_and_boundaries(self):
         calls = [("echo one", 2, 7), ("ls; pwd", 4, 14), ("cargo check", None, None), ("date", None, None)]
         self.assertEqual(list(_windows(calls, {"cargo check"})), [
