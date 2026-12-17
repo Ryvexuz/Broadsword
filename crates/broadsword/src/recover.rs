@@ -129,6 +129,7 @@ fn has_checkpoint_details(r: &Record) -> bool {
     [
         "checkpoint_commit",
         "checkpoint_ignored",
+        "checkpoint_refused",
         "index_tree",
         "ignored_skipped",
         "ignored_skipped_len",
@@ -563,7 +564,11 @@ fn remove_temp_indexes(cfg: &Config, id: &str) {
         .flatten()
     {
         if git::owns_temp_index(&entry.file_name().to_string_lossy(), id) {
-            let _ = std::fs::remove_file(entry.path());
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                let _ = std::fs::remove_dir_all(entry.path());
+            } else {
+                let _ = std::fs::remove_file(entry.path());
+            }
         }
     }
 }
@@ -602,6 +607,7 @@ fn rollback_run(cfg: &Config, r: &mut Record, project: &str) -> Result<(), Strin
             "cannot roll back {id}: source does not match {source}"
         ));
     }
+    let checkpoint_refused = record::decode_list(r.get("checkpoint_refused"));
     let trees = git::verify_checkpoint(
         &dir,
         &id,
@@ -609,6 +615,7 @@ fn rollback_run(cfg: &Config, r: &mut Record, project: &str) -> Result<(), Strin
         r.get("checkpoint_commit"),
         ign.as_deref(),
         index_tree.as_deref(),
+        &checkpoint_refused,
     )
     .map_err(|e| format!("cannot roll back {id}: {e}"))?;
     remove_temp_indexes(cfg, &id);
@@ -678,6 +685,12 @@ fn rollback_run(cfg: &Config, r: &mut Record, project: &str) -> Result<(), Strin
     }
     for p in &rb.not_protected {
         println!("  not protected by the checkpoint (it was over the ignored-file size cap): {p}");
+    }
+    for p in &checkpoint_refused {
+        println!(
+            "  hard-linked file the checkpoint refused to save, left as it is: {}",
+            p.escape_debug()
+        );
     }
     // Secret files are never saved, restored, overwritten or deleted, and never silently: each one is named (names only,
     // never content; control characters escaped, as a name can hold a line break).

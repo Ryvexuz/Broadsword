@@ -1456,3 +1456,346 @@ fn a_new_hard_link_to_env_swap_created_mid_run_is_never_saved_and_ordinary_files
     );
     r.children.clear();
 }
+
+/// Deterministic zero-sleep helper for Unix end-to-end tests: spawns `broadsword` via
+/// `broadsword::scrub::command_in`, uses a FIFO so the child parks deterministically after
+/// printing `READY`, kills `broadsword`, waits for its exit, and cleans up without sleeps.
+#[cfg(unix)]
+struct DeterministicRun {
+    dir: PathBuf,
+    _fifo_hold: Option<fs::File>,
+    child: Option<Child>,
+}
+
+#[cfg(unix)]
+impl DeterministicRun {
+    fn new(name: &str) -> (Self, PathBuf, PathBuf) {
+        let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scratch");
+        let dir = scratch.join(format!("sec-det-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("scratch")).unwrap();
+        fs::create_dir_all(dir.join("projects")).unwrap();
+        fs::write(dir.join("broadsword.toml"), support::config(&[])).unwrap();
+
+        let p = dir.join("projects/p");
+        fs::create_dir_all(p.join("src")).unwrap();
+        fs::write(
+            p.join("Cargo.toml"),
+            "[package]\nname = \"p\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n",
+        )
+        .unwrap();
+        fs::write(p.join("src/lib.rs"), "").unwrap();
+        fs::write(p.join("tracked.txt"), "original\n").unwrap();
+        fs::write(
+            p.join(".gitignore"),
+            ".env\n.envrc\n.env.*\n.env-*\n.env_*\n*.log\n",
+        )
+        .unwrap();
+        for a in [
+            &["init", "-q"][..],
+            &["config", "user.email", "t@t"],
+            &["config", "user.name", "t"],
+            &["config", "core.autocrlf", "false"],
+            &["add", "-A"],
+            &["commit", "-q", "-m", "init"],
+        ] {
+            let out = broadsword::scrub::command_in(&dir, "git")
+                .unwrap()
+                .args(a)
+                .current_dir(&p)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_INDEX_FILE")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {a:?}: {}", text(&out.stderr));
+        }
+
+        let fifo = dir.join("scratch/hold.fifo");
+        let mk = broadsword::scrub::command_in(&dir, "mkfifo")
+            .unwrap()
+            .arg(&fifo)
+            .output()
+            .unwrap();
+        assert!(mk.status.success(), "mkfifo: {}", text(&mk.stderr));
+        // Open O_RDWR so opening never blocks and keeps the writer side open until dropped.
+        let hold = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&fifo)
+            .unwrap();
+        (
+            Self {
+                dir,
+                _fifo_hold: Some(hold),
+                child: None,
+            },
+            p,
+            fifo,
+        )
+    }
+
+    fn git_out(&self, p: &Path, args: &[&str]) -> Output {
+        broadsword::scrub::command_in(&self.dir, "git")
+            .unwrap()
+            .args(args)
+            .current_dir(p)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_INDEX_FILE")
+            .output()
+            .unwrap()
+    }
+
+    fn git(&self, p: &Path, args: &[&str]) -> String {
+        let out = self.git_out(p, args);
+        assert!(out.status.success(), "git {args:?}: {}", text(&out.stderr));
+        text(&out.stdout).trim().to_string()
+    }
+
+    fn run_bs(&self, args: &[&str]) -> Output {
+        broadsword::scrub::command_in(&self.dir, bin())
+            .unwrap()
+            .args(args)
+            .current_dir(&self.dir)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
+
+    /// Spawn `broadsword run p -- <line>`, wait deterministically for the child to echo `READY`
+    /// (zero sleeps), then SIGKILL `broadsword` and wait for its exit. Returns the job id.
+    fn run_until_ready_then_kill(&mut self, line: &str) -> String {
+        use std::io::{BufRead, BufReader};
+        let mut child = broadsword::scrub::command_in(&self.dir, bin())
+            .unwrap()
+            .args(["run", "p", "--", line])
+            .current_dir(&self.dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let stdout = child.stdout.take().unwrap();
+        let mut reader = BufReader::new(stdout);
+        let mut saw_ready = false;
+        let mut buf = String::new();
+        while reader.read_line(&mut buf).unwrap() > 0 {
+            if buf.trim() == "READY" {
+                saw_ready = true;
+                break;
+            }
+            buf.clear();
+        }
+        assert!(saw_ready, "child never printed READY before exiting");
+        let kill_out = broadsword::scrub::command_in(&self.dir, "kill")
+            .unwrap()
+            .args(["-KILL", &pid.to_string()])
+            .output()
+            .unwrap();
+        assert!(
+            kill_out.status.success(),
+            "kill -KILL {pid}: {}",
+            text(&kill_out.stderr)
+        );
+        let _ = child.wait();
+        let rec = self.only_record();
+        Root::field(&rec, "id")
+    }
+
+    fn only_record(&self) -> String {
+        let mut v: Vec<(String, String)> = fs::read_dir(self.dir.join("state/jobs"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "rec"))
+            .map(|e| {
+                (
+                    e.file_name().to_string_lossy().into_owned(),
+                    fs::read_to_string(e.path()).unwrap(),
+                )
+            })
+            .collect();
+        v.sort();
+        assert_eq!(v.len(), 1, "{v:?}");
+        v.pop().unwrap().1
+    }
+}
+
+#[cfg(unix)]
+impl Drop for DeterministicRun {
+    fn drop(&mut self) {
+        if let Some(mut c) = self.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        drop(self._fifo_hold.take());
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// End-to-end regression (AR-K06 blocker 4 — silent checkpoint omission): pre-existing hard links
+/// (tracked and untracked) are recorded in `checkpoint_refused`; when replaced mid-run with
+/// ordinary files, `broadsword recover` must NOT delete the replacement files as newly created
+/// and must exit non-zero with `PARTIAL rollback` instead of false success. Zero sleeps.
+#[cfg(unix)]
+#[test]
+fn pre_existing_hard_link_replaced_mid_run_is_not_deleted_and_recover_fails_closed() {
+    let (mut r, p, fifo) = DeterministicRun::new("pre-hl-e2e");
+    fs::write(p.join("notes.txt"), "committed notes\n").unwrap();
+    r.git(&p, &["add", "notes.txt"]);
+    r.git(&p, &["commit", "-q", "-m", "notes"]);
+
+    let secret = b"API_KEY=sk-fake-e2e-pre-hl-secret\n";
+    fs::write(p.join(".env.swap"), secret).unwrap();
+    let secret_blob = r.git(&p, &["hash-object", "--no-filters", ".env.swap"]);
+    fs::remove_file(p.join("notes.txt")).unwrap();
+    fs::hard_link(p.join(".env.swap"), p.join("notes.txt")).unwrap();
+    fs::hard_link(p.join(".env.swap"), p.join("pre_link.txt")).unwrap();
+
+    let line = format!(
+        "echo changed > tracked.txt; echo newfile > ordinary_new.txt; \
+         rm pre_link.txt; echo replacement-pre > pre_link.txt; \
+         rm notes.txt; echo replacement-notes > notes.txt; \
+         echo READY; read _ < '{}'",
+        fifo.display()
+    );
+    let id = r.run_until_ready_then_kill(&line);
+    let rec = r.only_record();
+    let refused = Root::field(&rec, "checkpoint_refused");
+    assert!(
+        refused.split('|').any(|f| f == "notes.txt")
+            && refused.split('|').any(|f| f == "pre_link.txt"),
+        "checkpoint_refused must record pre-existing hard links: {rec}"
+    );
+
+    let out = r.run_bs(&["recover", &id]);
+    let so = text(&out.stdout);
+    let se = text(&out.stderr);
+    println!("{so}{se}");
+    assert_ne!(
+        out.status.code(),
+        Some(0),
+        "recover must fail closed on checkpoint-refused paths, never false success: {so}{se}"
+    );
+    assert!(so.contains("PARTIAL rollback"), "{so}");
+    for name in ["notes.txt", "pre_link.txt"] {
+        assert!(
+            so.lines().any(
+                |l| l.contains("hard-linked file the checkpoint refused to save")
+                    && l.contains(name)
+            ),
+            "recover output must name refused path {name}: {so}"
+        );
+        assert!(
+            so.lines().any(|l| l.ends_with(&format!(
+                "not restored (current copy not captured, left exactly as it is): {name}"
+            ))),
+            "recover output must list {name} in not restored: {so}"
+        );
+    }
+    // Replacement ordinary files must NEVER be deleted as newly created!
+    assert_eq!(
+        fs::read_to_string(p.join("pre_link.txt")).unwrap(),
+        "replacement-pre\n"
+    );
+    assert_eq!(
+        fs::read_to_string(p.join("notes.txt")).unwrap(),
+        "replacement-notes\n"
+    );
+    // Ordinary files still roll back cleanly.
+    assert_eq!(
+        fs::read_to_string(p.join("tracked.txt")).unwrap(),
+        "original\n"
+    );
+    assert!(!p.join("ordinary_new.txt").exists());
+    assert_eq!(Root::field(&r.only_record(), "status"), "running");
+    assert_eq!(fs::read(p.join(".env.swap")).unwrap(), secret);
+    assert!(!so.contains("sk-fake-e2e-pre-hl") && !se.contains("sk-fake-e2e-pre-hl"));
+    assert_unreachable_from_broadsword_refs(&p, &secret_blob);
+    assert!(
+        !r.git_out(&p, &["cat-file", "-e", &secret_blob])
+            .status
+            .success(),
+        "no loose secret blob written to the object store"
+    );
+}
+
+/// End-to-end regression (AR-K06 blocker 2 — index refs leak staged hard links): staged
+/// hard-linked files (both pre-checkpoint and mid-run) must never become reachable from
+/// `refs/broadsword/index/*` or `refs/broadsword/interrupted-index/*`, must be safely preserved in
+/// the real index during rollback, and must fail closed instead of false success. Zero sleeps.
+#[cfg(unix)]
+#[test]
+fn staged_hard_linked_file_never_reaches_index_or_interrupted_index_refs() {
+    let (mut r, p, fifo) = DeterministicRun::new("idx-hl-e2e");
+    let secret = b"API_KEY=sk-fake-e2e-staged-hl-secret\n";
+    fs::write(p.join(".env.swap"), secret).unwrap();
+    fs::hard_link(p.join(".env.swap"), p.join("pre_staged.txt")).unwrap();
+    r.git(&p, &["add", "pre_staged.txt"]);
+    let secret_blob = r.git(&p, &["rev-parse", ":pre_staged.txt"]);
+    let pre_entry = r.git(&p, &["ls-files", "--stage", "pre_staged.txt"]);
+
+    let line = format!(
+        "echo changed > tracked.txt; ln .env.swap mid_staged.txt; git add mid_staged.txt; \
+         echo ordinary > ok_staged.txt; git add ok_staged.txt; \
+         echo READY; read _ < '{}'",
+        fifo.display()
+    );
+    let id = r.run_until_ready_then_kill(&line);
+    let mid_entry = r.git(&p, &["ls-files", "--stage", "mid_staged.txt"]);
+
+    let ckpt_idx = format!("refs/broadsword/index/{id}");
+    let ckpt_idx_paths = tree_paths(&p, &ckpt_idx);
+    assert!(
+        !ckpt_idx_paths.iter().any(|f| f == "pre_staged.txt"),
+        "pre_staged.txt must not be in {ckpt_idx}: {ckpt_idx_paths:?}"
+    );
+
+    let out = r.run_bs(&["recover", &id]);
+    let so = text(&out.stdout);
+    let se = text(&out.stderr);
+    println!("{so}{se}");
+    assert_ne!(
+        out.status.code(),
+        Some(0),
+        "recover must fail closed when staged hard links are preserved: {so}{se}"
+    );
+    assert!(so.contains("PARTIAL rollback"), "{so}");
+
+    let int_idx = format!("refs/broadsword/interrupted-index/{id}/1");
+    let int_idx_paths = tree_paths(&p, &int_idx);
+    assert!(
+        !int_idx_paths
+            .iter()
+            .any(|f| f == "pre_staged.txt" || f == "mid_staged.txt"),
+        "staged hard links must not be in {int_idx}: {int_idx_paths:?}"
+    );
+    assert!(
+        int_idx_paths.iter().any(|f| f == "ok_staged.txt"),
+        "ordinary staged file must still be saved in {int_idx}: {int_idx_paths:?}"
+    );
+
+    // Real index preserves both staged hard-linked entries safely while rolling back ok_staged.txt.
+    assert_eq!(
+        r.git(&p, &["ls-files", "--stage", "pre_staged.txt"]),
+        pre_entry
+    );
+    assert_eq!(
+        r.git(&p, &["ls-files", "--stage", "mid_staged.txt"]),
+        mid_entry
+    );
+    assert!(
+        !r.git(&p, &["ls-files"])
+            .lines()
+            .any(|f| f == "ok_staged.txt"),
+        "ordinary staged file must be unstaged by rollback"
+    );
+    assert!(!p.join("ok_staged.txt").exists());
+    assert_eq!(
+        fs::read_to_string(p.join("tracked.txt")).unwrap(),
+        "original\n"
+    );
+    assert_eq!(fs::read(p.join(".env.swap")).unwrap(), secret);
+    assert_eq!(Root::field(&r.only_record(), "status"), "running");
+    assert!(!so.contains("sk-fake-e2e-staged-hl") && !se.contains("sk-fake-e2e-staged-hl"));
+    assert_unreachable_from_broadsword_refs(&p, &secret_blob);
+}

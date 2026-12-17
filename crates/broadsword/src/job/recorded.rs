@@ -458,6 +458,14 @@ pub(super) fn run_job_recorded(
                                 );
                                 rec.set("secret_skipped", record::encode_list(&c.secret_skipped));
                             }
+                            if !c.refused.is_empty() {
+                                eprintln!(
+                                    "broadsword: warning: {} hard-linked file(s) were NOT saved in the checkpoint (refused): {}",
+                                    c.refused.len(),
+                                    shown(c.refused.iter().collect())
+                                );
+                                rec.set("checkpoint_refused", record::encode_list(&c.refused));
+                            }
                             if !c.skipped.is_empty() {
                                 eprintln!(
                                 "broadsword: warning: {} ignored file(s) were NOT saved in the checkpoint (over the {} MB checkpoint_ignored_max_mb limit): {}",

@@ -45,6 +45,7 @@ pub const INTERRUPTED_RAW_REFS: &str = "refs/broadsword/interrupted-raw";
 /// The line of a snapshot commit's message that names the ref holding its exact bytes.
 const RAW_MARK: &str = "exact bytes: ";
 const TREE_MARK: &str = "checkpoint trees: ";
+const REFUSED_MARK: &str = "refused path: ";
 pub const INTERRUPTED_REFS: &str = "refs/broadsword/interrupted";
 pub const INTERRUPTED_IGNORED_REFS: &str = "refs/broadsword/interrupted-ignored";
 pub const INDEX_REFS: &str = "refs/broadsword/index";
@@ -373,6 +374,8 @@ pub struct GitCmd<'a> {
     dir: &'a Path,
     cfg: Option<&'a Config>,
     index: Option<&'a Path>,
+    git_dir: Option<&'a Path>,
+    work_tree: Option<&'a Path>,
     input: Option<&'a [u8]>,
     author_identity: bool,
 }
@@ -383,6 +386,8 @@ impl<'a> GitCmd<'a> {
             dir,
             cfg: Some(cfg),
             index: None,
+            git_dir: None,
+            work_tree: None,
             input: None,
             author_identity: false,
         }
@@ -393,6 +398,8 @@ impl<'a> GitCmd<'a> {
             dir,
             cfg: None,
             index: None,
+            git_dir: None,
+            work_tree: None,
             input: None,
             author_identity: false,
         }
@@ -400,6 +407,16 @@ impl<'a> GitCmd<'a> {
 
     pub fn index(mut self, index: Option<&'a Path>) -> Self {
         self.index = index;
+        self
+    }
+
+    fn git_dir(mut self, git_dir: &'a Path) -> Self {
+        self.git_dir = Some(git_dir);
+        self
+    }
+
+    fn work_tree(mut self, work_tree: &'a Path) -> Self {
+        self.work_tree = Some(work_tree);
         self
     }
 
@@ -418,8 +435,9 @@ impl<'a> GitCmd<'a> {
             Some(cfg) => crate::scrub::command(cfg, "git"),
             None => crate::scrub::command_in(self.dir, "git")?,
         };
+        let cwd = self.work_tree.unwrap_or(self.dir);
         c.args(args)
-            .current_dir(self.dir)
+            .current_dir(cwd)
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE")
             .env_remove("GIT_INDEX_FILE")
@@ -435,6 +453,12 @@ impl<'a> GitCmd<'a> {
                 .env("GIT_AUTHOR_EMAIL", "broadsword@localhost")
                 .env("GIT_COMMITTER_NAME", "Broadsword")
                 .env("GIT_COMMITTER_EMAIL", "broadsword@localhost");
+        }
+        if let Some(gd) = self.git_dir {
+            c.env("GIT_DIR", gd);
+        }
+        if let Some(wt) = self.work_tree {
+            c.env("GIT_WORK_TREE", wt);
         }
         if let Some(i) = self.index {
             c.env("GIT_INDEX_FILE", i);
@@ -658,11 +682,53 @@ fn publish_snapshot(
     Ok(commit)
 }
 
+fn escape_mark(v: &str) -> String {
+    v.replace('\\', "\\\\")
+        .replace('\r', "\\r")
+        .replace('\n', "\\n")
+}
+
+fn unescape_mark(v: &str) -> String {
+    let mut out = String::new();
+    let mut it = v.chars();
+    while let Some(c) = it.next() {
+        if c == '\\' {
+            match it.next() {
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some(o) => out.push(o),
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn refused_in_message(message: &str) -> Vec<String> {
+    let mut refused: Vec<String> = message
+        .lines()
+        .filter_map(|l| l.strip_prefix(REFUSED_MARK))
+        .map(unescape_mark)
+        .collect();
+    refused.sort();
+    refused.dedup();
+    refused
+}
+
+fn refused_of(dir: &Path, commit_ref: &str) -> Result<Vec<String>> {
+    let msg = git_text(dir, &["log", "-1", "--format=%B", commit_ref, "--"], None)?;
+    Ok(refused_in_message(&msg))
+}
+
 /// Tree IDs resolved before recovery. Restoring these immutable objects avoids
 /// looking up potentially moved references again during the rollback.
 pub(crate) struct RestoreTrees {
     files: String,
     ignored: Option<String>,
+    /// Non-secret paths refused at checkpoint time (pre-existing hard links).
+    refused: Vec<String>,
 }
 
 fn owned_tree(dir: &Path, name: &str, subject: &str) -> Result<String> {
@@ -683,6 +749,7 @@ pub(crate) fn verify_checkpoint(
     commit: &str,
     ignored: Option<&str>,
     index: Option<&str>,
+    checkpoint_refused: &[String],
 ) -> Result<RestoreTrees> {
     let expected = format!("{CHECKPOINT_REFS}/{id}");
     if checkpoint != expected {
@@ -749,7 +816,20 @@ pub(crate) fn verify_checkpoint(
             )));
         }
     }
-    Ok(RestoreTrees { files, ignored })
+    let refused = refused_in_message(&message);
+    let mut expected_refused = checkpoint_refused.to_vec();
+    expected_refused.sort();
+    expected_refused.dedup();
+    if refused != expected_refused {
+        return Err(Error::Protocol(format!(
+            "checkpoint_refused disagrees with {expected}"
+        )));
+    }
+    Ok(RestoreTrees {
+        files,
+        ignored,
+        refused,
+    })
 }
 
 /// Match the full tag and both numeric suffixes. Job IDs may themselves
@@ -758,6 +838,7 @@ pub(crate) fn owns_temp_index(name: &str, id: &str) -> bool {
     let name = name.strip_suffix(".lock").unwrap_or(name);
     let Some(stem) = name
         .strip_prefix("tmp-index-")
+        .or_else(|| name.strip_prefix("tmp-stage-"))
         .and_then(|s| s.strip_prefix(id))
     else {
         return false;
@@ -785,6 +866,15 @@ fn unique_index(state: &Path, tag: &str) -> PathBuf {
     static N: AtomicU64 = AtomicU64::new(0);
     state.join(format!(
         "tmp-index-{tag}-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+fn unique_stage_dir(state: &Path, tag: &str) -> PathBuf {
+    static N: AtomicU64 = AtomicU64::new(0);
+    state.join(format!(
+        "tmp-stage-{tag}-{}-{}",
         std::process::id(),
         N.fetch_add(1, Ordering::Relaxed)
     ))
@@ -892,42 +982,305 @@ fn is_plain_file_handle(_file: &std::fs::File, _meta: &std::fs::Metadata) -> boo
     false
 }
 
+#[cfg(all(
+    unix,
+    target_os = "linux",
+    any(target_arch = "aarch64", target_arch = "arm")
+))]
+const O_NOFOLLOW: i32 = 0o100000;
+#[cfg(all(
+    unix,
+    target_os = "linux",
+    not(any(target_arch = "aarch64", target_arch = "arm"))
+))]
+const O_NOFOLLOW: i32 = 0o400000;
+#[cfg(all(unix, not(target_os = "linux")))]
+const O_NOFOLLOW: i32 = 0x0100;
+
+#[cfg(all(unix, target_os = "linux"))]
+const ELOOP: i32 = 40;
+#[cfg(all(unix, not(target_os = "linux")))]
+const ELOOP: i32 = 62;
+
 #[cfg(unix)]
-fn disk_mode(path: &Path) -> &'static str {
+fn is_eloop(err: &std::io::Error) -> bool {
+    err.raw_os_error() == Some(ELOOP)
+}
+
+#[cfg(not(unix))]
+fn is_eloop(_err: &std::io::Error) -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    meta.file_attributes() & 0x400 != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse_point(_meta: &std::fs::Metadata) -> bool {
+    false
+}
+
+/// True if any existing parent directory component of `rel` inside `root` is a symlink,
+/// junction/reparse point, non-directory, or cannot be inspected (fail closed).
+fn has_symlink_ancestor(root: &Path, rel: &Path) -> bool {
+    let Some(parent) = rel.parent() else {
+        return false;
+    };
+    let mut cur = root.to_path_buf();
+    for comp in parent.components() {
+        cur.push(comp);
+        match std::fs::symlink_metadata(&cur) {
+            Ok(m) if !m.is_dir() || m.file_type().is_symlink() || is_reparse_point(&m) => {
+                return true;
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+            Err(_) => return true,
+        }
+    }
+    false
+}
+
+#[cfg(unix)]
+fn same_file_identity(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    a.dev() == b.dev() && a.ino() == b.ino()
+}
+
+#[cfg(not(unix))]
+fn same_file_identity(_a: &std::fs::Metadata, _b: &std::fs::Metadata) -> bool {
+    true
+}
+
+#[cfg(unix)]
+fn meta_mode(meta: &std::fs::Metadata) -> &'static str {
     use std::os::unix::fs::PermissionsExt;
-    match std::fs::metadata(path) {
-        Ok(m) if m.permissions().mode() & 0o111 != 0 => "100755",
-        _ => "100644",
+    if meta.permissions().mode() & 0o111 != 0 {
+        "100755"
+    } else {
+        "100644"
     }
 }
 
 #[cfg(not(unix))]
-fn disk_mode(_: &Path) -> &'static str {
+fn meta_mode(_meta: &std::fs::Metadata) -> &'static str {
     "100644" // Windows has no executable bit; tracked files keep the mode Git recorded
 }
 
-/// Store these files raw and build a tree out of them in a temporary index.
+#[cfg(unix)]
+fn set_file_mode(file: &std::fs::File, mode: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let perm = if mode == "100755" { 0o755 } else { 0o644 };
+    let _ = file.set_permissions(std::fs::Permissions::from_mode(perm));
+}
+
+#[cfg(not(unix))]
+fn set_file_mode(_file: &std::fs::File, _mode: &str) {}
+
+/// True when `rel` currently resolves on disk inside `dir` to a regular file with `nlink > 1`
+/// (or a regular file that fails single-link validation, or sits under a symlinked parent dir).
+fn is_hard_linked_on_disk(dir: &Path, rel: &str) -> bool {
+    let Ok(safe) = safe_rel(rel) else {
+        return false;
+    };
+    if has_symlink_ancestor(dir, &safe) {
+        return true;
+    }
+    let full = dir.join(safe);
+    match regular_meta(&full) {
+        Some(meta) => !is_plain_file_at(&full, &meta),
+        None => false,
+    }
+}
+
+struct TempDirGuard(PathBuf);
+
+impl TempDirGuard {
+    fn create(path: PathBuf) -> Result<Self> {
+        std::fs::create_dir_all(&path).map_err(|e| Error::io(path.clone(), e))?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct TempFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+enum StageOutcome {
+    /// Validated single-link regular file copied into `stage_dir` from its validated handle.
+    Staged { mode: &'static str, len: u64 },
+    /// Missing, directory, symlink, or unsafe relative path (not a regular file).
+    NotRegular,
+    /// Non-secret regular file refused because it is hard-linked (`nlink > 1`) or failed
+    /// handle revalidation; never staged or hashed.
+    Refused,
+    /// Ignored file exceeded the remaining byte budget; nothing left in `stage_dir`.
+    OverCap { len: u64 },
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct CaptureHooks<'a> {
+    on_during_read: Option<&'a mut dyn FnMut(&str)>,
+    on_after_stage: Option<&'a mut dyn FnMut()>,
+    on_after_stage_ignored: Option<&'a mut dyn FnMut()>,
+}
+
+/// Open `rel` inside `dir` without following symlinks, verify single-link ownership on the open
+/// handle before AND after streaming its bytes into `stage_dir`, and record the validated Unix
+/// executable bit. Git then hashes and stages ONLY from `stage_dir`, never reopening `dir`.
+fn stage_validated_file(
+    dir: &Path,
+    stage_dir: &Path,
+    rel: &str,
+    max_bytes: Option<u64>,
+    #[cfg(test)] hooks: &mut CaptureHooks<'_>,
+) -> Result<StageOutcome> {
+    use std::io::{ErrorKind, Read};
+    let Ok(safe) = safe_rel(rel) else {
+        return Ok(StageOutcome::NotRegular);
+    };
+    if has_symlink_ancestor(dir, &safe) {
+        return Ok(StageOutcome::Refused);
+    }
+    let full = dir.join(&safe);
+    let Some(lmeta) = regular_meta(&full) else {
+        return Ok(StageOutcome::NotRegular);
+    };
+    if !is_plain_file_at(&full, &lmeta) {
+        return Ok(StageOutcome::Refused);
+    }
+    if let Some(limit) = max_bytes {
+        if lmeta.len() > limit {
+            return Ok(StageOutcome::OverCap { len: lmeta.len() });
+        }
+    }
+    let mut open_opts = std::fs::OpenOptions::new();
+    open_opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open_opts.custom_flags(O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_FLAG_OPEN_REPARSE_POINT
+        open_opts.share_mode(1 | 2 | 4).custom_flags(0x0020_0000);
+    }
+    let mut src = match open_opts.open(&full) {
+        Ok(f) => f,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(StageOutcome::NotRegular),
+        Err(e) if is_eloop(&e) => return Ok(StageOutcome::Refused),
+        Err(e) => return Err(Error::io(full, e)),
+    };
+    let pre = src.metadata().map_err(|e| Error::io(full.clone(), e))?;
+    if !is_plain_file_handle(&src, &pre) || !same_file_identity(&lmeta, &pre) {
+        return Ok(StageOutcome::Refused);
+    }
+    if let Some(limit) = max_bytes {
+        if pre.len() > limit {
+            return Ok(StageOutcome::OverCap { len: pre.len() });
+        }
+    }
+    let mode = meta_mode(&pre);
+    let dst_path = stage_dir.join(&safe);
+    if let Some(parent) = dst_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| Error::io(parent.to_path_buf(), e))?;
+    }
+    let mut dst_guard = TempFileGuard::new(dst_path.clone());
+    let mut dst = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&dst_path)
+        .map_err(|e| Error::io(dst_path.clone(), e))?;
+    let mut buf = [0u8; 16 * 1024];
+    let mut copied = 0u64;
+    loop {
+        let n = src.read(&mut buf).map_err(|e| Error::io(full.clone(), e))?;
+        if n == 0 {
+            break;
+        }
+        copied = copied.saturating_add(n as u64);
+        if let Some(limit) = max_bytes {
+            if copied > limit {
+                drop(dst);
+                return Ok(StageOutcome::OverCap { len: copied });
+            }
+        }
+        dst.write_all(&buf[..n])
+            .map_err(|e| Error::io(dst_path.clone(), e))?;
+    }
+    #[cfg(test)]
+    if let Some(hook) = hooks.on_during_read.as_mut() {
+        hook(rel);
+    }
+    let post = src.metadata().map_err(|e| Error::io(full.clone(), e))?;
+    if !is_plain_file_handle(&src, &post) {
+        drop(dst);
+        return Ok(StageOutcome::Refused);
+    }
+    set_file_mode(&dst, mode);
+    dst.flush().map_err(|e| Error::io(dst_path.clone(), e))?;
+    drop(dst);
+    dst_guard.disarm();
+    Ok(StageOutcome::Staged { mode, len: copied })
+}
+
+/// Store validated files from `stage_dir` raw and build a tree out of them in a temporary index.
+/// Git reads ONLY from `stage_dir`, never reopening paths in the working tree `dir`.
 fn tree_of(
     dir: &Path,
+    git_dir: &Path,
+    stage_dir: &Path,
     state: &Path,
     tag: &str,
-    files: &[String],
+    files: &[(String, &'static str)],
     tracked_modes: &HashMap<String, String>,
 ) -> Result<String> {
     let idx = unique_index(state, tag);
     let result = (|| {
         if !files.is_empty() {
-            if let Some(bad) = files.iter().find(|f| f.contains('\n')) {
+            if let Some((bad, _)) = files.iter().find(|(f, _)| f.contains('\n')) {
                 return Err(Error::Refused(format!(
                     "cannot snapshot a file name containing a newline: {bad:?}"
                 )));
             }
-            let shas = git(
-                dir,
-                &["hash-object", "-w", "--no-filters", "--stdin-paths"],
-                None,
-                Some(files.join("\n").as_bytes()),
-            )?;
+            let names: Vec<&str> = files.iter().map(|(f, _)| f.as_str()).collect();
+            let shas = GitCmd::in_dir(dir)
+                .git_dir(git_dir)
+                .work_tree(stage_dir)
+                .input(Some(names.join("\n").as_bytes()))
+                .with_author_identity()
+                .run(&["hash-object", "-w", "--no-filters", "--stdin-paths"])?;
             let shas: Vec<String> = String::from_utf8_lossy(&shas)
                 .lines()
                 .map(str::to_string)
@@ -940,10 +1293,10 @@ fn tree_of(
                 )));
             }
             let mut input = Vec::new();
-            for (f, sha) in files.iter().zip(&shas) {
+            for ((f, staged_mode), sha) in files.iter().zip(&shas) {
                 let mode = match tracked_modes.get(f).map(String::as_str) {
                     Some(m @ ("100644" | "100755")) => m,
-                    _ => disk_mode(&dir.join(f)),
+                    _ => *staged_mode,
                 };
                 input.extend_from_slice(format!("{mode} {sha}\t{f}").as_bytes());
                 input.push(0);
@@ -971,13 +1324,16 @@ fn nul_list<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<u8> {
     v
 }
 
-/// Stage exactly these files through the repo's filters, leaving the real index alone.
+/// Stage exactly these validated files from `stage_dir` through the repo's filters, leaving the
+/// real index alone and never reopening paths in the working tree `dir`.
 /// Seed the temporary index with the tracked modes and blobs (e.g. autocrlf needs
 /// to know which blobs already contain CRs). Copying the index file would give
 /// its cached stats a newer timestamp, hiding same-size edits in the same tick.
 /// `core.safecrlf=false` only silences git's line-ending warning or error; it changes no content.
 fn staged_tree_of(
     dir: &Path,
+    git_dir: &Path,
+    stage_dir: &Path,
     state: &Path,
     tag: &str,
     files: &[String],
@@ -1000,19 +1356,20 @@ fn staged_tree_of(
         }
         if !files.is_empty() {
             let input = nul_list(files.iter().map(String::as_str));
-            git(
-                dir,
-                &[
+            GitCmd::in_dir(dir)
+                .git_dir(git_dir)
+                .work_tree(stage_dir)
+                .index(Some(&idx))
+                .input(Some(&input))
+                .with_author_identity()
+                .run(&[
                     "-c",
                     "core.safecrlf=false",
                     "update-index",
                     "--add",
                     "-z",
                     "--stdin",
-                ],
-                Some(&idx),
-                Some(&input),
-            )?;
+                ])?;
         }
         git_text(dir, &["write-tree"], Some(&idx))
     })();
@@ -1060,16 +1417,19 @@ fn entries(out: &[u8]) -> Vec<(&[u8], String)> {
         .collect()
 }
 
-/// The ONE place an index tree is made fit to store or to restore: `tree` with every secret path (`is_secret_path`)
-/// left out, plus `extra` (raw `--index-info` records, kept as given), and the secret paths that were left out.
+/// The ONE place an index tree is made fit to store or to restore: `tree` with every secret path
+/// (`is_secret_in`) and every hard-linked/refused path (`refused` or `is_hard_linked_on_disk`)
+/// left out, plus `extra` (raw `--index-info` records, kept as given).
+/// Returns `(filtered_tree, dropped_secrets, dropped_refused)`.
 /// When nothing is left out and nothing added, `tree` itself comes back and nothing is written.
-fn secret_free_tree(
+fn filter_index_tree(
     dir: &Path,
     state: &Path,
     tag: &str,
     tree: &str,
+    refused: &HashSet<String>,
     extra: &[Vec<u8>],
-) -> Result<(String, Vec<String>)> {
+) -> Result<(String, Vec<String>, Vec<String>)> {
     let out = git(
         dir,
         &["ls-tree", "-r", "-z", "--full-tree", tree],
@@ -1077,21 +1437,28 @@ fn secret_free_tree(
         None,
     )?;
     let all = entries(&out);
-    let secret: Vec<bool> = all.iter().map(|(_, p)| is_secret_in(dir, p)).collect();
-    let dropped: Vec<String> = all
-        .iter()
-        .zip(&secret)
-        .filter(|(_, s)| **s)
-        .map(|((_, p), _)| p.clone())
-        .collect();
-    if dropped.is_empty() && extra.is_empty() {
-        return Ok((tree.to_string(), dropped));
+    let mut dropped_secrets = Vec::new();
+    let mut dropped_refused = Vec::new();
+    let mut drop_flags = Vec::with_capacity(all.len());
+    for (_, p) in &all {
+        if is_secret_in(dir, p) {
+            dropped_secrets.push(p.clone());
+            drop_flags.push(true);
+        } else if refused.contains(p.as_str()) || is_hard_linked_on_disk(dir, p) {
+            dropped_refused.push(p.clone());
+            drop_flags.push(true);
+        } else {
+            drop_flags.push(false);
+        }
+    }
+    if dropped_secrets.is_empty() && dropped_refused.is_empty() && extra.is_empty() {
+        return Ok((tree.to_string(), dropped_secrets, dropped_refused));
     }
     let mut input = Vec::new();
     for raw in all
         .iter()
-        .zip(&secret)
-        .filter(|(_, s)| !**s)
+        .zip(&drop_flags)
+        .filter(|(_, d)| !**d)
         .map(|((r, _), _)| *r)
         .chain(extra.iter().map(Vec::as_slice))
     {
@@ -1112,7 +1479,7 @@ fn secret_free_tree(
         git_text(dir, &["write-tree"], Some(&idx))
     })();
     let _ = std::fs::remove_file(&idx);
-    Ok((result?, dropped))
+    Ok((result?, dropped_secrets, dropped_refused))
 }
 
 pub struct Captured {
@@ -1125,6 +1492,9 @@ pub struct Captured {
     pub skipped: Vec<(String, u64)>,
     /// Secret files left out (names only, never content); no object was ever made from them.
     pub secret_skipped: Vec<String>,
+    /// Non-secret regular files refused because they are hard-linked (or failed single-link handle
+    /// validation); never read, hashed, or stored in any ref.
+    pub refused: Vec<String>,
 }
 
 fn excluded(rel: &str, opts: &Opts) -> bool {
@@ -1135,7 +1505,33 @@ fn excluded(rel: &str, opts: &Opts) -> bool {
 
 /// Read the working tree's raw bytes into Git objects. Touches nothing but the object store.
 pub fn capture(dir: &Path, state: &Path, tag: &str, opts: &Opts) -> Result<Captured> {
+    capture_inner(
+        dir,
+        state,
+        tag,
+        opts,
+        #[cfg(test)]
+        &mut CaptureHooks::default(),
+    )
+}
+
+fn capture_inner(
+    dir: &Path,
+    state: &Path,
+    tag: &str,
+    opts: &Opts,
+    #[cfg(test)] hooks: &mut CaptureHooks<'_>,
+) -> Result<Captured> {
     std::fs::create_dir_all(state).map_err(|e| Error::io(state.to_path_buf(), e))?;
+    let raw_git_dir = git_text(dir, &["rev-parse", "--git-dir"], None)?;
+    let git_dir = {
+        let p = PathBuf::from(&raw_git_dir);
+        if p.is_absolute() {
+            p
+        } else {
+            dir.join(p)
+        }
+    };
     let mut modes = HashMap::new();
     let tracked = list_files(dir, &["ls-files", "-s", "-z"])?;
     for entry in &tracked {
@@ -1149,25 +1545,57 @@ pub fn capture(dir: &Path, state: &Path, tag: &str, opts: &Opts) -> Result<Captu
     let mut files = list_files(dir, &["ls-files", "-z", "-c", "-o", "--exclude-standard"])?;
     files.sort();
     files.dedup();
-    // Tracked files deleted from disk, symlinks, hard-linked files (nlink > 1, which may alias a
-    // secret inode), and secret files are dropped here before any blob is written: nothing below
-    // ever reads or saves their bytes.
-    let mut secret_skipped: Vec<String> = Vec::new();
-    files.retain(|p| {
-        let full = dir.join(p);
-        let Some(meta) = regular_meta(&full) else {
-            return false;
-        };
-        if is_secret_in(dir, p) {
-            secret_skipped.push(p.clone());
-            return false;
-        }
-        is_plain_file_at(&full, &meta)
-    });
-    let raw_tree = tree_of(dir, state, tag, &files, &modes)?;
-    let tree = staged_tree_of(dir, state, &format!("{tag}-add"), &files, &tracked)?;
 
-    let mut kept = Vec::new();
+    let stage_root = TempDirGuard::create(unique_stage_dir(state, tag))?;
+    let stage_main = stage_root.0.join("main");
+    let stage_ign = stage_root.0.join("ign");
+
+    // Tracked files deleted from disk, symlinks, hard-linked files (nlink > 1, which may alias a
+    // secret inode), and secret files are dropped here before any blob is written. Validated files
+    // are copied from their verified single-link handle into `stage_main` so git never reopens
+    // paths in `dir`.
+    let mut secret_skipped: Vec<String> = Vec::new();
+    let mut refused: Vec<String> = Vec::new();
+    let mut staged_main: Vec<(String, &'static str)> = Vec::new();
+    for p in files {
+        let full = dir.join(&p);
+        if regular_meta(&full).is_none() {
+            continue;
+        }
+        if is_secret_in(dir, &p) {
+            secret_skipped.push(p);
+            continue;
+        }
+        match stage_validated_file(
+            dir,
+            &stage_main,
+            &p,
+            None,
+            #[cfg(test)]
+            hooks,
+        )? {
+            StageOutcome::Staged { mode, .. } => staged_main.push((p, mode)),
+            StageOutcome::Refused => refused.push(p),
+            StageOutcome::NotRegular | StageOutcome::OverCap { .. } => {}
+        }
+    }
+    #[cfg(test)]
+    if let Some(hook) = hooks.on_after_stage.as_deref_mut() {
+        hook();
+    }
+    let staged_main_paths: Vec<String> = staged_main.iter().map(|(p, _)| p.clone()).collect();
+    let raw_tree = tree_of(dir, &git_dir, &stage_main, state, tag, &staged_main, &modes)?;
+    let tree = staged_tree_of(
+        dir,
+        &git_dir,
+        &stage_main,
+        state,
+        &format!("{tag}-add"),
+        &staged_main_paths,
+        &tracked,
+    )?;
+
+    let mut staged_ign: Vec<(String, &'static str)> = Vec::new();
     let mut skipped = Vec::new();
     let mut used = 0u64;
     for p in list_files(dir, &["ls-files", "-z", "-o", "-i", "--exclude-standard"])? {
@@ -1175,47 +1603,65 @@ pub fn capture(dir: &Path, state: &Path, tag: &str, opts: &Opts) -> Result<Captu
             continue;
         }
         let full = dir.join(&p);
-        let Some(meta) = regular_meta(&full) else {
+        if regular_meta(&full).is_none() {
             continue;
-        };
+        }
         if is_secret_in(dir, &p) {
             if !secret_skipped.contains(&p) {
                 secret_skipped.push(p);
             }
             continue;
         }
-        if !opts.capture_ignored
-            || !allowlist_matches(&p, &opts.ignored_allowlist)
-            || !is_plain_file_at(&full, &meta)
-        {
+        if !opts.capture_ignored || !allowlist_matches(&p, &opts.ignored_allowlist) {
             continue;
         }
-        let len = meta.len();
-        if used.saturating_add(len) > opts.ignored_max_bytes {
-            skipped.push((p, len));
-        } else {
-            used += len;
-            kept.push(p);
+        let remaining = opts.ignored_max_bytes.saturating_sub(used);
+        match stage_validated_file(
+            dir,
+            &stage_ign,
+            &p,
+            Some(remaining),
+            #[cfg(test)]
+            hooks,
+        )? {
+            StageOutcome::Staged { mode, len } => {
+                used = used.saturating_add(len);
+                staged_ign.push((p, mode));
+            }
+            StageOutcome::OverCap { len } => skipped.push((p, len)),
+            StageOutcome::Refused => refused.push(p),
+            StageOutcome::NotRegular => {}
         }
     }
-    let ignored_tree = if kept.is_empty() {
+    #[cfg(test)]
+    if let Some(hook) = hooks.on_after_stage_ignored.as_deref_mut() {
+        hook();
+    }
+    let ignored_tree = if staged_ign.is_empty() {
         None
     } else {
         Some(tree_of(
             dir,
+            &git_dir,
+            &stage_ign,
             state,
             &format!("{tag}-ign"),
-            &kept,
+            &staged_ign,
             &HashMap::new(),
         )?)
     };
+    drop(stage_root);
     secret_skipped.sort();
+    secret_skipped.dedup();
+    refused.sort();
+    refused.dedup();
     Ok(Captured {
         tree,
         raw_tree,
         ignored_tree,
         skipped,
         secret_skipped,
+        refused,
     })
 }
 
@@ -1235,6 +1681,8 @@ pub struct Checkpoint {
     pub skipped: Vec<(String, u64)>,
     /// Secret files not captured, by name.
     pub secret_skipped: Vec<String>,
+    /// Non-secret files refused at checkpoint time (pre-existing hard links in working tree or index).
+    pub refused: Vec<String>,
     /// Tree of the real index at the time, kept reachable under `refs/broadsword/index/<id>`.
     pub index_tree: Option<String>,
 }
@@ -1242,6 +1690,31 @@ pub struct Checkpoint {
 pub fn checkpoint(dir: &Path, state: &Path, id: &str, opts: &Opts) -> Result<Checkpoint> {
     let cap = capture(dir, state, id, opts)?;
     let parent = head(dir);
+    // Prepare the filtered index tree BEFORE publishing the checkpoint commit so any staged
+    // hard-linked entries excluded from `index_tree` are also pinned in `REFUSED_MARK`.
+    // `write-tree` only writes tree objects; it does not modify the index. It fails on unmerged
+    // entries: then none is kept.
+    let mut secret_skipped = cap.secret_skipped;
+    let mut refused = cap.refused;
+    let refused_set: HashSet<String> = refused.iter().cloned().collect();
+    let prepared_index = match git_text(dir, &["write-tree"], None)
+        .ok()
+        .filter(|t| !t.is_empty())
+    {
+        Some(t) => {
+            let (t, dropped_secrets, dropped_refused) =
+                filter_index_tree(dir, state, &format!("{id}-idx"), &t, &refused_set, &[])?;
+            secret_skipped.extend(dropped_secrets);
+            refused.extend(dropped_refused);
+            Some(t)
+        }
+        None => None,
+    };
+    secret_skipped.sort();
+    secret_skipped.dedup();
+    refused.sort();
+    refused.dedup();
+
     let ignored_ref = match &cap.ignored_tree {
         Some(t) => {
             let c = commit_tree(
@@ -1259,13 +1732,18 @@ pub fn checkpoint(dir: &Path, state: &Path, id: &str, opts: &Opts) -> Result<Che
     // The exact bytes first (publish_snapshot): a checkpoint ref that exists always has its raw ref (rollback refuses without it).
     let raw_ref = format!("{CHECKPOINT_RAW_REFS}/{id}");
     let ref_name = format!("{CHECKPOINT_REFS}/{id}");
-    // The record pins this commit. Bind the separate raw and ignored data
-    // to it as well, so retargeted refs cannot change the restore contents.
-    let title = format!(
+    // The record pins this commit. Bind the separate raw, ignored, and refused data
+    // to it as well, so retargeted refs or edited records cannot change restore coverage.
+    let mut title = format!(
         "broadsword checkpoint {id}\n\n{TREE_MARK}{} {}",
         cap.raw_tree,
         cap.ignored_tree.as_deref().unwrap_or("-")
     );
+    for p in &refused {
+        title.push('\n');
+        title.push_str(REFUSED_MARK);
+        title.push_str(&escape_mark(p));
+    }
     let commit = publish_snapshot(
         dir,
         &ref_name,
@@ -1275,18 +1753,8 @@ pub fn checkpoint(dir: &Path, state: &Path, id: &str, opts: &Opts) -> Result<Che
         parent.as_deref(),
         &title,
     )?;
-    // `write-tree` only writes tree objects; it does not modify the index. It fails on unmerged entries: then none is kept.
-    // A secret file someone staged is left out of the stored tree (and listed with the other secret files by name).
-    let mut secret_skipped = cap.secret_skipped;
-    let index_tree = match git_text(dir, &["write-tree"], None)
-        .ok()
-        .filter(|t| !t.is_empty())
-    {
+    let index_tree = match prepared_index {
         Some(t) => {
-            let (t, dropped) = secret_free_tree(dir, state, &format!("{id}-idx"), &t, &[])?;
-            secret_skipped.extend(dropped);
-            secret_skipped.sort();
-            secret_skipped.dedup();
             let c = commit_tree(
                 dir,
                 &t,
@@ -1304,6 +1772,7 @@ pub fn checkpoint(dir: &Path, state: &Path, id: &str, opts: &Opts) -> Result<Che
         ignored_ref,
         skipped: cap.skipped,
         secret_skipped,
+        refused,
         index_tree,
     })
 }
@@ -1416,12 +1885,88 @@ fn tree_blobs(dir: &Path, tree: &str) -> Result<HashMap<String, String>> {
     Ok(m)
 }
 
+fn unique_restore_temp(parent: &Path) -> PathBuf {
+    static N: AtomicU64 = AtomicU64::new(0);
+    parent.join(format!(
+        ".broadsword-restore-{}-{}.tmp",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+#[cfg(windows)]
+fn mark_delete_on_close(file: &std::fs::File, full: &Path) -> Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetFileInformationByHandle(
+            file: std::os::windows::io::RawHandle,
+            class: i32,
+            info: *mut u8,
+            len: u32,
+        ) -> i32;
+    }
+    // SAFETY: a live DELETE handle and a one-byte FILE_DISPOSITION_INFO
+    // for FileDispositionInfo (4). Delete on close, without reopening the path.
+    let mut delete = 1u8;
+    if unsafe { SetFileInformationByHandle(file.as_raw_handle(), 4, &mut delete, 1) } == 0 {
+        return Err(Error::io(
+            full.to_path_buf(),
+            std::io::Error::last_os_error(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn move_file_no_replace(from: &Path, to: &Path) -> Result<()> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileW(existing: *const u16, new: *const u16) -> i32;
+    }
+    let from_w = verbatim_wide(from).ok_or_else(|| {
+        Error::io(
+            from.to_path_buf(),
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid temp path"),
+        )
+    })?;
+    let to_w = verbatim_wide(to).ok_or_else(|| {
+        Error::io(
+            to.to_path_buf(),
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid target path"),
+        )
+    })?;
+    // SAFETY: both `from_w` and `to_w` are NUL-terminated UTF-16 paths.
+    if unsafe { MoveFileW(from_w.as_ptr(), to_w.as_ptr()) } == 0 {
+        return Err(Error::io(to.to_path_buf(), std::io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+enum CheckedTarget {
+    /// Target did not exist on disk and was not in `snapshot`; newly created single-link handle.
+    Created(std::fs::File),
+    /// Target existed on disk, matched `snapshot` bytes, and passed single-link revalidation.
+    /// Held open without write access (Unix read-only, Windows GENERIC_READ|DELETE with
+    /// FILE_SHARE_READ) until replaced with a brand-new inode or unlinked — never written through.
+    Existing {
+        file: std::fs::File,
+        #[cfg(unix)]
+        meta: std::fs::Metadata,
+    },
+}
+
 /// The ONE place where rollback changes the working tree. Every file write, file delete and folder
 /// delete goes through it. Before acting on a path it checks this attempt's snapshots (tracked,
 /// untracked and ignored together): the action is allowed only if the path does not exist on disk, or
 /// the file's bytes right now (compared raw) equal the snapshot's blob for that path, so nothing whose
-/// bytes are in no ref is ever overwritten or deleted. Folders are only removed when empty.
-/// Anything else is skipped and listed in `skipped`.
+/// bytes are in no ref is ever overwritten or deleted. Existing files are always replaced with a
+/// fresh inode (atomic rename on Unix, delete-on-close + MoveFileW on Windows) after revalidating
+/// single-link ownership, so rollback never writes through a shared inode. Folders are only removed
+/// when empty. Anything else is skipped and listed in `skipped`.
+#[cfg(test)]
+type GuardHook<'a> = Box<dyn FnMut(&str) + 'a>;
+
 struct Guard<'a> {
     dir: &'a Path,
     snapshot: HashMap<String, String>,
@@ -1429,9 +1974,27 @@ struct Guard<'a> {
     skipped: Vec<String>,
     /// Paths left alone because they are (or now name) a secret file.
     secret_skipped: Vec<String>,
+    #[cfg(test)]
+    on_during_compare: Option<GuardHook<'a>>,
+    #[cfg(test)]
+    on_before_replace: Option<GuardHook<'a>>,
 }
 
-impl Guard<'_> {
+impl<'a> Guard<'a> {
+    fn new(dir: &'a Path, snapshot: HashMap<String, String>, secret_skipped: Vec<String>) -> Self {
+        Self {
+            dir,
+            snapshot,
+            prefetched_blobs: HashMap::new(),
+            skipped: Vec::new(),
+            secret_skipped,
+            #[cfg(test)]
+            on_during_compare: None,
+            #[cfg(test)]
+            on_before_replace: None,
+        }
+    }
+
     fn prefetch(&mut self, paths: &[&str], blob_shas: &[&str]) -> Result<()> {
         // Cache only immutable Git blobs. A hash of a working file at this
         // point says nothing about its contents when its turn comes.
@@ -1478,13 +2041,22 @@ impl Guard<'_> {
         }
     }
 
-    /// Compare on the handle we will modify. On Windows, exclude competing
-    /// writes and renames until that handle closes. Never truncate on open.
-    fn checked_file(&self, rel: &str, remove: bool) -> Result<Option<std::fs::File>> {
-        use std::io::{ErrorKind, Read, Seek};
-        let full = self.dir.join(safe_rel(rel)?);
+    /// Validate a target path on an open non-writing handle, comparing raw bytes against the
+    /// snapshot and revalidating single-link ownership AFTER comparison. Never opens an existing
+    /// file for writing and never truncates on open.
+    fn checked_target(
+        &mut self,
+        rel: &str,
+        rel_path: &Path,
+        remove: bool,
+    ) -> Result<Option<CheckedTarget>> {
+        use std::io::{ErrorKind, Read};
+        if has_symlink_ancestor(self.dir, rel_path) {
+            return Ok(None);
+        }
+        let full = self.dir.join(rel_path);
         let io = |e| Error::io(full.clone(), e);
-        match full.symlink_metadata() {
+        let lmeta = match full.symlink_metadata() {
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 if remove || self.snapshot.contains_key(rel) {
                     return Ok(None);
@@ -1494,48 +2066,111 @@ impl Guard<'_> {
                 }
                 let mut create = std::fs::OpenOptions::new();
                 create.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    create.custom_flags(O_NOFOLLOW);
+                }
                 #[cfg(windows)]
                 std::os::windows::fs::OpenOptionsExt::share_mode(&mut create, 1);
                 return match create.open(&full) {
-                    Ok(file) => Ok(Some(file)),
-                    Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(None),
+                    Ok(file) => {
+                        let meta = file.metadata().map_err(io)?;
+                        if !is_plain_file_handle(&file, &meta) {
+                            return Ok(None);
+                        }
+                        Ok(Some(CheckedTarget::Created(file)))
+                    }
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists || is_eloop(&e) => Ok(None),
                     Err(e) => Err(io(e)),
                 };
             }
             Err(e) => return Err(io(e)),
             Ok(m) if !is_plain_file_at(&full, &m) => return Ok(None),
-            Ok(_) => {}
-        }
-        let Some(sha) = self.snapshot.get(rel) else {
+            Ok(m) => m,
+        };
+        let Some(sha) = self.snapshot.get(rel).cloned() else {
             return Ok(None);
         };
-        let original = self.blob(sha)?;
+        let original = self.blob(&sha)?.into_owned();
         let mut opts = std::fs::OpenOptions::new();
-        opts.read(true).write(!remove);
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(O_NOFOLLOW);
+        }
         #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt;
-            // FILE_SHARE_READ, FILE_FLAG_OPEN_REPARSE_POINT
-            opts.share_mode(1).custom_flags(0x0020_0000);
-            if remove {
-                opts.access_mode(0x8000_0000 | 0x0001_0000); // GENERIC_READ | DELETE
-            }
+            // FILE_SHARE_READ, FILE_FLAG_OPEN_REPARSE_POINT, GENERIC_READ | DELETE
+            // Excludes competing writes and renames until closed; never opens for write.
+            opts.share_mode(1)
+                .custom_flags(0x0020_0000)
+                .access_mode(0x8000_0000 | 0x0001_0000);
         }
-        let mut file = opts.open(&full).map_err(io)?;
-        let meta = file.metadata().map_err(io)?;
-        if !is_plain_file_handle(&file, &meta) || meta.len() != original.len() as u64 {
+        let mut file = match opts.open(&full) {
+            Ok(f) => f,
+            Err(e) if is_eloop(&e) => return Ok(None),
+            Err(e) => return Err(io(e)),
+        };
+        let pre = file.metadata().map_err(io)?;
+        if !is_plain_file_handle(&file, &pre)
+            || !same_file_identity(&lmeta, &pre)
+            || pre.len() != original.len() as u64
+        {
             return Ok(None);
         }
         let mut buffer = [0u8; 8192];
+        #[cfg(test)]
+        let mut fired_compare = false;
         for chunk in original.chunks(buffer.len()) {
             let buf = &mut buffer[..chunk.len()];
-            file.read_exact(buf).map_err(io)?;
+            match file.read_exact(buf) {
+                Ok(()) => {}
+                Err(e) if e.kind() == ErrorKind::UnexpectedEof => return Ok(None),
+                Err(e) => return Err(io(e)),
+            }
             if buf != chunk {
                 return Ok(None);
             }
+            #[cfg(test)]
+            if !fired_compare {
+                fired_compare = true;
+                if let Some(hook) = self.on_during_compare.as_deref_mut() {
+                    hook(rel);
+                }
+            }
         }
-        file.rewind().map_err(io)?;
-        Ok(Some(file))
+        #[cfg(test)]
+        if !fired_compare {
+            if let Some(hook) = self.on_during_compare.as_deref_mut() {
+                hook(rel);
+            }
+        }
+        let mut extra = [0u8; 1];
+        if file.read(&mut extra).map_err(io)? != 0 {
+            return Ok(None);
+        }
+        // Revalidate single-link ownership and path identity AFTER byte comparison.
+        let post = file.metadata().map_err(io)?;
+        if !is_plain_file_handle(&file, &post) || post.len() != original.len() as u64 {
+            return Ok(None);
+        }
+        #[cfg(unix)]
+        {
+            let Ok(now_lmeta) = full.symlink_metadata() else {
+                return Ok(None);
+            };
+            if !is_plain_file_at(&full, &now_lmeta) || !same_file_identity(&pre, &now_lmeta) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(CheckedTarget::Existing {
+            file,
+            #[cfg(unix)]
+            meta: pre,
+        }))
     }
 
     fn secret_skip(&mut self, rel: &str) {
@@ -1556,22 +2191,84 @@ impl Guard<'_> {
             self.secret_skip(&c.path); // never written
             return Ok(false);
         }
-        let full = self.dir.join(safe_rel(&c.path)?);
-        let bytes = self.blob(&c.sha)?;
-        let Some(mut file) = self.checked_file(&c.path, false)? else {
+        let rel_path = safe_rel(&c.path)?;
+        let full = self.dir.join(&rel_path);
+        let Some(target) = self.checked_target(&c.path, &rel_path, false)? else {
             self.skip(&c.path);
             return Ok(false);
         };
-        file.write_all(&bytes)
-            .and_then(|()| file.set_len(bytes.len() as u64))
-            .map_err(|e| Error::io(full.clone(), e))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = if c.mode == "100755" { 0o755 } else { 0o644 };
-            let _ = file.set_permissions(std::fs::Permissions::from_mode(mode));
+        let bytes = self.blob(&c.sha)?.into_owned();
+        match target {
+            CheckedTarget::Created(mut file) => {
+                file.write_all(&bytes)
+                    .and_then(|()| file.set_len(bytes.len() as u64))
+                    .map_err(|e| Error::io(full.clone(), e))?;
+                set_file_mode(&file, &c.mode);
+                Ok(true)
+            }
+            CheckedTarget::Existing {
+                file,
+                #[cfg(unix)]
+                meta,
+            } => {
+                let parent = full.parent().unwrap_or(self.dir);
+                let tmp_path = unique_restore_temp(parent);
+                let mut tmp_guard = TempFileGuard::new(tmp_path.clone());
+                let mut tmp_file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&tmp_path)
+                    .map_err(|e| Error::io(tmp_path.clone(), e))?;
+                tmp_file
+                    .write_all(&bytes)
+                    .map_err(|e| Error::io(tmp_path.clone(), e))?;
+                set_file_mode(&tmp_file, &c.mode);
+                tmp_file
+                    .flush()
+                    .map_err(|e| Error::io(tmp_path.clone(), e))?;
+                drop(tmp_file);
+
+                // Final revalidation on the still-open target handle right before replacement.
+                let final_meta = file.metadata().map_err(|e| Error::io(full.clone(), e))?;
+                if !is_plain_file_handle(&file, &final_meta) {
+                    self.skip(&c.path);
+                    return Ok(false);
+                }
+                #[cfg(unix)]
+                {
+                    let Ok(now_lmeta) = full.symlink_metadata() else {
+                        self.skip(&c.path);
+                        return Ok(false);
+                    };
+                    if !is_plain_file_at(&full, &now_lmeta)
+                        || !same_file_identity(&meta, &now_lmeta)
+                    {
+                        self.skip(&c.path);
+                        return Ok(false);
+                    }
+                }
+                #[cfg(test)]
+                if let Some(hook) = self.on_before_replace.as_deref_mut() {
+                    hook(&c.path);
+                }
+                // Replace the directory entry with `tmp_path`'s fresh inode: never write a byte
+                // through `file`'s existing inode.
+                #[cfg(windows)]
+                {
+                    mark_delete_on_close(&file, &full)?;
+                    drop(file);
+                    move_file_no_replace(&tmp_path, &full)?;
+                    tmp_guard.disarm();
+                }
+                #[cfg(not(windows))]
+                {
+                    std::fs::rename(&tmp_path, &full).map_err(|e| Error::io(full.clone(), e))?;
+                    tmp_guard.disarm();
+                    drop(file);
+                }
+                Ok(true)
+            }
         }
-        Ok(true)
     }
 
     /// Delete a file the job added (its bytes are in the snapshot), then the folders that leaves empty.
@@ -1580,8 +2277,14 @@ impl Guard<'_> {
             self.secret_skip(rel); // never deleted
             return Ok(false);
         }
-        let full = self.dir.join(safe_rel(rel)?);
-        let Some(file) = self.checked_file(rel, true)? else {
+        let rel_path = safe_rel(rel)?;
+        let full = self.dir.join(&rel_path);
+        let Some(CheckedTarget::Existing {
+            file,
+            #[cfg(unix)]
+            meta,
+        }) = self.checked_target(rel, &rel_path, true)?
+        else {
             // A dangling link is still a replacement at this path.
             match full.symlink_metadata() {
                 Ok(_) => self.skip(rel),
@@ -1590,27 +2293,29 @@ impl Guard<'_> {
             }
             return Ok(false);
         };
-        #[cfg(windows)]
-        {
-            use std::os::windows::io::AsRawHandle;
-            #[link(name = "kernel32")]
-            extern "system" {
-                fn SetFileInformationByHandle(
-                    file: std::os::windows::io::RawHandle,
-                    class: i32,
-                    info: *mut u8,
-                    len: u32,
-                ) -> i32;
-            }
-            // SAFETY: a live DELETE handle and a one-byte FILE_DISPOSITION_INFO
-            // for FileDispositionInfo (4). Delete on close, without reopening the path.
-            let mut delete = 1u8;
-            if unsafe { SetFileInformationByHandle(file.as_raw_handle(), 4, &mut delete, 1) } == 0 {
-                return Err(Error::io(full, std::io::Error::last_os_error()));
-            }
+        // Final revalidation right before unlink.
+        let final_meta = file.metadata().map_err(|e| Error::io(full.clone(), e))?;
+        if !is_plain_file_handle(&file, &final_meta) {
+            self.skip(rel);
+            return Ok(false);
         }
+        #[cfg(windows)]
+        mark_delete_on_close(&file, &full)?;
         #[cfg(not(windows))]
-        std::fs::remove_file(&full).map_err(|e| Error::io(full.clone(), e))?;
+        {
+            #[cfg(unix)]
+            {
+                let Ok(now_lmeta) = full.symlink_metadata() else {
+                    self.skip(rel);
+                    return Ok(false);
+                };
+                if !is_plain_file_at(&full, &now_lmeta) || !same_file_identity(&meta, &now_lmeta) {
+                    self.skip(rel);
+                    return Ok(false);
+                }
+            }
+            std::fs::remove_file(&full).map_err(|e| Error::io(full.clone(), e))?;
+        }
         drop(file);
         let mut parent = full.parent();
         while let Some(d) = parent {
@@ -1667,6 +2372,7 @@ pub fn rollback(
                 )
             })
             .transpose()?,
+        refused: refused_of(dir, checkpoint_ref)?,
     };
     rollback_trees(dir, state, id, trees, checkpoint_skipped, index_tree, opts)
 }
@@ -1728,11 +2434,12 @@ pub(crate) fn rollback_trees(
     let apply = || -> Result<Rollback> {
         // Rollback compares and restores EXACT bytes only: the checkpoint's raw tree against this attempt's raw tree.
         let ckpt_tree = &trees.files;
+        let ckpt_refused_set: HashSet<&str> = trees.refused.iter().map(String::as_str).collect();
         // Every secret file in the folder right now (this attempt's capture lists them by name only, before any blob is made:
         // tracked, untracked or ignored, the job's new ones included) is left exactly as it is, and named.
         let mut secret_skipped = cap.secret_skipped.clone();
         let mut main = changes(dir, &cap.raw_tree, ckpt_tree, &mut secret_skipped)?;
-        let ignored = match (&trees.ignored, &cap.ignored_tree) {
+        let mut ignored = match (&trees.ignored, &cap.ignored_tree) {
             (Some(ckpt_ign), now) => {
                 let now = match now {
                     Some(t) => t.clone(),
@@ -1742,6 +2449,11 @@ pub(crate) fn rollback_trees(
             }
             (None, _) => Vec::new(),
         };
+        // Paths refused at checkpoint time (pre-existing hard links) were omitted from the
+        // checkpoint trees: never treat a replacement ordinary file at such a path as newly
+        // created, and never silently claim full rollback succeeded.
+        main.retain(|c| !ckpt_refused_set.contains(c.path.as_str()));
+        ignored.retain(|c| !ckpt_refused_set.contains(c.path.as_str()));
         // A job can unignore a checkpointed file. Its move across trees
         // is a single guarded replacement, never a delete followed by a create.
         let restoring_ignored: HashSet<_> = ignored
@@ -1759,13 +2471,7 @@ pub(crate) fn rollback_trees(
         if let Some(t) = &cap.ignored_tree {
             snapshot.extend(tree_blobs(dir, t)?);
         }
-        let mut guard = Guard {
-            dir,
-            snapshot,
-            prefetched_blobs: HashMap::new(),
-            skipped: Vec::new(),
-            secret_skipped,
-        };
+        let mut guard = Guard::new(dir, snapshot, secret_skipped);
         let check_paths: Vec<&str> = main
             .iter()
             .chain(&ignored)
@@ -1788,7 +2494,15 @@ pub(crate) fn rollback_trees(
         for c in ignored.iter().filter(|c| c.status != 'D') {
             ignored_restored += usize::from(guard.write(c)?);
         }
-        let not_restored = std::mem::take(&mut guard.skipped);
+        for p in &trees.refused {
+            guard.skip(p);
+        }
+        let mut not_restored = std::mem::take(&mut guard.skipped);
+        let push_not_restored = |list: &mut Vec<String>, path: &str| {
+            if !list.iter().any(|s| s == path) {
+                list.push(path.to_string());
+            }
+        };
         let mut not_protected = Vec::new();
         for (p, len) in checkpoint_skipped {
             match std::fs::metadata(dir.join(p)) {
@@ -1803,38 +2517,75 @@ pub(crate) fn rollback_trees(
         // The real index follows the same rule as the Guard: it is only replaced after its current content
         // is saved. Staged content from after the kill goes to `interrupted-index/<id>/<attempt>` first; an
         // index with unmerged entries cannot be saved, so it is left completely alone and reported.
-        let mut not_restored = not_restored;
+        // Staged hard-linked (or checkpoint/capture-refused) entries are excluded from `interrupted-index`,
+        // preserved untouched in the real index, and reported in `not_restored` so rollback fails closed.
+        let mut refused_index: HashSet<String> =
+            trees.refused.iter().chain(&cap.refused).cloned().collect();
         let mut interrupted_index_ref = None;
         let mut index_secrets: Vec<String> = Vec::new();
         match git_text(dir, &["write-tree"], None) {
-        Ok(tree) => {
-            let (tree, _) = secret_free_tree(dir, state, &format!("{id}-int-idx"), &tree, &[])?;
-            let c = commit_tree(dir, &tree, parent.as_deref(), &format!("broadsword interrupted index of {id}"))?;
-            let r = format!("{INTERRUPTED_INDEX_REFS}/{id}/{attempt}");
-            create_ref(dir, &r, &c)?;
-            interrupted_index_ref = Some(r);
-            // The index goes back to the checkpoint's (or to HEAD's when none was recorded), except for secret paths:
-            // their entries are left exactly as they are now (kept if staged, absent if not), never taken from the
-            // checkpoint. A checkpoint index tree made before this rule may hold one: it is dropped here.
-            let base = match (index_tree, &parent) {
-                (Some(t), _) => t.to_string(),
-                (None, Some(h)) => git_text(dir, &["rev-parse", "--verify", &format!("{h}^{{tree}}")], None)?,
-                (None, None) => git_text(dir, &["mktree"], None)?, // no commit yet: the empty tree
-            };
-            let now = git(dir, &["ls-files", "-s", "-z"], None, None)?;
-            let mut keep: Vec<Vec<u8>> = Vec::new();
-            for (raw, p) in entries(&now).into_iter().filter(|(_, p)| is_secret_in(dir, p)) {
-                keep.push(raw.to_vec());
-                index_secrets.push(p);
+            Ok(tree) => {
+                let (tree, _, dropped_refused_int) = filter_index_tree(
+                    dir,
+                    state,
+                    &format!("{id}-int-idx"),
+                    &tree,
+                    &refused_index,
+                    &[],
+                )?;
+                for p in dropped_refused_int {
+                    refused_index.insert(p);
+                }
+                let c = commit_tree(
+                    dir,
+                    &tree,
+                    parent.as_deref(),
+                    &format!("broadsword interrupted index of {id}"),
+                )?;
+                let r = format!("{INTERRUPTED_INDEX_REFS}/{id}/{attempt}");
+                create_ref(dir, &r, &c)?;
+                interrupted_index_ref = Some(r);
+                // The index goes back to the checkpoint's (or to HEAD's when none was recorded), except for
+                // secret paths and hard-linked/refused paths: their entries are left exactly as they are now
+                // (kept if staged, absent if not), never taken from the checkpoint. A checkpoint index tree
+                // made before this rule may hold one: it is dropped here.
+                let base = match (index_tree, &parent) {
+                    (Some(t), _) => t.to_string(),
+                    (None, Some(h)) => {
+                        git_text(dir, &["rev-parse", "--verify", &format!("{h}^{{tree}}")], None)?
+                    }
+                    (None, None) => git_text(dir, &["mktree"], None)?, // no commit yet: the empty tree
+                };
+                let now = git(dir, &["ls-files", "-s", "-z"], None, None)?;
+                let mut keep: Vec<Vec<u8>> = Vec::new();
+                for (raw, p) in entries(&now) {
+                    if is_secret_in(dir, &p) {
+                        keep.push(raw.to_vec());
+                        index_secrets.push(p);
+                    } else if refused_index.contains(&p) || is_hard_linked_on_disk(dir, &p) {
+                        keep.push(raw.to_vec());
+                        push_not_restored(&mut not_restored, &p);
+                        refused_index.insert(p);
+                    }
+                }
+                let (restore, dropped_secrets, dropped_refused_base) = filter_index_tree(
+                    dir,
+                    state,
+                    &format!("{id}-rst-idx"),
+                    &base,
+                    &refused_index,
+                    &keep,
+                )?;
+                for p in dropped_refused_base {
+                    push_not_restored(&mut not_restored, &p);
+                }
+                git_text(dir, &["read-tree", &restore], None)?;
+                index_secrets.extend(dropped_secrets);
+                index_secrets.sort();
+                index_secrets.dedup();
             }
-            let (restore, dropped) = secret_free_tree(dir, state, &format!("{id}-rst-idx"), &base, &keep)?;
-            git_text(dir, &["read-tree", &restore], None)?;
-            index_secrets.extend(dropped);
-            index_secrets.sort();
-            index_secrets.dedup();
+            Err(e) => not_restored.push(format!("(the git index: it has unmerged entries and cannot be saved, so it was left untouched: {e})")),
         }
-        Err(e) => not_restored.push(format!("(the git index: it has unmerged entries and cannot be saved, so it was left untouched: {e})")),
-    }
         Ok(Rollback {
             interrupted_ref: interrupted_ref.clone(),
             interrupted_ignored_ref: interrupted_ignored_ref.clone(),
@@ -2802,13 +3553,7 @@ mod tests {
             "changed.txt".to_string(),
             blob(b"as it was at snapshot time"),
         );
-        let mut g = Guard {
-            dir: &d,
-            snapshot,
-            prefetched_blobs: HashMap::new(),
-            skipped: Vec::new(),
-            secret_skipped: Vec::new(),
-        };
+        let mut g = Guard::new(&d, snapshot, Vec::new());
         // refuses an existing path that is not in the snapshot
         assert!(!g.write(&change("uncaptured.txt", &target)).unwrap());
         assert!(!g.remove("uncaptured.txt").unwrap());
@@ -3784,6 +4529,10 @@ mod tests {
             "ordinary ignored"
         );
         assert_eq!(c.secret_skipped, [".env.swap"]);
+        assert_eq!(
+            c.refused,
+            ["ignored_link.log", "tracked_link.txt", "untracked_link.txt"]
+        );
 
         // Guard TOCTOU defense: even when a path IS in `snapshot` with matching bytes, creating a
         // hard link before `Guard::write` or `Guard::remove` must cause both to refuse and skip.
@@ -3820,13 +4569,7 @@ mod tests {
         fs::hard_link(d.join("snap_write.txt"), d.join("alias_write.txt")).unwrap();
         fs::hard_link(d.join("snap_remove.txt"), d.join("alias_remove.txt")).unwrap();
 
-        let mut g = Guard {
-            dir: &d,
-            snapshot,
-            prefetched_blobs: HashMap::new(),
-            skipped: Vec::new(),
-            secret_skipped: Vec::new(),
-        };
+        let mut g = Guard::new(&d, snapshot, Vec::new());
         assert!(!g.write(&change("snap_write.txt", &target)).unwrap());
         assert!(!g.remove("snap_remove.txt").unwrap());
         assert_eq!(
@@ -3855,6 +4598,465 @@ mod tests {
         );
         assert!(g.remove("plain_remove.txt").unwrap());
         assert!(!d.join("plain_remove.txt").exists());
+
+        let _ = fs::remove_dir_all(&state);
+        let _ = fs::remove_dir_all(d.parent().unwrap());
+    }
+
+    /// Regression (AR-K06 blocker 1 — capture TOCTOU): swapping a validated working-tree file
+    /// (including an allowlisted ignored file) for a hard link to a secret AFTER handle staging
+    /// and BEFORE git hashes/stages it must NEVER save secret bytes into raw, staged, or ignored
+    /// trees; adding a hard link DURING handle read must fail post-read revalidation and refuse
+    /// the file before any object is written.
+    #[cfg(unix)]
+    #[test]
+    fn capture_toctou_hard_link_swap_never_saves_secret_into_raw_staged_or_ignored_trees() {
+        let d = temp_repo("toctou-cap");
+        let state = state_for("toctou-cap");
+        fs::write(d.join("notes.txt"), "ordinary notes\n").unwrap();
+        git_text(&d, &["add", "notes.txt"], None).unwrap();
+        git_text(&d, &["commit", "-q", "-m", "notes"], None).unwrap();
+        fs::write(d.join("keep.log"), "ordinary log\n").unwrap();
+        let secret = b"API_KEY=sk-fake-capture-toctou-secret\n";
+        fs::write(d.join(".env.swap"), secret).unwrap();
+
+        // Part A: swap both `notes.txt` and ignored `keep.log` for hard links to `.env.swap`
+        // right after validation/staging and before git hashes or stages them.
+        let d_main = d.clone();
+        let d_ign = d.clone();
+        let mut after_main = move || {
+            fs::remove_file(d_main.join("notes.txt")).unwrap();
+            fs::hard_link(d_main.join(".env.swap"), d_main.join("notes.txt")).unwrap();
+        };
+        let mut after_ign = move || {
+            fs::remove_file(d_ign.join("keep.log")).unwrap();
+            fs::hard_link(d_ign.join(".env.swap"), d_ign.join("keep.log")).unwrap();
+        };
+        let mut hooks = CaptureHooks {
+            on_during_read: None,
+            on_after_stage: Some(&mut after_main),
+            on_after_stage_ignored: Some(&mut after_ign),
+        };
+        let cap = capture_inner(&d, &state, "toctou-a", &opts(), &mut hooks).unwrap();
+        assert_eq!(show(&d, &cap.raw_tree, "notes.txt"), "ordinary notes");
+        assert_eq!(show(&d, &cap.tree, "notes.txt"), "ordinary notes");
+        assert_eq!(
+            show(&d, cap.ignored_tree.as_deref().unwrap(), "keep.log"),
+            "ordinary log"
+        );
+        assert!(
+            !has_object(&d, secret),
+            "secret bytes must never enter the object store via capture TOCTOU"
+        );
+
+        // Part B: add a hard link while the file handle is being read, before post-read check.
+        let during_main_body = b"during-read-main-secret-body\n";
+        let during_ign_body = b"during-read-ign-secret-body\n";
+        fs::write(d.join("during.txt"), during_main_body).unwrap();
+        fs::write(d.join("during.log"), during_ign_body).unwrap();
+        let d_read = d.clone();
+        let mut during_read = move |rel: &str| {
+            if rel == "during.txt" {
+                fs::hard_link(d_read.join("during.txt"), d_read.join("alias_during.txt")).unwrap();
+            } else if rel == "during.log" {
+                fs::hard_link(d_read.join("during.log"), d_read.join("alias_during.log")).unwrap();
+            }
+        };
+        let mut hooks_b = CaptureHooks {
+            on_during_read: Some(&mut during_read),
+            on_after_stage: None,
+            on_after_stage_ignored: None,
+        };
+        let cap_b = capture_inner(&d, &state, "toctou-b", &opts(), &mut hooks_b).unwrap();
+        assert!(
+            cap_b.refused.iter().any(|p| p == "during.txt")
+                && cap_b.refused.iter().any(|p| p == "during.log"),
+            "files hard-linked during read must be refused: {:?}",
+            cap_b.refused
+        );
+        for t in [&cap_b.raw_tree, &cap_b.tree] {
+            let paths = tree_paths(&d, t);
+            assert!(!paths.iter().any(|p| p == "during.txt"), "{paths:?}");
+        }
+        if let Some(ign_t) = cap_b.ignored_tree.as_deref() {
+            let paths = tree_paths(&d, ign_t);
+            assert!(!paths.iter().any(|p| p == "during.log"), "{paths:?}");
+        }
+        assert!(!has_object(&d, during_main_body));
+        assert!(!has_object(&d, during_ign_body));
+
+        let _ = fs::remove_dir_all(&state);
+        let _ = fs::remove_dir_all(d.parent().unwrap());
+    }
+
+    /// Regression (AR-K06 blocker 2 — index refs leak staged hard links): staged hard-linked files
+    /// must be excluded from both `refs/broadsword/index/<id>` and
+    /// `refs/broadsword/interrupted-index/<id>/<attempt>`, their blobs must never become reachable
+    /// from any `refs/broadsword/*` ref, and rollback must preserve their real index entries
+    /// safely while failing closed (`not_restored`) until they are unstaged and removed.
+    #[cfg(unix)]
+    #[test]
+    fn staged_hard_linked_files_are_excluded_from_index_refs_and_preserved_on_rollback() {
+        let assert_blob_unreachable = |d: &Path, sha: &str| {
+            let refs = git_text(
+                d,
+                &["for-each-ref", "--format=%(refname)", "refs/broadsword/"],
+                None,
+            )
+            .unwrap();
+            let mut args = vec!["rev-list", "--objects"];
+            args.extend(refs.lines());
+            assert!(args.len() > 2, "expected broadsword refs");
+            let objs = git_text(d, &args, None).unwrap();
+            assert!(
+                !objs.lines().any(|l| l.starts_with(sha)),
+                "staged hard-link secret blob {sha} is reachable from refs/broadsword/*"
+            );
+        };
+
+        // Part A: pre-checkpoint staged hard link excluded from `refs/broadsword/index/<id>`.
+        let d_pre = temp_repo("idx-hl-pre");
+        let state_pre = state_for("idx-hl-pre");
+        let pre_secret = b"API_KEY=sk-fake-staged-pre-hl\n";
+        fs::write(d_pre.join(".env.swap"), pre_secret).unwrap();
+        fs::hard_link(d_pre.join(".env.swap"), d_pre.join("pre_link.txt")).unwrap();
+        git_text(&d_pre, &["add", "pre_link.txt"], None).unwrap();
+        let pre_blob = git_text(&d_pre, &["rev-parse", ":pre_link.txt"], None).unwrap();
+        let idx_before = git_text(&d_pre, &["ls-files", "--stage"], None).unwrap();
+
+        let c_pre = checkpoint(&d_pre, &state_pre, "idxpre", &opts()).unwrap();
+        assert!(
+            c_pre.refused.iter().any(|p| p == "pre_link.txt"),
+            "{:?}",
+            c_pre.refused
+        );
+        let idx_paths = tree_paths(&d_pre, "refs/broadsword/index/idxpre");
+        assert!(
+            !idx_paths.iter().any(|p| p == "pre_link.txt"),
+            "pre_link.txt must be excluded from index ref: {idx_paths:?}"
+        );
+        assert!(idx_paths.iter().any(|p| p == "tracked.txt"));
+        assert_blob_unreachable(&d_pre, &pre_blob);
+        assert_eq!(
+            git_text(&d_pre, &["ls-files", "--stage"], None).unwrap(),
+            idx_before,
+            "checkpoint must not mutate the real index"
+        );
+        let _ = fs::remove_dir_all(&state_pre);
+        let _ = fs::remove_dir_all(d_pre.parent().unwrap());
+
+        // Part B: mid-run staged hard links excluded from `interrupted-index` and safely preserved
+        // in the real index during rollback, while ordinary staged files roll back normally.
+        let d = temp_repo("idx-hl-mid");
+        let state = state_for("idx-hl-mid");
+        fs::write(d.join("notes.txt"), "ordinary notes\n").unwrap();
+        git_text(&d, &["add", "notes.txt"], None).unwrap();
+        git_text(&d, &["commit", "-q", "-m", "notes"], None).unwrap();
+
+        let c = checkpoint(&d, &state, "idxmid", &opts()).unwrap();
+        assert!(c.refused.is_empty());
+
+        let mid_secret = b"API_KEY=sk-fake-staged-mid-hl\n";
+        fs::write(d.join(".env.swap"), mid_secret).unwrap();
+        fs::remove_file(d.join("notes.txt")).unwrap();
+        fs::hard_link(d.join(".env.swap"), d.join("notes.txt")).unwrap();
+        fs::hard_link(d.join(".env.swap"), d.join("mid_link.txt")).unwrap();
+        fs::write(d.join("ordinary_staged.txt"), "ordinary staged\n").unwrap();
+        git_text(
+            &d,
+            &["add", "notes.txt", "mid_link.txt", "ordinary_staged.txt"],
+            None,
+        )
+        .unwrap();
+        let mid_blob = git_text(&d, &["rev-parse", ":mid_link.txt"], None).unwrap();
+        let staged_notes = git_text(&d, &["ls-files", "--stage", "notes.txt"], None).unwrap();
+        let staged_mid = git_text(&d, &["ls-files", "--stage", "mid_link.txt"], None).unwrap();
+
+        let rb = rollback(
+            &d,
+            &state,
+            "idxmid",
+            &c.ref_name,
+            c.ignored_ref.as_deref(),
+            &c.skipped,
+            c.index_tree.as_deref(),
+            &opts(),
+        )
+        .unwrap();
+        let int_idx = rb.interrupted_index_ref.as_deref().unwrap();
+        let int_paths = tree_paths(&d, int_idx);
+        assert!(
+            !int_paths
+                .iter()
+                .any(|p| p == "notes.txt" || p == "mid_link.txt"),
+            "staged hard links must be excluded from {int_idx}: {int_paths:?}"
+        );
+        assert!(
+            int_paths.iter().any(|p| p == "ordinary_staged.txt"),
+            "ordinary staged files remain saved in {int_idx}: {int_paths:?}"
+        );
+        assert_blob_unreachable(&d, &mid_blob);
+        assert_eq!(
+            git_text(&d, &["ls-files", "--stage", "notes.txt"], None).unwrap(),
+            staged_notes,
+            "staged hard-linked tracked entry must be preserved untouched in real index"
+        );
+        assert_eq!(
+            git_text(&d, &["ls-files", "--stage", "mid_link.txt"], None).unwrap(),
+            staged_mid,
+            "staged hard-linked untracked entry must be preserved untouched in real index"
+        );
+        assert!(
+            !git_text(&d, &["ls-files"], None)
+                .unwrap()
+                .lines()
+                .any(|p| p == "ordinary_staged.txt"),
+            "ordinary staged file must roll back out of the real index"
+        );
+        assert!(!d.join("ordinary_staged.txt").exists());
+        assert!(
+            rb.not_restored.iter().any(|p| p == "notes.txt")
+                && rb.not_restored.iter().any(|p| p == "mid_link.txt"),
+            "preserved hard-linked index entries must fail closed in not_restored: {:?}",
+            rb.not_restored
+        );
+        assert_eq!(fs::read(d.join(".env.swap")).unwrap(), mid_secret);
+
+        // Once the user unstages and removes the hard links, retry succeeds cleanly.
+        git_text(
+            &d,
+            &["rm", "-q", "--cached", "notes.txt", "mid_link.txt"],
+            None,
+        )
+        .unwrap();
+        fs::remove_file(d.join("notes.txt")).unwrap();
+        fs::remove_file(d.join("mid_link.txt")).unwrap();
+        let rb2 = rollback(
+            &d,
+            &state,
+            "idxmid",
+            &c.ref_name,
+            c.ignored_ref.as_deref(),
+            &c.skipped,
+            c.index_tree.as_deref(),
+            &opts(),
+        )
+        .unwrap();
+        assert!(rb2.not_restored.is_empty(), "{:?}", rb2.not_restored);
+        assert_eq!(fs::read(d.join("notes.txt")).unwrap(), b"ordinary notes\n");
+        assert!(!d.join("mid_link.txt").exists());
+        assert_eq!(fs::read(d.join(".env.swap")).unwrap(), mid_secret);
+        assert_blob_unreachable(&d, &mid_blob);
+
+        let _ = fs::remove_dir_all(&state);
+        let _ = fs::remove_dir_all(d.parent().unwrap());
+    }
+
+    /// Regression (AR-K06 blocker 3 — rollback TOCTOU): adding a hard link during `Guard`'s byte
+    /// comparison must be caught by post-comparison revalidation and skipped for both write and
+    /// remove; even a hard link added right before atomic replacement must NEVER write through the
+    /// shared inode (the alias keeps its original bytes untouched).
+    #[cfg(unix)]
+    #[test]
+    fn rollback_toctou_hard_link_during_compare_and_before_replace_never_writes_shared_inode() {
+        use std::os::unix::fs::MetadataExt;
+        let d = temp_repo("toctou-rb");
+        let blob = |bytes: &[u8]| {
+            String::from_utf8_lossy(
+                &git(
+                    &d,
+                    &["hash-object", "-w", "--no-filters", "--stdin"],
+                    None,
+                    Some(bytes),
+                )
+                .unwrap(),
+            )
+            .trim()
+            .to_string()
+        };
+        let change = |p: &str, sha: &str| Change {
+            status: 'M',
+            mode: "100644".into(),
+            sha: sha.into(),
+            path: p.into(),
+        };
+        let target = blob(b"checkpoint restored bytes\n");
+
+        fs::write(d.join("write_race.txt"), "during-compare write bytes\n").unwrap();
+        fs::write(d.join("remove_race.txt"), "during-compare remove bytes\n").unwrap();
+        fs::write(d.join("replace_race.txt"), "before-replace bytes\n").unwrap();
+        let mut snapshot = HashMap::new();
+        snapshot.insert(
+            "write_race.txt".to_string(),
+            blob(b"during-compare write bytes\n"),
+        );
+        snapshot.insert(
+            "remove_race.txt".to_string(),
+            blob(b"during-compare remove bytes\n"),
+        );
+        snapshot.insert(
+            "replace_race.txt".to_string(),
+            blob(b"before-replace bytes\n"),
+        );
+
+        let mut g = Guard::new(&d, snapshot, Vec::new());
+        let d_cmp = d.clone();
+        g.on_during_compare = Some(Box::new(move |rel: &str| {
+            if rel == "write_race.txt" {
+                fs::hard_link(
+                    d_cmp.join("write_race.txt"),
+                    d_cmp.join("alias_write_race.txt"),
+                )
+                .unwrap();
+            } else if rel == "remove_race.txt" {
+                fs::hard_link(
+                    d_cmp.join("remove_race.txt"),
+                    d_cmp.join("alias_remove_race.txt"),
+                )
+                .unwrap();
+            }
+        }));
+        let d_rep = d.clone();
+        g.on_before_replace = Some(Box::new(move |rel: &str| {
+            if rel == "replace_race.txt" {
+                fs::hard_link(
+                    d_rep.join("replace_race.txt"),
+                    d_rep.join("alias_replace_race.txt"),
+                )
+                .unwrap();
+            }
+        }));
+
+        // Sub-case A: hard link added during byte comparison -> Guard::write refuses & skips.
+        assert!(!g.write(&change("write_race.txt", &target)).unwrap());
+        assert_eq!(
+            fs::read_to_string(d.join("write_race.txt")).unwrap(),
+            "during-compare write bytes\n"
+        );
+        assert_eq!(
+            fs::read_to_string(d.join("alias_write_race.txt")).unwrap(),
+            "during-compare write bytes\n"
+        );
+        assert_eq!(
+            fs::symlink_metadata(d.join("alias_write_race.txt"))
+                .unwrap()
+                .nlink(),
+            2
+        );
+
+        // Sub-case B: hard link added during byte comparison -> Guard::remove refuses & skips.
+        assert!(!g.remove("remove_race.txt").unwrap());
+        assert_eq!(
+            fs::read_to_string(d.join("remove_race.txt")).unwrap(),
+            "during-compare remove bytes\n"
+        );
+        assert_eq!(
+            fs::read_to_string(d.join("alias_remove_race.txt")).unwrap(),
+            "during-compare remove bytes\n"
+        );
+        assert_eq!(g.skipped, ["write_race.txt", "remove_race.txt"]);
+
+        // Sub-case C: hard link added after final revalidation, right before atomic replace ->
+        // rename swaps to a fresh inode and NEVER writes through the shared inode.
+        assert!(g.write(&change("replace_race.txt", &target)).unwrap());
+        assert_eq!(
+            fs::read_to_string(d.join("replace_race.txt")).unwrap(),
+            "checkpoint restored bytes\n"
+        );
+        assert_eq!(
+            fs::read_to_string(d.join("alias_replace_race.txt")).unwrap(),
+            "before-replace bytes\n",
+            "alias must never be overwritten through the shared inode"
+        );
+        let m_new = fs::symlink_metadata(d.join("replace_race.txt")).unwrap();
+        let m_alias = fs::symlink_metadata(d.join("alias_replace_race.txt")).unwrap();
+        assert_eq!(m_new.nlink(), 1);
+        assert_eq!(m_alias.nlink(), 1);
+        assert_ne!((m_new.dev(), m_new.ino()), (m_alias.dev(), m_alias.ino()));
+
+        let _ = fs::remove_dir_all(d.parent().unwrap());
+    }
+
+    /// Regression (AR-K06 blocker 4 — silent checkpoint omission): pre-existing hard links are
+    /// recorded in `Checkpoint.refused` and pinned in the checkpoint commit; if replaced with an
+    /// ordinary file before rollback, rollback must NOT delete the replacement file as newly
+    /// created and must report the refused paths in `not_restored` instead of false success.
+    #[cfg(unix)]
+    #[test]
+    fn pre_existing_hard_link_is_recorded_and_rollback_never_deletes_replacement_or_reports_success(
+    ) {
+        let d = temp_repo("pre-hl-rb");
+        let state = state_for("pre-hl-rb");
+        fs::write(d.join("tracked_hl.txt"), "committed original").unwrap();
+        git_text(&d, &["add", "tracked_hl.txt"], None).unwrap();
+        git_text(&d, &["commit", "-q", "-m", "tracked_hl"], None).unwrap();
+
+        let secret = b"API_KEY=sk-fake-preexisting-hl\n";
+        fs::write(d.join(".env.swap"), secret).unwrap();
+        fs::remove_file(d.join("tracked_hl.txt")).unwrap();
+        fs::hard_link(d.join(".env.swap"), d.join("tracked_hl.txt")).unwrap();
+        fs::hard_link(d.join(".env.swap"), d.join("untracked_hl.txt")).unwrap();
+        fs::hard_link(d.join(".env.swap"), d.join("ignored_hl.log")).unwrap();
+
+        let c = checkpoint(&d, &state, "prehl", &opts()).unwrap();
+        assert_eq!(
+            c.refused,
+            ["ignored_hl.log", "tracked_hl.txt", "untracked_hl.txt"]
+        );
+        assert!(!has_object(&d, secret));
+
+        // Replace all three pre-existing hard links with ordinary single-link files, edit a normal
+        // tracked file, and create one genuinely new ordinary file.
+        for (name, body) in [
+            ("tracked_hl.txt", "precious tracked replacement"),
+            ("untracked_hl.txt", "precious untracked replacement"),
+            ("ignored_hl.log", "precious ignored replacement"),
+        ] {
+            fs::remove_file(d.join(name)).unwrap();
+            fs::write(d.join(name), body).unwrap();
+        }
+        fs::write(d.join("tracked.txt"), "job edit").unwrap();
+        fs::write(d.join("ordinary_new.txt"), "genuinely new").unwrap();
+
+        let rb = rollback(
+            &d,
+            &state,
+            "prehl",
+            &c.ref_name,
+            c.ignored_ref.as_deref(),
+            &c.skipped,
+            c.index_tree.as_deref(),
+            &opts(),
+        )
+        .unwrap();
+
+        // Replacement files at checkpoint-refused paths must survive untouched!
+        assert_eq!(
+            fs::read_to_string(d.join("tracked_hl.txt")).unwrap(),
+            "precious tracked replacement"
+        );
+        assert_eq!(
+            fs::read_to_string(d.join("untracked_hl.txt")).unwrap(),
+            "precious untracked replacement"
+        );
+        assert_eq!(
+            fs::read_to_string(d.join("ignored_hl.log")).unwrap(),
+            "precious ignored replacement"
+        );
+        for p in ["ignored_hl.log", "tracked_hl.txt", "untracked_hl.txt"] {
+            assert!(
+                rb.not_restored.iter().any(|x| x == p),
+                "{p} must be reported in not_restored: {:?}",
+                rb.not_restored
+            );
+        }
+        // Ordinary files still roll back normally.
+        assert_eq!(fs::read_to_string(d.join("tracked.txt")).unwrap(), "one");
+        assert!(!d.join("ordinary_new.txt").exists());
+        assert_eq!(rb.removed, 1);
+        assert_eq!(rb.restored, 1);
+        assert_eq!(fs::read(d.join(".env.swap")).unwrap(), secret);
+        assert!(!has_object(&d, secret));
 
         let _ = fs::remove_dir_all(&state);
         let _ = fs::remove_dir_all(d.parent().unwrap());
