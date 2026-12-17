@@ -353,3 +353,108 @@ fi
         res = subprocess.run([bash, "-c", harness], cwd=self.root, env=env_b, capture_output=True, text=True)
         self.assertEqual(res.returncode, 1, res.stderr + res.stdout)
         self.assertIn("Receipt verify mismatch: files", res.stderr)
+
+    def test_vkval_standalone_identity_and_neutral_receipt(self):
+        vkval_prefix = self.root / "tools/vkval/root"
+        so = vkval_prefix / "usr/lib/x86_64-linux-gnu/libVkLayer_khronos_validation.so"
+        so.parent.mkdir(parents=True)
+        so.write_bytes(b"vkval-payload")
+        sources = [{
+            "name": "Vulkan-ValidationLayers-1.4.341.0.tar.gz",
+            "url": "https://github.com/KhronosGroup/Vulkan-ValidationLayers/archive/refs/tags/vulkan-sdk-1.4.341.0.tar.gz",
+            "sha256": "7f521490495e43561f70fe8b6317fd5cc13d4083413f1abf891f50cbabe12238",
+        }]
+        files = identity.installed_files(vkval_prefix, "vkval")
+        receipt = {
+            "package": "vkval", "version": "1.4.341.0", "platform": "linux-x86_64",
+            "source_url": sources[0]["url"], "sha256": sources[0]["sha256"],
+            "sources": sources, "file_count": len(files), "files": files,
+        }
+        (vkval_prefix / "build-receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
+        script = ROOT / "native/build/build-vkval.sh"
+        identity.verify(vkval_prefix, script, "vkval", "1.4.341.0", sources)
+
+        bad_dir = self.root / "vkval-1.4.341.0-linux-x86_64"
+        shutil.copytree(vkval_prefix, bad_dir)
+        with self.assertRaisesRegex(ValueError, "install directory mismatch"):
+            identity.verify(bad_dir, script, "vkval", "1.4.341.0", sources)
+
+        # Verify common.sh bs_receipt neutralizes vkval paths identically across staging and final prefix.
+        for name in ("native/build/common.sh", "native/build/sdk_identity.py"):
+            dest = self.root / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text((ROOT / name).read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
+        (self.root / "native/build/sdk_elf.py").write_text(
+            'import json; print(json.dumps({"elf": {"usr/lib/x86_64-linux-gnu/libVkLayer_khronos_validation.so": {"needed": []}}}))\n',
+            encoding="utf-8", newline="\n",
+        )
+        bash = Path(shutil.which("git")).parents[1] / "bin/bash.exe" if os.name == "nt" else "bash"
+        harness = f"""
+set -euo pipefail
+unset CFLAGS CXXFLAGS
+{shlex.join(["hash", "-p", Path(sys.executable).as_posix(), "python3"])}
+source native/build/common.sh
+PKG_ID=vkval
+PKG_VERSION=1.4.341.0
+PKG_LICENSE="Apache-2.0 AND MIT"
+PKG_LINKAGE=dynamic-permissive
+bs_parse_args
+INSTALL_PREFIX="$BS_TOOLS/vkval/root"
+NEUTRAL_INSTALL_PREFIX="$BS_NEUTRAL_TOOLS/vkval/root"
+bs_init_prefix_maps
+BS_SOURCES_JSON_ITEMS=({shlex.quote(f"{sources[0]['name']}|{sources[0]['url']}|{sources[0]['sha256']}")})
+CONFIGURE_FLAGS=(
+    "CFLAGS=$CFLAGS"
+    "-DCMAKE_INSTALL_PREFIX=$INSTALL_PREFIX/usr"
+    "-DVULKAN_HEADERS_INSTALL_DIR=$BUILD_ROOT/deps"
+)
+if [[ "$MODE" == write ]]; then
+    stage="$BS_TOOLS/vkval/root.staging"
+    mkdir -p "$stage/usr/lib/x86_64-linux-gnu"
+    printf 'vkval-payload' > "$stage/usr/lib/x86_64-linux-gnu/libVkLayer_khronos_validation.so"
+    FINAL="$INSTALL_PREFIX"
+    INSTALL_PREFIX="$stage"
+    bs_write_receipt "2026-01-01T00:00:00Z" "2026-01-01T00:01:00Z" "${{CONFIGURE_FLAGS[@]}}"
+    rm -rf "$FINAL"
+    mv "$stage" "$FINAL"
+else
+    bs_receipt verify "" "" "${{CONFIGURE_FLAGS[@]}}"
+fi
+"""
+        env_a = {
+            **os.environ,
+            "BROADSWORD_SDK_BUILD": (self.root / "host-a/build").as_posix(),
+            "BROADSWORD_SDK_PREFIX": (self.root / "host-a/sdk").as_posix(),
+            "MODE": "write",
+        }
+        res = subprocess.run([bash, "-c", harness], cwd=self.root, env=env_a, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        installed_a = self.root / "host-a/sdk/tools/vkval/root"
+        raw = (installed_a / "build-receipt.json").read_text(encoding="utf-8")
+        for leaked in (str(self.root), self.root.as_posix(), self.root.name, "host-a", "root.staging"):
+            self.assertNotIn(leaked, raw)
+        parsed = json.loads(raw)
+        self.assertEqual(parsed["configure_flags"], [
+            "CFLAGS=" + " ".join([
+                "-ffile-prefix-map=/opt/broadsword-build=/opt/broadsword-build",
+                "-ffile-prefix-map=/opt/broadsword-sdk=/opt/broadsword-sdk",
+                "-ffile-prefix-map=/opt/broadsword-sdk/tools=/opt/broadsword-sdk/tools",
+                "-ffile-prefix-map=/opt/broadsword-sdk/tools/vkval/root=/opt/broadsword-sdk/tools/vkval/root",
+                "-ffile-prefix-map=/opt/broadsword-build/vkval-1.4.341.0=/opt/broadsword-build/vkval-1.4.341.0",
+            ]),
+            "-DCMAKE_INSTALL_PREFIX=/opt/broadsword-sdk/tools/vkval/root/usr",
+            "-DVULKAN_HEADERS_INSTALL_DIR=/opt/broadsword-build/vkval-1.4.341.0/deps",
+        ])
+
+        # Copy to a second host prefix and verify both sdk_identity.py and reuse check match exactly.
+        installed_b = self.root / "host-b/sdk/tools/vkval/root"
+        shutil.copytree(installed_a, installed_b)
+        identity.verify(installed_b, script, "vkval", "1.4.341.0", sources)
+        env_b = {
+            **os.environ,
+            "BROADSWORD_SDK_BUILD": (self.root / "host-b/build").as_posix(),
+            "BROADSWORD_SDK_PREFIX": (self.root / "host-b/sdk").as_posix(),
+            "MODE": "verify",
+        }
+        res = subprocess.run([bash, "-c", harness], cwd=self.root, env=env_b, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)

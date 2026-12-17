@@ -66,7 +66,7 @@ def check_manifest(script, package, version, dirname, sources):
     except native_deps.NativeDepsError as exc:
         raise ValueError(str(exc)) from exc
     target = next((p for p in manifest.packages if p.id == package), None)
-    if target is None and package in {"tools", "sdl3", "zlib", "xz", "expat"}:
+    if target is None and package in {"tools", "sdl3", "zlib", "xz", "expat", "vkval"}:
         return  # Standalone recipes without a staging manifest entry.
     if target is None:
         raise ValueError(f"missing Linux manifest target for {package}")
@@ -104,8 +104,13 @@ def check_pins(field, recorded, pins):
 
 def verify(prefix: Path, script: Path, package: str, version: str, sources: list[dict], patches=()):
     compare("recipe package", package, script.stem.split("-", 1)[-1])
-    dirname = "tools" if package == "tools" else f"{package}-{version}-{PLATFORM}"
-    compare("install directory", prefix.name, dirname)
+    if package == "vkval":
+        if prefix.parts[-3:] != ("tools", "vkval", "root"):
+            raise ValueError(f"install directory mismatch (got {prefix!r}, expected .../tools/vkval/root)")
+        dirname = "root"
+    else:
+        dirname = "tools" if package == "tools" else f"{package}-{version}-{PLATFORM}"
+        compare("install directory", prefix.name, dirname)
     if not sources or any(not re.fullmatch("[0-9a-f]{64}", s["sha256"]) for s in sources):
         raise ValueError("missing or invalid recipe SHA-256 pin")
     check_manifest(script, package, version, dirname, sources)

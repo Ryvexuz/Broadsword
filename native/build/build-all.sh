@@ -20,6 +20,7 @@ ALL_TARGETS=(
     "proj-gdal:build-proj-gdal.sh"
     "openusd-native:build-openusd-native.sh"
     "lldb-dap:fetch-lldb-dap.sh"
+    "vkval:build-vkval.sh"
 )
 
 VERIFY_IDENTITY=0
@@ -47,7 +48,7 @@ Options:
   -h, --help          Show this help message.
 
 Package IDs:
-  tools, sdl3, zlib, xz, expat, ffmpeg-lgpl, opencolorio, embree, oidn, occt, proj-gdal, openusd-native, lldb-dap
+  tools, sdl3, zlib, xz, expat, ffmpeg-lgpl, opencolorio, embree, oidn, occt, proj-gdal, openusd-native, lldb-dap, vkval
 EOF
 }
 

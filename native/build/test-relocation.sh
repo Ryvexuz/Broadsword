@@ -732,6 +732,90 @@ PY
             -o quit > lldb.out
         grep -Fx "$tmp/sdk b'ok' 1.4 expat_2.11.0" lldb.out
         ;;
+    vkval)
+        python3 -I -B - "$original" <<'PYVKVAL'
+import ctypes as c
+import json
+import os
+from pathlib import Path
+import pwd
+import sys
+
+original = sys.argv[1].rstrip("/")
+sdk = Path("sdk").resolve()
+receipt = json.loads((sdk / "build-receipt.json").read_text(encoding="utf-8"))
+manifest_path = sdk / "usr/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json"
+so_path = sdk / "usr/lib/x86_64-linux-gnu/libVkLayer_khronos_validation.so"
+if not manifest_path.is_file():
+    raise SystemExit(f"Missing layer manifest: {manifest_path}")
+if not so_path.is_file():
+    raise SystemExit(f"Missing layer shared library: {so_path}")
+
+manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+layer = manifest.get("layer", {})
+if layer.get("name") != "VK_LAYER_KHRONOS_validation":
+    raise SystemExit(f"Unexpected layer name: {layer.get('name')!r}")
+expected_rel = "../../../lib/x86_64-linux-gnu/libVkLayer_khronos_validation.so"
+if layer.get("library_path") != expected_rel:
+    raise SystemExit(f"Expected relative library_path {expected_rel!r}, got {layer.get('library_path')!r}")
+resolved_lib = (manifest_path.parent / layer["library_path"]).resolve(strict=True)
+if resolved_lib != so_path.resolve(strict=True):
+    raise SystemExit(f"Relative library_path resolved to {resolved_lib}, expected {so_path}")
+expected_api = ".".join(receipt["version"].split(".")[:3])
+if layer.get("api_version") != expected_api:
+    raise SystemExit(f"Manifest api_version {layer.get('api_version')!r} != {expected_api!r}")
+
+try:
+    user = pwd.getpwuid(os.getuid()).pw_name
+except KeyError:
+    user = os.environ.get("USER", "")
+home = str(Path.home()).rstrip("/")
+markers = ["/home/", "/Users/", "bs-sdk-build", "bs-target", "/worktrees/", "/.cache/"]
+if home and home != "/":
+    markers.append(home)
+if original and original != "/" and original != "/opt/broadsword-sdk/tools/vkval/root":
+    markers.append(original)
+if user and user not in {"bin", "dev", "etc", "include", "lib", "local", "opt", "proc", "run", "sbin", "share", "sys", "tmp", "usr", "var"}:
+    markers.append(f"/{user}/")
+
+manifest_text = manifest_path.read_text(encoding="utf-8")
+leaked_json = [m for m in markers if m in manifest_text]
+if leaked_json:
+    raise SystemExit(f"Layer manifest leaked host path marker(s): {leaked_json!r}")
+so_bytes = so_path.read_bytes()
+leaked_so = [m for m in markers if m.encode("utf-8") in so_bytes]
+if leaked_so:
+    raise SystemExit(f"Layer binary leaked host path marker(s): {leaked_so!r}")
+
+lib = c.CDLL(str(so_path))
+for symbol in ("vkNegotiateLoaderLayerInterfaceVersion", "vkGetInstanceProcAddr", "vkGetDeviceProcAddr"):
+    if not hasattr(lib, symbol):
+        raise SystemExit(f"Missing required Vulkan layer entry point: {symbol}")
+PYVKVAL
+        if command -v vulkaninfo >/dev/null 2>&1; then
+            # Load strictly from the relocated copy without LD_LIBRARY_PATH to prove
+            # relative library_path resolution works anywhere on disk, and verify
+            # validation + sync-validation actually activate.
+            VK_ADD_LAYER_PATH="$tmp/sdk/usr/share/vulkan/explicit_layer.d" \
+            VK_INSTANCE_LAYERS="VK_LAYER_KHRONOS_validation" \
+            VK_KHRONOS_VALIDATION_VALIDATE_SYNC="1" \
+            VK_KHRONOS_VALIDATION_DEBUG_ACTION="VK_DBG_LAYER_ACTION_LOG_MSG" \
+            VK_KHRONOS_VALIDATION_LOG_FILENAME="stdout" \
+            VK_KHRONOS_VALIDATION_REPORT_FLAGS="info,warn,error" \
+            VK_LOADER_DEBUG=layer \
+                vulkaninfo --summary >"$tmp/vkval.out" 2>"$tmp/vkval.err"
+            grep -Fq "$tmp/sdk/usr/lib/x86_64-linux-gnu/libVkLayer_khronos_validation.so" "$tmp/vkval.err"
+            grep -Fq "VK_LAYER_KHRONOS_validation" "$tmp/vkval.out"
+            grep -Fq "Khronos Validation Layer Active" "$tmp/vkval.out"
+            grep -Fq "VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT" "$tmp/vkval.out"
+            if grep -Fq "$original" "$tmp/vkval.err"; then
+                echo "Relocated vkval unexpectedly loaded original path $original" >&2
+                exit 1
+            fi
+        else
+            echo "vkval: vulkaninfo not found on PATH; skipping live Vulkan loader and validation checks (static checks passed)" >&2
+        fi
+        ;;
     *) echo "Unknown SDK $pkg" >&2; exit 1 ;;
 esac
 echo "$pkg relocation passed"
