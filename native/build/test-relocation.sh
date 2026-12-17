@@ -804,6 +804,8 @@ PYVKVAL
                 echo "Relocated vkval unexpectedly loaded original path $original" >&2
                 exit 1
             fi
+        else
+            echo "vkval: vulkaninfo not found on PATH; skipping live Vulkan loader and validation checks (static checks passed)" >&2
         fi
         ;;
     *) echo "Unknown SDK $pkg" >&2; exit 1 ;;
