@@ -117,7 +117,7 @@ Commands covered `cargo fmt`, `cargo build`, `python -I -B -m unittest discover`
 | `lock` | `bool` | `True` | Serialize heavy commands with flock. |
 | `lock_path` | `Location` | `'~/.cache/bs-locks/heavy-build.lock'` | Path to the shared flock file. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
-| `light` | `bool` | `False` | Opt-in quick subset: fmt, Clippy, cargo build and only the test suites touched by paths changed since base (both sides of renames), plus untracked files. Unclassified paths select the full scripts suite. Not a gate; the default runs the full suite. |
+| `light` | `bool` | `False` | Opt-in quick subset: fmt, Cargo clippy/build/test only when Rust paths changed, and only the Python test suites touched by paths changed since base (both sides of renames), plus untracked files. Unknown changes select every suite; unclassified paths select the full scripts suite. Not a gate; the default runs the full suite. |
 | `base` | `str \| None` | `None` | Light mode diff base. Defaults to the merge base with origin/main. |
 | `lock_wait_s` | `float \| None` | `None` | Give up after this many seconds if the lock stays busy, exit 125 naming the holder. Defaults to BS_LOCK_WAIT_S, else wait forever. |
 
