@@ -23,7 +23,8 @@ OUTPUT = ("Phase count and final exit_code. Key lines show timings or the first 
           "The ledger records cmd, wait_s, hold_s, peak_rss_mb (largest child RSS) and "
           "MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run. "
           "Without BS_JOB_ID each log is a separate holder. Setup errors exit 125, launch errors 126 "
-          "or 127 (command missing). A started command supplies its own exit status, or 1 if the "
+          "or 127 (command missing). A started command supplies its own exit status "
+          "(128 + signal if terminated by a signal), or 1 if the "
           "command exited 0 but chore logging failed.")
 
 
@@ -161,7 +162,10 @@ def command_cli(fn: Chore) -> None:
         parser.error("expected test, clippy, build or check")
     result = fn(label, command, **args)
     print(json.dumps(result))
-    sys.exit(result["counts"]["exit_code"] or cli_exit_code(result))
+    code = result["counts"]["exit_code"]
+    if code < 0:
+        code = 128 - code
+    sys.exit(code or cli_exit_code(result))
 
 
 if __name__ == "__main__":

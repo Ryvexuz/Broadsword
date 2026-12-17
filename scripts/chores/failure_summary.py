@@ -647,7 +647,6 @@ def _resolve_receipt_log_path(log_path: str, receipt_source: Location | None = N
     p = Path(log_path)
     if (
         not p.is_absolute()
-        and not p.exists()
         and receipt_source is not None
         and str(receipt_source) != "-"
     ):
@@ -682,6 +681,8 @@ def _parse_bs_cargo_phases(
     log_exit_by_phase: dict[str, int] = {}
     kl_phase_exits: list[tuple[str, int]] = []
     kl_exit_by_phase: dict[str, int] = {}
+    log_has_phase_lines = False
+    kl_has_phase_lines = False
 
     def ensure_phase(name: str) -> dict[str, Any]:
         entry = by_name.get(name)
@@ -705,6 +706,7 @@ def _parse_bs_cargo_phases(
     for lineno, line in enumerate(lines, 1):
         cmd_m = _BS_CARGO_PHASE_CMD_RE.match(line)
         if cmd_m:
+            log_has_phase_lines = True
             name, cmd = cmd_m.group(1), cmd_m.group(2).strip()
             entry = ensure_phase(name)
             entry["command"] = cmd
@@ -714,6 +716,7 @@ def _parse_bs_cargo_phases(
             continue
         exit_m = _BS_CARGO_PHASE_EXIT_RE.match(line)
         if exit_m:
+            log_has_phase_lines = True
             name = exit_m.group(1)
             code = int(exit_m.group(2))
             if name in log_exit_by_phase and log_exit_by_phase[name] != code:
@@ -745,6 +748,7 @@ def _parse_bs_cargo_phases(
                 continue
             exit_m = _BS_CARGO_PHASE_EXIT_RE.match(kl)
             if exit_m:
+                kl_has_phase_lines = True
                 name = exit_m.group(1)
                 kl_code = int(exit_m.group(2))
                 if name in kl_exit_by_phase and kl_exit_by_phase[name] != kl_code:
@@ -769,10 +773,14 @@ def _parse_bs_cargo_phases(
                 continue
             fail_m = _BS_CARGO_PHASE_FAIL_RE.match(kl)
             if fail_m:
+                kl_has_phase_lines = True
                 name = fail_m.group(1)
                 entry = ensure_phase(name)
                 if entry["diagnostic"] is None:
                     entry["diagnostic"] = fail_m.group(2).strip()
+
+    if (kl_has_phase_lines and not log_has_phase_lines) or (kl_phase_exits and not log_phase_exits):
+        phase_anomalies.append("receipt_log_missing_phase_lines")
 
     failed_phase: str | None = None
     for p in phases:
@@ -854,7 +862,7 @@ def summarize_test_output(
             last_kl_phase_exit,
         ) = _parse_bs_cargo_phases(lines, raw_receipt)
         receipt_contradictions.extend(phase_anomalies)
-        if receipt_phases_count is not None and phases and len(phases) != receipt_phases_count:
+        if receipt_phases_count is not None and len(phases) != receipt_phases_count:
             receipt_contradictions.append(f"receipt_phase_count_mismatch:{len(phases)}!={receipt_phases_count}")
         if failed_phase is not None and (receipt_ok or receipt_exit == 0):
             receipt_contradictions.append(f"receipt_failed_phase_contradiction:{failed_phase}")
@@ -1114,7 +1122,11 @@ def _read_text(path: Location) -> str:
     exit_status="Optional process exit status to cross-check against parsed evidence (defaults to receipt exit_code when a bs_cargo receipt is supplied).",
     expected_suites="Optional expected suite names (e.g. 'unittests src/lib.rs'). Required for Rust logs to return pass.",
     truncated="Whether transport truncation occurred before parsing.",
-    cargo_receipt="Optional bs_cargo ChoreResult dict or receipt JSON file to use as phase/exit evidence alongside a raw log.",
+    cargo_receipt=(
+        "Optional bs_cargo ChoreResult dict or receipt JSON file to use as phase/exit evidence "
+        "alongside a raw log. Pairing stdin ('-') with --cargo-receipt always yields unknown "
+        "(fail-safe, since log_path pairing cannot be verified)."
+    ),
     job="Optional CI job identifier or name.",
     lane="Optional lane identifier (e.g. build-test, python-scripts).",
     project="Optional project name for provenance metadata.",

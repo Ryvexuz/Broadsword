@@ -615,7 +615,7 @@ class FailureSummaryChallengeTests(unittest.TestCase):
         self.assertNotEqual(bs_clean_run_101, bs_clean_log)
         self.assertNotEqual(bs_clean_compile_101, bs_clean_log)
 
-        bs_contradiction_cases: list[tuple[str, dict]] = [
+        bs_contradiction_cases: list[tuple[str, dict, tuple[str, ...]]] = [
             (
                 "bs_clean_log_run_exit_101",
                 summarize_bs_cargo_receipt(
@@ -623,6 +623,11 @@ class FailureSummaryChallengeTests(unittest.TestCase):
                     text=bs_clean_run_101,
                     expected_suites=("unittests src/lib.rs",),
                     lane="build-test",
+                ),
+                (
+                    "receipt_key_lines_exit_mismatch:run:101!=0",
+                    "receipt_failed_phase_contradiction:run",
+                    "receipt_last_phase_exit_mismatch:101!=0",
                 ),
             ),
             (
@@ -639,6 +644,10 @@ class FailureSummaryChallengeTests(unittest.TestCase):
                     expected_suites=("unittests src/lib.rs",),
                     lane="build-test",
                 ),
+                (
+                    "receipt_failed_phase_contradiction:run",
+                    "receipt_last_phase_exit_mismatch:101!=0",
+                ),
             ),
             (
                 "bs_clean_log_run_exit_101_empty_kl",
@@ -648,6 +657,10 @@ class FailureSummaryChallengeTests(unittest.TestCase):
                     expected_suites=("unittests src/lib.rs",),
                     lane="build-test",
                 ),
+                (
+                    "receipt_failed_phase_contradiction:run",
+                    "receipt_last_phase_exit_mismatch:101!=0",
+                ),
             ),
             (
                 "bs_clean_log_compile_exit_101",
@@ -656,6 +669,10 @@ class FailureSummaryChallengeTests(unittest.TestCase):
                     text=bs_clean_compile_101,
                     expected_suites=("unittests src/lib.rs",),
                     lane="build-test",
+                ),
+                (
+                    "receipt_key_lines_exit_mismatch:compile:101!=0",
+                    "receipt_failed_phase_contradiction:compile",
                 ),
             ),
             (
@@ -672,6 +689,10 @@ class FailureSummaryChallengeTests(unittest.TestCase):
                     expected_suites=("unittests src/lib.rs",),
                     lane="build-test",
                 ),
+                (
+                    "receipt_key_lines_exit_mismatch:run:0!=101",
+                    "receipt_failed_phase_contradiction:run",
+                ),
             ),
             (
                 "bs_clean_receipt_fail_101_log_exit_0",
@@ -686,6 +707,7 @@ class FailureSummaryChallengeTests(unittest.TestCase):
                     expected_suites=("unittests src/lib.rs",),
                     lane="build-test",
                 ),
+                ("receipt_last_phase_exit_mismatch:0!=101",),
             ),
             (
                 "bs_clean_receipt_summary_failed_ok_true",
@@ -695,6 +717,7 @@ class FailureSummaryChallengeTests(unittest.TestCase):
                     expected_suites=("unittests src/lib.rs",),
                     lane="build-test",
                 ),
+                ("receipt_failed_phase_contradiction:run",),
             ),
             (
                 "bs_clean_same_bytes_wrong_log_path",
@@ -705,9 +728,74 @@ class FailureSummaryChallengeTests(unittest.TestCase):
                     expected_suites=("unittests src/lib.rs",),
                     lane="build-test",
                 ),
+                ("receipt_log_path_mismatch",),
             ),
         ]
         # Pair every saved fixture's log with every OTHER fixture's receipt (4 * 3 = 12 cross-pairs).
+        cross_expected: dict[tuple[str, str], tuple[str, ...]] = {
+            ("01_clean", "02_no_run"): (
+                "receipt_log_path_mismatch",
+                "receipt_phase_count_mismatch:3!=1",
+            ),
+            ("01_clean", "03_failing_test"): (
+                "receipt_log_path_mismatch",
+                "receipt_key_lines_exit_mismatch:run:0!=101",
+                "receipt_last_phase_exit_mismatch:0!=101",
+            ),
+            ("01_clean", "04_compile_error_e0308"): (
+                "receipt_log_path_mismatch",
+                "receipt_key_lines_exit_mismatch:compile:0!=101",
+                "receipt_phase_count_mismatch:2!=1",
+                "receipt_last_phase_exit_mismatch:0!=101",
+            ),
+            ("02_no_run", "01_clean"): (
+                "receipt_log_path_mismatch",
+                "receipt_phase_count_mismatch:3!=2",
+            ),
+            ("02_no_run", "03_failing_test"): (
+                "receipt_log_path_mismatch",
+                "receipt_phase_count_mismatch:3!=2",
+                "receipt_last_phase_exit_mismatch:0!=101",
+            ),
+            ("02_no_run", "04_compile_error_e0308"): (
+                "receipt_log_path_mismatch",
+                "receipt_phase_count_mismatch:2!=1",
+                "receipt_last_phase_exit_mismatch:0!=101",
+            ),
+            ("03_failing_test", "01_clean"): (
+                "receipt_log_path_mismatch",
+                "receipt_key_lines_exit_mismatch:run:101!=0",
+                "receipt_failed_phase_contradiction:run",
+                "receipt_last_phase_exit_mismatch:101!=0",
+            ),
+            ("03_failing_test", "02_no_run"): (
+                "receipt_log_path_mismatch",
+                "receipt_phase_count_mismatch:3!=1",
+                "receipt_failed_phase_contradiction:run",
+                "receipt_last_phase_exit_mismatch:101!=0",
+            ),
+            ("03_failing_test", "04_compile_error_e0308"): (
+                "receipt_log_path_mismatch",
+                "receipt_key_lines_exit_mismatch:compile:0!=101",
+                "receipt_phase_count_mismatch:2!=1",
+            ),
+            ("04_compile_error_e0308", "01_clean"): (
+                "receipt_log_path_mismatch",
+                "receipt_key_lines_exit_mismatch:compile:101!=0",
+                "receipt_failed_phase_contradiction:compile",
+                "receipt_last_phase_exit_mismatch:101!=0",
+            ),
+            ("04_compile_error_e0308", "02_no_run"): (
+                "receipt_log_path_mismatch",
+                "receipt_phase_count_mismatch:2!=1",
+                "receipt_failed_phase_contradiction:compile",
+                "receipt_last_phase_exit_mismatch:101!=0",
+            ),
+            ("04_compile_error_e0308", "03_failing_test"): (
+                "receipt_log_path_mismatch",
+                "receipt_key_lines_exit_mismatch:compile:101!=0",
+            ),
+        }
         for log_entry in bs_manifest:
             log_file = BS_CARGO_DIR / log_entry["log_file"]
             log_txt = log_file.read_text(encoding="utf-8")
@@ -725,11 +813,15 @@ class FailureSummaryChallengeTests(unittest.TestCase):
                             expected_suites=("unittests src/lib.rs",),
                             lane="build-test",
                         ),
+                        cross_expected[(log_entry["name"], rcpt_entry["name"])],
                     )
                 )
         self.assertEqual(len(bs_contradiction_cases), 20)
-        for label, rec in bs_contradiction_cases:
+        for label, rec, expected_anomalies in bs_contradiction_cases:
             record("bs_cargo_receipt_contradictions", rec, label)
+            self.assertEqual(rec["outcome"], "unknown", label)
+            for anomaly in expected_anomalies:
+                self.assertIn(anomaly, rec["anomalies"], f"{label}: {rec['anomalies']}")
 
         expected_category_outcomes = {
             "missing_rust_summary": {"unknown": 253},
@@ -1076,6 +1168,122 @@ class FailureSummaryBsCargoReceiptTests(unittest.TestCase):
             self.assertEqual(doc_match["outcome"], "pass")
             self.assertEqual(doc_match["coverage"], "complete")
             self.assertEqual(doc_match["anomalies"], [])
+
+            # 5. OP-P3 #1: Caller-supplied phase-less text with a receipt whose key_lines have phase lines.
+            raw_clean_rust_log = (RUST_DIR / "01_clean.log").read_text(encoding="utf-8")
+            rec_phaseless_text = summarize_bs_cargo_receipt(
+                clean_rcpt,
+                text=raw_clean_rust_log,
+                expected_suites=("unittests src/lib.rs",),
+                lane="build-test",
+            )
+            self.assertEqual(rec_phaseless_text["outcome"], "unknown")
+            self.assertEqual(rec_phaseless_text["coverage"], "unknown")
+            self.assertIn("receipt_log_missing_phase_lines", rec_phaseless_text["anomalies"])
+
+            rec_phaseless_direct = summarize_test_output(
+                raw_clean_rust_log,
+                cargo_receipt=clean_rcpt,
+                expected_suites=("unittests src/lib.rs",),
+                lane="build-test",
+            )
+            self.assertEqual(rec_phaseless_direct["outcome"], "unknown")
+            self.assertEqual(rec_phaseless_direct["coverage"], "unknown")
+            self.assertIn("receipt_log_missing_phase_lines", rec_phaseless_direct["anomalies"])
+
+            # 6. OP-P3 #2: Receipt claims phases > 0 with zero phase evidence in both log and key_lines.
+            empty_kl_rcpt = {**clean_rcpt, "key_lines": []}
+            rec_zero_phase_ev = summarize_bs_cargo_receipt(
+                empty_kl_rcpt,
+                text=raw_clean_rust_log,
+                expected_suites=("unittests src/lib.rs",),
+                lane="build-test",
+            )
+            self.assertEqual(rec_zero_phase_ev["outcome"], "unknown")
+            self.assertEqual(rec_zero_phase_ev["coverage"], "unknown")
+            self.assertIn("receipt_phase_count_mismatch:0!=2", rec_zero_phase_ev["anomalies"])
+
+            # 7. OP-P3 #3: Relative log_path resolves against receipt directory before CWD decoy.
+            decoy_cwd = tmp_p / "decoy_cwd"
+            decoy_cwd.mkdir()
+            decoy_log = decoy_cwd / "01_clean.log"
+            decoy_log.write_text(
+                (BS_CARGO_DIR / "03_failing_test.log").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            prev_cwd = Path.cwd()
+            try:
+                os.chdir(decoy_cwd)
+                resolved_real = summarize_bs_cargo_receipt(
+                    BS_CARGO_DIR / "01_clean.receipt.json",
+                    expected_suites=("unittests src/lib.rs",),
+                    lane="build-test",
+                )
+                self.assertEqual(resolved_real["outcome"], "pass")
+                self.assertEqual(resolved_real["coverage"], "complete")
+                self.assertEqual(resolved_real["anomalies"], [])
+
+                # Pairing the CWD decoy with the sibling-bearing receipt must fail safe as mismatch.
+                chore_decoy = test_failure_summary(
+                    decoy_log,
+                    cargo_receipt=BS_CARGO_DIR / "01_clean.receipt.json",
+                    expected_suites=("unittests src/lib.rs",),
+                    log_dir=logs,
+                )
+                doc_decoy = json.loads(Path(chore_decoy["log_path"]).read_text(encoding="utf-8"))
+                self.assertEqual(doc_decoy["outcome"], "unknown")
+                self.assertIn("receipt_log_path_mismatch", doc_decoy["anomalies"])
+
+                # Fallback to CWD still works when no sibling log exists next to the receipt.
+                lonely_dir = tmp_p / "lonely_rcpt_dir"
+                lonely_dir.mkdir()
+                lonely_rcpt = lonely_dir / "01_clean.receipt.json"
+                lonely_rcpt.write_text(json.dumps(clean_rcpt), encoding="utf-8")
+                fallback_cwd = summarize_bs_cargo_receipt(
+                    lonely_rcpt,
+                    expected_suites=("unittests src/lib.rs",),
+                    lane="build-test",
+                )
+                # Decoy file is 03_failing_test.log paired with 01_clean receipt -> contradiction unknown.
+                self.assertEqual(fallback_cwd["outcome"], "unknown")
+                self.assertIn("receipt_key_lines_exit_mismatch:run:101!=0", fallback_cwd["anomalies"])
+            finally:
+                os.chdir(prev_cwd)
+
+            # 8. OP-P3 #4: Stdin ('-') + --cargo-receipt yields unknown and is documented in --help.
+            help_proc = subprocess.run(
+                [sys.executable, "-B", "-m", "scripts.chores.failure_summary", "--help"],
+                cwd=repo_root,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("stdin ('-') with --cargo-receipt always yields unknown", " ".join(help_proc.stdout.split()))
+
+            stdin_proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "-m",
+                    "scripts.chores.failure_summary",
+                    "-",
+                    "--cargo-receipt",
+                    str(BS_CARGO_DIR / "01_clean.receipt.json"),
+                    "--expected-suites",
+                    "unittests src/lib.rs",
+                    "--log-dir",
+                    str(logs),
+                ],
+                cwd=repo_root,
+                input=clean_log,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(stdin_proc.stderr, "")
+            stdin_doc = json.loads(Path(json.loads(stdin_proc.stdout)["log_path"]).read_text(encoding="utf-8"))
+            self.assertEqual(stdin_doc["outcome"], "unknown")
+            self.assertIn("receipt_log_path_mismatch", stdin_doc["anomalies"])
 
     def test_real_bs_cargo_receipts_compile_vs_run_and_cli(self) -> None:
         """Run live bs_cargo on POSIX; on non-POSIX (Windows) verify real exit-125 setup receipt plus real saved receipts."""

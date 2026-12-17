@@ -61,7 +61,7 @@ print(pathlib.Path(sys.argv[1]).read_text())
         result = subprocess.run(
             [sys.executable, "-B", "-m", "scripts.chores.review", "--packet-dir", str(self.root),
              "--log-dir", str(self.root), "--target", str(self.target), "--claude", sys.executable, "-c",
-             "import sys, pathlib; print(pathlib.Path(sys.argv[1]).read_text()); sys.exit(1)",
+             "import sys, pathlib; print(pathlib.Path(sys.argv[1]).read_text()); sys.exit(2)",
              str(FIXTURES / "OP-47.json")],
             cwd=FIXTURES.parents[2], capture_output=True, text=True)
         self.assertEqual(result.returncode, 1)

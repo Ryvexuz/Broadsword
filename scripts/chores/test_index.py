@@ -1,7 +1,9 @@
 import ast
 import inspect
 import json
+import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -13,6 +15,7 @@ if not __package__:  # `discover -s scripts/chores` without `-t scripts`; see _d
 from . import NAMES, api
 from ._common import cli_exit_code
 from .gen_index import render
+from .suite import _steps
 
 
 class IndexTests(unittest.TestCase):
@@ -73,9 +76,10 @@ class IndexTests(unittest.TestCase):
             suite_obj = json.loads(suite_proc.stdout)
             self.assertEqual(set(suite_obj), expected_keys)
             self.assertFalse(suite_obj["ok"])
-            self.assertEqual(suite_obj["summary"], "fmt failed | 0/1 checks passed")
+            first_step = _steps()[0][0]
+            self.assertEqual(suite_obj["summary"], f"{first_step} failed | 0/1 checks passed")
             self.assertEqual(suite_obj["counts"], {})
-            self.assertTrue(suite_obj["key_lines"][0].startswith("fmt: "), suite_obj["key_lines"])
+            self.assertTrue(suite_obj["key_lines"][0].startswith(f"{first_step}: "), suite_obj["key_lines"])
 
             usage_proc = subprocess.run(
                 [sys.executable, "-B", "-m", "scripts.chores.usage", "usage_log",
@@ -121,3 +125,23 @@ class IndexTests(unittest.TestCase):
         self.assertEqual(cli_exit_code({"summary": "no ok key"}), 0)
         self.assertEqual(cli_exit_code(None), 0)
         self.assertEqual(cli_exit_code(["not", "a", "dict"]), 0)
+
+    @unittest.skipUnless(os.name == "posix", "needs POSIX signals and flock")
+    def test_bs_lock_signal_exit_uses_posix_128_plus_signal(self):
+        wrapper = Path(__file__).parent / "bin" / "bs-lock"
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, BS_CHORES_LOG_DIR=tmp, BS_USAGE_LOG=str(Path(tmp) / "usage.jsonl"))
+            env.pop("BS_HEAVY_LOCK_FD", None)
+            env.pop("BS_HEAVY_LOCK_ID", None)
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                with self.subTest(signal=sig.name):
+                    proc = subprocess.run(
+                        [sys.executable, "-B", str(wrapper), "--lock-path", str(Path(tmp) / "lock"),
+                         "sig", "--", sys.executable, "-c",
+                         f"import os, signal; os.kill(os.getpid(), {int(sig)})"],
+                        env=env, capture_output=True, text=True, timeout=30)
+                    expected = 128 + int(sig)
+                    self.assertEqual(proc.returncode, expected, proc.stderr)
+                    obj = json.loads(proc.stdout)
+                    self.assertFalse(obj["ok"])
+                    self.assertEqual(obj["counts"]["exit_code"], expected)
