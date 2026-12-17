@@ -286,14 +286,17 @@ def _lock_held(path: Path) -> bool | None:
         info = path.stat()
     except OSError:
         return None
-    # Any active row counts, even one naming an acquirer that has exited: a child
-    # may still hold the inherited lock. fdinfo is only the fallback without /proc/locks.
-    for finder in (_proc_locks_rows, _fdinfo_holders):
-        try:
-            return bool(finder(info))
-        except (OSError, ValueError):
-            continue
-    return None
+    # A PID namespace can hide the row once the acquirer exits, even when a
+    # child still holds the inherited lock. Its fdinfo retains the flock record.
+    try:
+        if _proc_locks_rows(info):
+            return True
+    except (OSError, ValueError):
+        pass
+    try:
+        return bool(_fdinfo_holders(info))
+    except (OSError, ValueError):
+        return None
 
 
 def _holders(path: Location) -> tuple[list[int], str]:
