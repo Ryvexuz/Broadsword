@@ -1103,7 +1103,11 @@ class FailureSummaryBsCargoReceiptTests(unittest.TestCase):
             )
             common = ["--target-dir", str(target_dir), "--offline", "-j", "1", "--lib"]
 
-            if os.name == "posix" and shutil.which("cargo"):
+            if os.name == "posix":
+                self.assertIsNotNone(
+                    shutil.which("cargo"),
+                    "cargo must be on PATH on POSIX to run live bs_cargo receipt tests",
+                )
                 fail_manifest = make_crate(
                     "ppm_bs_fail",
                     "#[cfg(test)] mod tests {\n"
@@ -1140,8 +1144,8 @@ class FailureSummaryBsCargoReceiptTests(unittest.TestCase):
                     tmp_p=tmp_p,
                 )
             else:
-                # scripts/chores/locking.phase() is POSIX-only (fcntl, pass_fds, os.wait4).
-                # Verify that the real setup-error receipt from bs_cargo on this platform is
+                # Non-POSIX (Windows): scripts/chores/locking.phase() is POSIX-only (fcntl, pass_fds, os.wait4).
+                # Verify that the real exit-125 setup-error receipt from bs_cargo on this platform is
                 # classified honestly as unknown (never pass), then verify the full compile vs run
                 # receipt suite against the real saved bs_cargo receipts captured from POSIX runs.
                 setup_rcpt = bs_cargo(
@@ -1150,9 +1154,8 @@ class FailureSummaryBsCargoReceiptTests(unittest.TestCase):
                 )
                 self.assertFalse(setup_rcpt["ok"])
                 self.assertEqual(setup_rcpt["counts"]["phases"], 1)
-                self.assertIn(setup_rcpt["counts"]["exit_code"], (125, 127))
+                self.assertEqual(setup_rcpt["counts"]["exit_code"], 125)
                 if os.name == "nt":
-                    self.assertEqual(setup_rcpt["counts"]["exit_code"], 125)
                     self.assertTrue(
                         any("fcntl" in line for line in setup_rcpt["key_lines"]),
                         setup_rcpt["key_lines"],
