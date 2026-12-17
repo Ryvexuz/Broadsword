@@ -35,7 +35,9 @@ _TRACE = ("scripts_called lists the distinct tools the job ran (first word of ea
           "tool_calls counts every tool call (Codex: --json command, file change, MCP and web search "
           "items). behavior holds wait_calls, empty_wait_yields, reads_whole, reads_targeted, "
           "build_test_calls and orientation_calls; cache_miss_full, gap_before_s, compaction_calls and "
-          "compaction_tokens follow (definitions in scripts/chores/_behavior.py). turns stays the CLI's own count. agy's JSON usage covers the swarm lead only, so agy "
+          "compaction_tokens follow (definitions in scripts/chores/_behavior.py). session_id is the CLI's "
+          "session (Claude session_id, agy conversation_id, Codex thread_id), the job_id of bs-cargo rows "
+          "run without BS_JOB_ID. turns stays the CLI's own count. agy's JSON usage covers the swarm lead only, so agy "
           "rows add transcript_tokens (input with cache reads, cached, output) summed over the lead and "
           "the swarm members it added. Agent names are lowercased.")
 _CLAUDE = f"Claude projects directory for session transcripts. Defaults to BS_CLAUDE_PROJECTS or {CLAUDE_DIR}."
@@ -184,17 +186,20 @@ def caller(env: dict[str, str] | None = None, cwd: str | None = None) -> dict[st
     """Job and agent of the process calling a chore. job_id: BS_JOB_ID, then the agent's session
     (agy root conversation, Codex thread, Claude session), then the git branch of cwd. agent:
     BS_JOB_AGENT, then the branch's agent segment (a known agent or CLI name), then the session's
-    CLI. When the branch names an agent, the session of that agent's CLI is used and others (an
-    outer orchestrator's) are ignored. Without one, the first of agy, Codex, Claude is used. Empty when unknown."""
+    CLI. When the branch (or else BS_JOB_AGENT) names an agent, the session of that agent's CLI is
+    used and others (an outer orchestrator's) are ignored. Without one, the first of agy, Codex, Claude is used. Empty when unknown."""
     env = dict(os.environ if env is None else env)
     found: dict[str, str] = {}
     branch = None
     if not env.get("BS_JOB_ID") or not env.get("BS_JOB_AGENT"):
         branch = _branch(cwd or os.getcwd())
     owner = _owner(branch)
+    named = (env.get("BS_JOB_AGENT") or "").lower()
+    # BS_JOB_AGENT picks the session too when the branch names no agent (main, fix/...).
+    want = owner or (_AGENTS.get(named, named) if named in _KNOWN else None)
     sessions = _sessions(env)
-    if owner:
-        sessions = [s for s in sessions if _AGENTS[s[0]] == owner]
+    if want:
+        sessions = [s for s in sessions if _AGENTS[s[0]] == want]
     session = sessions[0] if sessions else None
     if env.get("BS_JOB_ID"):
         found.update(job_id=env["BS_JOB_ID"], job_source="BS_JOB_ID")

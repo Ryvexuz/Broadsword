@@ -56,7 +56,7 @@ class LedgerTests(unittest.TestCase):
             git_sha="a6185734", wait_s=1.5, hold_s=2, peak_rss_mb=None,
             log_path=str(FIXTURES / "OP-47.json"), backfilled=False, scripts_called=None, model_calls=None,
             tool_calls=None, behavior=None, cache_miss_full=None, gap_before_s=None, compaction_calls=None,
-            compaction_tokens=None))
+            compaction_tokens=None, session_id=None))
 
     def test_failed_process_without_usage(self):
         path = self.root / "failed.log"

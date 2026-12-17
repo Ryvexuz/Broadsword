@@ -201,6 +201,15 @@ class BehaviorTests(unittest.TestCase):
         for key in ("model_calls", "cache_miss_full", "gap_before_s", "compaction_calls", "compaction_tokens"):
             self.assertIsNone(without[key], key)
 
+    def test_session_ids(self):
+        # bs-cargo rows without BS_JOB_ID use these ids as job_id; the scoreboard joins on them.
+        self.assertEqual(self.log("GAP-11.json")["session_id"], "70087fcb-5f18-4d93-aa67-cfe4c983d8f9")
+        self.assertEqual(self.log("GAP-10.json")["session_id"], "569c0052-f3cd-419d-824c-1d49bc33b1b7")
+        self.assertEqual(self.log("OCIO2-codex.jsonl")["session_id"], "01a2823f-d65a-7152-a35e-b07f1eb213ac")
+        # Still known when the transcript is not.
+        self.assertEqual(self.log("GAP-11.json", claude_dir=self.root / "none")["session_id"],
+                         "70087fcb-5f18-4d93-aa67-cfe4c983d8f9")
+
     def test_real_shell_command_kinds(self):
         commands = json.loads((FIXTURES / "shell-commands.json").read_text(encoding="utf-8"))
         flags = {name: classify(entry["command"]) for name, entry in commands.items()}
@@ -286,6 +295,15 @@ class CallerTests(unittest.TestCase):
         # CLI names map to ledger names.
         found = caller({}, self.repo("linux/codex/CX-1-f"))
         self.assertEqual(found["agent"], "astra")
+
+    def test_job_agent_picks_the_session_without_an_agent_branch(self):
+        other = self.repo("fix/render/clippy")
+        session = "70087fcb-5f18-4d93-aa67-cfe4c983d8f9"  # GAP-11's Claude session
+        # A Codex orchestrator's thread leaks into a Claude job; Codex comes first otherwise.
+        env = {"BS_JOB_AGENT": "Opus", "CODEX_THREAD_ID": "01a2823f-d65a-7152-a35e-b07f1eb213ac",
+               "CLAUDE_CODE_SESSION_ID": session}
+        self.assertEqual(caller(env, other), dict(job_id=session, job_source="CLAUDE_CODE_SESSION_ID",
+                                                  agent="opus", branch="fix/render/clippy"))
 
     def test_branch_is_read_each_call(self):
         work = self.repo("linux/astra/AS-99-f")

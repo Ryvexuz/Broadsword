@@ -495,4 +495,17 @@ def trace(provider: str, obj: Any, text: str, *, claude_dir: Any = None,
             found = codex_trace(text, _dir(codex_dir, "BS_CODEX_SESSIONS", CODEX_DIR))
     except OSError:
         found = None  # an unreadable transcript is unknown, not empty
-    return found or dict(scripts_called=None, model_calls=None, **EMPTY)
+    return dict(found or dict(scripts_called=None, model_calls=None, **EMPTY), session_id=session_id(provider, obj, text))
+
+
+def session_id(provider: str, obj: Any, text: str) -> str | None:
+    """The CLI's own session id: Claude session_id, agy conversation_id, Codex thread_id. bs-cargo and
+    bs-lock rows record the same id as job_id when no BS_JOB_ID is set, so the scoreboard joins them."""
+    key = {"Claude": "session_id", "agy": "conversation_id"}.get(provider)
+    if key:
+        value = obj.get(key) if isinstance(obj, dict) else None
+        return value if isinstance(value, str) and value else None
+    for event in _codex_events(text):
+        if event.get("type") == "thread.started" and isinstance(event.get("thread_id"), str):
+            return event["thread_id"]
+    return None
