@@ -298,19 +298,20 @@ function priorities() {
     const log = f.source.split("/").pop();
     const crashed = f.value?.crashed_targets ?? 0;
     const unaccounted = f.value?.unaccounted ?? 0;
-    if (f.value?.exit == null || (!f.value.summaries && !crashed))
+    if (crashed > 0)
+      add(
+        "red",
+        (f.value?.exit == null ? "Crashed Studio run (unconfirmed) · " : "Crashed Studio run · ") +
+          job.split("/").pop(),
+        `${crashed} crashed target${crashed === 1 ? "" : "s"} (${unaccounted} unaccounted) · ${f.value.failed} failed · ${f.value.passed} passed${f.value?.exit == null ? " · no exit marker" : ""} · ${log}`,
+        "tests",
+        file(f),
+      );
+    else if (f.value?.exit == null || !f.value.summaries)
       add(
         "amber",
         "Unconfirmed test run · " + job.split("/").pop(),
         (f.value?.exit == null ? "No exit marker in " : "No test summaries in ") + log,
-        "tests",
-        file(f),
-      );
-    else if (crashed > 0)
-      add(
-        "red",
-        "Crashed Studio run · " + job.split("/").pop(),
-        `${crashed} crashed target${crashed === 1 ? "" : "s"} (${unaccounted} unaccounted) · ${f.value.failed} failed · ${f.value.passed} passed · ${log}`,
         "tests",
         file(f),
       );
@@ -477,7 +478,7 @@ const names = {
 const demos = {
   "broadsword-studio": [
     "layers",
-    "Build a model and blend a material graph in memory. Interactive Linux windows launch directly via SDL3 (set FORGE_SDL3_DIR; SDL software presenter, Vulkan GPU viewport).",
+    "Runs a script to build a model and blend a material graph in memory (headless). The interactive window runs from the command line on Linux via SDL3 (set FORGE_SDL3_DIR).",
   ],
   broadsword: ["terminal", "Read disk, memory, CPU, build identity and pause status."],
   derby: ["gauge", "Drive against one AI car in the enclosed arena."],
@@ -688,10 +689,12 @@ function tests() {
           const crashed = r?.crashed_targets ?? 0;
           const unaccounted = r?.unaccounted ?? 0;
           const status =
-            r?.exit == null || (!r.summaries && !crashed)
-              ? "Unknown"
-              : crashed > 0
-                ? "Crashed"
+            crashed > 0
+              ? r?.exit == null
+                ? `Crashed (${crashed}) · Unconfirmed`
+                : `Crashed (${crashed})`
+              : r?.exit == null || !r.summaries
+                ? "Unknown"
                 : r.exit === 0 && !r.failed
                   ? "Passed"
                   : "Failed";

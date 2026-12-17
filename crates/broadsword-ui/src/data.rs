@@ -69,12 +69,39 @@ struct WaveDate {
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
+const FULL_MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+const TIMEZONES: [&str; 14] = [
+    "UTC", "GMT", "PST", "PDT", "MST", "MDT", "CST", "CDT", "EST", "EDT", "PT", "MT", "CT", "ET",
+];
+// Backward clock steps smaller than 6 hours are treated as out-of-order entries on the
+// same day rather than midnight rollovers.
+const MIDNIGHT_ROLLOVER_MIN_BACKWARD_MINS: u32 = 6 * 60;
 
 fn parse_month(token: &str) -> Option<u8> {
+    let clean = token.trim_end_matches([',', '.']);
     MONTHS
         .iter()
-        .position(|&m| m.eq_ignore_ascii_case(token))
+        .position(|&m| m == clean)
+        .or_else(|| FULL_MONTHS.iter().position(|&m| m == clean))
         .map(|i| (i + 1) as u8)
+}
+
+fn parse_tz(token: &str) -> Option<&'static str> {
+    let clean = token.trim_matches([',', ')', ':', ';']);
+    TIMEZONES.iter().copied().find(|&tz| tz == clean)
 }
 
 fn days_in_month(year: Option<u32>, month: u8) -> u8 {
@@ -182,54 +209,61 @@ fn parse_started_header(line: &str) -> Option<(WaveDate, Option<u32>)> {
     let mut start_mins = None;
     let mut tz = None;
     for (idx, &tok) in tokens.iter().enumerate() {
-        if start_mins.is_none() {
-            if let Some((mins, _)) = parse_hhmm(tok) {
-                start_mins = Some(mins);
-                if let Some(&next) = tokens.get(idx + 1) {
-                    let clean = next.trim_matches([',', ')']);
-                    if (2..=4).contains(&clean.len())
-                        && clean.bytes().all(|b| b.is_ascii_uppercase())
-                    {
-                        tz = Some(clean.to_owned());
-                    }
-                }
+        if let Some((mins, _)) = parse_hhmm(tok) {
+            start_mins = Some(mins);
+            if let Some(next_tz) = tokens.get(idx + 1).and_then(|&next| parse_tz(next)) {
+                tz = Some(next_tz.to_owned());
             }
+            break;
         }
-        if let Some(month) = parse_month(tok) {
-            let day_tok = tokens.get(idx + 1)?.trim_end_matches([',', ')']);
-            let day = day_tok.parse::<u8>().ok()?;
-            let year = tokens
-                .get(idx + 2)
-                .and_then(|y| y.trim_end_matches([',', ')']).parse::<u32>().ok())
-                .filter(|&y| (2000..=2100).contains(&y));
-            if day == 0 || day > days_in_month(year, month) {
-                return None;
-            }
-            return Some((
-                WaveDate {
-                    year,
-                    month,
-                    day,
-                    tz,
-                },
-                start_mins,
-            ));
+    }
+    for (idx, &tok) in tokens.iter().enumerate() {
+        let Some(month) = parse_month(tok) else {
+            continue;
+        };
+        let Some(day_tok) = tokens.get(idx + 1).map(|t| t.trim_end_matches([',', ')'])) else {
+            continue;
+        };
+        if day_tok.is_empty() || !day_tok.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
         }
+        let Ok(day) = day_tok.parse::<u8>() else {
+            continue;
+        };
+        let year = tokens
+            .get(idx + 2)
+            .and_then(|y| y.trim_end_matches([',', ')']).parse::<u32>().ok())
+            .filter(|&y| (2000..=2100).contains(&y));
+        if day == 0 || day > days_in_month(year, month) {
+            continue;
+        }
+        return Some((
+            WaveDate {
+                year,
+                month,
+                day,
+                tz,
+            },
+            start_mins,
+        ));
     }
     None
 }
 
-fn line_clock(line: &str) -> Option<(u32, String)> {
+fn line_clock(line: &str) -> Option<(u32, String, Option<&'static str>)> {
     let trimmed = line
         .trim_start()
         .trim_start_matches(['-', '*'])
         .trim_start();
-    let first = trimmed.split_whitespace().next()?;
-    parse_hhmm(first)
+    let mut words = trimmed.split_whitespace();
+    let first = words.next()?;
+    let (mins, hhmm) = parse_hhmm(first)?;
+    let tz = words.next().and_then(parse_tz);
+    Some((mins, hhmm, tz))
 }
 
 fn inline_survey_date(line: &str) -> Option<String> {
-    let clock = line_clock(line).map(|(_, s)| s);
+    let clock = line_clock(line).map(|(_, s, _)| s);
     for tok in line.split_whitespace() {
         let clean = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != ':');
         if let Some((date, _)) = parse_iso_date(clean) {
@@ -239,7 +273,7 @@ fn inline_survey_date(line: &str) -> Option<String> {
     None
 }
 
-fn survey(line: &str, date: Option<&str>) -> Option<J> {
+fn survey(line: &str, date: Option<&str>, date_inferred: bool) -> Option<J> {
     let (scope, tail) = line.rsplit_once("desktop-studio ")?;
     if !scope.contains("Survey") {
         return None;
@@ -281,6 +315,7 @@ fn survey(line: &str, date: Option<&str>) -> Option<J> {
         "classes": J::Arr(classes),
         "scope": s(scope.rsplit_once("Survey").map_or("", |(_, b)| b).trim_matches([' ', ':'])),
         "date": date.map(s).unwrap_or(J::Null),
+        "date_inferred": J::Bool(date_inferred),
     })
 }
 
@@ -288,30 +323,51 @@ fn state(raw: &str) -> J {
     let mut lines = Vec::new();
     let mut measured = J::Null;
     let mut wave_date: Option<WaveDate> = None;
+    let mut clock_tz: Option<String> = None;
     let mut last_mins: Option<u32> = None;
     let mut day_offset = 0u32;
     for line in raw.lines().map(str::trim).filter(|l| !l.is_empty()) {
         if line.starts_with('#') {
             if let Some((parsed_date, start_mins)) = parse_started_header(line) {
+                clock_tz = parsed_date.tz.clone();
                 wave_date = Some(parsed_date);
                 last_mins = start_mins;
                 day_offset = 0;
             }
-        } else if let Some((mins, _)) = line_clock(line) {
-            if let Some(prev) = last_mins {
-                if mins < prev {
-                    day_offset += 1;
+        } else if let Some((mins, _, line_tz)) = line_clock(line) {
+            let tz_switched =
+                line_tz.is_some_and(|tz| clock_tz.as_deref().is_some_and(|cur| cur != tz));
+            if let Some(tz) = line_tz {
+                clock_tz = Some(tz.to_owned());
+            }
+            if tz_switched {
+                last_mins = Some(mins);
+            } else {
+                match last_mins {
+                    Some(prev) if mins < prev => {
+                        if prev - mins >= MIDNIGHT_ROLLOVER_MIN_BACKWARD_MINS {
+                            day_offset += 1;
+                            last_mins = Some(mins);
+                        }
+                    }
+                    _ => last_mins = Some(mins),
                 }
             }
-            last_mins = Some(mins);
         }
-        let resolved_date = inline_survey_date(line).or_else(|| {
-            let mut d = wave_date.clone()?;
-            d.advance_days(day_offset);
-            let hhmm = line_clock(line).map(|(_, t)| t);
-            Some(d.format(hhmm.as_deref()))
-        });
-        if let Some(v) = survey(line, resolved_date.as_deref()) {
+        let (resolved_date, date_inferred) = match inline_survey_date(line) {
+            Some(d) => (Some(d), false),
+            None => {
+                let inferred = wave_date.clone().map(|mut d| {
+                    d.advance_days(day_offset);
+                    d.tz = clock_tz.clone();
+                    let hhmm = line_clock(line).map(|(_, t, _)| t);
+                    d.format(hhmm.as_deref())
+                });
+                let is_inferred = inferred.is_some();
+                (inferred, is_inferred)
+            }
+        };
+        if let Some(v) = survey(line, resolved_date.as_deref(), date_inferred) {
             measured = v;
         }
         lines.push(s(broadsword::scrub::redact_patterns(line)));
@@ -404,6 +460,10 @@ fn parse_process_crash(trimmed: &str) -> Option<(Option<String>, String)> {
     Some((None, rest.trim().to_owned()))
 }
 
+fn is_signal_detail(detail: &str) -> bool {
+    detail.to_ascii_lowercase().contains("signal:")
+}
+
 fn parse_targets_failed(trimmed: &str) -> Option<u64> {
     let rest = trimmed.strip_prefix("error: ")?;
     let count = rest
@@ -429,7 +489,11 @@ fn test_log(raw: &str) -> J {
     let mut targets_failed: Option<u64> = None;
 
     let mut finish = |sec: TargetSection| {
-        let is_crashed = sec.proc_crash.is_some()
+        let proc_is_crash = sec
+            .proc_crash
+            .as_deref()
+            .is_some_and(|detail| !sec.has_result || is_signal_detail(detail));
+        let is_crashed = proc_is_crash
             || (sec.expected_tests.is_some() && !sec.has_result)
             || (sec.has_rerun && !sec.has_failed_result);
         if sec.has_failed_result || is_crashed {
@@ -558,7 +622,14 @@ fn test_log(raw: &str) -> J {
         }
         if let Some((proc_target, detail)) = parse_process_crash(trimmed) {
             let sec = current.get_or_insert_with(TargetSection::default);
-            sec.proc_crash = Some(detail);
+            if sec
+                .proc_crash
+                .as_deref()
+                .is_none_or(|prev| !is_signal_detail(prev))
+                || is_signal_detail(&detail)
+            {
+                sec.proc_crash = Some(detail);
+            }
             if sec.proc_target.is_none() {
                 sec.proc_target = proc_target;
             }
@@ -899,11 +970,12 @@ mod tests {
         assert_eq!(v.get("passed"), Some(&n(342)));
         assert_eq!(v.get("failed"), Some(&n(28)));
         assert_eq!(field(v, "date"), "Dec 15, 22:45 PST");
+        assert_eq!(v.get("date_inferred"), Some(&J::Bool(true)));
         assert!(
             matches!(v.get("classes"),Some(J::Arr(a)) if a.len()==3 && field(&a[2],"label")=="package-game .exe name")
         );
-        assert!(survey(&line.replace("28 failed", "29 failed"), None).is_none());
-        assert!(survey("desktop-studio planned", None).is_none());
+        assert!(survey(&line.replace("28 failed", "29 failed"), None, false).is_none());
+        assert!(survey("desktop-studio planned", None, false).is_none());
 
         // Midnight rollover advances the date rather than reusing the header day or STATE.md mtime.
         let rolled = state(&format!(
@@ -914,24 +986,83 @@ mod tests {
             field(rolled.get("survey").unwrap(), "date"),
             "Dec 16, 00:15 PST"
         );
-
-        // ISO started header and missing date cases.
-        let iso = state(&format!(
-            "# followups state (started 2026-12-15T23:29:06Z ; box clock)\n{line}"
-        ));
         assert_eq!(
-            field(iso.get("survey").unwrap(), "date"),
-            "Dec 16, 2026, 22:45 UTC"
+            rolled.get("survey").unwrap().get("date_inferred"),
+            Some(&J::Bool(true))
         );
 
-        // Inline ISO date on the survey line itself takes precedence.
+        // Small backward clock dips from out-of-order entries must NOT shift later dates.
+        let out_of_order = state(&format!(
+            "# Wave 5 state (started 12:55 PST Dec 15)\n- 16:25 OP-51 PASS\n- 16:23 FF1 done\n- 16:24 RC1 done\n{line}"
+        ));
+        assert_eq!(
+            field(out_of_order.get("survey").unwrap(), "date"),
+            "Dec 15, 22:45 PST"
+        );
+
+        // Post-midnight out-of-order dip (as in team-wave5/STATE.md 02:18 -> 02:16 -> 02:17)
+        // must keep the rolled day at Dec 16 instead of shifting to Dec 17.
+        let post_midnight_dip = state(&format!(
+            "# Wave 5 state (started 23:20 PST Dec 15)\n- 23:59 done\n- 00:08 OP-63\n- 02:18 PST AU1\n- 02:16 PST CI1\n- 02:17 PST {}",
+            line.trim_start_matches("22:45 ")
+        ));
+        assert_eq!(
+            field(post_midnight_dip.get("survey").unwrap(), "date"),
+            "Dec 16, 02:17 PST"
+        );
+
+        // ISO UTC started header: unlabelled HH:MM line clocks inherit UTC (rolling over
+        // across midnight when the jump backwards is >= 6h), while explicit line timezones
+        // (as in real review/followups-wave1/STATE.md) override UTC without a false rollover.
+        let iso_utc = state(&format!(
+            "# followups state (started 2026-12-15T23:29:06Z)\n- 00:15 {}",
+            line.trim_start_matches("22:45 ")
+        ));
+        assert_eq!(
+            field(iso_utc.get("survey").unwrap(), "date"),
+            "Dec 16, 2026, 00:15 UTC"
+        );
+
+        let iso_pst_lines = state(&format!(
+            "# followups-wave1 state (started 2026-12-15T23:29:06.437Z ; box clock is PST = CT-2h)\n- 15:30 PST worktrees created\n- 16:25 PST OP-51\n- 16:23 PST FF1\n- 16:30 PST {}",
+            line.trim_start_matches("22:45 ")
+        ));
+        assert_eq!(
+            field(iso_pst_lines.get("survey").unwrap(), "date"),
+            "Dec 15, 2026, 16:30 PST"
+        );
+
+        // Inline ISO date on the survey line itself takes precedence and is not inferred.
         let inline = state(
             "# Wave\n2026-12-14 22:45 Survey (measured): desktop-studio 342 ok / 28 failed on Linux; classes = 21 unstaged native SDK (ffmpeg/OCIO/lldb), 4 OffScreen/Win32, 3 package-game .exe name.",
         );
         assert_eq!(field(inline.get("survey").unwrap(), "date"), "Dec 14, 2026");
+        assert_eq!(
+            inline.get("survey").unwrap().get("date_inferred"),
+            Some(&J::Bool(false))
+        );
 
         let nodate = state(&format!("# Wave\n{line}"));
         assert_eq!(nodate.get("survey").unwrap().get("date"), Some(&J::Null));
+        assert_eq!(
+            nodate.get("survey").unwrap().get("date_inferred"),
+            Some(&J::Bool(false))
+        );
+
+        // Lowercase prose words like "may" / "mar" in a `#` header must not be read as months,
+        // and a capitalized "May" not followed by a day must not block parsing a real date later.
+        assert_eq!(
+            parse_started_header("# Wave 5 started (may 2 jobs run)"),
+            None
+        );
+        assert_eq!(parse_started_header("# Wave 5 started, mar 3 checks"), None);
+        let prose_then_date = state(&format!(
+            "# Wave 5 started (May need 2 retries, 12:55 PST Dec 15)\n{line}"
+        ));
+        assert_eq!(
+            field(prose_then_date.get("survey").unwrap(), "date"),
+            "Dec 15, 22:45 PST"
+        );
     }
     #[test]
     fn usage_keeps_missing_tokens_and_counts_damaged_lines() {
@@ -1140,6 +1271,93 @@ mod tests {
         assert_eq!(nb.get("crashed_targets"), Some(&n(1)));
         assert_eq!(nb.get("unaccounted"), Some(&n(4)));
         assert_eq!(nb.get("exit"), Some(&n(101)));
+    }
+
+    #[test]
+    fn cargo_test_log_distinguishes_normal_exit_status_from_crashes() {
+        // 1. Ordinary test failure: `test result: FAILED.` followed by `(exit status: 101)`
+        // must NOT be mislabelled as a crashed target.
+        let normal_fail = concat!(
+            "     Running tests/live_viewport.rs (/tmp/out/live_viewport)\n",
+            "running 6 tests\n",
+            "test viewport_case ... FAILED\n",
+            "test result: FAILED. 5 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.20s\n",
+            "error: test failed, to rerun pass `-p desktop-studio --test live_viewport`\n",
+            "Caused by:\n",
+            "  process didn't exit successfully: `/tmp/out/live_viewport` (exit status: 101)\n",
+            "error: 1 target failed:\n",
+            "    `-p desktop-studio --test live_viewport`\n",
+            "exit=101\n",
+        );
+        let nf = test_log(normal_fail);
+        assert_eq!(nf.get("passed"), Some(&n(5)));
+        assert_eq!(nf.get("failed"), Some(&n(1)));
+        assert_eq!(nf.get("crashed_targets"), Some(&n(0)));
+        assert_eq!(nf.get("unaccounted"), Some(&n(0)));
+        assert_eq!(nf.get("crashed"), Some(&J::Arr(vec![])));
+
+        // 2. `test result: FAILED.` followed by a signal crash (e.g. teardown SIGSEGV) IS a crash.
+        let fail_then_signal = concat!(
+            "     Running tests/live_viewport.rs (/tmp/out/live_viewport)\n",
+            "running 6 tests\n",
+            "test viewport_case ... FAILED\n",
+            "test result: FAILED. 5 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.20s\n",
+            "error: test failed, to rerun pass `-p desktop-studio --test live_viewport`\n",
+            "Caused by:\n",
+            "  process didn't exit successfully: `/tmp/out/live_viewport` (signal: 11, SIGSEGV: invalid memory reference)\n",
+            "exit=101\n",
+        );
+        let fs = test_log(fail_then_signal);
+        assert_eq!(fs.get("crashed_targets"), Some(&n(1)));
+        assert_eq!(fs.get("unaccounted"), Some(&n(0)));
+        let Some(J::Arr(fs_crashed)) = fs.get("crashed") else {
+            panic!("expected crashed list");
+        };
+        assert_eq!(fs_crashed.len(), 1);
+        assert!(field(&fs_crashed[0], "detail").contains("SIGSEGV"));
+
+        // 3. No `test result:` summary + signal IS a crash with unaccounted tests.
+        let no_result_signal = concat!(
+            "     Running tests/live_material.rs (/tmp/out/live_material)\n",
+            "running 4 tests\n",
+            "Caused by:\n",
+            "  process didn't exit successfully: `/tmp/out/live_material` (signal: 6, SIGABRT: process abort signal)\n",
+            "exit=101\n",
+        );
+        let nrs = test_log(no_result_signal);
+        assert_eq!(nrs.get("crashed_targets"), Some(&n(1)));
+        assert_eq!(nrs.get("unaccounted"), Some(&n(4)));
+        let Some(J::Arr(nrs_crashed)) = nrs.get("crashed") else {
+            panic!("expected crashed list");
+        };
+        assert!(field(&nrs_crashed[0], "detail").contains("SIGABRT"));
+
+        // 4. No `test result:` summary + exit status IS a crash (binary exited before summary).
+        let no_result_exit = concat!(
+            "     Running tests/live_material.rs (/tmp/out/live_material)\n",
+            "running 3 tests\n",
+            "Caused by:\n",
+            "  process didn't exit successfully: `/tmp/out/live_material` (exit status: 101)\n",
+            "exit=101\n",
+        );
+        let nre = test_log(no_result_exit);
+        assert_eq!(nre.get("crashed_targets"), Some(&n(1)));
+        assert_eq!(nre.get("unaccounted"), Some(&n(3)));
+        let Some(J::Arr(nre_crashed)) = nre.get("crashed") else {
+            panic!("expected crashed list");
+        };
+        assert_eq!(field(&nre_crashed[0], "detail"), "exit status: 101");
+
+        // 5. No `running N tests` and no `test result:` + exit status IS still a crash.
+        let early_exit = "  process didn't exit successfully: `/tmp/out/early_abort` (exit status: 101)\nexit=101\n";
+        let ee = test_log(early_exit);
+        assert_eq!(ee.get("crashed_targets"), Some(&n(1)));
+        assert_eq!(ee.get("unaccounted"), Some(&n(0)));
+        let Some(J::Arr(ee_crashed)) = ee.get("crashed") else {
+            panic!("expected crashed list");
+        };
+        assert_eq!(field(&ee_crashed[0], "target"), "early_abort");
+        assert_eq!(field(&ee_crashed[0], "detail"), "exit status: 101");
     }
 
     #[test]
