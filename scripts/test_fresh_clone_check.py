@@ -384,6 +384,137 @@ class Bootstrap(Base):
         self.assertEqual(rc, 0, out)
         self.assertEqual((clone / "projects" / "crash-sim" / "marker.txt").read_text(), "crash-sim")
 
+    def _clone_linux_extensionless_repo(self, name="clone-linux"):
+        moving_linux = (
+            "# Moving\n\n4. Rebuild:\n"
+            "   - `cargo build --offline`;\n"
+            "   - copy `build/debug/broadsword` to `scratch/bs-boot`;\n"
+            "   - then `scratch/bs-boot build broadsword`;\n"
+            "   - then `build/debug/broadsword install`.\n"
+        )
+        cmd = "build/bin/broadsword check crash-sim"
+        self.make_repo({
+            "README.md": f"One command: {TICK}{cmd}{TICK}\n",
+            "broadsword.toml": TOML,
+            "docs/MOVING.md": moving_linux,
+        })
+        clone = self.tmp / name
+        subprocess.run(["git", "clone", "-q", str(self.repo), str(clone)], check=True)
+        return clone, cmd, fc.clone_config(clone)
+
+    def test_linux_extensionless_bootstrap_steps(self):
+        clone, cmd, cfg = self._clone_linux_extensionless_repo()
+        self.assertTrue(fc.needs_bootstrap(clone, cmd, cfg, exe=""))
+        self.assertTrue(fc.needs_bootstrap(clone, "build/bin/broadsword.exe check crash-sim", cfg))
+        steps = fc.bootstrap_steps(clone, cfg, exe="")
+        self.assertEqual(steps[0][1][1], ["cargo", "build", "--offline"])
+        self.assertEqual(steps[1][1][0], "copy")
+        self.assertEqual(pathlib.Path(steps[1][1][1]), clone / "build" / "debug" / "broadsword")
+        self.assertEqual(pathlib.Path(steps[1][1][2]), clone / "scratch" / "bs-boot")
+        self.assertEqual(pathlib.Path(steps[2][1][1][0]), clone / "scratch" / "bs-boot")
+        self.assertEqual(pathlib.Path(steps[3][1][1][0]), clone / "build" / "debug" / "broadsword")
+
+    @unittest.skipUnless(os.name == "posix", "POSIX executable mode bits and extensionless host default")
+    def test_posix_default_extensionless_bootstrap_and_copy_preserves_exec_mode(self):
+        clone, cmd, cfg = self._clone_linux_extensionless_repo("clone-posix")
+        self.assertTrue(fc.needs_bootstrap(clone, cmd, cfg))
+        # Verify default bootstrap_steps picks extensionless Linux form when present.
+        auto_steps = fc.bootstrap_steps(clone, cfg)
+        self.assertEqual(pathlib.Path(auto_steps[2][1][1][0]), clone / "scratch" / "bs-boot")
+        # Verify do_bootstrap copy step preserves executable mode on POSIX.
+        built = clone / "build" / "debug" / "broadsword"
+        built.parent.mkdir(parents=True, exist_ok=True)
+        built.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        os.chmod(built, 0o755)
+        outfile = self.tmp / "copy-mode.txt"
+        outfile.write_bytes(b"")
+        real = fc.bootstrap_steps
+        fc.bootstrap_steps = lambda c, cf: [
+            ("copy", ("copy", built, c / "scratch" / "bs-boot")),
+        ]
+        try:
+            failed = fc.do_bootstrap(clone, cfg, self.crash, {}, 30, outfile)
+        finally:
+            fc.bootstrap_steps = real
+        self.assertIsNone(failed, outfile.read_text(encoding="utf-8", errors="replace"))
+        copied = clone / "scratch" / "bs-boot"
+        self.assertTrue(bool(copied.stat().st_mode & stat.S_IXUSR))
+
+    def test_two_repo_bootstrap_runs_with_python_alias_and_provisions_forge(self):
+        (self.root / "broadsword.toml").write_text(
+            'root = "."\nbuild_dir = "build"\nnative_dir = "shared/native"\n',
+            encoding="utf-8",
+        )
+        (self.root / "shared" / "native").mkdir(parents=True)
+        stub = (
+            "import os, pathlib\n"
+            "print('TARGET=' + os.environ['CARGO_TARGET_DIR'])\n"
+            "print('NATIVE=' + os.environ['FORGE_NATIVE_ROOT'])\n"
+            "print('FORGE_GIT=' + str(pathlib.Path('projects/forge/.git').exists()))\n"
+            "print('bootstrap OK')\n"
+        )
+        self.make_repo({
+            "README.md": f"One command: {TICK}{fc.BOOTSTRAP}{TICK}\n",
+            "scripts/bootstrap.py": stub,
+        })
+        forge_repo = self.repo / "projects" / "forge"
+        forge_repo.mkdir(parents=True)
+        git(forge_repo, "init", "-q", "-b", "main")
+        (forge_repo / "forge.toml").write_text('native_dir = "shared/native"\n', encoding="utf-8")
+        git(forge_repo, "add", "-A")
+        git(forge_repo, "commit", "-q", "-m", "forge init")
+
+        code, out = self.go(dict(os.environ, CARGO_TARGET_DIR=""))
+        self.assertEqual(code, 0, out)
+        self.assertIn("FORGE_GIT=True", out)
+        self.assertIn(f"TARGET={self.root / 'build'}", out)
+        self.assertIn(f"NATIVE={self.root / 'shared' / 'native'}", out)
+        self.assertIn("bootstrap OK", out)
+        self.assertEqual(self.leftovers(), [])
+
+    def test_explicit_forge_and_branch_work_and_forge_url_is_refused(self):
+        (self.root / "broadsword.toml").write_text(
+            'root = "."\nbuild_dir = "build"\nnative_dir = "shared/native"\n',
+            encoding="utf-8",
+        )
+        (self.root / "shared" / "native").mkdir(parents=True)
+        self.make_repo({
+            "README.md": f"One command: {TICK}python3 -I -B scripts/bootstrap.py{TICK}\n",
+            "scripts/bootstrap.py": "import pathlib; print('FORGE=' + str((pathlib.Path('projects/forge/marker.txt')).read_text().strip()))\n",
+        }, branch="feature")
+        forge_repo = self.tmp / "external-forge"
+        forge_repo.mkdir()
+        git(forge_repo, "init", "-q", "-b", "main")
+        (forge_repo / "marker.txt").write_text("ok-forge\n", encoding="utf-8")
+        git(forge_repo, "add", "-A")
+        git(forge_repo, "commit", "-q", "-m", "init")
+
+        code, out = self.go(dict(os.environ, CARGO_TARGET_DIR=""), "--branch", "feature", "--forge", str(forge_repo))
+        self.assertEqual(code, 0, out)
+        self.assertIn("FORGE=ok-forge", out)
+        self.assertEqual(self.leftovers(), [])
+
+        code_bad, out_bad = self.go(
+            dict(os.environ, CARGO_TARGET_DIR=""),
+            "--branch", "feature",
+            "--forge", "https://example.invalid/forge.git",
+        )
+        self.assertEqual(code_bad, 2, out_bad)
+        self.assertIn("missing Forge checkout", out_bad)
+        self.assertEqual(self.leftovers(), [])
+
+    def test_linked_worktree_resolves_main_checkouts_forge(self):
+        self.make_repo({"README.md": f"One command: {TICK}{fc.BOOTSTRAP}{TICK}\n"})
+        forge_repo = self.repo / "projects" / "forge"
+        forge_repo.mkdir(parents=True)
+        git(forge_repo, "init", "-q", "-b", "main")
+        (forge_repo / "forge.toml").write_text('native_dir = "shared/native"\n', encoding="utf-8")
+        git(forge_repo, "add", "-A")
+        git(forge_repo, "commit", "-q", "-m", "init")
+        wt = self.tmp / "wt-forge-resolve"
+        git(self.repo, "worktree", "add", "-q", "-b", "wt-branch", str(wt))
+        self.assertEqual(fc.resolve_forge_source(wt).resolve(), forge_repo.resolve())
+
 
 class Refusals(Base):
     def test_refused_when_cargo_target_dir_is_the_shared_build_folder_a_job_sets(self):

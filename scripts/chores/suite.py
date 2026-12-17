@@ -27,7 +27,8 @@ def _steps() -> list[tuple[str, list[str]]]:
 
 
 _RUST_ROOTS = ("crates/", ".cargo/")
-_RUST_FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rust-toolchain")
+_RUST_FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rust-toolchain",
+               "native/manifest.toml", "broadsword.toml")
 # The clients tests read broadsword.toml and the coder prompt template.
 _CLIENTS = ("clients/", "templates/", "broadsword.toml")
 # Markdown that no test reads: prose under these roots, minus the docs the scripts tests check.
@@ -73,27 +74,38 @@ def _changed(worktree: Location, base: str | None) -> tuple[list[str] | None, st
     return sorted({path for path in paths if path}), start
 
 
-def _light_steps(worktree: Location, paths: list[str] | None) -> list[tuple[str, list[str]]]:
-    """Lint, a fast build, then only the test suites that the changed paths touch.
+_HEAVY_STEPS = frozenset({"clippy", "build", "rust"})
+_HEAVY_CARGO = frozenset({"build", "check", "clippy", "test", "bench", "doc", "run"})
 
-    Fail safe: unknown changes (paths is None) select every suite, and any path
-    that is not Rust source, clients code or prose no test reads (Markdown under
-    docs/, evidence/ or review/, minus the tested docs) selects the full scripts
-    suite. Scripts changes confined to one package with its own test*.py files
-    run that package's tests alone, unless another path needs the full suite.
+
+def _step_needs_lock(name: str, args: list[str]) -> bool:
+    """Take the heavy lock only on Cargo build/clippy/test steps, not fmt or Python unittests."""
+    if name in _HEAVY_STEPS:
+        return True
+    return len(args) >= 2 and Path(args[0]).name in ("cargo", "cargo.exe") and args[1] in _HEAVY_CARGO
+
+
+def _light_steps(worktree: Location, paths: list[str] | None) -> list[tuple[str, list[str]]]:
+    """Format check, Cargo clippy/build/test only when Rust changed, and touched Python suites.
+
+    Fail safe: unknown changes (paths is None) select every suite (including
+    Clippy and cargo build), and any path that is not Rust source, clients code
+    or prose no test reads (Markdown under docs/, evidence/ or review/, minus
+    the tested docs) selects the full scripts suite. Scripts changes confined
+    to one package with its own test*.py files run that package's tests alone,
+    unless another path needs the full suite.
     """
     full = _steps()
-    steps = [*full[:2], ("build", ["cargo", "build", "--locked", "--offline", "-p", "broadsword", "-j", "2"])]
+    build = ("build", ["cargo", "build", "--locked", "--offline", "-p", "broadsword", "-j", "2"])
     if paths is None:
-        return steps + full[2:]
+        return [*full[:2], build, *full[2:]]
     rust = any(path.startswith(_RUST_ROOTS) or path in _RUST_FILES or path.endswith("/Cargo.toml")
                for path in paths)
+    steps = [*full[:2], build, full[2]] if rust else [full[0]]
     # "" stands for the full scripts suite.
     packages = {_scripts_package(worktree, path) if path.startswith("scripts/") else ""
                 for path in paths
                 if not (_rust_source(path) or path.startswith("clients/") or _doc_only(path))}
-    if rust:
-        steps.append(full[2])
     if len(packages) == 1 and "" not in packages:
         steps.append(("scripts", _unittest("scripts/" + packages.pop(), "scripts")))
     elif packages:
@@ -142,7 +154,8 @@ def _suite(run: Run, worktree: Location, steps: list[tuple[str, list[str]]],
                 line = f"{relative} {'present' if found else 'missing'}"
                 run.lines.append(line)
                 run.write(line)
-        result = run.command(name, locked(args, lock, lock_path, lock_wait_s), worktree, env=env)
+        step_lock = lock and _step_needs_lock(name, args)
+        result = run.command(name, locked(args, step_lock, lock_path, lock_wait_s), worktree, env=env)
         _counts(run.counts, name, result.stdout)
         total += 1
         passed += int(result.returncode == 0)
@@ -160,9 +173,10 @@ def _suite(run: Run, worktree: Location, steps: list[tuple[str, list[str]]],
 
 @header(_OUTPUT + " Light mode adds light_changed and a key line naming the selected steps.",
         covers=("cargo fmt", "cargo build", "python -I -B -m unittest discover", "git diff"), **_PARAMS,
-        light=("Opt-in quick subset: fmt, Clippy, cargo build and only the test suites touched by paths "
-               "changed since base (both sides of renames), plus untracked files. Unclassified paths select the "
-               "full scripts suite. Not a gate; the default runs the full suite."),
+        light=("Opt-in quick subset: fmt, Cargo clippy/build/test only when Rust paths changed, and only the "
+               "Python test suites touched by paths changed since base (both sides of renames), plus untracked "
+               "files. Unknown changes select every suite; unclassified paths select the full scripts suite. "
+               "Not a gate; the default runs the full suite."),
         base="Light mode diff base. Defaults to the merge base with origin/main.")
 def check_suite(worktree: Location, *, target_dir: Location | None = None, stop_on_failure: bool = False,
                 lock: bool = True, lock_path: Location = LOCK, log_dir: Location | None = None,
