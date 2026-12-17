@@ -15,6 +15,9 @@ import sys
 import tempfile
 import unittest
 
+if not __package__:  # `discover -s scripts/chores` without `-t scripts`; see _discover.py
+    __import__("_discover").adopt(globals())
+
 from .swarms import swarm_breakdown
 from .usage import log_job
 
@@ -97,13 +100,25 @@ class SwarmBreakdownTests(unittest.TestCase):
                          ["swarm", "2", f"{LEAD} (log_path)", "211,853", "822,472", "20,634", "19", "0", "86.0%",
                           "— (no transcript_tokens) |"])
 
+    def test_jobs_sort_by_parsed_timestamp(self):
+        # A row stamped in UTC at 08:55:00Z (00:55 PST) finished between GAP-12b (00:49:51 PST) and GAP-07w
+        # (01:00:40 PST), though as a string it sorts after both.
+        rows = self.target.read_text(encoding="utf-8").splitlines()
+        row = next(json.loads(line) for line in rows if '"backlog-GAP-12b"' in line)
+        row.update(job_id="backlog-UTC", ts="2026-12-17T08:55:00Z")
+        with self.target.open("a", encoding="utf-8") as out:
+            out.write(json.dumps(row) + "\n")
+        _, jobs, _ = self.report(since="2026-12-17T00:45:22-08:00", until="2026-12-17T09:00:41Z")
+        self.assertEqual(list(jobs), ["backlog-GAP-12b (legacy logger)", "backlog-UTC (legacy logger)",
+                                      "backlog-GAP-07w"])
+
     def test_window_and_cli(self):
         # The live rows finished at 00:49:51 (GAP-12b), 00:52:00 (OP-G12b) and 01:00:40 PST (GAP-07w). The
         # log_job rows take their finish from the fixture files, so the windows below stay on the live rows.
         result, jobs, _ = self.report(since="2026-12-17T00:45:22-08:00", until="2026-12-17T01:00:00-08:00")
         self.assertEqual(list(jobs), ["backlog-GAP-12b (legacy logger)"])
         self.assertEqual(result["counts"]["agy_jobs"], 1)
-        self.assertIn("from 2026-12-17T00:45:22-08:00 to 2026-12-17T01:00:00-08:00", self.out.read_text())
+        self.assertIn("from 2026-12-17T00:45:22-08:00 to 2026-12-17T01:00:00-08:00", self.out.read_text(encoding="utf-8"))
         result, jobs, _ = self.report(since="2026-12-17T01:00:00-08:00", until="2026-12-17T09:00:41Z")
         self.assertEqual(list(jobs), ["backlog-GAP-07w"])
         _, jobs, _ = self.report(since="2026-12-17T01:00:00-08:00", until="2026-12-17T09:00:40.139Z")  # end exclusive

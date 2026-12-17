@@ -15,7 +15,7 @@ from typing import Any
 from ._common import ChoreResult, LOG_HELP, Location, Run, cli, header
 from ._reports import REVIEW, fold, ledger, report
 from ._transcript import AGY_DIR, _UUID, _dir, agy_members
-from .scores import _agent_job, _bounds, _deduplicate, _legacy, _within
+from .scores import _agent_job, _bounds, _deduplicate, _legacy, _stamp, _within
 from .usage import LIVE_TARGET
 
 
@@ -92,7 +92,7 @@ def swarm_breakdown(*, target: Location | None = None, output: Location = REVIEW
         start, end = _bounds(since, until, None)
         brain = _dir(agy_dir, "BS_AGY_BRAIN", AGY_DIR)
         jobs = [r for r in _deduplicate(ledger(run, target)) if _agy(r) and _within(r, start, end)]
-        jobs.sort(key=lambda r: str(r.get("ts")))
+        jobs.sort(key=lambda r: _stamp(r["ts"]))  # _within parsed every ts
         counts = dict(agy_jobs=len(jobs), swarm_jobs=0, single_jobs=0, members=0, missing=0,
                       legacy_logger=sum(map(_legacy, jobs)))
         span = (f"{datetime.isoformat(start) if start else 'start of ledger'} to "
