@@ -385,6 +385,38 @@ class ParserAndSchemaTests(unittest.TestCase):
         )
         self.assertEqual(len(ls.resolve_selected_probes(["native"])), 9)
 
+    def test_default_selection_excludes_opt_in_categories(self):
+        default = ls.resolve_selected_probes([])
+        self.assertEqual(len(default), 21)
+        self.assertEqual(ls.DEFAULT_CATEGORIES, ("studio", "binary", "native"))
+        for pid in default:
+            self.assertIn(pid.split(".", 1)[0], ls.DEFAULT_CATEGORIES)
+        self.assertTrue(default.isdisjoint(ls.OPT_IN_PROBE_IDS))
+        self.assertEqual(len(ls.OPT_IN_PROBE_IDS), 7)
+        for pid in ls.OPT_IN_PROBE_IDS:
+            self.assertIn(pid.split(".", 1)[0], ls.OPT_IN_CATEGORIES)
+            self.assertEqual(ls.resolve_selected_probes([pid]), {pid})
+        self.assertEqual(ls.resolve_selected_probes(["all"]), set(ls.KNOWN_PROBE_IDS))
+        self.assertEqual(len(ls.KNOWN_PROBE_IDS), 28)
+        self.assertEqual(ls.resolve_selected_probes(["native", "sdk"]), set(
+            pid for pid in ls.KNOWN_PROBE_IDS if pid.startswith(("native.", "sdk."))
+        ))
+
+    def test_portable_spec_validates_health_check_path(self):
+        with tempfile.TemporaryDirectory() as td:
+            manifest = Path(td) / "manifest.toml"
+            body = (
+                '[[packages]]\nid = "hdr"\nplatform = "any"\nrel_dir = "shared/native/hdr-1"\n'
+                'version = "1"\nrequired_paths = ["include/h.h"]\nhealth_checks = [[{cmd0!r}, "--version"]]\n'
+            )
+            manifest.write_text(body.format(cmd0="bin/tool").replace("'", '"'), encoding="utf-8")
+            spec = ls.load_portable_spec(manifest, "hdr")
+            self.assertEqual(spec.health_checks, (("bin/tool", "--version"),))
+            for bad in ("/usr/bin/tool", "../escape/tool"):
+                manifest.write_text(body.format(cmd0=bad).replace("'", '"'), encoding="utf-8")
+                with self.assertRaises(ls.SmokeConfigError, msg=bad):
+                    ls.load_portable_spec(manifest, "hdr")
+
     def test_resolve_selected_probes_and_rejects_unknown(self):
         all_ids = ls.resolve_selected_probes([])
         self.assertEqual(all_ids, set(ls.ALL_PROBE_IDS))
@@ -1157,6 +1189,38 @@ class LinuxIntegrationAndNegativeTests(unittest.TestCase):
         self.assertEqual(p3["status"], "skip")
         self.assertIn("pre-GAP-05", p3["detail"])
 
+    def test_window_input_stale_latency_only_build_skips(self):
+        # Only a stale (pre-GAP-05) latency binary is built: same rebuild-hint skip as two_windows.
+        _write_exec(
+            self.bin_dir / "examples" / "latency",
+            "#!/bin/sh\necho 'WindowHost::new failed: Unsupported' >&2\nexit 101\n",
+        )
+        base = ["--root", str(self.root), "--bin-dir", str(self.bin_dir), "--only", "example.window_input", "--json"]
+        rc, out, _ = _run_main(base, env={"DISPLAY": ":99"})
+        self.assertEqual(rc, 0, out)
+        p = json.loads(out)["probes"][0]
+        self.assertEqual(p["status"], "skip")
+        self.assertIn("latency build has no Linux WindowHost", p["detail"])
+
+    def test_audio_inspect_reports_caller_legacy_driver_env(self):
+        self._populate_native_sdks(with_bridges=False)
+        _write_exec(
+            self.bin_dir / "examples" / "devicecheck",
+            '#!/bin/sh\n[ "$SDL_AUDIODRIVER" = disk ] && [ -z "$SDL_AUDIO_DRIVER" ] || '
+            '{ echo "inspect: FAIL env"; exit 1; }\n'
+            "echo 'inspect: PASS driver=disk headless=true playback=0 recording=0 hardware=0 calibrated=false'\n",
+        )
+        argv = [
+            "--root", str(self.root), "--bin-dir", str(self.bin_dir),
+            "--native-root", str(self.native_root), "--sdk-root", str(self.sdk_root),
+            "--only", "example.audio_inspect", "--json",
+        ]
+        rc, out, _ = _run_main(argv, env={"SDL_AUDIODRIVER": "disk"})
+        self.assertEqual(rc, 0, out)
+        p = json.loads(out)["probes"][0]
+        self.assertEqual(p["status"], "pass")
+        self.assertEqual(p["metrics"]["driver"], "disk")
+
     def test_audio_inspect_pass_unsupported_and_failure(self):
         self._populate_native_sdks(with_bridges=False)
         dc = self.bin_dir / "examples" / "devicecheck"
@@ -1199,7 +1263,6 @@ class LinuxIntegrationAndNegativeTests(unittest.TestCase):
         _make_fake_habit(self.bin_dir)
         _make_fake_package_habit(self.bin_dir)
         self._populate_native_sdks(with_bridges=True)
-        self._populate_staged_sdks()
         script = str(ROOT / "scripts" / "linux_smoke.py")
         clean_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.base)}
         proc = subprocess.run(
@@ -1217,9 +1280,60 @@ class LinuxIntegrationAndNegativeTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
         self.assertIn("Broadsword Linux E2E Smoke Report (report-only,", proc.stdout)
-        # 21 original probes + 5 staged-SDK probes pass; the 2 optional examples are not built -> skipped.
-        self.assertIn("26 passed, 0 failed, 2 skipped (28 total; report-only)", proc.stdout)
+        self.assertIn("21 passed, 0 failed, 0 skipped (21 total; report-only)", proc.stdout)
+
+    def test_cli_subprocess_opt_in_sdk_and_example_categories(self):
+        _make_fake_studio(self.bin_dir)
+        _make_fake_game(self.bin_dir)
+        _make_fake_habit(self.bin_dir)
+        _make_fake_package_habit(self.bin_dir)
+        self._populate_native_sdks(with_bridges=True)
+        self._populate_staged_sdks()
+        script = str(ROOT / "scripts" / "linux_smoke.py")
+        clean_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.base)}
+
+        def run(*only: str) -> subprocess.CompletedProcess:
+            argv = [
+                sys.executable, "-I", "-B", script,
+                "--root", str(self.root),
+                "--bin-dir", str(self.bin_dir),
+                "--native-root", str(self.native_root),
+                "--sdk-root", str(self.sdk_root),
+            ]
+            for item in only:
+                argv += ["--only", item]
+            return subprocess.run(argv, env=clean_env, capture_output=True, text=True, timeout=60)
+
+        # Staged SDKs present, but a default run still selects only the original 21 probes.
+        proc = run()
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        self.assertIn("21 passed, 0 failed, 0 skipped (21 total; report-only)", proc.stdout)
+        self.assertNotIn("sdk.", proc.stdout)
+        self.assertNotIn("example.", proc.stdout)
+
+        # Opt-in categories: 5 SDK probes pass, the 2 unbuilt examples are honest skips.
+        proc = run("sdk", "example")
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        self.assertIn("5 passed, 0 failed, 2 skipped (7 total; report-only)", proc.stdout)
         self.assertIn("SKIP  example.window_input", proc.stdout)
+
+        # `--only all` = default probes + opt-in probes.
+        proc = run("all")
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        self.assertIn("26 passed, 0 failed, 2 skipped (28 total; report-only)", proc.stdout)
+
+        # Explicitly requested SDK probes fail closed when the SDK is missing (category and exact ID).
+        shutil.rmtree(self.native_root / "clap-1.2.11")
+        proc = run("sdk")
+        self.assertEqual(proc.returncode, 1, proc.stderr + proc.stdout)
+        self.assertIn("4 passed, 1 failed, 0 skipped (5 total; report-only)", proc.stdout)
+        proc = run("sdk.clap")
+        self.assertEqual(proc.returncode, 1, proc.stderr + proc.stdout)
+        self.assertIn("0 passed, 1 failed, 0 skipped (1 total; report-only)", proc.stdout)
+        # ...while the default run is unaffected by the missing opt-in SDK.
+        proc = run()
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        self.assertIn("21 passed, 0 failed, 0 skipped (21 total; report-only)", proc.stdout)
 
 
 if __name__ == "__main__":

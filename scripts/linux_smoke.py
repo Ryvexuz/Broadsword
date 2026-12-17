@@ -13,6 +13,8 @@ Probes (never modifies the repo, board, shared/native, or CI gates):
     `bridges/openusd/libbsw_usd_bridge.so` fallback), `sdl3` (confined SDK load, no system
     `/usr/lib` fallback), and `audio-device` (SDL3 audio subsystem init + optional
     `devicecheck --case synthetic`/`playback` examples).
+  - Opt-in (not part of a default run; select with `--only sdk`, `--only example`, exact
+    probe IDs, or `--only all`):
   - Staged Linux SDKs (`sdk` category): `proj-gdal`, `lldb-dap`, `clap`, `oidn`, `embree`
     (tree + license check, then an isolated dlopen/version or `--version` health check).
   - Optional examples (`example` category): window-input `two_windows` and `latency`, and
@@ -70,7 +72,13 @@ STUDIO_MODES: tuple[tuple[str, str, str, str], ...] = (
     ("geo", "4.11", "geo", "Geo Studio"),
 )
 
-ALL_CATEGORIES = ("studio", "binary", "native", "sdk", "example")
+# Default run (no --only): the original studio/binary/native probes. The `sdk` and `example`
+# categories are opt-in (`--only sdk`, `--only example`, exact probe IDs, or `--only all`) so a
+# default run keeps its pre-GAP2-02 probe set and outcome.
+DEFAULT_CATEGORIES = ("studio", "binary", "native")
+OPT_IN_CATEGORIES = ("sdk", "example")
+ALL_CATEGORIES = DEFAULT_CATEGORIES + OPT_IN_CATEGORIES
+# ALL_PROBE_IDS is the default-run probe set (unchanged from before GAP2-02).
 ALL_PROBE_IDS: tuple[str, ...] = (
     "studio.smoke_session",
     *(f"studio.{sid}" for sid, _, _, _ in STUDIO_MODES),
@@ -85,6 +93,8 @@ ALL_PROBE_IDS: tuple[str, ...] = (
     "native.openusd_bridge",
     "native.sdl3",
     "native.audio_device",
+)
+OPT_IN_PROBE_IDS: tuple[str, ...] = (
     "sdk.proj_gdal",
     "sdk.lldb_dap",
     "sdk.clap",
@@ -93,6 +103,7 @@ ALL_PROBE_IDS: tuple[str, ...] = (
     "example.window_input",
     "example.audio_inspect",
 )
+KNOWN_PROBE_IDS: tuple[str, ...] = ALL_PROBE_IDS + OPT_IN_PROBE_IDS
 
 # Canonical sealed bridge names first (GAP-01 `.broadsword-bridge.json` layout), legacy names kept
 # as fallback so older staged trees still resolve. (subdir, library) pairs, searched in order.
@@ -1842,7 +1853,11 @@ def probe_audio_inspect(
     endpoints = sum(1 for ln in combined.splitlines() if ln.startswith(("inspect playback", "inspect recording")))
     return ProbeResult(
         "example.audio_inspect", "example", "pass", dt_ms, f"{pass_line}; endpoints={endpoints}",
-        metrics={"inspect": pass_line, "endpoints": endpoints, "driver": run_env.get("SDL_AUDIO_DRIVER")},
+        metrics={
+            "inspect": pass_line,
+            "endpoints": endpoints,
+            "driver": run_env.get("SDL_AUDIO_DRIVER") or run_env.get("SDL_AUDIODRIVER"),
+        },
     )
 
 
@@ -1877,7 +1892,7 @@ def load_portable_spec(manifest_path: Path, pkg_id: str) -> LinuxPackageSpec | N
                 if isinstance(p, str)
             ),
             health_checks=tuple(
-                tuple(cmd)
+                (_validate_rel_path(f"{pkg_id} health_check", cmd[0]), *cmd[1:])
                 for cmd in source.get("health_checks", [])
                 if isinstance(cmd, list) and cmd and all(isinstance(x, str) for x in cmd)
             ),
@@ -2238,6 +2253,12 @@ def probe_window_input(
             env=env,
             timeout=timeout,
         )
+        if tag is None and rc != 0 and "WindowHost::new failed: Unsupported" in f"{out}\n{stderr}":
+            return ProbeResult(
+                "example.window_input", "example", "skip", int((time.monotonic() - t0) * 1000),
+                "this latency build has no Linux WindowHost (pre-GAP-05); rebuild window-input examples",
+                metrics=metrics,
+            )
         if tag is not None or rc != 0 or "latency: ok" not in out:
             msg = tag or (out.strip() or stderr.strip() or f"exit {rc}")
             return ProbeResult(
@@ -2253,19 +2274,25 @@ def probe_window_input(
 
 
 def resolve_selected_probes(filters: list[str]) -> set[str]:
-    """Expand --only filters (category names or exact probe IDs) into a set of probe IDs."""
+    """Expand --only filters (category names, exact probe IDs, or `all`) into a set of probe IDs.
+
+    No filters selects the default probe set (studio/binary/native). The opt-in `sdk`/`example`
+    probes run only when requested by category, exact ID, or `all`, and then fail closed.
+    """
     if not filters:
         return set(ALL_PROBE_IDS)
     selected: set[str] = set()
-    valid_ids = set(ALL_PROBE_IDS)
+    valid_ids = set(KNOWN_PROBE_IDS)
     for item in filters:
-        if item in ALL_CATEGORIES:
-            selected.update(pid for pid in ALL_PROBE_IDS if pid.startswith(item + "."))
+        if item == "all":
+            selected.update(KNOWN_PROBE_IDS)
+        elif item in ALL_CATEGORIES:
+            selected.update(pid for pid in KNOWN_PROBE_IDS if pid.startswith(item + "."))
         elif item in valid_ids:
             selected.add(item)
         else:
             raise SmokeConfigError(
-                f"unknown --only filter {item!r}; expected one of categories {ALL_CATEGORIES} or probe IDs"
+                f"unknown --only filter {item!r}; expected 'all', one of categories {ALL_CATEGORIES} or probe IDs"
             )
     return selected
 
@@ -2550,7 +2577,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--only",
         action="append",
         default=[],
-        help="Run only this category (studio, binary, native, sdk, example) or exact probe ID (repeatable)",
+        help="Run only this category (studio, binary, native; opt-in: sdk, example), exact probe ID, "
+        "or 'all' (repeatable). Default: studio, binary, native",
     )
     parser.add_argument("--studio-frames", type=int, default=9, help="Frames for broadsword-studio --smoke-frames")
     parser.add_argument("--game-frames", type=int, default=30, help="Frames for broadsword-game --smoke-frames")

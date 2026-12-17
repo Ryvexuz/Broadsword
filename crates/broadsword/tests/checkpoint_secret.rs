@@ -473,4 +473,9 @@ fn force_staged_real_unix_files_with_delimiter_names_never_reach_the_index_tree(
         "the real index is left as it was"
     );
     assert!(!so.contains("sk-fake-ckpt-unix"), "names only: {so}");
+    let se = text(&out.stderr);
+    assert!(
+        !se.contains("sk-fake-ckpt-unix"),
+        "names only on stderr too: {se}"
+    );
 }

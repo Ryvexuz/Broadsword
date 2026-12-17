@@ -118,6 +118,14 @@ fn check_bridge(dir: &Path, seal: &J) -> Result<u64, &'static str> {
             return Err("Invalid sealed path");
         }
         let abs = dir.join(rel);
+        // Every parent directory below `dir` must be a real directory, not a symlink out of it.
+        let mut parent = dir.to_path_buf();
+        for c in rel.parent().into_iter().flat_map(Path::components) {
+            parent.push(c);
+            if !parent.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+                return Err("Sealed path has a symlinked or missing parent");
+            }
+        }
         let meta = abs.symlink_metadata().map_err(|_| "Missing sealed file")?;
         if !meta.is_file() {
             return Err("Sealed path is not a regular file");
@@ -139,7 +147,12 @@ fn bridges(root: &Path) -> J {
             .filter(|p| p.is_dir() && !p.is_symlink())
         {
             let seal_path = dir.join(BRIDGE_SEAL);
-            let seal = seal_path.is_file().then(|| receipt(&seal_path)).flatten();
+            // Do not follow a symlinked seal: it must be a regular file inside the bridge dir.
+            let seal = seal_path
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file())
+                .then(|| receipt(&seal_path))
+                .flatten();
             let status = match &seal {
                 Some(v) => check_bridge(&dir, v),
                 None => Err("Missing or invalid seal"),
@@ -324,6 +337,57 @@ mod tests {
         };
         let occt = items.iter().find(|v| field(v, "name") == "occt").unwrap();
         assert_eq!(field(occt, "problem"), "Invalid sealed path");
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[cfg(unix)]
+    #[test]
+    fn bridge_seal_and_sealed_parents_must_not_be_symlinks() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(token().unwrap());
+        let dir = root.join("shared/native/bridges/occt");
+        let outside = root.join("outside");
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(outside.join("lib")).unwrap();
+        let lib = b"\x7fELF fake bridge bytes";
+        let digest = broadsword::task::sha256_hex(lib);
+        let problem = |root: &Path| {
+            let J::Arr(items) = bridges(root) else {
+                panic!("bridges must be an array")
+            };
+            assert_eq!(items.len(), 1);
+            field(&items[0], "problem").to_string()
+        };
+
+        // A valid seal reached through a symlink is not followed.
+        fs::write(dir.join("libocct_c_bridge.so"), lib).unwrap();
+        fs::write(
+            outside.join("seal.json"),
+            format!(r#"{{"sdk_id":"occt","sdk_version":"8.0.2","files_sha256":{{"libocct_c_bridge.so":"{digest}"}}}}"#),
+        )
+        .unwrap();
+        symlink(outside.join("seal.json"), dir.join(BRIDGE_SEAL)).unwrap();
+        assert_eq!(problem(&root), "Missing or invalid seal");
+
+        // A sealed file under a symlinked parent directory (pointing outside the bridge) fails closed,
+        // even though the file itself is regular and its digest matches.
+        fs::remove_file(dir.join(BRIDGE_SEAL)).unwrap();
+        fs::write(outside.join("lib/libocct_c_bridge.so"), lib).unwrap();
+        symlink(outside.join("lib"), dir.join("lib")).unwrap();
+        fs::write(
+            dir.join(BRIDGE_SEAL),
+            format!(r#"{{"sdk_id":"occt","sdk_version":"8.0.2","files_sha256":{{"lib/libocct_c_bridge.so":"{digest}"}}}}"#),
+        )
+        .unwrap();
+        assert_eq!(
+            problem(&root),
+            "Sealed path has a symlinked or missing parent"
+        );
+
+        // The same layout with a real directory is accepted.
+        fs::remove_file(dir.join("lib")).unwrap();
+        fs::create_dir(dir.join("lib")).unwrap();
+        fs::write(dir.join("lib/libocct_c_bridge.so"), lib).unwrap();
+        assert_eq!(problem(&root), "");
         fs::remove_dir_all(root).unwrap();
     }
 }

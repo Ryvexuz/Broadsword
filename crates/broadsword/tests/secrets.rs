@@ -1032,6 +1032,11 @@ fn real_unix_secret_files_named_with_a_pipe_a_newline_and_a_cr_round_trip_throug
             !so.contains("sk-fake-unix-delim"),
             "names only, never content: {so}"
         );
+        let se = text(&out.stderr);
+        assert!(
+            !se.contains("sk-fake-unix-delim"),
+            "names only on stderr too: {se}"
+        );
         let after = only_record_parsed(&r);
         assert_eq!(after.status(), "rolled_back");
         let mut secret_left = broadsword::record::decode_list(after.get("secret_left"));
@@ -1132,6 +1137,11 @@ fn a_tracked_file_swapped_mid_run_for_a_symlink_to_env_swap_is_never_written_thr
         "ordinary files roll back"
     );
     assert!(!so.contains("sk-fake-swaplink"), "names only: {so}");
+    let se = text(&out.stderr);
+    assert!(
+        !se.contains("sk-fake-swaplink"),
+        "names only on stderr too: {se}"
+    );
     assert_eq!(Root::field(&r.only_record(), "status"), "running");
     assert_unreachable_from_broadsword_refs(&p, &secret_blob);
 
@@ -1210,6 +1220,11 @@ fn a_secret_swapped_mid_run_for_a_symlink_to_a_tracked_file_is_left_and_the_targ
         );
     }
     assert!(!so.contains("sk-fake-linkswap"), "names only: {so}");
+    let se = text(&out.stderr);
+    assert!(
+        !se.contains("sk-fake-linkswap"),
+        "names only on stderr too: {se}"
+    );
     assert_unreachable_from_broadsword_refs(&p, &secret_blob);
     r.children.clear();
 }
