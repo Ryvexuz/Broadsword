@@ -10,7 +10,10 @@ import shutil
 if not __package__:  # `discover -s scripts/chores` without `-t scripts`; see _discover.py
     __import__("_discover").adopt(globals())
 
+from statistics import median
+
 from . import log_job, scoreboard
+from ._ranges import bootstrap, median_range, rate_difference, wilson
 from .test_usage import FIXTURES
 from .test_transcript import AGY, CLAUDE
 from .test_publish import git, init
@@ -50,6 +53,30 @@ class ScoreTests(unittest.TestCase):
             overrides.write_text(json.dumps({"cargo-test": "2000-01-01"}))
             self.assertTrue(scoreboard(**params, landed=overrides)["ok"])
             self.assertIn("After | 3 | 3.000 | 105 | 66.7%", out.read_text(encoding="utf-8"))
+
+    def test_landing_ignores_case_of_chore_type_and_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            init(repo)
+            module = repo / "scripts/chores/cargo.py"
+            module.parent.mkdir(parents=True)
+            module.write_text('"""First version."""')
+            git(repo, "add", "-A")
+            with patch.dict(os.environ, GIT_AUTHOR_DATE="2020-05-01T01:00:00+00:00"):
+                git(repo, "commit", "-qm", "cargo")
+            target, out = root / "ledger", root / "scores.md"
+            rows = [dict(chore_type="Cargo-Test", ts="2021-01-01T00:00:00Z", result="pass"),
+                    dict(chore_type="Review", ts="2021-01-01T00:00:00Z", result="pass")]
+            target.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            result = scoreboard(target=target, output=out, repo=repo, log_dir=root,
+                                landed={"REVIEW": "2020-06-01"})
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["counts"]["landed"], 2)
+            text = out.read_text(encoding="utf-8")
+            stamp = git(repo, "log", "-1", "--format=%aI")
+            self.assertIn(f"| Cargo-Test | {stamp} | After | 1 |", text)
+            self.assertIn("| Review | 2020-06-01 | After | 1 |", text)
 
     def test_live_then_historical_receipt_identity(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -181,22 +208,35 @@ class RolloutTests(unittest.TestCase):
     def test_staged_rollout(self):
         result, text = self.score(stages=json.dumps(self.stages))
         self.assertEqual(result["counts"]["staged_jobs"], 6)
-        rows = [line for line in text.splitlines() if line.startswith(("| 0 |", "| rg test |"))]
-        self.assertEqual([r.split(" | ")[3:5] for r in rows],
-                         [["baseline", "1"], ["used", "2"], ["not used", "2"], ["unknown", "1"]])
-        cells = [row.split(" | ") for row in rows]
-        self.assertEqual(cells[0][:6], ["| 0", self.sha[:12], "2026-12-17T05:00:00Z", "baseline", "1", "907,413"])
-        # Used: GAP-10 907,413 and OCIO2 4,575,414 tokens, 1 turn each, wall 2,809 s (agy
-        # duration; the copied Codex log has no start marker). Not used: OP-G10 774,951 and
-        # the resumed GAP-11 session 21,810,804 tokens, 20 and 2 turns, wall 66.7 s (OP-G10;
-        # a resumed session's duration_ms covers its last result only, so GAP-11 has none).
-        used, other, unknown = cells[1], cells[2], cells[3]
-        self.assertEqual(used[5:12], ["2,741,414", "110,298", "2,614,022", "17,094", "1.0", "2,809.0", "100.0%"])
-        self.assertEqual(other[5:12], ["11,292,878", "287,464", "10,890,365", "115,048", "11.0", "66.7", "100.0%"])
-        self.assertEqual(used[12:], ["-8,551,464 (-75.7%)", "-177,166 (-61.6%)", "-10.0 (-90.9%)",
-                                     "+2,742.3 (+4113.3%)", "+0.0 pp |"])
-        self.assertEqual(unknown[5], "1,763,286")  # GAP-06b, logged before scripts_called existed
+        rows = [line.split(" | ") for line in text.splitlines() if line.startswith(("| 0 |", "| rg test |"))]
+        # One row group per chore type and agent; no stratum has both arms, so no delta is pooled.
+        self.assertEqual([r[3:7] for r in rows],
+                         [["implementation", "neon", "baseline", "1"],
+                          ["implementation", "astra", "used", "1"], ["implementation", "astra", "not used", "0"],
+                          ["implementation", "neon", "used", "1"], ["implementation", "neon", "not used", "0"],
+                          ["implementation", "neon", "unknown", "1"],
+                          ["review", "opus", "used", "0"], ["review", "opus", "not used", "1"],
+                          ["writer-claude", "opus", "used", "0"], ["writer-claude", "opus", "not used", "1"]])
+        self.assertEqual(rows[0][:3], ["| 0", self.sha[:12], "2026-12-17T05:00:00Z"])
+        # GAP-10-pre: 907,413 tokens, 134,604 uncached; one job has no 95% median range.
+        self.assertEqual(rows[0][7:9], ["907,413 [n<6]", "134,604 [n<6]"])
+        self.assertEqual(rows[0][13:15], ["100.0% [20.7% to 100.0%]", "907,413 [n<6]"])  # Wilson for 1 of 1
+        # Astra (OCIO2, 4,575,414 tokens) uses rg; GAP-10 (neon) too; GAP-06b predates scripts_called.
+        self.assertEqual(rows[1][7], "4,575,414 [n<6]")
+        self.assertEqual(rows[5][7], "1,763,286 [n<6]")
+        self.assertEqual(rows[1][-1], "inconclusive: an arm has no jobs |")
+        self.assertNotIn("%) [", text)  # no delta was computed
         self.assertIn("[ideas-ledger.md](ideas-ledger.md)", text)
+        self.assertIn("Stage order in this plan file: 0; rg test.", text)
+
+    def test_unresolved_stage_commit_is_pending(self):
+        stages = [dict(stage="0", name="Measurement", commit="0" * 40, marks=[]),
+                  dict(stage="1", name="Blocking waits", commit=None, marks=["wait_for"])]
+        result, text = self.score(stages=stages)
+        self.assertNotIn("staged_jobs", result["counts"])
+        self.assertIn("| 0 | 000000000000 | pending (commit not found) | — |", text)
+        self.assertIn("| 1 | — | pending | — |", text)
+        self.assertIn("Stage order in this plan file: 0 Measurement; 1 Blocking waits.", text)
 
     def test_window_by_chore_type_and_agent(self):
         result, text = self.score(since="2026-12-17T06:00:00Z", window="3h", stages=self.stages)
@@ -206,11 +246,11 @@ class RolloutTests(unittest.TestCase):
                  if line.startswith("| ") and " | " in line}
         neon = table[("| implementation", "neon", "2")]
         # GAP-10 907,413 and GAP-06b 1,763,286 tokens; uncached 134,604 and 125,656.
-        self.assertEqual(neon[3:5], ["1,335,350", "130,130"])
+        self.assertEqual(neon[3:5], ["1,335,350 [n<6]", "130,130 [n<6]"])
         self.assertIn(("| implementation", "astra", "1"), table)
         self.assertIn(("| implementation", "all", "3"), table)
         self.assertIn(("| review", "opus", "1"), table)
-        self.assertEqual(table[("| writer-claude", "opus", "1")][7:9], ["2.0", "—"])  # turns; no wall
+        self.assertEqual(table[("| writer-claude", "opus", "1")][7:9], ["2.0 [n<6]", "—"])  # turns; no wall
         self.assertIn(("| all agent jobs", "all", "5"), table)
         self.assertNotIn("writer-* (all writer types)", text)  # only one writer type
         # The stage 0 interval (05:00-06:00) lies outside this window.
@@ -223,3 +263,81 @@ class RolloutTests(unittest.TestCase):
             result = scoreboard(target=self.target, repo=self.repo, output=self.out, log_dir=self.root, **bad)
             self.assertFalse(result["ok"])
             self.assertIn("window", result["key_lines"][0])
+
+
+class RangeTests(unittest.TestCase):
+    def test_known_values(self):
+        self.assertIsNone(median_range([1, 2, 3, 4, 5]))  # min..max covers only 93.75%
+        self.assertEqual(median_range([6, 1, 5, 2, 4, 3]), (1, 6))  # 96.9%
+        self.assertEqual(median_range(list(range(1, 11))), (2, 9))  # 97.9%
+        low, high = wilson(5, 10)
+        self.assertAlmostEqual(low, 0.2366, places=4)
+        self.assertAlmostEqual(high, 0.7634, places=4)
+        low, high = wilson(0, 10)
+        self.assertEqual(low, 0.0)
+        self.assertAlmostEqual(high, 0.2775, places=4)
+        self.assertIsNone(wilson(0, 0))
+        # Newcombe (1998) example 1: 56/70 vs 48/80 gives -> 0.0524 to 0.3339.
+        low, high = rate_difference(56, 70, 48, 80)
+        self.assertAlmostEqual(low, 0.0524, places=4)
+        self.assertAlmostEqual(high, 0.3339, places=4)
+        self.assertIsNone(bootstrap(lambda a: sum(a), [1, 2, 3, 4, 5]))
+        span = bootstrap(lambda a, b: median(a) - median(b), list(range(10, 16)), list(range(20, 26)))
+        self.assertEqual(span, bootstrap(lambda a, b: median(a) - median(b), list(range(10, 16)), list(range(20, 26))))
+        self.assertTrue(-15 <= span[0] <= span[1] <= -5, span)
+
+
+class StratifiedRolloutTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.target = self.root / "ledger.jsonl"
+        rows = []
+        def job(minute, agent, tokens, called, **extra):
+            row = dict(ts=f"2026-12-17T06:{minute:02d}:00Z", chore_type="implementation", agent=agent,
+                       scripts_called=called, result="pass", exit_code=0, turns=10, wall_s=100.0)
+            if tokens is not None:
+                row["tokens"] = dict(input=tokens, cached=tokens - 100, output=0)
+            rows.append(dict(row, **extra))
+        for i in range(6):
+            job(i, "astra", 1000 + 10 * i, ["rg", "git"])
+            job(10 + i, "astra", 2000 + 10 * i, ["git"])
+            job(20 + i, "neon", 50_000, ["git"])  # another agent without rg: must not move astra's delta
+        job(30, "astra", None, ["rg"])  # succeeded but logged no tokens
+        self.target.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        self.stages = [dict(stage="1", landed_at="2026-12-17T06:00:00Z", marks=["rg"])]
+
+    def report(self):
+        out = self.root / "scoreboard.md"
+        result = scoreboard(target=self.target, repo=self.root, output=out, log_dir=self.root,
+                            landed={"implementation": "2026-12-17T06:00:00Z"}, stages=self.stages)
+        self.assertTrue(result["ok"], result)
+        return out.read_text(encoding="utf-8")
+
+    def test_ranges_deltas_and_read_within_a_stratum(self):
+        text = self.report()
+        self.assertEqual(text, self.report())  # the bootstrap is seeded
+        rows = {tuple(line.split(" | ")[4:6]): line.split(" | ") for line in text.splitlines()
+                if line.startswith("| 1 |")}
+        used, other = rows[("astra", "used")], rows[("astra", "not used")]
+        self.assertEqual(used[6], "7")
+        self.assertEqual(used[7], "1,025 [1,000 to 1,050]")  # order-statistic range of 6 values
+        self.assertEqual(other[7], "2,025 [2,000 to 2,050]")
+        self.assertEqual(used[13], "100.0% [64.6% to 100.0%]")  # Wilson, 7 of 7
+        # Tokens per success uses only rows with tokens and an outcome: 6,150 / 6, not / 7.
+        self.assertEqual(used[14].split(" [")[0], "1,025")
+        delta = used[15]
+        self.assertTrue(delta.startswith("-1,000 (-49.4%) ["), delta)
+        low, high = (float(x.replace(",", "")) for x in delta.split(" [")[1].rstrip("]").split(" to "))
+        self.assertTrue(-1050 <= low <= high <= -950, delta)  # within the arms' median ranges
+        self.assertTrue(used[19].startswith("+0.0 pp ["), used[19])
+        self.assertTrue(used[20].startswith("-1,000 (-49.4%) ["), used[20])
+        self.assertEqual(used[21], "fewer tokens per success when used |")
+        self.assertEqual(rows[("neon", "used")][21], "inconclusive: an arm has no jobs |")
+
+    def test_small_arms_are_inconclusive(self):
+        self.target.write_text("".join(line + "\n" for line in self.target.read_text().splitlines()
+                                       if 'T06:0' not in line or 'T06:05' in line))
+        text = self.report()
+        row = next(line.split(" | ") for line in text.splitlines() if line.startswith("| 1 | — | 2026-12-17T06:00:00Z | implementation | astra | used"))
+        self.assertTrue(row[15].endswith("[n<6]"), row[15])
+        self.assertEqual(row[21], "inconclusive: under 6 jobs with tokens and outcome in an arm |")

@@ -125,6 +125,11 @@ class MeasurementTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(tools([commands[name]["command"]]), tools_used)
 
+    def test_wrapped_command_with_a_chained_command(self):
+        self.assertEqual(tools(["/bin/bash -lc 'rg x | head'"]), ["rg", "head"])
+        # Not a single wrapped string: the chained command must not be dropped.
+        self.assertIn("bs-cargo", tools(["bash -lc 'rg x' && scripts/chores/bin/bs-cargo test"]))
+
 
 class CallerTests(unittest.TestCase):
     def setUp(self):
@@ -159,6 +164,41 @@ class CallerTests(unittest.TestCase):
         claude = self.repo("linux/claude/MS0-r")
         found = caller({"CLAUDE_CODE_SESSION_ID": "70087fcb-5f18-4d93-aa67-cfe4c983d8f9"}, claude)
         self.assertEqual((found["job_id"], found["agent"]), ("70087fcb-5f18-4d93-aa67-cfe4c983d8f9", "opus"))
+
+    def test_inner_session_under_an_outer_orchestrator(self):
+        name, _, meta = (FIXTURES / "agy-env.txt").read_text(encoding="utf-8").strip().partition("=")
+        session = "70087fcb-5f18-4d93-aa67-cfe4c983d8f9"
+        thread = "01a2823f-d65a-7152-a35e-b07f1eb213ac"
+        # An agy lead launched a Claude job: both sessions are in the environment.
+        claude = self.repo("linux/claude/MS0-r")
+        found = caller({name: meta, "CLAUDE_CODE_SESSION_ID": session}, claude)
+        self.assertEqual((found["job_id"], found["job_source"], found["agent"]),
+                         (session, "CLAUDE_CODE_SESSION_ID", "opus"))
+        # A Codex session launched a Claude job.
+        found = caller({"CODEX_THREAD_ID": thread, "CLAUDE_CODE_SESSION_ID": session}, claude)
+        self.assertEqual((found["job_id"], found["agent"]), (session, "opus"))
+        # agy launched a Codex job on an astra branch.
+        astra = self.repo("linux/astra/AS-99-f")
+        found = caller({name: meta, "CODEX_THREAD_ID": thread}, astra)
+        self.assertEqual((found["job_id"], found["job_source"], found["agent"]), (thread, "CODEX_THREAD_ID", "astra"))
+
+    def test_branch_middle_segment_must_name_an_agent(self):
+        other = self.repo("fix/render/clippy")
+        session = "70087fcb-5f18-4d93-aa67-cfe4c983d8f9"
+        self.assertEqual(caller({"CLAUDE_CODE_SESSION_ID": session}, other),
+                         dict(job_id=session, job_source="CLAUDE_CODE_SESSION_ID", agent="opus",
+                              branch="fix/render/clippy"))
+        self.assertEqual(caller({}, other), dict(job_id="fix/render/clippy", job_source="branch",
+                                                 branch="fix/render/clippy"))
+        # CLI names map to ledger names.
+        found = caller({}, self.repo("linux/codex/CX-1-f"))
+        self.assertEqual(found["agent"], "astra")
+
+    def test_branch_is_read_each_call(self):
+        work = self.repo("linux/astra/AS-99-f")
+        self.assertEqual(caller({}, work)["agent"], "astra")
+        git(Path(work), "checkout", "-qb", "linux/neon/NX-1-f")
+        self.assertEqual(caller({}, work)["agent"], "neon")
 
     def test_nothing_known(self):
         plain = self.root / "plain"

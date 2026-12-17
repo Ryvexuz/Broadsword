@@ -7,11 +7,14 @@ from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import re
+import shlex
 from statistics import median
-from typing import Any
+import subprocess
+from typing import Any, NamedTuple
 
 from ._common import ChoreResult, LOG_HELP, Location, Run, cli, header
 from ._ledger import source_hash
+from ._ranges import RESAMPLES, SMALL, Range, bootstrap, median_range, rate_difference, wilson
 from .usage import LIVE_TARGET
 from ._reports import REVIEW, Folded, fold, ledger, report
 
@@ -129,31 +132,103 @@ _MEASURES: list[tuple[str, Callable[[dict[str, Any]], Any], str]] = [
     ("cached", lambda r: (r.get("tokens") or {}).get("cached"), ",.0f"),
     ("output", lambda r: (r.get("tokens") or {}).get("output"), ",.0f"),
     ("turns", lambda r: r.get("turns"), ",.1f"), ("wall_s", lambda r: r.get("wall_s"), ",.1f")]
+_FORMATS = {name: fmt for name, _, fmt in _MEASURES} | {"success": ".1%", "per_success": ",.0f"}
+_COLUMNS = [name for name, _, _ in _MEASURES] + ["success", "per_success"]
+_DELTAS = ["tokens", "uncached", "turns", "wall_s", "success", "per_success"]
+_RANGES = (f"Brackets give 95% ranges. Medians use the distribution-free order-statistic range, success "
+           f"uses the Wilson interval, and tokens per success and every delta (except success, which uses "
+           f"Newcombe's interval) use a bootstrap of {RESAMPLES} resamples from a fixed seed, so a ledger "
+           f"always gives the same report. Fewer than {SMALL} values give no 95% range and show "
+           f"[n<{SMALL}]: such a figure is inconclusive, not a result.")
 
 
-def _summary(rows: list[dict[str, Any]]) -> dict[str, float | None]:
-    result: dict[str, float | None] = {}
+class _Measure(NamedTuple):
+    value: float | None
+    range: Range | None
+    sample: list[Any]
+
+
+def _numbers(rows: list[dict[str, Any]], value: Callable[[dict[str, Any]], Any]) -> list[float]:
+    return [v for v in map(value, rows) if isinstance(v, (int, float)) and not isinstance(v, bool)]
+
+
+def _pairs(rows: list[dict[str, Any]]) -> list[tuple[int, bool]]:
+    """(tokens, succeeded) of rows with both known: tokens per success uses one set of rows."""
+    return [(t, o) for t, o in ((_tokens(r), _outcome(r)) for r in rows) if t is not None and o is not None]
+
+
+def _per_success(pairs: list[tuple[int, bool]]) -> float | None:
+    wins = sum(o for _, o in pairs)
+    return sum(t for t, _ in pairs) / wins if wins else None
+
+
+def _per_success_gap(used: list[tuple[int, bool]], other: list[tuple[int, bool]]) -> float | None:
+    a, b = _per_success(used), _per_success(other)
+    return None if a is None or b is None else a - b
+
+
+def _median_gap(used: list[float], other: list[float]) -> float:
+    return median(used) - median(other)
+
+
+def _summary(rows: list[dict[str, Any]]) -> dict[str, _Measure]:
+    result = {}
     for name, value, _ in _MEASURES:
-        values = [v for v in map(value, rows) if isinstance(v, (int, float)) and not isinstance(v, bool)]
-        result[name] = median(values) if values else None
+        values = _numbers(rows, value)
+        result[name] = _Measure(median(values) if values else None, median_range(values), values)
     outcomes = [o for o in map(_outcome, rows) if o is not None]
-    result["success"] = sum(outcomes) / len(outcomes) if outcomes else None
-    tokens = [t for t, o in ((_tokens(r), _outcome(r)) for r in rows) if t is not None and o is not None]
-    result["per_success"] = sum(tokens) / sum(outcomes) if tokens and sum(outcomes) else None
+    result["success"] = _Measure(sum(outcomes) / len(outcomes) if outcomes else None,
+                                 wilson(sum(outcomes), len(outcomes)), outcomes)
+    pairs = _pairs(rows)
+    result["per_success"] = _Measure(_per_success(pairs), bootstrap(_per_success, pairs), pairs)
     return result
 
 
-def _cells(stats: dict[str, float | None]) -> list[str]:
-    cells = [format(stats[name], fmt) if stats[name] is not None else "—" for name, _, fmt in _MEASURES]
-    cells.append(f"{stats['success']:.1%}" if stats["success"] is not None else "—")
-    return cells
+def _span(span: Range | None, n: int, fmt: str) -> str:
+    if span:
+        return f" [{format(span[0], fmt)} to {format(span[1], fmt)}]"
+    return f" [n<{SMALL}]" if n < SMALL else " [no range]"
 
 
-def _delta(used: float | None, other: float | None, fmt: str) -> str:
-    if used is None or other is None:
-        return "—"
-    text = format(used - other, "+" + fmt)
-    return f"{text} ({(used - other) / other:+.1%})" if other else text
+def _cells(stats: dict[str, _Measure]) -> list[str]:
+    return ["—" if m.value is None else format(m.value, _FORMATS[name]) + _span(m.range, len(m.sample), _FORMATS[name])
+            for name, m in ((name, stats[name]) for name in _COLUMNS)]
+
+
+def _difference(name: str, used: dict[str, _Measure], other: dict[str, _Measure]) -> tuple[str, Range | None]:
+    """Used minus not used, with its 95% range."""
+    a, b = used[name], other[name]
+    if a.value is None or b.value is None:
+        return "—", None
+    gap = a.value - b.value
+    if name == "success":
+        span = rate_difference(sum(a.sample), len(a.sample), sum(b.sample), len(b.sample))
+        if span is None:
+            return "—", None
+        return f"{gap * 100:+.1f} pp [{span[0] * 100:+.1f} to {span[1] * 100:+.1f}]", span
+    if name == "per_success":
+        span = bootstrap(_per_success_gap, a.sample, b.sample)
+    else:
+        span = bootstrap(_median_gap, a.sample, b.sample)
+    fmt = "+" + _FORMATS[name]
+    text = format(gap, fmt) + (f" ({gap / b.value:+.1%})" if b.value else "")
+    return text + _span(span, min(len(a.sample), len(b.sample)), fmt), span
+
+
+def _read(used: dict[str, _Measure], other: dict[str, _Measure], spans: dict[str, Range | None]) -> str:
+    """Plain reading of tokens per success (the ledger's headline measure) and success."""
+    if min(len(used["per_success"].sample), len(other["per_success"].sample)) < SMALL:
+        return f"inconclusive: under {SMALL} jobs with tokens and outcome in an arm"
+    span = spans["per_success"]
+    if span is None:
+        return "inconclusive: no range for tokens per success"
+    text = ("fewer tokens per success when used" if span[1] < 0 else
+            "more tokens per success when used" if span[0] > 0 else
+            "inconclusive: tokens per success range includes 0")
+    rate = spans["success"]
+    if rate and (rate[0] > 0 or rate[1] < 0):
+        text += "; success " + ("higher" if rate[0] > 0 else "lower") + " when used"
+    return text
 
 
 def _agent_job(row: dict[str, Any]) -> bool:
@@ -190,13 +265,20 @@ def _within(row: dict[str, Any], start: datetime | None, end: datetime | None) -
     return (start is None or stamp >= start) and (end is None or stamp < end)
 
 
+def _stratum(row: dict[str, Any]) -> tuple[str, str]:
+    return fold(row.get("chore_type")) or "unknown", fold(row.get("agent")) or "—"
+
+
+_MEDIAN_HEADS = ("Median tokens | Median uncached | Median cached | Median output | Median turns "
+                 "| Median wall (s) | Success | Tokens per success")
+
+
 def _window(rows: list[dict[str, Any]], start: datetime | None, end: datetime | None) -> list[str]:
     jobs = [r for r in rows if _agent_job(r) and _within(r, start, end)]
     groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     names: dict[str, str] = {}
     for row in jobs:
-        kind = fold(row.get("chore_type")) or "unknown"
-        agent = fold(row.get("agent")) or "—"
+        kind, agent = _stratum(row)
         names.setdefault(kind, row.get("chore_type") or "unknown")
         groups[(kind, agent)].append(row)
         groups[(kind, "all")].append(row)
@@ -210,9 +292,10 @@ def _window(rows: list[dict[str, Any]], start: datetime | None, end: datetime | 
              f"Agent jobs (rows with token counts or scripts_called) from {span}, end exclusive. "
              "Chore types and agents group without regard to case. Tokens are input plus output; uncached "
              "is input minus cached; output already includes reasoning. Tokens per success is the sum of "
-             "known tokens over jobs with a known outcome divided by their successes.", "",
-             "| Chore | Agent | Jobs | Median tokens | Median uncached | Median cached | Median output "
-             "| Median turns | Median wall (s) | Success | Tokens per success |",
+             "tokens over jobs with both tokens and a known outcome, divided by those jobs' successes. "
+             "Rows that pool agents or chore types mix CLIs whose turns differ in meaning.", "",
+             _RANGES, "",
+             f"| Chore | Agent | Jobs | {_MEDIAN_HEADS} |",
              "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
     def order(key: tuple[str, str]) -> tuple[int, str, int, str]:
         kind, agent = key
@@ -222,9 +305,7 @@ def _window(rows: list[dict[str, Any]], start: datetime | None, end: datetime | 
             continue  # the single agent row already shows it
         if kind == "writer-*" and len({fold(r.get("chore_type")) for r in members}) < 2:
             continue  # the single writer type row already shows it
-        stats = _summary(members)
-        each = f"{stats['per_success']:,.0f}" if stats["per_success"] is not None else "—"
-        lines.append(f"| {names[kind]} | {agent} | {len(members)} | " + " | ".join(_cells(stats)) + f" | {each} |")
+        lines.append(f"| {names[kind]} | {agent} | {len(members)} | " + " | ".join(_cells(_summary(members))) + " |")
     return lines
 
 
@@ -237,6 +318,21 @@ def _load(value: Any) -> Any:
     return json.loads(text)
 
 
+def _commit_date(run: Run, repo: Location, commit: str) -> str | None:
+    """Committer date of commit in repo. None when repo lacks it (not fetched, or another
+    repository's commit): the stage then shows as pending and the run still succeeds."""
+    argv = ["git", "show", "-s", "--format=%cI", "--end-of-options", commit, "--"]
+    run.write(f"\n[stage landing] $ {shlex.join(argv)}")
+    try:
+        out = subprocess.run(argv, cwd=repo, capture_output=True, text=True, timeout=60,
+                             stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as exc:
+        run.write(str(exc))
+        return None
+    run.write((out.stdout + out.stderr).rstrip() + f"\n[stage landing] exit {out.returncode}")
+    return (out.stdout.strip() or None) if out.returncode == 0 else None
+
+
 def _stage_list(run: Run, repo: Location, stages: Any) -> list[dict[str, Any]]:
     data = _load(stages)
     if isinstance(data, dict):
@@ -244,18 +340,18 @@ def _stage_list(run: Run, repo: Location, stages: Any) -> list[dict[str, Any]]:
     if not isinstance(data, list) or not all(isinstance(s, dict) and s.get("stage") is not None for s in data):
         raise ValueError("stages: expected a list of objects with stage, commit, landed_at and marks")
     result = []
-    for spec in data:
+    for position, spec in enumerate(data):
         marks = spec.get("marks") or []
         if isinstance(marks, str):
             marks = [marks]
         landed = spec.get("landed_at")
         commit = spec.get("commit")
+        unresolved = False
         if not landed and commit:
-            out = run.command("stage landing", ["git", "show", "-s", "--format=%cI", str(commit), "--"],
-                              repo, separate=True)
-            landed = out.stdout.strip() or None if out.returncode == 0 else None
-        result.append(dict(spec, marks=[str(m) for m in marks], landed_at=landed,
-                           start=_stamp(landed) if landed else None))
+            landed = _commit_date(run, repo, str(commit))
+            unresolved = landed is None
+        result.append(dict(spec, marks=[str(m) for m in marks], landed_at=landed, unresolved=unresolved,
+                           position=position, start=_stamp(landed) if landed else None))
     result.sort(key=lambda s: (s["start"] is None, s["start"] or datetime.min.replace(tzinfo=timezone.utc)))
     return result
 
@@ -272,46 +368,67 @@ def _staged(run: Run, repo: Location, stages: Any, rows: list[dict[str, Any]],
             start: datetime | None, end: datetime | None) -> list[str]:
     plan = _stage_list(run, repo, stages)
     jobs = [r for r in rows if _agent_job(r) and _within(r, start, end)]
+    names: dict[str, str] = {}
+    for row in jobs:
+        names.setdefault(_stratum(row)[0], row.get("chore_type") or "unknown")
+    order = "; ".join(f"{s['stage']}" + (f" {s['name']}" if s.get("name") else "")
+                      for s in sorted(plan, key=lambda s: s["position"]))
     lines = ["", "## Staged rollout", "",
-             "Ideas and variations: [ideas-ledger.md](ideas-ledger.md). Each stage covers agent jobs from its "
-             "landing until the next stage lands, inside any window. Used means scripts_called names one "
-             "of the stage's marks; unknown means the row has no scripts_called (older rows, or no "
-             "transcript). A stage without marks, such as Stage 0 (measurement), is the baseline and has "
-             "no used split. Deltas are used minus not used.", "",
-             "| Stage | Commit | Landed | Group | Jobs | Median tokens | Median uncached | Median cached "
-             "| Median output | Median turns | Median wall (s) | Success | Δ tokens | Δ uncached | Δ turns "
-             "| Δ wall (s) | Δ success |",
-             "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
-    blank = ["—"] * 5
+             "Ideas, variations and the revised stage order with its reasons: [ideas-ledger.md](ideas-ledger.md) "
+             f"(Revised stage order). Stage order in this plan file: {order}.", "",
+             "Each stage covers agent jobs from its landing until the next stage lands, inside any window. "
+             "Rows are per chore type and agent, because CLIs count turns differently and job types differ "
+             "by an order of magnitude. Used means scripts_called names one of the stage's marks; unknown "
+             "means the row has no scripts_called (older rows, or no transcript). A stage without marks, "
+             "such as Stage 0 (measurement), is the baseline and has no used split. Deltas are used minus "
+             "not used within one chore type and agent; there is no pooled delta. Tokens per success is "
+             "the sum of tokens over jobs with both tokens and a known outcome, divided by their successes. "
+             "Pending means the stage has no landing yet; pending (commit not found) means its commit is "
+             "not in this repository.", "",
+             _RANGES, "",
+             f"| Stage | Commit | Landed | Chore | Agent | Group | Jobs | {_MEDIAN_HEADS} | Δ tokens "
+             "| Δ uncached | Δ turns | Δ wall (s) | Δ success | Δ tokens per success | Read |",
+             "|---|---|---|---|---|---|---:|" + "---:|" * 8 + "---:|" * 6 + "---|"]
+    none = ["—"] * len(_COLUMNS)
+    blank = ["—"] * (len(_DELTAS) + 1)
+    def line(head: str, kind: str, agent: str, label: str, group: list[Any], cells: list[str], tail: list[str]) -> str:
+        return " | ".join([head, kind, agent, label, str(len(group))] + cells + tail) + " |"
     for i, stage in enumerate(plan):
-        head = f"| {stage['stage']} | {str(stage.get('commit') or '—')[:12]} | {stage['landed_at'] or 'pending'}"
+        landed = stage["landed_at"] or ("pending (commit not found)" if stage["unresolved"] else "pending")
+        head = f"| {stage['stage']} | {str(stage.get('commit') or '—')[:12]} | {landed}"
         if stage["start"] is None:
-            lines.append(f"{head} | — | 0 | " + " | ".join(["—"] * 7) + " | " + " | ".join(blank) + " |")
+            lines.append(line(head, "—", "—", "—", [], none, blank))
             continue
         later = next((s["start"] for s in plan[i + 1:] if s["start"] and s["start"] > stage["start"]), None)
         members = [r for r in jobs if _within(r, stage["start"], later)]
         run.counts["staged_jobs"] = run.counts.get("staged_jobs", 0) + len(members)
-        if not stage["marks"]:
-            stats = _summary(members)
-            lines.append(f"{head} | baseline | {len(members)} | " + " | ".join(_cells(stats))
-                         + " | " + " | ".join(blank) + " |")
-            continue
-        split: dict[bool | None, list[dict[str, Any]]] = {True: [], False: [], None: []}
+        strata: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
         for row in members:
-            split[_uses(row, stage["marks"])].append(row)
-        used, other = _summary(split[True]), _summary(split[False])
-        deltas = [_delta(used[n], other[n], f) for n, f in
-                  (("tokens", ",.0f"), ("uncached", ",.0f"), ("turns", ",.1f"), ("wall_s", ",.1f"))]
-        if used["success"] is not None and other["success"] is not None:
-            deltas.append(f"{(used['success'] - other['success']) * 100:+.1f} pp")
-        else:
-            deltas.append("—")
-        for label, group, cells in (("used", split[True], deltas), ("not used", split[False], blank),
-                                    ("unknown", split[None], blank)):
-            if label == "unknown" and not group:
+            strata[_stratum(row)].append(row)
+        if not strata:
+            lines.append(line(head, "—", "—", "baseline" if not stage["marks"] else "—", [], none, blank))
+        for (kind, agent), group in sorted(strata.items()):
+            if not stage["marks"]:
+                lines.append(line(head, names[kind], agent, "baseline", group, _cells(_summary(group)), blank))
                 continue
-            lines.append(f"{head} | {label} | {len(group)} | " + " | ".join(_cells(_summary(group)))
-                         + " | " + " | ".join(cells) + " |")
+            split: dict[bool | None, list[dict[str, Any]]] = {True: [], False: [], None: []}
+            for row in group:
+                split[_uses(row, stage["marks"])].append(row)
+            used, other = _summary(split[True]), _summary(split[False])
+            tail = blank[:-1] + ["inconclusive: an arm has no jobs"]
+            if split[True] and split[False]:
+                spans: dict[str, Range | None] = {}
+                texts = []
+                for name in _DELTAS:
+                    text, spans[name] = _difference(name, used, other)
+                    texts.append(text)
+                tail = texts + [_read(used, other, spans)]
+            lines.append(line(head, names[kind], agent, "used", split[True], _cells(used), tail))
+            lines.append(line(head, names[kind], agent, "not used", split[False], _cells(other), blank))
+            if split[None]:
+                lines.append(line(head, names[kind], agent, "unknown", split[None], _cells(_summary(split[None])), blank))
+        if not stage["marks"] and len(strata) > 1:
+            lines.append(line(head, "all agent jobs", "all", "baseline", members, _cells(_summary(members)), blank))
     return lines
 
 
@@ -321,13 +438,14 @@ def _staged(run: Run, repo: Location, stages: Any, rows: list[dict[str, Any]],
         landed="Override chore types with ISO dates or timestamps in a JSON object or JSON file.",
         output="Markdown destination.",
         since="Window start (ISO date or timestamp, naive means UTC). Adds a Window section with medians "
-        "by chore type and agent, and limits the Staged rollout section.",
+        "by chore type and agent with 95% ranges, and limits the Staged rollout section.",
         until="Window end, exclusive. Same format as since.",
         window="Window length such as 4h, 90m or 1d. Counts back from until (default now), or forward from since.",
         stages="Staged rollout plan: a JSON list, or an object with a stages list, inline or in a file. "
         "Each stage has stage, commit, landed_at (defaults to the commit date in repo) and marks: "
         "scripts_called names (such as find-repeats or python -m scripts.chores.ci) that show a job used it. "
-        "No marks makes a baseline row.",
+        "No marks makes a baseline row. Rows are per chore type and agent, with 95% ranges, "
+        "tokens per success and a plain reading; an unresolvable commit shows as pending.",
         log_dir=LOG_HELP)
 def scoreboard(*, target: Location | None = None, repo: Location = ".",
                landed: dict[str, str] | Location | None = None, output: Location = REVIEW + "/feed/scoreboard.md",
@@ -362,8 +480,9 @@ def scoreboard(*, target: Location | None = None, repo: Location = ".",
                  f"Excluded {duplicates} backfill copies by path or SHA-256. The ledger is unchanged.", "",
                  "| Chore | Landed | Period | Runs | Median wall (s) | Median tokens | Success |",
                  "|---|---|---|---:|---:|---:|---:|"]
+        overrides = {fold(k): v for k, v in (landed or {}).items()}
         for kind, jobs in sorted(groups.items()):
-            date = _landing(run, repo, kind, landed or {})
+            date = _landing(run, repo, fold(kind), overrides)
             if not date:
                 lines.append(_stats(kind, None, "Unsplit", jobs))
                 continue

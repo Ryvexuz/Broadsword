@@ -132,22 +132,24 @@ LIVE_TARGET = "Usage JSONL. Defaults to BS_USAGE_LOG or " + DEFAULT_TARGET + "."
 
 # CLI name -> ledger agent name, as in ARCHIVE. Branches look like linux/<agent>/<JOB>-<suffix>.
 _AGENTS = {"claude": ARCHIVE["Claude"][0], "codex": ARCHIVE["Codex"][0], "agy": ARCHIVE["agy"][0]}
-_BRANCHES: dict[str, str | None] = {}
+# Branch segments that name an agent: ledger names and CLI names.
+_KNOWN = set(_AGENTS) | set(_AGENTS.values())
 
 
 def _branch(cwd: str) -> str | None:
-    if cwd not in _BRANCHES:
-        try:
-            out = subprocess.run(["git", "symbolic-ref", "--short", "-q", "HEAD"], cwd=cwd, timeout=10,
-                                 capture_output=True, text=True, stdin=subprocess.DEVNULL)
-            _BRANCHES[cwd] = out.stdout.strip() if out.returncode == 0 and out.stdout.strip() else None
-        except (OSError, subprocess.SubprocessError):
-            _BRANCHES[cwd] = None
-    return _BRANCHES[cwd]
+    # Not cached: a long-lived caller may switch branches, and one git call is cheap.
+    try:
+        out = subprocess.run(["git", "symbolic-ref", "--short", "-q", "HEAD"], cwd=cwd, timeout=10,
+                             capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() else None
 
 
-def _session(env: dict[str, str]) -> tuple[str, str, str] | None:
-    """(cli, variable, id) of the agent session running this process, innermost CLI first."""
+def _sessions(env: dict[str, str]) -> list[tuple[str, str, str]]:
+    """(cli, variable, id) of every agent session in the environment. An orchestrating session's
+    variables leak into the jobs it launches, so more than one may be present."""
+    found = []
     meta = env.get("ANTIGRAVITY_SOURCE_METADATA")
     if meta:
         try:
@@ -155,32 +157,39 @@ def _session(env: dict[str, str]) -> tuple[str, str, str] | None:
             # Swarm members share the lead's rootConversationId, the agy job's conversation_id.
             conversation = data.get("rootConversationId") or data.get("conversationId") or data["tool"]["conversationId"]
             if isinstance(conversation, str) and conversation:
-                return "agy", "ANTIGRAVITY_SOURCE_METADATA", conversation
+                found.append(("agy", "ANTIGRAVITY_SOURCE_METADATA", conversation))
         except (ValueError, KeyError, TypeError, AttributeError):
             pass
     for cli_name, name in (("codex", "CODEX_THREAD_ID"), ("codex", "CODEX_SESSION_ID"),
                            ("claude", "CLAUDE_CODE_SESSION_ID")):
         if env.get(name):
-            return cli_name, name, env[name]
-    return None
+            found.append((cli_name, name, env[name]))
+    return found
+
+
+def _owner(branch: str | None) -> str | None:
+    """Ledger agent named by a linux/<agent>/<JOB> branch; None unless the segment is a known agent or CLI."""
+    match = re.fullmatch(r"[^/]+/([^/]+)/.+", branch or "")
+    segment = match[1].lower() if match else None
+    return _AGENTS.get(segment, segment) if segment in _KNOWN else None
 
 
 def caller(env: dict[str, str] | None = None, cwd: str | None = None) -> dict[str, str]:
     """Job and agent of the process calling a chore. job_id: BS_JOB_ID, then the agent's session
     (agy root conversation, Codex thread, Claude session), then the git branch of cwd. agent:
-    BS_JOB_AGENT, then the branch's agent segment, then the session's CLI. A session whose CLI
-    disagrees with the branch's agent is an outer orchestrator's and is ignored. Empty when unknown."""
+    BS_JOB_AGENT, then the branch's agent segment (a known agent or CLI name), then the session's
+    CLI. When the branch names an agent, the session of that agent's CLI is used and others (an
+    outer orchestrator's) are ignored. Without one, the first of agy, Codex, Claude is used. Empty when unknown."""
     env = dict(os.environ if env is None else env)
     found: dict[str, str] = {}
     branch = None
     if not env.get("BS_JOB_ID") or not env.get("BS_JOB_AGENT"):
         branch = _branch(cwd or os.getcwd())
-    owner = None
-    if branch and (match := re.fullmatch(r"[^/]+/([^/]+)/.+", branch)):
-        owner = _AGENTS.get(match[1].lower(), match[1].lower())
-    session = _session(env)
-    if session and owner and _AGENTS[session[0]] != owner:
-        session = None
+    owner = _owner(branch)
+    sessions = _sessions(env)
+    if owner:
+        sessions = [s for s in sessions if _AGENTS[s[0]] == owner]
+    session = sessions[0] if sessions else None
     if env.get("BS_JOB_ID"):
         found.update(job_id=env["BS_JOB_ID"], job_source="BS_JOB_ID")
     elif session:

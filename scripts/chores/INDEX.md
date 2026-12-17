@@ -448,10 +448,10 @@ Executable `scripts/chores/bin/scoreboard`
 | `repo` | `Location` | `'.'` | Broadsword checkout for git log. |
 | `landed` | `dict[str, str] \| Location \| None` | `None` | Override chore types with ISO dates or timestamps in a JSON object or JSON file. |
 | `output` | `Location` | `'~/Desktop/Broadsword/review/feed/scoreboard.md'` | Markdown destination. |
-| `since` | `str \| None` | `None` | Window start (ISO date or timestamp, naive means UTC). Adds a Window section with medians by chore type and agent, and limits the Staged rollout section. |
+| `since` | `str \| None` | `None` | Window start (ISO date or timestamp, naive means UTC). Adds a Window section with medians by chore type and agent with 95% ranges, and limits the Staged rollout section. |
 | `until` | `str \| None` | `None` | Window end, exclusive. Same format as since. |
 | `window` | `str \| None` | `None` | Window length such as 4h, 90m or 1d. Counts back from until (default now), or forward from since. |
-| `stages` | `list[Any] \| dict[str, Any] \| Location \| None` | `None` | Staged rollout plan: a JSON list, or an object with a stages list, inline or in a file. Each stage has stage, commit, landed_at (defaults to the commit date in repo) and marks: scripts_called names (such as find-repeats or python -m scripts.chores.ci) that show a job used it. No marks makes a baseline row. |
+| `stages` | `list[Any] \| dict[str, Any] \| Location \| None` | `None` | Staged rollout plan: a JSON list, or an object with a stages list, inline or in a file. Each stage has stage, commit, landed_at (defaults to the commit date in repo) and marks: scripts_called names (such as find-repeats or python -m scripts.chores.ci) that show a job used it. No marks makes a baseline row. Rows are per chore type and agent, with 95% ranges, tokens per success and a plain reading; an unresolvable commit shows as pending. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
 
 ## test_failure_summary

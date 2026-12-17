@@ -111,9 +111,11 @@ def simple_commands(raw: str, functions: set[str] | None = None) -> Iterator[lis
     functions = set() if functions is None else functions
     if re.match(r"^(?:/\S*/)?(?:ba|z)?sh -\w*c ", raw):
         try:
-            raw = shlex.split(raw)[2]  # Codex wraps commands in bash -lc '...'
-        except (ValueError, IndexError):
-            pass
+            parts = shlex.split(raw)
+        except ValueError:
+            parts = []
+        if len(parts) == 3:  # Codex wraps commands in bash -lc '...'; anything chained after stays
+            raw = parts[2]
     raw = re.sub(r"(?ms)<<-?\s*['\"]?(\w+)['\"]?([^\n]*)\n.*?^\s*\1\s*$", r"\2", raw)  # heredoc bodies
     raw = raw.replace("\\\n", " ")
     lex = shlex.shlex(raw, posix=True, punctuation_chars="();<>|&\n")

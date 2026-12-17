@@ -46,7 +46,7 @@ def _claude_session(data: dict[str, Any]) -> dict[str, Any]:
     total_cost_usd cover the session. Wall time then needs the .start marker."""
     models = data.get("modelUsage")
     index = data.get("result_index")
-    if not isinstance(index, int) or index <= 0 or not isinstance(models, dict) or not models:
+    if type(index) is not int or index <= 0 or not isinstance(models, dict) or not models:
         return data
     names = dict(input_tokens="inputTokens", output_tokens="outputTokens",
                  cache_read_input_tokens="cacheReadInputTokens",
