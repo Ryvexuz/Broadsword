@@ -465,12 +465,15 @@ _RUST_FAIL_LINE_RE = re.compile(r"^test (.+?) \.\.\. FAILED$")
 _RUST_COMPILE_ERR_RE = re.compile(r"^error\[(E\d+)\]:\s*(.*)$")
 
 
-def capture_failure_headings(text: str, *, max_headings: int = 64) -> list[dict[str, object]]:
-    """Extract failing test IDs and compiler errors with 1-based normalized line numbers before truncation."""
-    cleaned = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "")
-    headings: list[dict[str, object]] = []
+def _capture_failure_headings_with_offsets(text: str, *, max_headings: int = 64) -> list[tuple[dict[str, object], int]]:
+    """Extract failing test IDs and compiler errors with 1-based line numbers and raw char offsets."""
+    headings: list[tuple[dict[str, object], int]] = []
     seen: set[tuple[str, int]] = set()
-    for lineno, raw_line in enumerate(cleaned.splitlines(), 1):
+    offset = 0
+    for lineno, raw_chunk in enumerate(text.splitlines(keepends=True), 1):
+        raw_line = raw_chunk.rstrip("\r\n")
+        if lineno == 1:
+            raw_line = raw_line.lstrip("\ufeff")
         line = _ACTIONS_TS_RE.sub("", _ANSI_RE.sub("", raw_line))
         tid: str | None = None
         if m := _PY_FAIL_HEAD_RE.match(line):
@@ -481,10 +484,16 @@ def capture_failure_headings(text: str, *, max_headings: int = 64) -> list[dict[
             tid = f"error[{m.group(1)}]"
         if tid is not None and (tid, lineno) not in seen:
             seen.add((tid, lineno))
-            headings.append({"id": tid, "line": lineno, "heading": line.strip()})
+            headings.append(({"id": tid, "line": lineno, "heading": line.strip()}, offset))
             if len(headings) >= max_headings:
                 break
+        offset += len(raw_chunk)
     return headings
+
+
+def capture_failure_headings(text: str, *, max_headings: int = 64) -> list[dict[str, object]]:
+    """Extract failing test IDs and compiler errors with 1-based normalized line numbers before truncation."""
+    return [h for h, _ in _capture_failure_headings_with_offsets(text, max_headings=max_headings)]
 
 
 def truncate_tail(text: str, limit: int) -> str:
@@ -501,16 +510,65 @@ def truncate_tail_with_headings(
     capture_headings: bool = False,
     max_headings: int = 64,
 ) -> str:
-    """Opt-in helper: preserve failure headings/IDs from full text before `truncate_tail`."""
-    tail = truncate_tail(text, limit)
+    """Opt-in helper: preserve dropped failure headings within `limit` chars without duplicating tail headings."""
     if not capture_headings or limit <= 0 or len(text) <= limit:
-        return tail
-    headings = capture_failure_headings(text, max_headings=max_headings)
-    if not headings:
-        return tail
-    lines = [f"[failure headings captured before truncation: {len(headings)}]"]
-    lines.extend(f"L{h['line']}: {h['heading']}" for h in headings)
-    return "\n".join(lines) + "\n" + tail
+        return truncate_tail(text, limit)
+    all_headings = _capture_failure_headings_with_offsets(text, max_headings=max_headings)
+    if not all_headings:
+        return truncate_tail(text, limit)
+
+    total = len(text)
+    total_headings = len(all_headings)
+
+    def _banner(shown: int) -> str:
+        return f"[tool result truncated: only the last {shown} of {total} characters are shown]\n"
+
+    # Iterate to a fixed point so headings pushed out of the tail by the header
+    # are included once in the header and headings still intact in the tail are never duplicated.
+    tail_budget = max(0, limit - len(_banner(limit)))
+    dropped: list[dict[str, object]] = []
+    header_block = ""
+    for _ in range(total_headings + 2):
+        tail_start = total - tail_budget
+        new_dropped = [h for h, off in all_headings if off < tail_start]
+        if not new_dropped:
+            return truncate_tail(text, limit)
+        title = f"[failure headings captured before truncation: {len(new_dropped)} of {total_headings}]"
+        lines = [title, *(f"L{h['line']}: {h['heading']}" for h in new_dropped)]
+        header_block = "\n".join(lines) + "\n"
+        banner_len = len(_banner(tail_budget))
+        next_budget = limit - len(header_block) - banner_len
+        if next_budget < 0:
+            # Budget is smaller than the full heading header + banner; trim header lines to fit <= limit.
+            kept_lines: list[str] = [title]
+            used = len(title) + 1
+            for entry in lines[1:]:
+                if used + len(entry) + 1 <= limit:
+                    kept_lines.append(entry)
+                    used += len(entry) + 1
+                else:
+                    break
+            fitted = "\n".join(kept_lines)
+            return fitted[:limit]
+        # Recompute with exact banner length for next_budget.
+        exact_banner = _banner(next_budget)
+        exact_budget = max(0, limit - len(header_block) - len(exact_banner))
+        if new_dropped == dropped and exact_budget == tail_budget:
+            tail_budget = exact_budget
+            break
+        dropped = new_dropped
+        tail_budget = exact_budget
+
+    banner = _banner(tail_budget)
+    tail_slice = text[-tail_budget:] if tail_budget > 0 else ""
+    result = header_block + banner + tail_slice
+    if len(result) > limit:
+        overflow = len(result) - limit
+        tail_budget = max(0, tail_budget - overflow)
+        banner = _banner(tail_budget)
+        tail_slice = text[-tail_budget:] if tail_budget > 0 else ""
+        result = (header_block + banner + tail_slice)[:limit]
+    return result
 
 
 def preview(text: str, head: int = 5, tail: int = 5) -> str:

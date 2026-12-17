@@ -619,23 +619,71 @@ class Units(unittest.TestCase):
         self.assertFalse(oc.build_parser().get_default("capture_failure_headings"))
         repo_root = Path(__file__).resolve().parents[1]
         failed_gz = repo_root / "scripts" / "chores" / "fixtures" / "ppm" / "ci" / "49478411107_152315582581_python-scripts.log.gz"
+        import contextlib
         import gzip
+        import io
+        from types import SimpleNamespace
         full_text = gzip.decompress(failed_gz.read_bytes()).decode("utf-8", errors="replace")
         raw_tail = oc.truncate_tail(full_text, 20000)
         # Default helper call without capture_headings=True is identical to truncate_tail.
         self.assertEqual(oc.truncate_tail_with_headings(full_text, 20000), raw_tail)
-        # Raw 20k tail drops most of the 18 diagnostics; opt-in capture keeps all 18 with line refs.
+
+        # Verify plain 20k tail actually drops 14 of the 18 failure headings (only 4 survive).
         headings = oc.capture_failure_headings(full_text)
         self.assertEqual(len(headings), 18)
+        plain_surviving = [h for h in headings if h["heading"] in raw_tail]
+        self.assertEqual(len(plain_surviving), 4)
+
+        # Opt-in capture stays within limit, preserves all 18 headings, and never duplicates tail headings.
         preserved = oc.truncate_tail_with_headings(full_text, 20000, capture_headings=True)
-        self.assertIn("[failure headings captured before truncation: 18]", preserved)
+        self.assertLessEqual(len(preserved), 20000)
+        header_part, sep, tail_part = preserved.partition("[tool result truncated:")
+        self.assertTrue(sep)
+        self.assertIn("[failure headings captured before truncation:", header_part)
         for h in headings:
-            self.assertIn(f"L{h['line']}: {h['heading']}", preserved)
-        # Controlled Rust long panic (>25KB) also preserves failing test ID under 20k truncation.
+            in_header = f"L{h['line']}: {h['heading']}" in header_part
+            in_tail = h["heading"] in tail_part
+            self.assertTrue(in_header or in_tail, f"missing heading: {h}")
+            self.assertFalse(in_header and in_tail, f"duplicated heading in header and tail: {h}")
+
+        # Tight --max-tool-chars budget is still strictly enforced.
+        tight = oc.truncate_tail_with_headings(full_text, 300, capture_headings=True)
+        self.assertLessEqual(len(tight), 300)
+
+        # Controlled Rust long panic (>25KB): plain 20k tail drops the FAILED test line; opt-in keeps it within budget.
         long_panic = (repo_root / "scripts" / "chores" / "fixtures" / "ppm" / "rust" / "07_long_panic.log").read_text(encoding="utf-8")
+        self.assertNotIn("test tests::long_panic_test ... FAILED", oc.truncate_tail(long_panic, 20000))
         rust_preserved = oc.truncate_tail_with_headings(long_panic, 20000, capture_headings=True)
+        self.assertLessEqual(len(rust_preserved), 20000)
         self.assertIn("tests::long_panic_test", rust_preserved)
-        self.assertIn("[failure headings captured before truncation: 1]", rust_preserved)
+        self.assertIn("[failure headings captured before truncation: 1 of 1]", rust_preserved)
+
+        # Exercise run_tool_call directly with the flag off (default) vs on.
+        class _StubServer:
+            def call_tool(self, name, arguments):
+                return {"content": [{"type": "text", "text": full_text}], "isError": True, "structuredContent": {"exit_code": 1}}
+
+        call = {"id": "call_1", "type": "function", "function": {"name": "test", "arguments": "{}"}}
+
+        run_off = oc.Run()
+        msgs_off: list[dict] = []
+        args_off = SimpleNamespace(max_tool_chars=20000, capture_failure_headings=False)
+        with contextlib.redirect_stdout(io.StringIO()):
+            oc.run_tool_call(args_off, _StubServer(), {"test"}, run_off, msgs_off, call)
+        self.assertEqual(msgs_off[-1]["content"], raw_tail)
+        self.assertNotIn("failure_headings", run_off.events[-1])
+
+        run_on = oc.Run()
+        msgs_on: list[dict] = []
+        args_on = SimpleNamespace(max_tool_chars=20000, capture_failure_headings=True)
+        with contextlib.redirect_stdout(io.StringIO()):
+            oc.run_tool_call(args_on, _StubServer(), {"test"}, run_on, msgs_on, call)
+        tool_msg = msgs_on[-1]["content"]
+        self.assertLessEqual(len(tool_msg), 20000)
+        self.assertEqual(tool_msg, preserved)
+        self.assertEqual(len(run_on.events[-1]["failure_headings"]), 18)
+        for h in headings:
+            self.assertIn(h["heading"], tool_msg)
 
     def test_child_env_drops_by_value_and_by_key_suffix(self):
         oc._SECRETS.add("valuesecret-xyz")
