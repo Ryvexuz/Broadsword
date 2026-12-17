@@ -479,6 +479,47 @@ class LinuxNoticesTests(unittest.TestCase):
         self.sdk.package("evil-1-linux-x86_64", license="MIT WITH GPL-3.0-only")
         self.assert_fails("is GPL-named and not a reviewed exception")
 
+    # GAP3-03c (NR-G303b BLOCKING 1): an unknown exception must not hide the base term's check.
+    def test_unknown_exception_still_checks_gpl_and_lgpl_base_terms(self) -> None:
+        violating = [
+            ("GPL-3.0-only WITH GCC-exception-3.1", "dynamic"),
+            ("GPL-2.0-only WITH Classpath-exception-2.0", "dynamic"),
+            ("AGPL-3.0-only WITH foo", "dynamic"),
+            ("GPL-3.0-only WITH foo", "tool-process"),
+            ("LGPL-3.0-only WITH foo", "static"),
+            ("LGPL-2.1-only WITH foo", "static"),
+            ("LGPL-2.1-or-later WITH foo", "dynamic"),
+            ("GPL-3.0-only WITH foo OR LGPL-3.0-only WITH bar", "static"),
+            ("Zlib AND GPL-3.0-only WITH foo", "dynamic"),
+        ]
+        for expr, linkage in violating:
+            with self.subTest(expr=expr, linkage=linkage):
+                got_v, got_u = ln.classify_license("p", expr, linkage)
+                self.assertTrue(got_v, (expr, linkage, got_v, got_u))
+        # With the allowed linkage an allow-listed LGPL term is fine, but the unknown exception
+        # still needs review.
+        self.assertEqual(ln.classify_license("p", "LGPL-2.1-only WITH foo", "dynamic-lgpl"),
+                         ([], ["LGPL-2.1-only WITH foo"]))
+        # An unknown exception on an unknown term is reported once, as the whole label.
+        self.assertEqual(ln.classify_license("p", "Foo WITH bar", "dynamic"), ([], ["Foo WITH bar"]))
+        # Known exceptions keep working.
+        self.assertEqual(ln.classify_license("p", "Apache-2.0 WITH LLVM-exception", "dynamic"), ([], []))
+        self.sdk.package("gccrt-1-linux-x86_64", license="GPL-3.0-only WITH GCC-exception-3.1", linkage="dynamic")
+        self.assert_fails("GPL / non-allowlisted copyleft license 'GPL-3.0-only' is forbidden")
+        self.sdk.package("lgstatic-1-linux-x86_64", license="LGPL-2.1-only WITH foo", linkage="static")
+        self.assert_fails("static or non-dynamic LGPL is forbidden")
+
+    # GAP3-03c (NR-G303b NIT 1)
+    @unittest.skipUnless(CAN_SYMLINK, NO_SYMLINK)
+    def test_write_to_a_symlink_loop_is_a_clean_refusal(self) -> None:
+        self.sdk.package("zlib-1.4-linux-x86_64", license="Zlib")
+        loop = self.base / "loop.md"
+        os.symlink(loop, loop)
+        rc, out = self.run_tool("--write", str(loop))
+        self.assertEqual(rc, 2, out)
+        self.assertIn("is a symlink or junction", out)
+        self.assertTrue(loop.is_symlink())
+
     def test_include_texts_fence_outgrows_any_backtick_run(self) -> None:
         self.sdk.package("xz-5.8.5-linux-x86_64", license="0BSD",
                          files={"share/licenses/xz/COPYING": b"a ```` b\n`````\n"})

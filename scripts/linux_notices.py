@@ -157,7 +157,9 @@ def license_terms(expr: str) -> list[list[tuple[str, str | None]]]:
         for alt in re.split(r"\s+OR\s+", and_part.strip()):
             pieces = [x.strip() for x in re.split(r"\s+WITH\s+", alt.strip())]
             term = pieces[0]
-            # `A WITH` (empty exception) or `A WITH B WITH C` keep the raw tail so it is not accepted.
+            # A trailing `A WITH` has no whitespace after WITH once stripped, so it stays one piece
+            # and `A WITH` is an unknown term. `A WITH B WITH C` keeps the raw tail as the exception,
+            # which is not on KNOWN_EXCEPTIONS, so neither is accepted.
             exception = None if len(pieces) == 1 else " WITH ".join(pieces[1:])
             if term or exception is not None:
                 alts.append((term, exception))
@@ -179,13 +181,16 @@ def classify_license(pkg: str, expr: str, linkage: str) -> tuple[list[str], list
         accepted = False
         for term, exception in alts:
             label = term if exception is None else f"{term} WITH {exception}"
-            if exception is not None and exception not in KNOWN_EXCEPTIONS:
+            exception_ok = exception is None or exception in KNOWN_EXCEPTIONS
+            if not exception_ok:
                 if "GPL" in exception.upper():
                     problems.append(f"{pkg}: license exception {exception!r} in {label!r} is GPL-named "
                                     "and not a reviewed exception")
                 else:
                     unknown.append(label)
-                continue
+            # The base term is always checked: an unknown exception must never hide a GPL term
+            # or an LGPL term with the wrong linkage.
+            term_ok = False
             if not term:
                 unknown.append(label)
             elif term in native_deps.LGPL_LICENSES or "GPL" in term.upper():
@@ -198,11 +203,13 @@ def classify_license(pkg: str, expr: str, linkage: str) -> tuple[list[str], list
                 except native_deps.NativeDepsError as exc:
                     problems.append(str(exc))
                 else:
-                    accepted = True
+                    term_ok = True
             elif term in native_deps.PERMISSIVE_LICENSES:
-                accepted = True
+                term_ok = True
             else:
-                unknown.append(term)
+                unknown.append(term if exception_ok else label)
+            if term_ok and exception_ok:
+                accepted = True
         if accepted:
             continue
         # No alternative is acceptable: every GPL problem counts, and unknown terms need review.
@@ -514,7 +521,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.write:
         # Keep the unresolved path for writing; resolve only to compare with PROTECTED.
         dest = Path(os.path.abspath(args.write.expanduser()))
-        if dest.resolve() == PROTECTED.resolve():
+        try:
+            # Refuse links first so a symlink loop is a clean refusal, not a resolve() error.
+            _assert_safe_destination(dest)
+            same = dest.resolve() == PROTECTED.resolve()
+        except NoticeError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        except (OSError, RuntimeError) as exc:
+            print(f"error: cannot resolve {dest}: {exc}", file=sys.stderr)
+            return 2
+        if same:
             print(f"error: refusing to overwrite {PROTECTED.name}; write a separate file", file=sys.stderr)
             return 2
         try:
