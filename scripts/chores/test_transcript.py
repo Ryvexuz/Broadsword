@@ -231,6 +231,57 @@ class BehaviorTests(unittest.TestCase):
         self.assertEqual(classify("head -n 50")["targeted"], 0)  # stdin, not a file
         self.assertEqual(classify("python -m unittest discover -s scripts/chores")["build"], 1)
         self.assertEqual(classify("git -C repo log --oneline -3")["orient"], 1)
+        # Wrapped wait builtins and PowerShell's case-insensitive cmdlet names.
+        self.assertEqual(classify("time wait $pid")["wait"], 1)
+        self.assertEqual(classify("wait")["wait"], 1)
+        self.assertEqual(classify("get-content src/lib.rs")["whole"], 1)
+        self.assertEqual(classify("GET-CONTENT src/lib.rs -TotalCount 40")["targeted"], 1)
+        self.assertEqual(classify("get-childitem src")["orient"], 1)
+
+    def _write(self, path: Path, events: list) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
+        return path
+
+    def test_claude_full_miss_without_cache_read_field(self):
+        # The API may omit cache_read_input_tokens, or send null, on a request with no cache hit.
+        def assistant(n, usage):
+            return dict(type="assistant", timestamp=f"2026-12-17T06:0{n}:00Z",
+                        message=dict(id=f"msg_{n}", role="assistant", content=[], usage=usage))
+        events = [assistant(0, dict(input_tokens=10, cache_creation_input_tokens=20000, cache_read_input_tokens=0)),
+                  assistant(1, dict(input_tokens=10, cache_creation_input_tokens=20000)),
+                  assistant(2, dict(input_tokens=10, cache_creation_input_tokens=20000, cache_read_input_tokens=None)),
+                  assistant(3, dict(input_tokens=10, cache_creation_input_tokens=100, cache_read_input_tokens=20000)),
+                  assistant(4, {})]  # no usage: not counted as a miss
+        session = "0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b"
+        self._write(self.root / "claude" / "proj" / f"{session}.jsonl", events)
+        from ._transcript import claude_trace
+        trace = claude_trace(session, self.root / "claude")
+        self.assertEqual(trace["model_calls"], 5)
+        self.assertEqual(trace["cache_miss_full"], 2)  # requests 2 and 3; the first request never counts
+        self.assertEqual(trace["gap_before_s"], [60.0, 60.0])
+
+    def test_agy_zero_argument_tool_calls(self):
+        cid = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"
+        steps = [dict(type="PLANNER_RESPONSE", created_at="2026-12-17T06:00:00Z", input_tokens=5, cache_read_tokens=0,
+                      tool_calls=[dict(name="list_tasks", args=None), dict(name="swarm_status"),
+                                  dict(name="view_file", args=dict(AbsolutePath="/a", StartLine=1)),
+                                  dict(name="bad", args="text")])]
+        self._write(self.root / "agy" / cid / ".system_generated" / "logs" / "transcript_full.jsonl", steps)
+        from ._transcript import agy_trace
+        self.assertEqual(agy_trace(cid, self.root / "agy")["tool_calls"], 3)
+
+    def test_codex_patch_quoting_write_stdin_is_not_a_poll(self):
+        from ._behavior import Conversation
+        from ._transcript import _codex_rollout
+        def item(name, text):
+            return dict(type="response_item", payload=dict(type="custom_tool_call", name=name, input=text))
+        path = self._write(self.root / "rollout.jsonl", [
+            item("apply_patch", '*** Begin Patch\n+    elif name == "write_stdin(":\n*** End Patch'),
+            item("exec", 'write_stdin(session_id=3, chars="")\nwrite_stdin(session_id=3, chars="")')])
+        conv = Conversation()
+        _codex_rollout(path, conv, set())
+        self.assertEqual(conv.counts["wait_calls"], 2)
 
 
 class CallerTests(unittest.TestCase):

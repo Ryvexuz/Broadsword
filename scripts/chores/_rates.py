@@ -9,7 +9,13 @@ than by raw counts, which cached re-sends dominate. Output is left out (weight 0
 rate gives an `output` weight: output prices relative to input are not documented locally
 for every model, and output already has its own column. Cache writes count only where a
 rate gives `cache_write` (Claude) and the row has `tok_cache_write`; otherwise they stay in
-uncached input at weight 1.
+uncached input at weight 1. Claude defaults weight cache writes x2.0: Claude Code writes 1-hour
+caches (W5N.json has only cacheCreationEphemeral1hInputTokens), and the ledger's own cost_usd
+matches Opus 5.5 at cached x0.05 and writes x2.0 on 129 of 133 checkable Opus rows.
+
+A row has no cost-weighted value (None) when a count is negative, not a number, or a bool, or
+when input is less than cached plus cache writes: rows logged on Dec 15-16, before
+`tokens.input` included cached input, would otherwise come out negative.
 
 Rows use the ledger's `tokens` object (input includes cached input and, for Claude, cache
 writes). agy (Neon) rows therefore use the swarm lead's JSON usage, the same source as the
@@ -22,12 +28,16 @@ before the defaults below, so an override with the same `model` or `agent` repla
 default. Example:
 
     [{"model": "gpt-6", "cached": 0.25, "source": "provider price page, 2026-12-20"},
-     {"agent": "opus", "cached": 0.1, "cache_write": 2.0, "output": 5.0}]
+     {"agent": "opus", "cached": 0.05, "cache_write": 2.0, "output": 5.0}]
+
+A wrapper must be a list or {"rates": [...]}; anything else ({"rate": ...}, {"rates": null},
+{}, "", 0, false) is a ValueError, as are weights that are negative, NaN or infinite.
 """
 
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -39,23 +49,31 @@ _GEMINI3 = ("Google AI Studio context-caching docs (https://aistudio.google.com/
             "2026-12-16 by Idea/Lazlo: Gemini 3.x bills cached input at a 90% discount")
 _CLAUDE_TABLE = ("Claude API skill price table (cached 2026-11-03): Opus 5.5 $4 input, cache reads $0.20; "
                  "Sonnet 5.5 $2, cache reads $0.10; Fable 5.2 $8, cache reads $0.20 per MTok")
-_CLAUDE = ("Claude API skill prompt-caching notes: cache reads ~0.1x and 5-minute cache writes ~1.25x the "
-           "base input price (model not identified, so the generic multipliers)")
+_CLAUDE = ("Claude API skill prompt-caching notes: cache reads ~0.1x and 1-hour cache writes 2x the base "
+           "input price (model not identified, so the generic multipliers)")
+_WRITES = ("; cache writes x2.0 as 1-hour writes: W5N.json has only 1h cache creation, and the ledger's "
+           "cost_usd matches x2.0 on 129/133 checkable Opus rows (checked 2026-12-17)")
+_OPUS = (_CLAUDE_TABLE + _WRITES + ". Unversioned Opus names (claude-opus, opus, agent opus) are the "
+         "Broadsword launchers' Opus 5.5: their cost_usd matches the Opus 5.5 rates, not the generic ones")
 _CODEX = ("DEFAULT, not verified: no OpenAI/Codex price for gpt-6.3-astra in local docs. Assumes the 90% "
           "cached-input discount OpenAI has published for recent GPT models; override with a rates file")
 
 # Specific models first, then agent fallbacks for rows whose model names no version
-# ("gemini", "model"). Neon runs gemini-4-neon / gemini-4-neon-high; Astra runs Codex.
+# ("gemini", "claude-opus", "opus", "model"). Neon runs gemini-4-neon / gemini-4-neon-high;
+# Astra runs Codex; Opus launchers log "claude-opus" or "opus" for Opus 5.5. The "claude-opus"
+# prefix would also catch a versioned older Opus (none in the ledger); give it a rates override.
 DEFAULT_RATES: list[dict[str, Any]] = [
-    dict(model="claude-opus-5-5", cached=0.05, cache_write=1.25, source=_CLAUDE_TABLE),
-    dict(model="claude-sonnet-5-5", cached=0.05, cache_write=1.25, source=_CLAUDE_TABLE),
-    dict(model="claude-fable-5-2", cached=0.025, cache_write=1.25, source=_CLAUDE_TABLE),
-    dict(model="claude", cached=0.1, cache_write=1.25, source=_CLAUDE),
+    dict(model="claude-opus-5-5", cached=0.05, cache_write=2.0, source=_CLAUDE_TABLE + _WRITES),
+    dict(model="claude-sonnet-5-5", cached=0.05, cache_write=2.0, source=_CLAUDE_TABLE + _WRITES),
+    dict(model="claude-fable-5-2", cached=0.025, cache_write=2.0, source=_CLAUDE_TABLE + _WRITES),
+    dict(model="claude-opus", cached=0.05, cache_write=2.0, source=_OPUS),
+    dict(model="opus", cached=0.05, cache_write=2.0, source=_OPUS),
+    dict(model="claude", cached=0.1, cache_write=2.0, source=_CLAUDE),
     dict(model="gemini-4", cached=0.05, source=_GEMINI),
     dict(model="gemini-3", cached=0.1, source=_GEMINI3),
     dict(model="gpt", cached=0.1, source=_CODEX),
     dict(agent="neon", cached=0.05, source=_GEMINI + " (agent neon runs gemini-4-neon)"),
-    dict(agent="opus", cached=0.1, cache_write=1.25, source=_CLAUDE),
+    dict(agent="opus", cached=0.05, cache_write=2.0, source=_OPUS),
     dict(agent="astra", cached=0.1, source=_CODEX),
 ]
 
@@ -66,22 +84,27 @@ def _weight(entry: dict[str, Any], key: str) -> float | None:
     value = entry.get(key)
     if value is None:
         return None
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
-        raise ValueError(f"rates: {key} must be a number of at least 0, got {value!r}")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        raise ValueError(f"rates: {key} must be a finite number of at least 0, got {value!r}")
     return float(value)
 
 
 def rate_table(overrides: Any = None) -> list[dict[str, Any]]:
     """Overrides (list, {"rates": list}, JSON text or a JSON file path) before the defaults."""
+    if overrides is None:
+        return list(DEFAULT_RATES)
     data: Any = overrides
     if isinstance(data, (str, Path)):
         text = str(data)
+        if not text.strip():
+            raise ValueError("rates: empty rates option; give a JSON list, {\"rates\": [...]} or a file path")
         if not text.lstrip().startswith(("{", "[")):
             text = Path(data).expanduser().read_text(encoding="utf-8")
         data = json.loads(text)
     if isinstance(data, dict):
-        data = data.get("rates")
-    data = data or []
+        if set(data) != {"rates"}:
+            raise ValueError(f"rates: expected {{\"rates\": [...]}}, got keys {sorted(data)}")
+        data = data["rates"]
     if not isinstance(data, list) or not all(isinstance(e, dict) for e in data):
         raise ValueError("rates: expected a list of objects with model or agent, and cached")
     table = []
@@ -120,20 +143,32 @@ def label(entry: dict[str, Any]) -> str:
 
 
 def weighted(row: dict[str, Any], entry: dict[str, Any] | None) -> float | None:
-    """Cost-weighted tokens of one row, None without a rate or without input and cached counts."""
+    """Cost-weighted tokens of one row; None without a rate, without valid input and cached counts,
+    or on a legacy row whose input is less than cached plus cache writes."""
     usage = row.get("tokens") or {}
     total, cached = usage.get("input"), usage.get("cached")
-    if entry is None or not isinstance(total, (int, float)) or not isinstance(cached, (int, float)):
+    if entry is None or not _count(total) or not _count(cached):
         return None
     writes = row.get("tok_cache_write")
-    if entry.get("cache_write") is None or not isinstance(writes, (int, float)) or isinstance(writes, bool):
+    if entry.get("cache_write") is None or writes is None:
         writes = 0
-    value = total - cached - writes + cached * entry["cached"]
+    elif not _count(writes):
+        return None
+    uncached = total - cached - writes
+    if uncached < 0:
+        return None
+    value = uncached + cached * entry["cached"]
     if writes:
         value += writes * entry["cache_write"]
     if entry.get("output") is not None:
         output = usage.get("output")
-        if not isinstance(output, (int, float)):
+        if not _count(output):
             return None
         value += output * entry["output"]
     return float(value)
+
+
+def _count(value: Any) -> bool:
+    """A token count: a finite, non-negative int or float, not a bool."""
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) and value >= 0)

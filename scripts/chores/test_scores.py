@@ -13,7 +13,7 @@ if not __package__:  # `discover -s scripts/chores` without `-t scripts`; see _d
 
 from statistics import median
 
-from . import log_job, scoreboard
+from . import log_job, scoreboard, scores
 from ._common import Run
 from .scores import _overlap
 from ._rates import DEFAULT_RATES, match, rate_table, weighted
@@ -283,15 +283,15 @@ class RolloutTests(unittest.TestCase):
         self.assertIn("| writer-claude | opus | 1 | 0.0 [n<6] |", text)  # the behaviour table
         self.assertIn(("| all agent jobs", "all", "5"), table)
         # Cost-weighted: GAP-10 172,252.9 (agent neon) and GAP-06b (gemini-4-neon-high) 125,656 + 0.05 x
-        # 1,621,543 = 206,733.15. GAP-11 (agent opus, Claude defaults): 322 uncached + 505,545 cache
-        # writes x 1.25 + 21,081,722 cached x 0.1. OCIO2 (astra): 85,991 + 0.1 x 4,475,065.
+        # 1,621,543 = 206,733.15. GAP-11 (agent opus, Opus 5.5 defaults): 322 uncached + 505,545 cache
+        # writes x 2.0 + 21,081,722 cached x 0.05 = 2,065,498.1. OCIO2 (astra): 85,991 + 0.1 x 4,475,065.
         self.assertEqual(neon[14], "189,493 [n<6]")
         claude = table[("| writer-claude", "opus", "1")]
-        self.assertEqual(claude[14:16], ["2,740,425 [n<6]", "2,740,425 [n<6] |"])
+        self.assertEqual(claude[14:16], ["2,065,498 [n<6]", "2,065,498 [n<6] |"])
         self.assertEqual(table[("| implementation", "astra", "1")][14], "533,498 [n<6]")
         self.assertIn("agy (Neon) rows use tokens (the swarm lead's JSON usage)", text)
         self.assertIn("model gemini-4: cached x0.05, output excluded (Google AI Studio", text)
-        self.assertIn("agent opus: cached x0.1, cache writes x1.25, output excluded", text)
+        self.assertIn("agent opus: cached x0.05, cache writes x2, output excluded", text)
         self.assertNotIn("have no cost-weighted value", text.split("## Staged rollout")[0])
         # Overrides beat the defaults: Opus 5.5 rates with output x5 (inline), Gemini 3 for neon (file).
         rates = self.root / "rates.json"
@@ -311,7 +311,8 @@ class RolloutTests(unittest.TestCase):
         self.assertEqual(claude[14], "2,802,414 [n<6]")
         self.assertIn("output x5 (rates option)", alt)
         for bad in ([dict(agent="opus")], [dict(cached=0.1)], [dict(agent="opus", cached=-1)],
-                    [dict(agent="opus", cached=0.1, price=3)]):
+                    [dict(agent="opus", cached=0.1, price=3)], '{"rate": [{"agent": "opus", "cached": 0.1}]}',
+                    [dict(agent="opus", cached=float("nan"))]):
             result = scoreboard(target=self.target, repo=self.repo, output=self.out, log_dir=self.root,
                                 window="3h", rates=bad)
             self.assertFalse(result["ok"])
@@ -334,19 +335,34 @@ class RateTests(unittest.TestCase):
         table = rate_table()
         self.assertEqual(table, DEFAULT_RATES)
         cases = [("gemini-4-neon-high", "neon", 0.05), ("Gemini-4-Neon", "", 0.05), ("gemini-3.1-pro", "neon", 0.1),
-                 ("gemini", "neon", 0.05), ("claude-opus-5-5", "opus", 0.05), ("claude-opus", "opus", 0.1),
-                 ("claude-sonnet-5-5", "", 0.05), ("claude-fable-5-2", "", 0.025), ("gpt-6.3-astra-high", "astra", 0.1),
-                 ("model", "astra", 0.1), ("", "OPUS", 0.1)]
+                 ("gemini", "neon", 0.05), ("claude-opus-5-5", "opus", 0.05), ("claude-sonnet-5-5", "", 0.05),
+                 ("claude-fable-5-2", "", 0.025), ("gpt-6.3-astra-high", "astra", 0.1), ("model", "astra", 0.1),
+                 # The launchers' unversioned Opus names are Opus 5.5 (their cost_usd matches its rates).
+                 ("claude-opus", "opus", 0.05), ("opus", "opus", 0.05), ("opus", "", 0.05), ("", "OPUS", 0.05),
+                 ("claude-haiku-4-5", "", 0.1)]
         for model, agent, rate in cases:
             self.assertEqual(match(dict(model=model, agent=agent), table)["cached"], rate, (model, agent))
+        for model, agent in (("claude-opus", "opus"), ("opus", "opus"), ("claude-opus-5-5", ""), ("claude", "")):
+            self.assertEqual(match(dict(model=model, agent=agent), table)["cache_write"], 2.0, (model, agent))
         self.assertIsNone(match(dict(model="llama", agent="other"), table))
+
+    def test_default_rates_match_ledger_cost(self):
+        # Real launcher row (usage-log.jsonl, backlog-OP-G10, 2026-12-16): model "claude-opus", and the
+        # CLI's own cost_usd 0.8298096. Opus 5.5 is $4/MTok input and 5x that for output, so the default
+        # rates (cached x0.05, 1-hour writes x2.0) plus output x5 reproduce it; the old x0.1 / x1.25 do not.
+        row = dict(job_id="backlog-OP-G10", model="claude-opus", agent="opus", tok_cache_write=69031,
+                   tokens=dict(input=768069, cached=699008, output=6882), cost_usd=0.8298096)
+        cost = 4e-6 * (weighted(row, match(row, rate_table())) + 5 * 6882)
+        self.assertAlmostEqual(cost, row["cost_usd"], places=6)
+        old = dict(agent="opus", cached=0.1, cache_write=1.25, source="MS0d default")
+        self.assertGreater(abs(4e-6 * (weighted(row, old) + 5 * 6882) - row["cost_usd"]), 0.05)
 
     def test_weighted_tokens(self):
         table = rate_table()
         # Real ledger rows (usage-log.jsonl, 2026-12-16): Opus 5.5 with cache writes, Neon, Astra.
         opus = dict(model="claude-opus-5-5", agent="opus", tok_cache_write=49401,
                     tokens=dict(input=220472, cached=171059, output=10333))
-        self.assertAlmostEqual(weighted(opus, match(opus, table)), 12 + 49401 * 1.25 + 171059 * 0.05)
+        self.assertAlmostEqual(weighted(opus, match(opus, table)), 12 + 49401 * 2.0 + 171059 * 0.05)
         neon = dict(model="gemini-4-neon-high", agent="neon", tok_cache_write=None,
                     tokens=dict(input=9453168, cached=9000510, output=80474))
         self.assertAlmostEqual(weighted(neon, match(neon, table)), 452658 + 9000510 * 0.05)
@@ -360,6 +376,46 @@ class RateTests(unittest.TestCase):
         first = rate_table([dict(model="gemini-4", cached=0.5, output=2, source="test")])[0]
         self.assertEqual(match(neon, rate_table([first])), first)
         self.assertAlmostEqual(weighted(neon, first), 452658 + 9000510 * 0.5 + 80474 * 2)
+
+    def test_weighted_rejects_legacy_and_bad_counts(self):
+        table = rate_table()
+        # Real Dec 16 rows logged before tokens.input included cached input and cache writes.
+        legacy_opus = dict(job_id="dup-audit-OP-DUP1", model="opus", agent="opus", tok_cache_write=260620,
+                           tokens=dict(input=186, cached=13206228, output=52219))
+        self.assertIsNone(weighted(legacy_opus, match(legacy_opus, table)))
+        legacy_neon = dict(job_id="progress-ideas-neon", model="gemini-4-neon-high", agent="neon",
+                           tok_cache_write=None, tokens=dict(input=439517, cached=3357621, output=36819))
+        self.assertIsNone(weighted(legacy_neon, match(legacy_neon, table)))
+        self.assertIsNone(scores._uncached(legacy_neon))
+        self.assertEqual(scores._uncached(dict(tokens=dict(input=10, cached=10))), 0)
+        # Input that covers cached but not cached + writes is legacy too.
+        self.assertIsNone(weighted(dict(legacy_opus, tokens=dict(input=13206228, cached=13206228)),
+                                   match(legacy_opus, table)))
+        good = dict(model="gpt-6.3-astra", agent="astra", tok_cache_write=0,
+                    tokens=dict(input=516949, cached=487185, output=3205))
+        entry = match(good, table)
+        for tokens in (dict(input=-1, cached=0), dict(input=10, cached=-1), dict(input=True, cached=0),
+                       dict(input=10, cached=False), dict(input=float("nan"), cached=0)):
+            self.assertIsNone(weighted(dict(good, tokens=tokens), entry), tokens)
+        claude = dict(model="claude-opus-5-5", agent="opus", tokens=dict(input=10, cached=2, output=1))
+        for writes in (True, -3, "5"):
+            self.assertIsNone(weighted(dict(claude, tok_cache_write=writes), match(claude, table)), writes)
+        with_output = dict(entry, output=2.0)
+        for output in (-1, True, None):
+            self.assertIsNone(weighted(dict(good, tokens=dict(good["tokens"], output=output)), with_output))
+
+    def test_rate_table_rejects_malformed_overrides(self):
+        self.assertEqual(rate_table(None), DEFAULT_RATES)
+        self.assertEqual(rate_table([]), DEFAULT_RATES)
+        self.assertEqual(rate_table({"rates": []}), DEFAULT_RATES)
+        self.assertEqual(rate_table('{"rates": []}'), DEFAULT_RATES)
+        rate = dict(agent="opus", cached=0.1)
+        for bad in ({"rate": [rate]}, {"rates": None}, {}, "", "  ", 0, False, {"rates": [rate], "extra": 1},
+                    '{"rates": null}', "{}", '[{"agent": "opus", "cached": NaN}]', [dict(rate, cached=float("nan"))],
+                    [dict(rate, cache_write=float("inf"))], [dict(rate, output=-float("inf"))],
+                    [dict(rate, cached=True)]):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                rate_table(bad)
 
 
 class RangeTests(unittest.TestCase):

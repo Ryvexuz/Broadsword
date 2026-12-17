@@ -274,11 +274,11 @@ def _claude(path: Path, conv: Any = None) -> tuple[list[str], set[str]]:
         mid = str(message.get("id") or event.get("uuid"))
         if mid not in messages and conv is not None:
             usage = message.get("usage") if isinstance(message.get("usage"), dict) else {}
-            cached = usage.get("cache_read_input_tokens")
+            # An omitted or null cache_read_input_tokens is a full miss (0 cached), as for agy and Codex.
             conv.request(event.get("timestamp"),
                          sum(_int(usage.get(k)) for k in ("input_tokens", "cache_creation_input_tokens",
                                                           "cache_read_input_tokens")) if usage else None,
-                         cached if isinstance(cached, int) else None)
+                         _int(usage.get("cache_read_input_tokens")) if usage else None)
         if not last or last[0] != mid:
             last = [mid, False]
         messages.add(mid)
@@ -351,7 +351,11 @@ def agy_trace(conversation_id: str, agy_dir: Path) -> dict[str, Any] | None:
                              _int(step.get("cache_read_tokens")))
                 idle = not step.get("tool_calls")
                 for call in step.get("tool_calls") or ():
-                    args = call.get("args") if isinstance(call, dict) else None
+                    if not isinstance(call, dict):
+                        continue
+                    args = call.get("args")
+                    if args is None:
+                        args = {}  # a zero-argument tool call is still a tool call
                     if not isinstance(args, dict):
                         continue
                     name = str(call.get("name", ""))
@@ -439,7 +443,8 @@ def _codex_rollout(path: Path, conv: Any, responses: set[str]) -> None:
                 conv.trigger(event.get("timestamp"))
             elif ptype == "function_call" and payload.get("name") == "write_stdin":
                 conv.counts["wait_calls"] += 1
-            elif ptype == "custom_tool_call" and isinstance(payload.get("input"), str):
+            elif (ptype == "custom_tool_call" and payload.get("name") != "apply_patch"
+                  and isinstance(payload.get("input"), str)):  # a patch may quote write_stdin(
                 conv.counts["wait_calls"] += payload["input"].count("write_stdin(")
 
 

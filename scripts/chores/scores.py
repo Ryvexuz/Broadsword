@@ -113,7 +113,8 @@ def _tokens(row: dict[str, Any]) -> int | None:
 def _uncached(row: dict[str, Any]) -> int | None:
     usage = row.get("tokens") or {}
     if usage.get("input") is not None and usage.get("cached") is not None:
-        return usage["input"] - usage["cached"]
+        # Rows logged before tokens.input included cached input (Dec 15-16) have input < cached.
+        return usage["input"] - usage["cached"] if usage["input"] >= usage["cached"] else None
     return None
 
 
@@ -159,8 +160,8 @@ def _weight_note(jobs: list[dict[str, Any]]) -> str:
             "one agent only: rates differ by provider. Rates used: "
             + ("; ".join(_rates.label(e) for e in used.values()) or "none") + ".")
     if missing:
-        text += (f" {missing} job(s) have no cost-weighted value (no matching rate, or no input and cached "
-                 "counts); rates and defaults are in scripts/chores/_rates.py and the rates option overrides "
+        text += (f" {missing} job(s) have no cost-weighted value (no matching rate, no valid input and cached "
+                 "counts, or a Dec 15-16 row whose input does not include cached input); rates and defaults are in scripts/chores/_rates.py and the rates option overrides "
                  "them.")
     return text
 

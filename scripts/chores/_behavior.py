@@ -59,9 +59,9 @@ _BUILD = {"cargo", "bs-cargo", "cargo-nextest", "pytest", "py.test", "ctest", "m
 _BUILD_MODULES = {"pytest", "unittest", "scripts.chores.suite", "scripts.chores.cargo", "scripts.chores.sdk"}
 _BUILD_NAMES = re.compile(r"check_suite|pre_push_report|bs_cargo|sdk_build")
 _WAIT = {"sleep", "watch", "inotifywait", "pgrep", "wait-for", "wait_for"}
-_ORIENT = {"ls", "tree", "find", "fd", "pwd", "dir", "Get-ChildItem"}
+_ORIENT = {"ls", "tree", "find", "fd", "pwd", "dir", "get-childitem"}  # matched case-folded
 _ORIENT_GIT = {"status", "log", "branch", "remote", "rev-parse", "worktree", "ls-files"}
-_WHOLE = {"cat", "bat", "nl", "Get-Content", "gc"}
+_WHOLE = {"cat", "bat", "nl", "get-content", "gc"}  # matched case-folded (PowerShell)
 _RANGE = {"head", "tail", "sed", "awk"}
 
 
@@ -83,9 +83,9 @@ def _following(args: list[str]) -> bool:
 def _read(stage: list[str], name: str, later: list[str]) -> str | None:
     """'whole', 'targeted' or None for the first stage of a pipeline."""
     args = _args(shell.strip(stage))
-    if name in _WHOLE:
+    if name.lower() in _WHOLE:
         lower = [a.lower() for a in args]
-        if name in {"Get-Content", "gc"} and any(a in {"-totalcount", "-tail", "-head", "-first", "-last"}
+        if name.lower() in {"get-content", "gc"} and any(a in {"-totalcount", "-tail", "-head", "-first", "-last"}
                                                   for a in lower):
             return "targeted"
         files = [a for a in _files(args) if not a.startswith("-")]
@@ -111,7 +111,7 @@ def classify(raw: str) -> dict[str, int]:
         names = [shell.program(words) or "" for words in pipe]
         for words, name in zip(pipe, names):
             args = _args(shell.strip(words))
-            if (name in _WAIT or words[:1] == ["wait"] or (name == "tail" and _following(args))
+            if (name in _WAIT or shell.strip(words)[:1] == ["wait"] or (name == "tail" and _following(args))
                     or (name == "kill" and args[:1] == ["-0"]) or (name == "gh" and args[:2] == ["run", "watch"])):
                 out["wait"] = 1
             if (name in _BUILD or (name.startswith("python -m ") and name[10:] in _BUILD_MODULES)
@@ -121,7 +121,7 @@ def classify(raw: str) -> dict[str, int]:
                     or re.search(r"(?:^|[-_/])(?:build|test|check)[\w-]*\.(?:sh|ps1)$", name)
                     or any(_BUILD_NAMES.search(w) for w in words)):
                 out["build"] = 1
-            if (name in _ORIENT or (name == "git" and _git_sub(args) in _ORIENT_GIT)
+            if (name.lower() in _ORIENT or (name == "git" and _git_sub(args) in _ORIENT_GIT)
                     or (name == "rg" and "--files" in args)):
                 out["orient"] = 1
             if (name == "apply_patch" or (name == "sed" and any(a.startswith("-i") for a in args))
