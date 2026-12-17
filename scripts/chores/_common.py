@@ -27,6 +27,9 @@ LOCK_CONFLICT = "flock conflict (stale or unverifiable BS_HEAVY_LOCK_FD or inher
 _TRY_FLOCK = ["flock", "-n", "-E", "125"]
 LOCK_WAIT = "BS_LOCK_WAIT_S"  # Optional wait limit in seconds. Unset waits forever.
 LOCK_REPORT = "BS_LOCK_REPORT_S"  # Seconds between "still waiting" lines, default 30.
+# Set only by --detach (see _jobs.py): the first Run in the detached process logs to this exact
+# path, so the DETACHED line can name the log up front. Run pops it so children never inherit it.
+RUN_LOG = "BS_CHORES_RUN_LOG"
 
 
 class ChoreResult(TypedDict):
@@ -104,6 +107,10 @@ def cli(*functions: Chore) -> None:
     args = vars(parser.parse_args())
     fn = args.pop("function")
     result = fn(**args)
+    if args.get("detach"):
+        # --detach prints its compact handle lines, not JSON: 0 started, 125 could not start.
+        print("\n".join(result["key_lines"] or [result["summary"]]))
+        sys.exit(0 if result["ok"] else 125)
     print(json.dumps(result, ensure_ascii=True))
     if cli_exit_code(result):
         sys.exit(1)
@@ -327,6 +334,12 @@ def _holders(path: Location) -> tuple[list[int], str]:
     return pids, ("" if source == "holder" else source + " ") + "; ".join(shown) + more
 
 
+def resume_hint(path: Location) -> str:
+    """Key line after a run gives up on the lock: one blocking wait instead of rereading logs."""
+    shown = str(Path(path).expanduser().absolute())
+    return f'resume: wait_for(lock="{shown}") | wait-for --lock {shlex.quote(shown)}'
+
+
 def lock_wait_limit(value: float | None = None) -> float | None:
     """An explicit limit wins, then BS_LOCK_WAIT_S. None means wait forever (the default)."""
     source = "lock wait limit"
@@ -495,13 +508,27 @@ def diagnostic(output: str) -> str:
     return lines[-1][:300] if lines else ""
 
 
+def done(run: Run, summary: str) -> ChoreResult:
+    """Finish and end the log with "[done] <summary>", so wait_for(log=..., marker=r"^\\[done\\] ")
+    can tell a finished run. A failed run's summary starts "<step> failed | "."""
+    result = run.finish(summary)
+    run.write(f"[done] {result['summary']}")
+    return result
+
+
 class Run:
     def __init__(self, name: str, log_dir: Location | None):
         self.start = time.monotonic()
-        directory = Path(log_dir or os.getenv("BS_CHORES_LOG_DIR") or "~/.cache/bs-chores/logs").expanduser()
-        directory.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=directory, prefix=name + "-", suffix=".log", delete=False) as f:
-            self.path = Path(f.name).absolute()
+        fixed = os.environ.pop(RUN_LOG, None)
+        if fixed:
+            self.path = Path(fixed).absolute()
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.touch()
+        else:
+            directory = Path(log_dir or os.getenv("BS_CHORES_LOG_DIR") or "~/.cache/bs-chores/logs").expanduser()
+            directory.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=directory, prefix=name + "-", suffix=".log", delete=False) as f:
+                self.path = Path(f.name).absolute()
         self.counts: dict[str, int] = {}
         self.lines: list[str] = []
         self.failure = ""
@@ -555,9 +582,12 @@ class Run:
             detail = diagnostic(result.stderr or result.stdout)
             if result.returncode == 125 and not detail and argv[:len(_TRY_FLOCK)] == _TRY_FLOCK:
                 detail = LOCK_CONFLICT
-            elif result.returncode == 125 and not detail and wait is not None and wait.timed_out():
+            gave_up = result.returncode == 125 and not detail and wait is not None and wait.timed_out()
+            if gave_up:
                 detail = wait.give_up()
             self.fail(step, detail or f"exit {result.returncode}")
+            if gave_up:
+                self.lines.append(resume_hint(argv.path))
         return result
 
     def _communicate(self, proc: subprocess.Popen[bytes], argv: Sequence[str],

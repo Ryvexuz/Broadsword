@@ -13,7 +13,7 @@ if not __package__:  # `discover -s scripts/chores` without `-t scripts`; see _d
 
 from statistics import median
 
-from . import log_job, scoreboard, scores
+from . import log_job, scoreboard, scores, wait_for
 from ._common import Run
 from .scores import _overlap
 from ._rates import DEFAULT_RATES, match, rate_table, weighted
@@ -779,6 +779,36 @@ class LockWaitTests(unittest.TestCase):
         self.assertEqual(table[("| implementation", "neon")][11], "15.0 [n<6]")  # median of 30 and 0
         self.assertEqual(table[("| review", "opus")][11], "2.0 [n<6]")
         self.assertEqual(table[("| implementation", "astra")][11], "0.0 [n<6]")
+
+    def test_wait_for_rows_are_not_lock_wait(self):
+        """wait_for rows carry wait_s (time blocked on a build, pid or agy task) and no hold_s.
+        They must not add to the job's lock wait (NR-S1 finding 1)."""
+        self.lock_row("main", 2.0, BS_JOB_ID="OP-G10")
+        log = self.root / "build.log"
+        log.write_text("compiling\n")
+        with patch.dict(os.environ, BS_JOB_ID="OP-G10", BS_CHORES_JOB_DIR=str(self.root / "jobs")):
+            waited = wait_for(log=log, marker=r"^\[done\] ", timeout_s=1.2, log_dir=self.root)
+        self.assertEqual(waited["counts"]["code"], 75, waited)
+        rows = [json.loads(line) for line in self.target.read_text().splitlines()]
+        self.assertEqual([(r["chore_type"], r["job_id"]) for r in rows], [("cargo-test", "OP-G10"), ("wait_for", "OP-G10")])
+        self.assertGreaterEqual(rows[1]["wait_s"], 1.2)
+        self.assertIsNone(rows[1].get("hold_s"))
+        now = self.now
+        self.job("OP-G10.json", "OP-G10.json", "Opus", "review", now - 600, now + 300)
+        out = self.root / "scoreboard.md"
+        since = datetime.fromtimestamp(now - 3 * 3600, timezone.utc).isoformat()
+        result = scoreboard(target=self.target, repo=self.root / "main", output=out, log_dir=self.root,
+                            since=since, window="4h")
+        self.assertTrue(result["ok"], result)
+        main = out.read_text(encoding="utf-8").split("### Window: behaviour per job")[0]
+        table = {tuple(line.split(" | ")[:2]): line.split(" | ") for line in main.splitlines()
+                 if line.startswith("| ") and " | " in line}
+        self.assertEqual(table[("| review", "opus")][11], "2.0 [n<6]")
+        # Directly: the job copy sums only the bs-cargo row.
+        receipts = [json.loads(line) for line in self.target.read_text().splitlines()]
+        job = next(r for r in receipts if r.get("chore_type") == "review")
+        scored = scores._with_lock_wait([job], receipts)
+        self.assertEqual(scored[0][scores._LOCK], 2.0)
 
 
 class OverlapTests(unittest.TestCase):

@@ -1,0 +1,11 @@
+{
+ "id": "d983d531-e8b4-4031-9705-8bbc8c53efe0",
+ "recipient": "036a2ec7-8149-49cc-93cc-6265268fbf66",
+ "sender": "036a2ec7-8149-49cc-93cc-6265268fbf66/task-153",
+ "priority": "MESSAGE_PRIORITY_HIGH",
+ "timestamp": "2026-12-17T07:19:17.400794686Z",
+ "renderDetails": {
+  "messageTitle": "Run cad_single_truth E2E tests finished"
+ },
+ "content": "Task id \"036a2ec7-8149-49cc-93cc-6265268fbf66/task-153\" finished with result:\nDuration: 22s\nCommand exited with code 0.\n\nCommand output:\n{\"ok\": true, \"summary\": \"cargo-test | exit 0\", \"counts\": {\"phases\": 2, \"exit_code\": 0}, \"key_lines\": [\"compile exit 0 in 14.051s | wait 0.000s hold 14.051s\", \"run exit 0 in 7.565s\"], \"wall_s\": 21.6176, \"log_path\": \"/home/theobeast/.cache/bs-chores/logs/bs-cargo-jdbig7id.log\"}\r\n\nLog: file:///home/theobeast/.gemini/antigravity-cli/brain/036a2ec7-8149-49cc-93cc-6265268fbf66/.system_generated/tasks/task-153.log"
+}

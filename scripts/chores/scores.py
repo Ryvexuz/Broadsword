@@ -208,7 +208,7 @@ _LOCK_NOTE = ("Lock wait is the summed wait_s of bs-cargo and bs-lock rows attri
               "job_id equals the job's job_id or session_id (BS_JOB_ID, or the agent session that ran bs-cargo), "
               "or whose branch ends in the job id (linux/<agent>/<JOB>-r), with the same or no agent. Rows must "
               f"fall inside the job's run (finish minus wall time, plus {_SLACK_S:.0f} s either side) when the "
-              "job has a wall time; branch matches always need one. A job with no attributed rows counts 0 when "
+              "job has a wall time; branch matches always need one. wait_for rows are not lock wait and never count. A job with no attributed rows counts 0 when "
               "its scripts_called shows no locking tool (bs-cargo, bs-lock, check_suite and the like), and is "
               "unknown otherwise.")
 
@@ -225,8 +225,10 @@ def _branch_job(branch: str) -> str:
 def _with_lock_wait(rows: list[dict[str, Any]], receipts: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Agent job rows become copies with _LOCK set (see _LOCK_NOTE). receipts are the rows
     before cargo test phases are merged, so both phases' waits count."""
-    locks = [r for r in receipts if not _agent_job(r) and isinstance(r.get("wait_s"), (int, float))
-             and not isinstance(r.get("wait_s"), bool)]
+    # wait_for rows also carry wait_s, but it is time spent blocking on a target (a build, a pid, an
+    # agy task), not on the heavy lock: counting it would add whole build times as lock wait.
+    locks = [r for r in receipts if not _agent_job(r) and r.get("chore_type") != "wait_for"
+             and isinstance(r.get("wait_s"), (int, float)) and not isinstance(r.get("wait_s"), bool)]
     out = []
     for row in rows:
         if not _agent_job(row):

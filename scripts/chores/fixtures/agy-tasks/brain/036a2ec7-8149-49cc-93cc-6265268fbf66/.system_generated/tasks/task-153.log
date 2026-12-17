@@ -1,0 +1,1 @@
+{"ok": true, "summary": "cargo-test | exit 0", "counts": {"phases": 2, "exit_code": 0}, "key_lines": ["compile exit 0 in 14.051s | wait 0.000s hold 14.051s", "run exit 0 in 7.565s"], "wall_s": 21.6176, "log_path": "/home/theobeast/.cache/bs-chores/logs/bs-cargo-jdbig7id.log"}

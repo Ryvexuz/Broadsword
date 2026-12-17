@@ -6,15 +6,32 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from typing import Any
 
-from ._common import (ChoreResult, Location, LOCK, LOG_HELP, LOCK_HELP, PATH_HELP, WAIT_HELP, Run, cli, header,
-                      locked, lock_wait_limit)
+from ._common import (ChoreResult, Location, LOCK, LOG_HELP, LOCK_HELP, PATH_HELP, WAIT_HELP, Run, cli, done,
+                      header, locked, lock_wait_limit)
+from ._jobs import DETACH_HELP, launch
 
 _PARAMS = dict(worktree="Broadsword checkout.", target_dir="Override CARGO_TARGET_DIR.",
                stop_on_failure="Return after the first failed check.", lock=LOCK_HELP,
-               lock_path=PATH_HELP, log_dir=LOG_HELP, lock_wait_s=WAIT_HELP)
+               lock_path=PATH_HELP, log_dir=LOG_HELP, lock_wait_s=WAIT_HELP, detach=DETACH_HELP)
 _OUTPUT = ("Rust passed/failed/ignored, Python ran/failures/errors/skipped (combined and per suite). "
-           "Key lines show the first failure and both layout probes.")
+           "Key lines show the first failure and both layout probes. The log ends with \"[done] <summary>\". "
+           "A lock give-up adds a wait_for resume line. With detach, returns at once: summary "
+           "\"DETACHED | handle chk-xxxx | log <path>\" (pre-xxxx for pre_push_report), CLI exit 0.")
+
+
+def _detach(prefix: str, name: str, worktree: Location, options: dict[str, Any]) -> ChoreResult:
+    """Rerun this chore's CLI in a detached process with the same arguments (see _jobs.launch)."""
+    args = [name, str(worktree)]
+    for key, value in options.items():
+        flag = "--" + key.replace("_", "-")
+        if isinstance(value, bool):
+            args.append(flag if value else "--no-" + flag[2:])
+        elif value is not None:
+            args += [flag, str(value)]
+    return launch(prefix, "scripts.chores.suite", args, logs=options.get("log_dir"),
+                  lock_path=options["lock_path"] if options.get("lock") else None)
 
 
 def _steps() -> list[tuple[str, list[str]]]:
@@ -141,7 +158,7 @@ def _suite(run: Run, worktree: Location, steps: list[tuple[str, list[str]]],
         lock_wait_limit(lock_wait_s)  # Report a bad BS_LOCK_WAIT_S once, before any step.
     except ValueError as exc:
         run.fail("lock wait", str(exc))
-        return run.finish("0/0 checks run")
+        return done(run, "0/0 checks run")
     env = os.environ.copy()
     if target_dir is not None:
         env["CARGO_TARGET_DIR"] = os.fspath(target_dir)
@@ -168,7 +185,7 @@ def _suite(run: Run, worktree: Location, steps: list[tuple[str, list[str]]],
     if "python_ran" in c:
         summary += (f" | Python {c['python_ran']} ran, {c['python_failures']} failures, "
                     f"{c['python_errors']} errors, {c['python_skipped']} skipped")
-    return run.finish(summary)
+    return done(run, summary)
 
 
 @header(_OUTPUT + " Light mode adds light_changed and a key line naming the selected steps.",
@@ -180,8 +197,13 @@ def _suite(run: Run, worktree: Location, steps: list[tuple[str, list[str]]],
         base="Light mode diff base. Defaults to the merge base with origin/main.")
 def check_suite(worktree: Location, *, target_dir: Location | None = None, stop_on_failure: bool = False,
                 lock: bool = True, lock_path: Location = LOCK, log_dir: Location | None = None,
-                light: bool = False, base: str | None = None, lock_wait_s: float | None = None) -> ChoreResult:
+                light: bool = False, base: str | None = None, lock_wait_s: float | None = None,
+                detach: bool = False) -> ChoreResult:
     """Run fmt, Clippy, offline Rust tests and both isolated Python suites, or a light subset."""
+    if detach:
+        return _detach("chk", "check_suite", worktree, dict(
+            target_dir=target_dir, stop_on_failure=stop_on_failure, lock=lock, lock_path=lock_path,
+            log_dir=log_dir, light=light, base=base, lock_wait_s=lock_wait_s))
     run = Run("checks-light" if light else "checks", log_dir)
     if not light:
         return _suite(run, worktree, _steps(), target_dir, stop_on_failure, lock, lock_path, lock_wait_s)
@@ -204,8 +226,12 @@ def check_suite(worktree: Location, *, target_dir: Location | None = None, stop_
         covers=("git status",), **_PARAMS)
 def pre_push_report(worktree: Location, *, target_dir: Location | None = None, stop_on_failure: bool = False,
                     lock: bool = True, lock_path: Location = LOCK, log_dir: Location | None = None,
-                    lock_wait_s: float | None = None) -> ChoreResult:
+                    lock_wait_s: float | None = None, detach: bool = False) -> ChoreResult:
     """Include local Git status with the same checks, without pushing."""
+    if detach:
+        return _detach("pre", "pre_push_report", worktree, dict(
+            target_dir=target_dir, stop_on_failure=stop_on_failure, lock=lock, lock_path=lock_path,
+            log_dir=log_dir, lock_wait_s=lock_wait_s))
     run = Run("pre-push", log_dir)
     status = run.command("status", ["git", "status", "--porcelain=v2", "--branch"], worktree)
     if not status.returncode:
@@ -216,7 +242,7 @@ def pre_push_report(worktree: Location, *, target_dir: Location | None = None, s
         if match:
             run.counts.update(ahead=int(match[1]), behind=int(match[2]))
     elif stop_on_failure:
-        return run.finish("Git status")
+        return done(run, "Git status")
     return _suite(run, worktree, _steps(), target_dir, stop_on_failure, lock, lock_path, lock_wait_s)
 
 

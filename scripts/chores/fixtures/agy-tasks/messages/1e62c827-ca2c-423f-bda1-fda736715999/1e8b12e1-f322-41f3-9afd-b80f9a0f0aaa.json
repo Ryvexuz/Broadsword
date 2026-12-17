@@ -1,0 +1,12 @@
+{
+ "id": "1e8b12e1-f322-41f3-9afd-b80f9a0f0aaa",
+ "recipient": "1e62c827-ca2c-423f-bda1-fda736715999",
+ "sender": "1e62c827-ca2c-423f-bda1-fda736715999/task-122",
+ "priority": "MESSAGE_PRIORITY_LOW",
+ "timestamp": "2026-12-17T08:30:03.519178441Z",
+ "renderDetails": {
+  "messageTitle": "Run final image_studio_interactive, pen_input, and image_pbr_studio tests was canceled"
+ },
+ "hideFromUser": true,
+ "content": "Task id \"1e62c827-ca2c-423f-bda1-fda736715999/task-122\" was canceled with result:\nTool execution was canceled\nLog: file:///home/theobeast/.gemini/antigravity-cli/brain/1e62c827-ca2c-423f-bda1-fda736715999/.system_generated/tasks/task-122.log"
+}
