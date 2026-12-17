@@ -110,7 +110,7 @@ CLI `python -m scripts.chores.usage backfill`
 
 Run fmt, Clippy, offline Rust tests and both isolated Python suites, or a light subset.
 
-Rust passed/failed/ignored, Python ran/failures/errors/skipped (combined and per suite). Key lines show the first failure and both layout probes. Light mode adds light_changed and a key line naming the selected steps.
+Rust passed/failed/ignored, Python ran/failures/errors/skipped (combined and per suite). Key lines show the first failure and both layout probes. The log ends with "[done] <summary>". A lock give-up adds a wait_for resume line. With detach, returns at once: summary "DETACHED | handle chk-xxxx | log <path>" (pre-xxxx for pre_push_report), CLI exit 0. Light mode adds light_changed and a key line naming the selected steps.
 
 CLI `python -m scripts.chores.suite check_suite`
 
@@ -127,12 +127,13 @@ Commands covered `cargo fmt`, `cargo build`, `python -I -B -m unittest discover`
 | `light` | `bool` | `False` | Opt-in quick subset: fmt, Cargo clippy/build/test only when Rust paths changed, and only the Python test suites touched by paths changed since base (both sides of renames), plus untracked files. Unknown changes select every suite; unclassified paths select the full scripts suite. Not a gate; the default runs the full suite. |
 | `base` | `str \| None` | `None` | Light mode diff base. Defaults to the merge base with origin/main. |
 | `lock_wait_s` | `float \| None` | `None` | Give up after this many seconds if the lock stays busy, exit 125 naming the holder. Defaults to BS_LOCK_WAIT_S, else wait forever. |
+| `detach` | `bool` | `False` | Start the run in its own session and return at once with "DETACHED | handle <id> | log <path>". Wait on it with wait_for(job=<id>). The run survives the caller exiting; nothing restarts it. |
 
 ## pre_push_report
 
 Include local Git status with the same checks, without pushing.
 
-Rust passed/failed/ignored, Python ran/failures/errors/skipped (combined and per suite). Key lines show the first failure and both layout probes. Adds branch, upstream, changed paths and ahead/behind when tracked.
+Rust passed/failed/ignored, Python ran/failures/errors/skipped (combined and per suite). Key lines show the first failure and both layout probes. The log ends with "[done] <summary>". A lock give-up adds a wait_for resume line. With detach, returns at once: summary "DETACHED | handle chk-xxxx | log <path>" (pre-xxxx for pre_push_report), CLI exit 0. Adds branch, upstream, changed paths and ahead/behind when tracked.
 
 CLI `python -m scripts.chores.suite pre_push_report`
 
@@ -147,6 +148,7 @@ Commands covered `git status`
 | `lock_path` | `Location` | `'~/.cache/bs-locks/heavy-build.lock'` | Path to the shared flock file. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
 | `lock_wait_s` | `float \| None` | `None` | Give up after this many seconds if the lock stays busy, exit 125 naming the holder. Defaults to BS_LOCK_WAIT_S, else wait forever. |
+| `detach` | `bool` | `False` | Start the run in its own session and return at once with "DETACHED | handle <id> | log <path>". Wait on it with wait_for(job=<id>). The run survives the caller exiting; nothing restarts it. |
 
 ## sdk_build
 
@@ -317,7 +319,7 @@ The standalone run phase is unlocked, including rustdoc compiling doctests.
 Only compilation sets a private BROADSWORD_HEAVY_LOCK, so build scripts
 watching that variable may trigger an unlocked rebuild in the run phase.
 
-Phase count and final exit_code. Key lines show timings or the first failure. The ledger records cmd, wait_s, hold_s, peak_rss_mb (largest child RSS) and MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run. Without them job_id falls back to the calling agent's session (agy ANTIGRAVITY_SOURCE_METADATA rootConversationId, CODEX_THREAD_ID or CODEX_SESSION_ID, CLAUDE_CODE_SESSION_ID), then the git branch of the working directory, and agent to the branch's linux/<agent>/ segment, then the session's CLI (lowercased). job_source and branch record which was used. With none of these each log is a separate holder. Setup errors exit 125, launch errors 126 or 127 (command missing). A started command supplies its own exit status (128 + signal if terminated by a signal), or 1 if the command exited 0 but chore logging failed.
+Phase count and final exit_code. Key lines show timings or the first failure. The ledger records cmd, wait_s, hold_s, peak_rss_mb (largest child RSS) and MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run. Without them job_id falls back to the calling agent's session (agy ANTIGRAVITY_SOURCE_METADATA rootConversationId, CODEX_THREAD_ID or CODEX_SESSION_ID, CLAUDE_CODE_SESSION_ID), then the git branch of the working directory, and agent to the branch's linux/<agent>/ segment, then the session's CLI (lowercased). job_source and branch record which was used. With none of these each log is a separate holder. Setup errors exit 125, launch errors 126 or 127 (command missing). A started command supplies its own exit status (128 + signal if terminated by a signal), or 1 if the command exited 0 but chore logging failed. With detach, returns at once: summary "DETACHED | handle cargo-xxxx | log <path>".
 
 CLI `python -m scripts.chores.cargo`
 
@@ -333,6 +335,7 @@ Commands covered `cargo test`, `cargo build`, `cargo check`, `cargo clippy`
 | `target` | `Location \| None` | `None` | Usage JSONL. Defaults to BS_USAGE_LOG or ~/Desktop/Broadsword/review/usage-log.jsonl. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
 | `lock_wait_s` | `float \| None` | `None` | Give up after this many seconds if the lock stays busy, exit 125 naming the holder. Defaults to BS_LOCK_WAIT_S, else wait forever. |
+| `detach` | `bool` | `False` | Start the run in its own session and return at once with "DETACHED | handle <id> | log <path>". Wait on it with wait_for(job=<id>). The run survives the caller exiting; nothing restarts it. |
 
 ## bs_lock
 
@@ -355,9 +358,9 @@ a private inner lock.
 While the lock is busy stderr names the holder (pid and command line)
 and repeats a "still waiting" line every BS_LOCK_REPORT_S seconds (30).
 The default waits forever. --lock-wait-s or BS_LOCK_WAIT_S gives up with
-exit 125 and says how to proceed.
+exit 125 and says how to proceed, with a wait_for resume line.
 
-Phase count and final exit_code. Key lines show timings or the first failure. The ledger records cmd, wait_s, hold_s, peak_rss_mb (largest child RSS) and MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run. Without them job_id falls back to the calling agent's session (agy ANTIGRAVITY_SOURCE_METADATA rootConversationId, CODEX_THREAD_ID or CODEX_SESSION_ID, CLAUDE_CODE_SESSION_ID), then the git branch of the working directory, and agent to the branch's linux/<agent>/ segment, then the session's CLI (lowercased). job_source and branch record which was used. With none of these each log is a separate holder. Setup errors exit 125, launch errors 126 or 127 (command missing). A started command supplies its own exit status (128 + signal if terminated by a signal), or 1 if the command exited 0 but chore logging failed.
+Phase count and final exit_code. Key lines show timings or the first failure. The ledger records cmd, wait_s, hold_s, peak_rss_mb (largest child RSS) and MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run. Without them job_id falls back to the calling agent's session (agy ANTIGRAVITY_SOURCE_METADATA rootConversationId, CODEX_THREAD_ID or CODEX_SESSION_ID, CLAUDE_CODE_SESSION_ID), then the git branch of the working directory, and agent to the branch's linux/<agent>/ segment, then the session's CLI (lowercased). job_source and branch record which was used. With none of these each log is a separate holder. Setup errors exit 125, launch errors 126 or 127 (command missing). A started command supplies its own exit status (128 + signal if terminated by a signal), or 1 if the command exited 0 but chore logging failed. With detach, returns at once: summary "DETACHED | handle lock-xxxx | log <path>".
 
 CLI `python -m scripts.chores.locking`
 
@@ -373,6 +376,7 @@ Commands covered `flock`
 | `target` | `Location \| None` | `None` | Usage JSONL. Defaults to BS_USAGE_LOG or ~/Desktop/Broadsword/review/usage-log.jsonl. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
 | `lock_wait_s` | `float \| None` | `None` | Give up after this many seconds if the lock stays busy, exit 125 naming the holder. Defaults to BS_LOCK_WAIT_S, else wait forever. |
+| `detach` | `bool` | `False` | Start the run in its own session and return at once with "DETACHED | handle <id> | log <path>". Wait on it with wait_for(job=<id>). The run survives the caller exiting; nothing restarts it. |
 
 ## lock_stats
 
@@ -528,4 +532,32 @@ CLI `python -m scripts.chores.ppm_benchmark`
 | `cold_passes` | `int` | `1` | Fresh-process cold timing passes per job for p50/p95 cold latency (0 skips cold subprocess timing). |
 | `tokenizer` | `str` | `'auto'` | Payload token estimator: 'auto' (tiktoken o200k_base if installed else chars_div_4_ceil), 'o200k_base', or 'chars_div_4_ceil'. |
 | `output_dir` | `Location \| None` | `None` | Optional directory to write results.json, results.md, and accounting.jsonl (omitted = strictly read-only). |
+| `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
+
+## wait_for
+
+Block until a lock is free, a pid exits, a detached job or agy background task finishes, or a log
+marker appears, then report once. On timeout print a handle; wait_for(job=handle) resumes the same wait.
+
+One status line: DONE pass/fail with exit, waited seconds and lock wait/hold when known, or WAITING with a resumable handle and the waited seconds. On failure adds up to tail log lines and the log path. CLI exit 0 pass, 1 fail, 75 timeout or return-by (handle printed), 125 bad input or unknown handle; --json prints the ChoreResult instead. counts: code, waited_s, total_s, target_exit (-1 when unknown). Appends a usage-log row with chore_type wait_for and wait_s. Never kills or restarts the target.
+
+CLI `python -m scripts.chores.wait`
+
+Executable `scripts/chores/bin/wait-for`
+
+Commands covered `tail -f`, `while sleep`, `sleep; cat`, `flock --wait`, `manage_task status`, `write_stdin poll`
+
+| Argument | Type | Default | Meaning |
+|---|---|---|---|
+| `lock` | `Location \| None` | `None` | Flock file to wait on until it is free. Probed with a shared nonblocking lock and never held or created. POSIX only; on Windows wait on a job handle or pid. |
+| `pid` | `int \| None` | `None` | Process id to wait on until it exits (exit code unknown unless it is a detached job's pid). |
+| `job` | `str \| None` | `None` | Handle from --detach or an earlier WAITING result. Restores the target, offset and start time; never restarts the target. |
+| `log` | `Location \| None` | `None` | Log file to watch for marker. |
+| `marker` | `str \| None` | `None` | Regex; done when it matches a line written after since. A matched '[done] <step> failed | ' line counts as a failure. Chore logs end with '[done] <summary>', so marker '^\[done\] ' works. |
+| `since` | `int \| None` | `None` | Byte offset to start matching from. Defaults to the log size when the wait starts. |
+| `task_log` | `Location \| None` | `None` | agy background task log (.../brain/<conversation>/.system_generated/tasks/task-N.log, or the file:// URL agy prints). Done when agy records the task finished or canceled (its messages file, else the transcript); the exit code comes from that record. |
+| `timeout_s` | `float \| None` | `None` | Seconds to block before returning WAITING with a handle. Default 110 (under Claude Code's 120 s Bash default), or return_by when only that is given. |
+| `return_by` | `str \| None` | `None` | Opt-in keep-alive: return WAITING with the handle after this long (seconds or forms like 13m, 90s, 1m30s) even if timeout_s is longer, so the agent wakes before a prompt cache expires. Unset changes nothing. |
+| `tail` | `int` | `20` | Log lines shown on failure (default 20). |
+| `detach` | `bool` | `False` | Return a handle immediately instead of blocking. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |

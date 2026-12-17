@@ -14,8 +14,9 @@ import tempfile
 import time
 
 from ._common import (Chore, ChoreResult, LOCK, LOCK_CONFLICT, LOCK_FD, LOCK_ID, LOG_HELP, Location,
-                      PATH_HELP, WAIT_HELP, Run, acquire, cli_exit_code, diagnostic, header, inherited_lock,
-                      local_lock_file, lock_id, lock_wait_limit)
+                      PATH_HELP, WAIT_HELP, LockTimeout, Run, acquire, cli_exit_code, diagnostic, header,
+                      done, inherited_lock, local_lock_file, lock_id, lock_wait_limit, resume_hint)
+from ._jobs import DETACH_HELP, launch
 from .usage import LIVE_TARGET, append_live
 
 OPTIONS = dict(lock_path=PATH_HELP, target=LIVE_TARGET, log_dir=LOG_HELP, lock_wait_s=WAIT_HELP)
@@ -104,6 +105,8 @@ def phase(run: Run, label: str, argv: Sequence[str], lock_path: Location | None,
                 run.fail(name, diagnostic(log.read().decode(errors="replace")) or f"exit {code}")
     except (ImportError, OSError, ValueError) as exc:
         run.fail(name, str(exc))
+        if isinstance(exc, LockTimeout) and lock_path is not None:
+            run.lines.append(resume_hint(lock_path))
     wall = time.monotonic() - start
     line = f"{name} exit {code} in {wall:.3f}s"
     if hold is not None:
@@ -116,10 +119,23 @@ def phase(run: Run, label: str, argv: Sequence[str], lock_path: Location | None,
     return code
 
 
-@header(OUTPUT, covers=("flock",), label="Chore type for this command.", command="Command argv after --.", **OPTIONS)
+def detach_args(lock_path: Location, target: Location | None, lock_wait_s: float | None,
+                tail: Sequence[str]) -> list[str]:
+    """CLI arguments that rerun bs_lock or bs_cargo in a detached process (see command_cli)."""
+    args = ["--lock-path", str(Path(lock_path).expanduser().absolute())]
+    if target is not None:
+        args += ["--target", str(Path(target).expanduser().absolute())]
+    if lock_wait_s is not None:
+        args += ["--lock-wait-s", repr(float(lock_wait_s))]
+    return [*args, *tail]
+
+
+@header(OUTPUT + " With detach, returns at once: summary \"DETACHED | handle lock-xxxx | log <path>\".",
+        covers=("flock",), label="Chore type for this command.", command="Command argv after --.",
+        **OPTIONS, detach=DETACH_HELP)
 def bs_lock(label: str, command: Sequence[str], *, lock_path: Location = LOCK,
             target: Location | None = None, log_dir: Location | None = None,
-            lock_wait_s: float | None = None) -> ChoreResult:
+            lock_wait_s: float | None = None, detach: bool = False) -> ChoreResult:
     """bs-lock LABEL -- COMMAND takes the flock itself. Invoke it directly.
     BS_HEAVY_LOCK_FD names the inherited descriptor and BS_HEAVY_LOCK_ID
     records device:inode@wrapper_pid. Only the outer holder records wait and hold.
@@ -139,10 +155,14 @@ def bs_lock(label: str, command: Sequence[str], *, lock_path: Location = LOCK,
     While the lock is busy stderr names the holder (pid and command line)
     and repeats a "still waiting" line every BS_LOCK_REPORT_S seconds (30).
     The default waits forever. --lock-wait-s or BS_LOCK_WAIT_S gives up with
-    exit 125 and says how to proceed."""
+    exit 125 and says how to proceed, with a wait_for resume line."""
+    if detach:
+        return launch("lock", "scripts.chores.locking",
+                      detach_args(lock_path, target, lock_wait_s, [label, "--", *command]),
+                      logs=log_dir, lock_path=lock_path)
     run = Run("bs-lock", log_dir)
     code = phase(run, label, command, lock_path, target, "locked", lock_wait_s)
-    return run.finish(f"{label} | exit {code}")
+    return done(run, f"{label} | exit {code}")
 
 
 def command_cli(fn: Chore) -> None:
@@ -150,6 +170,7 @@ def command_cli(fn: Chore) -> None:
     for key, help_text in OPTIONS.items():
         parser.add_argument("--" + key.replace("_", "-"), default=LOCK if key == "lock_path" else None,
                             type=float if key == "lock_wait_s" else None, help=help_text)
+    parser.add_argument("--detach", action="store_true", help=DETACH_HELP)
     # Parse the entire tail together so cargo test -- FILTER retains its separator.
     parser.add_argument("tail", nargs=argparse.REMAINDER, metavar="LABEL -- COMMAND" if fn is bs_lock else "ACTION ARGS")
     args = vars(parser.parse_args())
@@ -165,6 +186,9 @@ def command_cli(fn: Chore) -> None:
     elif label not in ("test", "clippy", "build", "check"):
         parser.error("expected test, clippy, build or check")
     result = fn(label, command, **args)
+    if args["detach"]:
+        print("\n".join(result["key_lines"] or [result["summary"]]))
+        sys.exit(0 if result["ok"] else 125)
     print(json.dumps(result))
     code = result["counts"]["exit_code"]
     if code < 0:

@@ -1,0 +1,11 @@
+{
+ "id": "afbd37ad-dd80-4d18-a235-f35c6f4724ee",
+ "recipient": "036a2ec7-8149-49cc-93cc-6265268fbf66",
+ "sender": "036a2ec7-8149-49cc-93cc-6265268fbf66/task-167",
+ "priority": "MESSAGE_PRIORITY_HIGH",
+ "timestamp": "2026-12-17T07:20:35.169655095Z",
+ "renderDetails": {
+  "messageTitle": "Run desktop_studio CAD integration tests finished"
+ },
+ "content": "Task id \"036a2ec7-8149-49cc-93cc-6265268fbf66/task-167\" finished with result:\nDuration: 22s\nCommand exited with code 101.\n\nCommand output:\n{\"ok\": false, \"summary\": \"run failed | cargo-test | exit 101\", \"counts\": {\"phases\": 2, \"exit_code\": 101}, \"key_lines\": [\"run: thread 'export_deliverables_bundle_exercises_real_cad_cam_eda_gis_and_audio_dsp_engines' (1685285) panicked at host/desktop-studio/tests/desktop_studio.rs:2991:60:\", \"compile exit 0 in 1.695s | wait 0.000s hold 1.694s\", \"run exit 101 in 19.903s\"], \"wall_s\": 21.6, \"log_path\": \"/home/theobeast/.cache/bs-chores/logs/bs-cargo-3ve6_mys.log\"}\r\n\nLog: file:///home/theobeast/.gemini/antigravity-cli/brain/036a2ec7-8149-49cc-93cc-6265268fbf66/.system_generated/tasks/task-167.log"
+}
