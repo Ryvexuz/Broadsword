@@ -121,6 +121,26 @@ regular executable files in `bin/` and excludes symlinks. The three
 `CMAKE_DISABLE_FIND_PACKAGE_*` entries in `configure_flags` record how the
 build disabled GL support.
 
+## Vulkan Validation Layers (`vkval`)
+
+The [vkval build](build-vkval.sh) compiles Khronos `Vulkan-ValidationLayers`
+(`vulkan-sdk-1.4.341.0`) along with pinned `Vulkan-Headers`,
+`Vulkan-Utility-Libraries`, `SPIRV-Headers` and `SPIRV-Tools` from upstream
+source. Compile-time WSI headers (Xlib, Xrandr, XCB and Wayland) come from the
+same pinned upstream tarballs as [SDL3](build-sdl3.sh), with `PKG_CONFIG_LIBDIR`
+restricted to the temporary dependency prefix so host `-dev` packages cannot
+leak into the build. `libVkLayer_khronos_validation.so` links only standard
+system C/C++ runtime libraries (`SYSTEM_LIBRARIES` in [sdk_elf.py](sdk_elf.py))
+with `$ORIGIN` `RUNPATH`.
+
+It installs into `$BROADSWORD_SDK_PREFIX/tools/vkval/root` (neutral receipt
+prefix `/opt/broadsword-sdk/tools/vkval/root`), preserving the `usr/` layout
+expected by `scripts/chores/nvidia.py`. The installed manifest
+`usr/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json` uses the
+relative `library_path`
+`../../../lib/x86_64-linux-gnu/libVkLayer_khronos_validation.so` so the Vulkan
+loader resolves the relocated `.so` even without `LD_LIBRARY_PATH`.
+
 ## Neutral build and install paths
 
 SDK builds do not embed the build machine's home directory, username or local
@@ -135,6 +155,7 @@ prefixes without requiring `/opt` to exist or be writable on the build host:
 | `BROADSWORD_SDK_PREFIX` (default `$HOME/.local/share/broadsword-sdk`) | `/opt/broadsword-sdk` |
 | `INSTALL_PREFIX` (`<prefix>/<pkg>-<ver>-linux-x86_64`) | `/opt/broadsword-sdk/<pkg>-<ver>-linux-x86_64` |
 | `BS_TOOLS` (`<prefix>/tools`) | `/opt/broadsword-sdk/tools` |
+| `vkval` (`<prefix>/tools/vkval/root`) | `/opt/broadsword-sdk/tools/vkval/root` |
 
 Four mechanisms enforce this mapping while keeping builds relocatable and
 receipts truthful:

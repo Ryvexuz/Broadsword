@@ -543,7 +543,9 @@ neutral_sdk_prefix = "/opt/broadsword-sdk"
 neutral_tools = f"{neutral_sdk_prefix}/tools"
 neutral_build_root = f"{neutral_sdk_build}/{pkg_id}-{pkg_version}"
 neutral_install_prefix = (
-    neutral_tools if pkg_id == "tools" else f"{neutral_sdk_prefix}/{pkg_id}-{pkg_version}-linux-x86_64"
+    neutral_tools if pkg_id == "tools"
+    else f"{neutral_tools}/vkval/root" if pkg_id == "vkval"
+    else f"{neutral_sdk_prefix}/{pkg_id}-{pkg_version}-linux-x86_64"
 )
 
 path_map_pairs = []
