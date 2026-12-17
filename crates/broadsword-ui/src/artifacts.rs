@@ -559,18 +559,12 @@ fn resolve_origin(root: &Path, id: &str, path: &Path, repos: &mut [RepoIndex]) -
 }
 
 // Inventory only. Deliberately separate from the runnable command allow-list.
-#[allow(dead_code)]
-pub fn other_targets(root: &Path) -> J {
-    let mut repos = load_repos(root);
-    other_targets_with_repos(root, &mut repos)
-}
-
 pub(crate) fn other_targets_with_repos(root: &Path, repos: &mut [RepoIndex]) -> J {
     let dirs = search(root);
     let targets = [
         (
             "broadsword-game",
-            "Not wired yet · interactive play uses Linux SDL3 windowing (FORGE_SDL3_DIR); --smoke-frames runs headlessly.",
+            "Not wired yet · targets Linux SDL3 windowing (FORGE_SDL3_DIR) and headless --smoke-frames (Linux launch unverified).",
         ),
         (
             "habit-player",
@@ -622,12 +616,6 @@ pub(crate) fn other_targets_with_repos(root: &Path, repos: &mut [RepoIndex]) -> 
             })
             .collect(),
     )
-}
-
-#[allow(dead_code)]
-pub fn catalog(root: &Path) -> J {
-    let mut repos = load_repos(root);
-    catalog_with_repos(root, &mut repos)
 }
 
 pub(crate) fn catalog_with_repos(root: &Path, repos: &mut [RepoIndex]) -> J {
@@ -939,15 +927,25 @@ mod tests {
     #[test]
     fn linux_studio_and_game_wording_is_not_win32_only() {
         let dir = std::env::temp_dir().join(format!("bs-ui-labels-{}", token().unwrap()));
-        let bin_dir = dir.join("build/bin");
-        fs::create_dir_all(&bin_dir).unwrap();
+        fs::create_dir_all(dir.join("build/bin")).unwrap();
+        let dir = dir.canonicalize().unwrap_or(dir);
         #[cfg(target_os = "linux")]
         {
-            fs::copy(
-                std::env::current_exe().unwrap(),
-                bin_dir.join("broadsword-game"),
-            )
-            .unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            let bin_dir = dir.join("build/bin");
+            let machine: u8 = match std::env::consts::ARCH {
+                "x86_64" => 62,
+                "aarch64" => 183,
+                other => panic!("unsupported Linux test arch: {other}"),
+            };
+            let mut elf_stub = [0u8; 20];
+            elf_stub[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+            elf_stub[16] = 3; // ET_DYN
+            elf_stub[18] = machine;
+            let game_bin = bin_dir.join("broadsword-game");
+            fs::write(&game_bin, elf_stub).unwrap();
+            fs::set_permissions(&game_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
             let mut repos = Vec::new();
             let other = other_targets_with_repos(&dir, &mut repos);
             let J::Arr(items) = other else {
@@ -957,20 +955,58 @@ mod tests {
                 .iter()
                 .find(|item| field(item, "id") == "broadsword-game")
                 .expect("broadsword-game entry present");
+            assert!(
+                field(game, "path").ends_with("broadsword-game"),
+                "expected locate() to accept minimal ELF placeholder"
+            );
             let reason = field(game, "reason");
             assert!(
-                !reason.contains("Win32"),
+                !reason.contains("No Linux build found") && !reason.contains("Check file owner"),
+                "placeholder failed locate() validation: {reason}"
+            );
+            assert!(
+                !reason.to_ascii_lowercase().contains("win32"),
                 "broadsword-game reason still claims Win32-only: {reason}"
             );
             assert!(
-                reason.contains("SDL3"),
-                "broadsword-game reason should mention Linux SDL3 windowing: {reason}"
+                reason.contains("SDL3")
+                    && reason.contains("FORGE_SDL3_DIR")
+                    && reason.contains("--smoke-frames")
+                    && reason.contains("unverified"),
+                "broadsword-game reason should describe Linux SDL3/headless flags honestly: {reason}"
             );
         }
         let ui_js = include_str!("../assets/ui.js");
+        let demos_section = ui_js
+            .split_once("const demos = {")
+            .expect("ui.js contains demos table")
+            .1;
+        let studio_entry = demos_section
+            .split_once("\"broadsword-studio\": [")
+            .expect("demos contains broadsword-studio")
+            .1
+            .split_once("],")
+            .expect("broadsword-studio entry terminates")
+            .0;
+        let studio_lower = studio_entry.to_ascii_lowercase();
         assert!(
-            !ui_js.contains("Interactive windows require the Win32 presenter"),
-            "ui.js Studio description still claims Win32-only interactive presenter"
+            !studio_lower.contains("win32"),
+            "ui.js Studio description still mentions Win32: {studio_entry}"
+        );
+        assert!(
+            !studio_lower.contains("launch directly"),
+            "ui.js Studio description still implies Try-it launches a window directly: {studio_entry}"
+        );
+        assert!(
+            !studio_lower.contains("vulkan gpu viewport"),
+            "ui.js Studio description still assumes Vulkan GPU hardware: {studio_entry}"
+        );
+        assert!(
+            studio_lower.contains("headless")
+                && studio_lower.contains("command line")
+                && studio_entry.contains("SDL3")
+                && studio_entry.contains("FORGE_SDL3_DIR"),
+            "ui.js Studio description should state headless Try-it and CLI SDL3 launch: {studio_entry}"
         );
         fs::remove_dir_all(&dir).unwrap();
     }

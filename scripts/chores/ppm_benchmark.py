@@ -490,6 +490,61 @@ def _render_markdown_report(report: Mapping[str, Any]) -> str:
         )
 
     ref = report["reference_payload_tokens"]
+    ca_path = report["paths"]["current_agent"]
+    fs_path = report["paths"]["test_failure_summary"]
+    smart_tokens = ref["current_agent_failed_only_tail_total"]
+    ca_correct = ca_path["correct_diagnoses"]
+    ca_cpd = ca_path["cost_per_correct_diagnosis"]
+    fs_cpd = fs_path["cost_per_correct_diagnosis"]
+    smart_cpd = (smart_tokens / ca_correct) if ca_correct > 0 else None
+    raw_vs_fs_ratio = (ca_cpd / fs_cpd) if (ca_cpd is not None and fs_cpd) else None
+    smart_vs_fs_ratio = (smart_cpd / fs_cpd) if (smart_cpd is not None and fs_cpd) else None
+
+    ca_failed_misses = [
+        j for j in ca_path["jobs"]
+        if j["diagnosis"]["expected_outcome"] == "failure" and j["diagnosis"]["missed_failure"]
+    ]
+    if ca_failed_misses:
+        miss_parts = [
+            (
+                f"{len(j['diagnosis']['missing_failure_ids'])}/{j['diagnosis']['expected_failure_count']} "
+                f"failure IDs on `{j['run_id']}`"
+                if j["diagnosis"]["missing_failure_ids"]
+                else f"failure outcome on `{j['run_id']}`"
+            )
+            for j in ca_failed_misses
+        ]
+        smart_miss_note = "still misses " + ", ".join(miss_parts)
+    else:
+        smart_miss_note = "0 missed failure diagnoses on this manifest"
+
+    if smart_cpd is not None and smart_vs_fs_ratio is not None:
+        raw_cmp = f" vs **{raw_vs_fs_ratio:.1f}x** for full Path (a)" if raw_vs_fs_ratio is not None else ""
+        smart_line = (
+            f"- Path (a) smart follow-up (compact receipt on passing jobs + tail only on failed jobs): "
+            f"**{smart_tokens:,}** tokens ({smart_cpd:.1f} payload tok / correct diag, "
+            f"**{smart_vs_fs_ratio:.1f}x** Path (c){raw_cmp}; {smart_miss_note})."
+        )
+    elif smart_cpd is not None:
+        smart_line = (
+            f"- Path (a) smart follow-up (compact receipt on passing jobs + tail only on failed jobs): "
+            f"**{smart_tokens:,}** tokens ({smart_cpd:.1f} payload tok / correct diag; {smart_miss_note})."
+        )
+    else:
+        smart_line = (
+            f"- Path (a) smart follow-up (compact receipt on passing jobs + tail only on failed jobs): "
+            f"**{smart_tokens:,}** tokens ({smart_miss_note})."
+        )
+
+    failed_jobs = [
+        j for j in fs_path["jobs"]
+        if j["diagnosis"]["expected_outcome"] == "failure"
+    ]
+    failed_job_count = len(failed_jobs)
+    failed_run_count = len({j["run_id"] for j in failed_jobs})
+    failed_job_word = "Job" if failed_job_count == 1 else "Jobs"
+    failed_run_word = "Run" if failed_run_count == 1 else "Runs"
+
     lines.extend([
         "",
         "## Secondary Payload Size Breakdown",
@@ -497,11 +552,11 @@ def _render_markdown_report(report: Mapping[str, Any]) -> str:
         f"- Full normalized test-step logs (all {meta['jobs']} jobs): **{ref['full_normalized_total']:,}** `{meta['tokenizer']}` tokens.",
         f"- Path (a) compact counts receipt only (status check; 0 multi-failure ID sets): **{ref['current_agent_compact_receipt_total']:,}** tokens.",
         f"- Path (a) bridge 20,000-char tail only: **{ref['current_agent_bridge_tail_total']:,}** tokens.",
-        f"- Path (a) smart follow-up (compact receipt on passing jobs + tail only on failed jobs): **{ref['current_agent_failed_only_tail_total']:,}** tokens (still misses 13/18 failure IDs on `49548188925`).",
-        f"- Path (c) compact `test.failure_summary` receipt (primary): **{report['paths']['test_failure_summary']['payload_tokens_total']:,}** tokens (**{report['paths']['test_failure_summary']['reduction_vs_full_pct']:.2f}%** less than full logs, **{report['paths']['test_failure_summary']['reduction_vs_current_agent_pct']:.2f}%** less than Path (a)).",
+        smart_line,
+        f"- Path (c) compact `test.failure_summary` receipt (primary): **{fs_path['payload_tokens_total']:,}** tokens (**{fs_path['reduction_vs_full_pct']:.2f}%** less than full logs, **{fs_path['reduction_vs_current_agent_pct']:.2f}%** less than Path (a)).",
         f"- Path (c) full `summarize_test_output()` JSON (written to local `log_path`, including all per-suite details): **{ref['failure_summary_full_record_total']:,}** tokens.",
         "",
-        "## Failed Jobs Breakdown (9 Failed Jobs Across 8 Unseen Runs)",
+        f"## Failed Jobs Breakdown ({failed_job_count} Failed {failed_job_word} Across {failed_run_count} Unseen {failed_run_word})",
         "",
         "| Run | Lane | Exit | Ground-truth IDs | `current_agent` | `one_off_parser` | `test_failure_summary` |",
         "|---|---|---:|---:|---|---|---|",
@@ -511,9 +566,7 @@ def _render_markdown_report(report: Mapping[str, Any]) -> str:
         pname: {j["job_id"]: j for j in report["paths"][pname]["jobs"]}
         for pname in PATH_ORDER
     }
-    for j in report["paths"]["test_failure_summary"]["jobs"]:
-        if j["diagnosis"]["expected_outcome"] != "failure":
-            continue
+    for j in failed_jobs:
         jid = j["job_id"]
         cells = []
         for pname in PATH_ORDER:
@@ -764,19 +817,98 @@ def run_benchmark(
         )
 
     distinct_runs = sorted({int(e["run_id"]) for e in manifest})
-    failed_jobs_total = sum(1 for e in manifest if e["conclusion"] != "success" or int(e["exit_code"]) != 0)
+    failed_entries = [e for e in manifest if e["conclusion"] != "success" or int(e["exit_code"]) != 0]
+    failed_jobs_total = len(failed_entries)
+    failed_runs_total = len({int(e["run_id"]) for e in failed_entries})
     passing_jobs_total = len(manifest) - failed_jobs_total
+
+    ca_cpd = paths_out["current_agent"]["cost_per_correct_diagnosis"]
+    fs_cpd = paths_out["test_failure_summary"]["cost_per_correct_diagnosis"]
+    ca_correct = paths_out["current_agent"]["correct_diagnoses"]
+    smart_cpd = (failed_only_tail_tokens / ca_correct) if ca_correct > 0 else None
+    raw_vs_fs_ratio = (ca_cpd / fs_cpd) if (ca_cpd is not None and fs_cpd) else None
+    smart_vs_fs_ratio = (smart_cpd / fs_cpd) if (smart_cpd is not None and fs_cpd) else None
+
+    job_attempt_word = "job attempt" if len(manifest) == 1 else "job attempts"
+    cost_limitation = (
+        f"Cost per correct diagnosis uses payload tokens as the cost unit "
+        f"(total payload tokens across all {len(manifest)} {job_attempt_word} divided by correct diagnoses). "
+        f"It excludes model turns, prompt caching, reasoning tokens, human review, and follow-up excerpt fetches."
+    )
+    if raw_vs_fs_ratio is not None and smart_vs_fs_ratio is not None and smart_cpd is not None:
+        passing_word = "passing job" if passing_jobs_total == 1 else "passing jobs"
+        cost_limitation += (
+            f" Path (a)'s raw baseline charges the {BRIDGE_TAIL_CHARS:,}-character tail on all "
+            f"{passing_jobs_total} {passing_word}, giving a {raw_vs_fs_ratio:.1f}x cost-per-correct-diagnosis "
+            f"ratio vs Path (c) ({ca_cpd:.1f} vs {fs_cpd:.1f}); with Path (a)'s smart follow-up "
+            f"(compact receipt on passing jobs, tail only on failed jobs: {failed_only_tail_tokens:,} total "
+            f"tokens, {smart_cpd:.1f} per correct diagnosis), the ratio vs Path (c) is {smart_vs_fs_ratio:.1f}x."
+        )
+
+    suite_counts = sorted({len(e["expected_suites"]) for e in manifest if e.get("expected_suites")})
+    if len(suite_counts) == 1:
+        inventory_desc = f"the repository's {suite_counts[0]}-suite expected inventory"
+    elif suite_counts:
+        inventory_desc = "the manifest's expected Rust suite inventory"
+    else:
+        inventory_desc = "an expected Rust suite inventory when configured"
+
+    failure_sig_groups: dict[tuple[str, ...], list[int]] = {}
+    for e in failed_entries:
+        sig = tuple(sorted(str(fid) for fid in e.get("expected_failure_ids", ())))
+        failure_sig_groups.setdefault(sig, []).append(int(e["run_id"]))
+    repeated_groups = [grp for grp in failure_sig_groups.values() if len(grp) > 1]
+    separating_failed_jobs = sum(
+        1
+        for idx, e in enumerate(manifest)
+        if (e["conclusion"] != "success" or int(e["exit_code"]) != 0)
+        and len({paths_out[p]["jobs"][idx]["diagnosis"]["diagnosis_correct"] for p in PATH_ORDER}) > 1
+    )
+    self_history_runs = sorted({
+        int(e["run_id"])
+        for e in failed_entries
+        if "ppm1" in str(e.get("head_branch") or "").lower()
+        or any("test_failure_summary" in str(fid) for fid in e.get("expected_failure_ids", ()))
+    })
+    sample_parts = [
+        f"Effective sample size is small: {failed_jobs_total} failed "
+        f"{'job' if failed_jobs_total == 1 else 'jobs'} across {failed_runs_total} "
+        f"{'run' if failed_runs_total == 1 else 'runs'}, with {separating_failed_jobs} failed "
+        f"{'job' if separating_failed_jobs == 1 else 'jobs'} separating the three paths"
+    ]
+    if repeated_groups:
+        sample_parts.append(
+            f"{len(repeated_groups)} repeated failure-ID "
+            f"{'group' if len(repeated_groups) == 1 else 'groups'} "
+            f"({len(failure_sig_groups)} distinct failure-ID "
+            f"{'set' if len(failure_sig_groups) == 1 else 'sets'} across {failed_jobs_total} failed jobs)"
+        )
+    if self_history_runs:
+        runs_str = ", ".join(f"`{rid}`" for rid in self_history_runs)
+        if len(self_history_runs) == 1:
+            sample_parts.append(
+                f"run {runs_str} is disjoint by run ID from PPM1 but comes from PPM1 branch history "
+                f"and exercises the summarizer's own test suite"
+            )
+        else:
+            sample_parts.append(
+                f"runs {runs_str} are disjoint by run ID from PPM1 but come from PPM1 branch history "
+                f"and exercise the summarizer's own test suite"
+            )
+    sample_limitation = "; ".join(sample_parts) + "."
 
     limitations = [
         "No paid model calls were executed (no claude -p / agy -p / OpenAI API calls). For Path (a) (current_agent), we measured the exact payload handed to the agent (compact counts/error receipt + 20,000-character bridge tail) and whether that payload contains the evidence required for a correct diagnosis (outcome and all failing IDs visible). Model input/cached/output tokens and USD spend are recorded as null (unknown), never 0.",
         f"Payload token counts use `{counter.measure}`" + (
             " (exact OpenAI o200k_base BPE)."
             if counter.exact_o200k
-            else " because neither Python `tiktoken` nor Node `js-tiktoken` is installed locally (on the 33 PPM1 CI logs, `chars_div_4_ceil` tracked `o200k_base` within 3.5% on full logs and 4.5% on 20k tails)."
+            else " because neither Python `tiktoken` nor Node `js-tiktoken` is installed locally (on the 33 PPM1 CI logs, `chars_div_4_ceil` tracked `o200k_base` within 3.5% on full logs and 4.5% on 20k tails). That calibration covers log text only; Path (c)'s payload is compact JSON, which likely tokenizes denser than 4 chars/token (raising Path (c)'s true token count relative to this estimate, though even near ~3 chars/token it remains below Path (b))."
         ),
-        "Cost per correct diagnosis uses payload tokens as the cost unit (total payload tokens across all 30 job attempts divided by correct diagnoses). It excludes model turns, prompt caching, reasoning tokens, human review, and follow-up excerpt fetches.",
+        cost_limitation,
         "Cold latency measures end-to-end fresh Python process execution (`python -B -m scripts.chores.ppm_benchmark --cold-worker ...`), including interpreter startup, chore module imports, gzip decompression, normalization, parsing, and JSON serialization (`one_off_parser` shares the worker's chore imports with `test_failure_summary`, while `current_agent` additionally imports `clients.openai_mcp`). Warm latency measures repeated in-process normalization, parsing, and serialization over preloaded text.",
-        "Rust `cargo test` jobs pass the repository's 23-suite expected inventory to `test.failure_summary` so passing runs verify suite completeness rather than returning `unknown` (`rust_inventory_unchecked`); failed Rust jobs still return `failure` even when stopped early before all suites run.",
+        f"Input asymmetry (suite inventory): only Path (c) (`test.failure_summary`) receives {inventory_desc}; passing Rust `cargo test` jobs depend on that extra input to return `pass` instead of `unknown` (`rust_inventory_unchecked`), while failed Rust jobs still return `failure` even when stopped early before all suites run.",
+        f"Input asymmetry & filter scope for Path (b) (`one_off_parser`): unlike Paths (a) and (c), Path (b) does not receive job exit codes and relies solely on the approved {len(ONE_OFF_PREFIXES)}-prefix line filter from `docs/PPM_PILOT.md` (which omits `test ... FAILED` and `error[` lines). Consequently, Path (b) reports `unknown` on failed jobs whose filtered output lacks a failure marker and misses Rust failing IDs; a slightly extended filter (plus exit-code visibility) would likely close much of this gap.",
+        sample_limitation,
     ]
 
     report = {

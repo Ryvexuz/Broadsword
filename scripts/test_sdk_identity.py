@@ -319,6 +319,7 @@ fi
         raw_receipt = receipt_path.read_text(encoding="utf-8")
         for leaked in ("alice-link", "alice-real", "randbuild-a"):
             self.assertNotIn(leaked, raw_receipt)
+        self.assertNotIn(str(self.root), raw_receipt)
         receipt = json.loads(raw_receipt)
         self.assertEqual(receipt["configure_flags"], [
             f"-DCMAKE_INSTALL_PREFIX=/opt/broadsword-sdk/{package}-{version}-linux-x86_64",

@@ -189,8 +189,8 @@ sdk = Path("sdk").resolve()
 receipt = json.loads((sdk / "build-receipt.json").read_text(encoding="utf-8"))
 expected_neutral = f"/opt/broadsword-sdk/{receipt['package']}-{receipt['version']}-linux-x86_64"
 remediation = (
-    "Rebuild proj-gdal with the neutral prefix map in native/build/common.sh "
-    "(native/build/build-proj-gdal.sh --force)."
+    "Rebuild proj-gdal using NEUTRAL_INSTALL_PREFIX and DESTDIR staging in "
+    "native/build/build-proj-gdal.sh (native/build/build-proj-gdal.sh --force)."
 )
 
 try:
@@ -250,6 +250,8 @@ if gdal_prefix != expected_neutral:
 libgdal_path = (sdk / "lib/libgdal.so").resolve(strict=True)
 libgdal_bytes = libgdal_path.read_bytes()
 expected_data = f"{expected_neutral}/share/gdal"
+# Requiring exactly one */share/gdal string matches current GDAL 3.13.3; if a
+# future GDAL upgrade embeds a second harmless match, revisit this exact check.
 data_paths = [
     m.decode("utf-8", errors="replace")
     for m in re.findall(rb"[^\x00\r\n\"'<> ]+/share/gdal(?:/[^\x00\r\n\"'<> ]*)?", libgdal_bytes)
@@ -399,8 +401,13 @@ PY
                     echo "Expected sourcing $bad to fail" >&2
                     exit 1
                 fi
-                if [[ "$PATH" != "$old_path" || -n "${LD_LIBRARY_PATH:-}" || -n "${DYLD_LIBRARY_PATH:-}" || -n "${PYTHONPATH:-}" ]]; then
-                    echo "Failed source of $bad modified environment" >&2
+                changed_env=()
+                if [[ "$PATH" != "$old_path" ]]; then changed_env+=("PATH"); fi
+                if [[ -n "${LD_LIBRARY_PATH:-}" ]]; then changed_env+=("LD_LIBRARY_PATH"); fi
+                if [[ -n "${DYLD_LIBRARY_PATH:-}" ]]; then changed_env+=("DYLD_LIBRARY_PATH"); fi
+                if [[ -n "${PYTHONPATH:-}" ]]; then changed_env+=("PYTHONPATH"); fi
+                if (( ${#changed_env[@]} > 0 )); then
+                    echo "Failed source of $bad modified environment: ${changed_env[*]}" >&2
                     exit 1
                 fi
                 if [[ -n "${_ocio_script+x}" || -n "${_ocio_root+x}" ]]; then
@@ -463,9 +470,10 @@ PY
 import os
 import sys
 
-caller, root, third_party = sys.argv[1:]
+caller, root, third_party, *rest = sys.argv[1:]
+context = f" {rest[0]}" if rest and rest[0] else ""
 if os.getcwd() != caller:
-    raise SystemExit(f"OCCT changed directory from {caller} to {os.getcwd()}")
+    raise SystemExit(f"OCCT changed directory{context} from {caller} to {os.getcwd()}")
 for name, expected in {
     "CASROOT": root,
     "THIRDPARTY_DIR": third_party,
@@ -481,7 +489,7 @@ for name, expected in {
     if actual and name in ("PATH", "LD_LIBRARY_PATH"):
         actual = actual.split(os.pathsep, 1)[0]
     if actual != expected:
-        raise SystemExit(f"Expected OCCT {name}={expected!r}, got {actual!r}")
+        raise SystemExit(f"Expected OCCT {name}={expected!r}{context}, got {actual!r}")
 PY
         }
         check_occt_env() (
@@ -516,7 +524,7 @@ PY
                 echo "OCCT env.sh altered CDPATH to '$CDPATH'" >&2
                 exit 1
             fi
-            assert_occt_env "$tmp" "$moved" "$moved"
+            assert_occt_env "$tmp" "$moved" "$moved" "under CDPATH"
         )
         mv "$moved" sdk
         unset FC_DEBUG "${!FONTCONFIG_@}"

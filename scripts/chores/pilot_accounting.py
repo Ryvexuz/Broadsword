@@ -229,7 +229,9 @@ def dedupe_key(rec: Mapping[str, Any]) -> tuple[Any, ...]:
     - When `attempt`, `ts`, and `source_path` are all missing (`attempt_ambiguous=True`),
       key by the full exact record payload (task, run, model, counters, retries,
       wall_s, diagnosis_correct, provider) so exact replays deduplicate without
-      inflating counts while distinct ambiguous runs are never merged away.
+      inflating counts. Note: exact-replay deduplication can merge distinct ambiguous
+      runs whose recorded fields are all identical (e.g. usage rows where every metric
+      is `None`), while still flagging them as `attempt_ambiguous=True`.
     """
     att = rec.get("attempt")
     if att is not None:
@@ -362,7 +364,12 @@ def summarize_pilot_records(records: Iterable[Mapping[str, Any]]) -> dict[str, A
 
 
 def append_pilot_records(target: Location, records: Sequence[Mapping[str, Any]]) -> tuple[int, int]:
-    """Append pilot accounting records to JSONL, deduplicating by (task, run, attempt) under flock."""
+    """Append pilot accounting records to JSONL under flock, deduplicating via `dedupe_key`.
+
+    Note: for ambiguous records lacking `attempt`, `ts`, and `source_path`, exact-replay
+    deduplication can merge distinct runs whose recorded fields are all identical (e.g.
+    usage rows where every metric is `None`), while still flagging them as ambiguous.
+    """
     path = Path(target).expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
     written = 0
