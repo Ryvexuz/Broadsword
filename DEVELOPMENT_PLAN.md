@@ -62,3 +62,11 @@ The following working descriptions preserve the milestone decisions in [ROADMAP.
 - **CLI and MCP.** Keep the [native argument and cancellation regressions](crates/broadsword/tests/mcp_call.rs) from K01–02. Single shell lines retain shell semantics. Recheck subprocess containment under contention (J03–04).
 - **Checkpoint exclusions.** [Path checks](crates/broadsword/src/git.rs) already allow `.envoy.yaml` and protect `.env`, `.envrc` and variants starting with `.env.`, `.env-` or `.env_`. Keep the [escaped list format](crates/broadsword/src/record.rs) for `secret_skipped` compatible with existing records. Repeat the synthetic delimiter checks with real Unix filenames when that platform is available.
 - **Benchmark scoring.** The [CLI receipt handler](bench/cli_result.py) records bounded, redacted diagnostics. The reviewer and coder share [Chat and Responses parsing](bench/reviewer/run_openai.py). New replay receipts bind the prompts and model. Legacy inputs remain unverified. Keep live-provider rankings separate from offline checks. [O02](docs/DELIVERY_PLAN.md#o02) covers long-task rule adherence.
+
+### Decisions backlog · 16 December 2026
+
+Recorded from Lazlo's decisions in [docs/DECISIONS.md](docs/DECISIONS.md).
+
+- **Rebuild `tools/vkval` from pinned source.** Backlog item. It is currently a prebuilt Ubuntu package.
+- **OCIO color bridge (owner: Astra).** Backlog item. Keep the `/opt` placeholder paths in the build records.
+- **OS-decoder codec path.** Backlog item. Patent-encumbered codecs stay off in bundled SDKs. Use OS/GPU decoders first (VA-API, NVDEC, Windows Media Foundation), with royalty-free formats (AV1, VP9, Opus, FLAC) as the fallback, and possibly Cisco's prebuilt OpenH264.
