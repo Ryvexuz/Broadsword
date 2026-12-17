@@ -438,7 +438,7 @@ Executable `scripts/chores/bin/find-repeats`
 Report runs, median seconds and tokens, and success rates before and after each module landed.
 Optional sections summarize agent jobs over a time window and per rollout stage.
 
-Counts included runs, chore types, known landing dates and archived duplicates, plus window_jobs and staged_jobs when those sections are requested. Key lines give the report.
+Counts included runs, chore types, known landing dates and archived duplicates, plus window_jobs, window_legacy_logger (legacy logger rows among window_jobs) and staged_jobs when those sections are requested. Key lines give the report.
 
 CLI `python -m scripts.chores.scores`
 

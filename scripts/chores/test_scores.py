@@ -339,16 +339,20 @@ class RolloutTests(unittest.TestCase):
                                 window="3h", rates=bad)
             self.assertFalse(result["ok"])
             self.assertIn("rates", result["key_lines"][0])
-        # Cost sensitivity: Codex and Gemini rows re-rated at cached 0.10 and 0.25, Claude rows kept.
+        # Cost sensitivity: Codex and Gemini rows re-rated at cached 0.05, 0.10 and 0.25, Claude rows kept.
+        # At the default rates (Codex and Gemini 4 cached 0.05) the 0.05 column equals the default column.
         sens = {tuple(line.split(" | ")[:2]): line.split(" | ")[2:] for line in
                 text.split("### Window: cost sensitivity to the cached rate")[1].split("## Staged rollout")[0]
                 .splitlines() if line.startswith("| ") and " | " in line}
         # OCIO2: 85,991 + 4,475,065 x 0.05 / 0.10 / 0.25 = 309,744.25 / 533,497.5 / 1,204,757.25.
-        self.assertEqual(sens[("| implementation", "astra")][:5], ["1", "1", "309,744", "533,498", "1,204,757"])
+        self.assertEqual(sens[("| implementation", "astra")][:6],
+                         ["1", "1", "309,744", "309,744", "533,498", "1,204,757"])
         # GAP-10 at 0.10 is the x0.1 override figure below (294,100); 211,853 + 0.25 x 822,472 at 0.25.
         # Jobs and Re-rated leave out GAP-06b, a legacy logger row.
-        self.assertEqual(sens[("| implementation", "neon")][:5], ["1", "1", "252,977", "294,100", "417,471"])
-        self.assertEqual(sens[("| writer-claude", "opus")][:5], ["1", "0", "2,065,498", "2,065,498", "2,065,498"])
+        self.assertEqual(sens[("| implementation", "neon")][:6],
+                         ["1", "1", "252,977", "252,977", "294,100", "417,471"])
+        self.assertEqual(sens[("| writer-claude", "opus")][:6],
+                         ["1", "0", "2,065,498", "2,065,498", "2,065,498", "2,065,498"])
         self.assertEqual(sens[("| all agent jobs", "all")][:2], ["4", "2"])
         self.assertNotIn("writer-* (all writer types)", text)  # only one writer type
         # The stage 0 interval (05:00-06:00) lies outside this window.
@@ -424,7 +428,8 @@ class LegacyLoggerTests(unittest.TestCase):
         self.assertEqual(neon[12], "100.0% [34.2% to 100.0%]")  # Wilson for 2 of 2, not 3 of 3
         # Lead-only: GAP-07w 437,725 + 13,719 = 451,444 and 907,413.
         self.assertEqual(neon[18].split(" [")[0], "679,428")
-        # Scoring legacy GAP-12b (12,253,818 lead tokens) too would have made that median 12,253,818.
+        # Scoring legacy GAP-12b (12,253,818 lead tokens) too would have made that lead-only median 907,413
+        # (the middle of 451,444, 907,413 and 12,253,818).
         opus = table[("| review", "opus")]
         self.assertEqual(opus[2:4] + opus[12:13] + opus[-1:], ["1", "—", "—", "1 |"])
         self.assertEqual(table[("| all agent jobs", "all")][-1], "2 |")
@@ -613,28 +618,81 @@ class StratifiedRolloutTests(unittest.TestCase):
         self.assertEqual(used[38], "fewer tokens per success when used |")
         self.assertEqual(rows[("neon", "used")][38], "inconclusive: an arm has no jobs |")
         self.assertIn("Rates used: agent astra: cached x0.05, output x5 in incl.-output figures (OpenAI API pricing", text)
+        # Re-rated leaves out the used arm's job with no token counts (06:30): 6 of its 7 jobs.
+        sens = text.split("### Staged rollout: cost sensitivity to the cached rate")[1]
+        row = next(line.split(" | ") for line in sens.splitlines() if line.startswith("| 1 | implementation | astra | used"))
+        self.assertEqual(row[4:6], ["7", "6"])
 
-    def test_cost_sensitivity_flags_a_flip(self):
-        # Used: 200 uncached, nothing cached. Not used: 100 uncached + 600 cached. At cached 0.05 and 0.10
-        # the used arm costs more (+70, +40); at 0.25 it costs less (-50): the win or loss flips.
+    def sensitivity_rows(self, used, other, jobs=6):
+        """Staged sensitivity rows of a gpt-6.3-astra stratum whose arms repeat one job each:
+        used and other are (uncached, cached, output)."""
         rows = []
-        for i in range(6):
-            for minute, called, total, cached in ((i, ["rg"], 200, 0), (10 + i, ["git"], 700, 600)):
+        for i in range(jobs):
+            for minute, called, (uncached, cached, output) in ((i, ["rg"], used), (10 + i, ["git"], other)):
                 rows.append(dict(ts=f"2026-12-17T06:{minute:02d}:00Z", chore_type="implementation", agent="astra",
                                  model="gpt-6.3-astra", scripts_called=called, result="pass", exit_code=0,
-                                 tokens=dict(input=total, cached=cached, output=0)))
+                                 tokens=dict(input=uncached + cached, cached=cached, output=output)))
         self.target.write_text("".join(json.dumps(r) + "\n" for r in rows))
         text = self.report().split("### Staged rollout: cost sensitivity to the cached rate")[1]
-        used = next(line.split(" | ") for line in text.splitlines() if line.startswith("| 1 | implementation | astra | used"))
-        self.assertEqual(used[4:12], ["6", "6", "200", "200", "200", "200", "200", "200"])
-        self.assertEqual(used[12:18], ["+70", "+40", "-50", "+70", "+40", "-50"])
-        self.assertEqual(used[18], "flips at 0.10/0.25 (median, per success) |")
-        other = next(line.split(" | ") for line in text.splitlines() if line.startswith("| 1 | implementation | astra | not used"))
-        self.assertEqual(other[6:9], ["130", "160", "250"])
-        # The stratified ledger of setUp has no flip: used is cheaper at every weight.
-        self.setUp()
+        return {arm: next(line.split(" | ") for line in text.splitlines()
+                          if line.startswith(f"| 1 | implementation | astra | {arm} |"))
+                for arm in ("used", "not used")}
+
+    def test_cost_sensitivity_flags_a_flip(self):
+        # Used: 200 uncached, nothing cached. Not used: 100 uncached + 600 cached. The per-success delta is
+        # 100 - 600 c: +70 at 0.05, +40 at 0.10 (lose) and -50 at 0.25 (win): the result flips 0.10 -> 0.25.
+        rows = self.sensitivity_rows((200, 0, 0), (100, 600, 0))
+        used, other = rows["used"], rows["not used"]
+        # Jobs, Re-rated, median at the defaults (cached 0.05), 0.05, 0.10, 0.25, then per success likewise.
+        self.assertEqual(used[4:14], ["6", "6"] + ["200"] * 8)
+        self.assertEqual(other[6:10], ["130", "130", "160", "250"])
+        self.assertEqual(used[14:22], ["+70", "+70", "+40", "-50", "+70", "+70", "+40", "-50"])
+        self.assertEqual(used[22], "flips 0.10→0.25")
+        self.assertEqual(used[23], "— |")  # cached tokens fall when used (0 - 600): no break-even
+        self.assertEqual(other[14:], ["—"] * 9 + ["— |"])  # deltas sit on the used row only
+
+    def test_cost_sensitivity_labels_and_break_even(self):
+        cases = [
+            # Used caches 1,000 more and saves 60 uncached: -60 + 1,000 c is -10, +40, +190, so it wins only at
+            # 0.05. r* = -(-60 + 5 x 0) / 1,000 = 0.060.
+            ((100, 1000, 0), (160, 0, 0), ["-10", "+40", "+190"], "cache-sensitive: win@0.05, lose@0.10/0.25",
+             "0.060 |"),
+            # Same, but the used arm writes 10 more output: the input-only label is unchanged and
+            # r* = -(-60 + 5 x 10) / 1,000 = 0.010 counts output at 5x input.
+            ((100, 1000, 10), (160, 0, 0), ["-10", "+40", "+190"], "cache-sensitive: win@0.05, lose@0.10/0.25",
+             "0.010 |"),
+            # The other arm caches: 70 - 1,000 c is +20, -30, -180.
+            ((200, 0, 0), (130, 1000, 0), ["+20", "-30", "-180"], "lose@0.05, win@higher", "— |"),
+            # A tie (exactly 0 at 0.10) is a lose: -100 + 1,000 c is -50, 0, +150. r* = 100 / 1,000.
+            ((100, 1000, 0), (200, 0, 0), ["-50", "+0", "+150"], "cache-sensitive: win@0.05, lose@0.10/0.25",
+             "0.100 |"),
+            # Cheaper at every rate (the stratified setUp shape): 100 + 900 c vs 100 + 1,900 c.
+            ((100, 900, 0), (100, 1900, 0), ["-50", "-100", "-250"], "stable", "— |"),
+        ]
+        for used, other, deltas, label, break_even in cases:
+            with self.subTest(used=used, other=other):
+                row = self.sensitivity_rows(used, other)["used"]
+                self.assertEqual(row[19:22], deltas)
+                self.assertEqual(row[22], label)
+                self.assertEqual(row[23], break_even)
+
+    def test_cost_sensitivity_label_with_small_arms_is_inconclusive(self):
+        row = self.sensitivity_rows((200, 0, 0), (100, 600, 0), jobs=5)["used"]
+        self.assertEqual(row[4], "5")
+        self.assertEqual(row[22], "flips 0.10→0.25; inconclusive [n<6]")
+
+    def test_empty_used_arm_has_no_sensitivity_row(self):
+        # No job calls rg: the not used arm has a row with no deltas, the used arm none (not a row of dashes).
+        self.target.write_text("".join(line.replace('"rg", ', "") + "\n"
+                                       for line in self.target.read_text().splitlines()
+                                       if '"tokens"' in line))
         text = self.report().split("### Staged rollout: cost sensitivity to the cached rate")[1]
-        self.assertIn("| -50 | -100 | -250 | -50 | -100 | -250 | no flip |", text)
+        arms = [line.split(" | ")[3] for line in text.splitlines() if line.startswith("| 1 | implementation | astra |")]
+        self.assertEqual(arms, ["not used"])
+        main = self.report().split("### Staged rollout: behaviour per job")[0]
+        used = next(line.split(" | ") for line in main.splitlines()
+                    if line.startswith("| 1 | — | 2026-12-17T06:00:00Z | implementation | astra | used"))
+        self.assertEqual(used[6:8], ["0", "0/12 = 0.0% [0.0% to 24.2%]"])  # the main table keeps adoption
 
     def test_small_arms_are_inconclusive(self):
         self.target.write_text("".join(line + "\n" for line in self.target.read_text().splitlines()
