@@ -446,7 +446,14 @@ pub fn start_time(pid: u32) -> Option<u64> {
     }
 }
 
-/// Kill a process and everything it started.
+/// How long `kill_tree` waits for SIGKILLed processes to finish dying. SIGKILL cannot be caught, so only a
+/// process stuck in uninterruptible sleep (`D`, e.g. hung I/O) takes this long; the wait is bounded so such a
+/// process cannot hang its caller forever.
+#[cfg(not(windows))]
+const KILL_SETTLE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Kill a process and everything it started. On Unix this returns only once every killed process is dead
+/// (a zombie or gone), not merely signalled, bounded by `KILL_SETTLE`.
 pub fn kill_tree(pid: u32) {
     if pid == 0 {
         return;
@@ -463,34 +470,63 @@ pub fn kill_tree(pid: u32) {
         if pid <= 1 || pid == me {
             return;
         }
-        for desc in unix_descendants(pid).into_iter().rev() {
+        let (descendants, group) = unix_tree(pid);
+        // Record identities before signalling, so the wait below never mistakes a reused pid for a survivor.
+        let targets: Vec<(u32, Option<u64>)> = descendants
+            .iter()
+            .chain(&group)
+            .chain([&pid])
+            .filter(|&&p| p > 1 && p != me)
+            .map(|&p| (p, start_time(p)))
+            .collect();
+        for &desc in descendants.iter().rev() {
             if desc > 1 && desc != me {
                 let _ = unix_kill::kill_pid(desc);
             }
         }
         let _ = unix_kill::kill_pgid(pid);
         let _ = unix_kill::kill_pid(pid);
+        // `kill(2)` only queues SIGKILL: the target keeps running until it is scheduled and has torn down its
+        // memory. The caller reaps only its direct child, so wait here for the rest of the tree to be dead.
+        let deadline = std::time::Instant::now() + KILL_SETTLE;
+        let mut pause = std::time::Duration::from_millis(1);
+        while targets
+            .iter()
+            .any(|&(p, start)| start.is_some() && is_alive(p, start))
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(pause);
+            pause = (pause * 2).min(std::time::Duration::from_millis(50));
+        }
     }
 }
 
+/// Descendants of `root` (parents before children) and members of process group `root` that are not
+/// descendants (e.g. reparented after their parent died); both get killed.
 #[cfg(not(windows))]
-fn unix_descendants(root: u32) -> Vec<u32> {
+fn unix_tree(root: u32) -> (Vec<u32>, Vec<u32>) {
     let Ok(entries) = std::fs::read_dir("/proc") else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let mut pairs = Vec::new();
+    let mut group = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(pid) = name.to_str().and_then(|s| s.parse::<u32>().ok()) else {
             continue;
         };
         if let Ok(text) = std::fs::read_to_string(entry.path().join("stat")) {
-            if let Some((ppid, _)) = posix_parse::proc_ppid_pgid(&text) {
+            if let Some((ppid, pgid)) = posix_parse::proc_ppid_pgid(&text) {
                 pairs.push((pid, ppid));
+                if pgid == root && pid != root {
+                    group.push(pid);
+                }
             }
         }
     }
-    posix_parse::descendants_from_table(root, &pairs)
+    let descendants = posix_parse::descendants_from_table(root, &pairs);
+    group.retain(|p| !descendants.contains(p));
+    (descendants, group)
 }
 
 /// Direct POSIX `kill(2)` calls rather than shelling out to `/bin/kill`.
@@ -969,6 +1005,33 @@ mod tests {
         kill_tree(0);
         kill_tree(1);
         kill_tree(me);
+    }
+
+    // SIGKILL is asynchronous: `kill(2)` returns while the target still runs its exit path. A
+    // grandchild is not ours to reap, so `kill_tree` must itself wait until the whole tree is dead.
+    #[cfg(unix)]
+    #[test]
+    fn kill_tree_returns_only_after_grandchildren_are_dead() {
+        use std::io::BufRead;
+        use std::os::unix::process::CommandExt;
+        for _ in 0..20 {
+            let mut root = std::process::Command::new("sh")
+                .args(["-c", "sleep 30 & echo $!; wait"])
+                .stdout(std::process::Stdio::piped())
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            let mut line = String::new();
+            std::io::BufReader::new(root.stdout.take().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            let leaf: u32 = line.trim().parse().unwrap();
+            let start = start_time(leaf).expect("grandchild is running");
+            kill_tree(root.id());
+            let alive = is_alive(leaf, Some(start));
+            let _ = root.wait();
+            assert!(!alive, "grandchild {leaf} still alive after kill_tree");
+        }
     }
 
     #[test]
