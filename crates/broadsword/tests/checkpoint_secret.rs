@@ -378,3 +378,99 @@ fn checkpoint_capture_and_rollback_never_store_ssh_keys_credentials_or_npmrc_obj
         }
     }
 }
+
+/// DEVELOPMENT_PLAN "Checkpoint exclusions", with REAL Unix files: `.env.a|b`, `.env.c<LF>d` and `.env.e<CR>f` exist on disk
+/// and are force-staged with `git add -f`. A `run` checkpoint must leave every one of them (path and blob) out of the
+/// index tree and the checkpoint tree, list them in the record's `secret_skipped` in the escaped list format (`\|` inside
+/// a name, then the record's `\\`, `\n` and `\r`), which reads back through `record::decode_list` as the exact names, and
+/// leave the real index holding them as it was.
+#[cfg(unix)]
+#[test]
+fn force_staged_real_unix_files_with_delimiter_names_never_reach_the_index_tree() {
+    const NAMES: [&str; 3] = [".env.a|b", ".env.c\nd", ".env.e\rf"];
+    let r = Root::new("unix-delim");
+    let p = r.project();
+    let mut blobs = Vec::new();
+    for (i, n) in NAMES.iter().enumerate() {
+        fs::write(p.join(n), format!("API_KEY=sk-fake-ckpt-unix-{i}\n")).unwrap();
+        assert!(p.join(n).is_file(), "a real file named {n:?}");
+    }
+    let mut add = vec!["add", "-f", "--"];
+    add.extend(NAMES);
+    git(&p, &add);
+    for n in NAMES {
+        blobs.push(git(&p, &["rev-parse", &format!(":{n}")]));
+    }
+    let staged_before = git_out(&p, &["ls-files", "-s", "-z"]).stdout;
+    for n in NAMES {
+        assert!(
+            staged_before
+                .split(|b| *b == 0)
+                .any(|e| e.ends_with(format!("\t{n}").as_bytes())),
+            "{n:?} is staged before the checkpoint"
+        );
+    }
+
+    let out = r.run(&["run", "p", "--", "echo hi"]);
+    let so = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{so}{}", text(&out.stderr));
+    let recs: Vec<PathBuf> = fs::read_dir(r.dir.join("state/jobs"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "rec"))
+        .collect();
+    assert_eq!(recs.len(), 1, "{recs:?}");
+    let raw = fs::read_to_string(&recs[0]).unwrap();
+    assert!(
+        raw.lines()
+            .any(|l| l == r"secret_skipped = .env.a\\|b|.env.c\nd|.env.e\rf"),
+        "{raw}"
+    );
+    let rec = broadsword::record::load(&recs[0]).unwrap();
+    assert_eq!(
+        broadsword::record::decode_list(rec.get("secret_skipped")),
+        NAMES,
+        "the escaped list reads back as the exact names"
+    );
+    let id = rec.id().to_string();
+    for rf in [
+        format!("refs/broadsword/index/{id}"),
+        format!("refs/broadsword/checkpoints/{id}"),
+    ] {
+        let listed = git_out(
+            &p,
+            &["ls-tree", "-r", "-z", "--name-only", "--full-tree", &rf],
+        );
+        assert!(listed.status.success(), "{}", text(&listed.stderr));
+        let paths: Vec<String> = text(&listed.stdout)
+            .split('\0')
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        assert!(paths.iter().any(|f| f == "tracked.txt"), "{rf}: {paths:?}");
+        assert!(
+            !paths.iter().any(|f| f.starts_with(".env.")),
+            "no secret path in {rf}: {paths:?}"
+        );
+    }
+    let refs = git(
+        &p,
+        &["for-each-ref", "--format=%(refname)", "refs/broadsword/"],
+    );
+    let mut args = vec!["rev-list", "--objects"];
+    args.extend(refs.lines());
+    let objs = git(&p, &args);
+    for b in &blobs {
+        assert!(
+            !objs.lines().any(|l| l.starts_with(b.as_str())),
+            "blob {b} of a secret is reachable from a broadsword ref"
+        );
+    }
+    assert_eq!(
+        git_out(&p, &["ls-files", "-s", "-z"]).stdout,
+        staged_before,
+        "the real index is left as it was"
+    );
+    assert!(!so.contains("sk-fake-ckpt-unix"), "names only: {so}");
+}

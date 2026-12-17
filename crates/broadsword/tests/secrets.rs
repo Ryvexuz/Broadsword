@@ -891,3 +891,325 @@ fn recover_names_secret_files_the_job_created() {
     );
     r.children.clear();
 }
+
+/// The one job record file in `state/jobs`, parsed by Broadsword's own record reader.
+#[cfg(unix)]
+fn only_record_parsed(r: &Root) -> broadsword::record::Record {
+    let recs: Vec<PathBuf> = fs::read_dir(r.dir.join("state/jobs"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "rec"))
+        .collect();
+    assert_eq!(recs.len(), 1, "{recs:?}");
+    broadsword::record::load(&recs[0]).unwrap()
+}
+
+/// DEVELOPMENT_PLAN "Checkpoint exclusions": the synthetic delimiter check above
+/// (`secret_names_with_a_pipe_and_a_newline_round_trip_through_the_record_and_recover`, index-only entries) repeated with
+/// REAL Unix files on disk named `.env.a|b`, `.env.c<LF>d` and `.env.e<CR>f`, once ignored by `.env.*` and once untracked
+/// and not ignored. The job appends to each and makes a fourth, `.env.g|h<LF>i<CR>j`. Asserted: the checkpoint and index
+/// trees hold no `.env.` path and no secret blob is reachable from a `refs/broadsword/*` ref; the record's `secret_skipped`
+/// is the escaped list (`\|` inside a name, the record's `\n` / `\r`) and reads back, through `record::load` and
+/// `record::decode_list`, as the exact names; `recover` restores `tracked.txt`, leaves all four secrets with the job's
+/// bytes, names each one (escaped) and never prints content; `secret_left` in the record reads back to the same names.
+#[cfg(unix)]
+#[test]
+fn real_unix_secret_files_named_with_a_pipe_a_newline_and_a_cr_round_trip_through_run_and_recover()
+{
+    const NAMES: [&str; 3] = [".env.a|b", ".env.c\nd", ".env.e\rf"];
+    const JOB_MADE: &str = ".env.g|h\ni\rj";
+    for ignored in [true, false] {
+        let mut r = Root::new(if ignored {
+            "unix-delim-ign"
+        } else {
+            "unix-delim-unign"
+        });
+        let p = r.project();
+        if !ignored {
+            fs::write(p.join(".gitignore"), "*.log\n").unwrap();
+            git(&p, &["add", ".gitignore"]);
+            git(&p, &["commit", "-q", "-m", "secrets not ignored"]);
+        }
+        let mut blobs = Vec::new();
+        for (i, n) in NAMES.iter().enumerate() {
+            fs::write(p.join(n), format!("API_KEY=sk-fake-unix-delim-{i}\n")).unwrap();
+            assert!(p.join(n).is_file(), "a real file named {n:?}");
+            blobs.push(git(&p, &["hash-object", "--no-filters", "--", n]));
+        }
+        for n in NAMES {
+            let ign = git_out(&p, &["check-ignore", "-q", "--", n])
+                .status
+                .success();
+            assert_eq!(ign, ignored, "{n:?} ignored = {ignored}");
+        }
+        let mut line = String::from("echo changed > tracked.txt; ");
+        for n in NAMES {
+            line.push_str(&format!("echo JOB >> '{n}'; "));
+        }
+        line.push_str(&format!(
+            "echo API_KEY=sk-fake-unix-delim-job > '{JOB_MADE}'; sleep 30"
+        ));
+        let bs_pid = r.spawn(&["run", "p", "--", &line]);
+        wait_until(
+            "the job to have changed tracked.txt and made its secret",
+            90,
+            || {
+                let recs = r.records();
+                recs.len() == 1
+                    && !Root::field(&recs[0], "child_pid").is_empty()
+                    && fs::read_to_string(p.join("tracked.txt"))
+                        .is_ok_and(|s| s.contains("changed"))
+                    && fs::read_to_string(p.join(JOB_MADE)).is_ok_and(|s| s.contains("delim-job"))
+            },
+        );
+        let rec = r.only_record();
+        let id = Root::field(&rec, "id");
+        // the record file: `|` in a name escaped `\|` by the list, then `\` doubled and LF / CR escaped by the record
+        assert_eq!(
+            Root::field(&rec, "secret_skipped"),
+            r".env.a\\|b|.env.c\nd|.env.e\rf",
+            "{rec}"
+        );
+        let parsed = only_record_parsed(&r);
+        assert_eq!(
+            broadsword::record::decode_list(parsed.get("secret_skipped")),
+            NAMES,
+            "the escaped list reads back as the exact file names"
+        );
+        for rf in [
+            format!("refs/broadsword/checkpoints/{id}"),
+            format!("refs/broadsword/index/{id}"),
+        ] {
+            let paths = tree_paths(&p, &rf);
+            assert!(paths.iter().any(|f| f == "tracked.txt"), "{rf}: {paths:?}");
+            assert!(
+                !paths.iter().any(|f| f.contains(".env.")),
+                "{rf}: {paths:?}"
+            );
+        }
+        for h in &blobs {
+            assert_unreachable_from_broadsword_refs(&p, h);
+        }
+
+        kill_hard(bs_pid);
+        let out = r.run(&["recover", &id]);
+        let so = text(&out.stdout);
+        println!("{so}{}", text(&out.stderr));
+        assert_eq!(out.status.code(), Some(0), "{so}{}", text(&out.stderr));
+        assert_eq!(
+            fs::read_to_string(p.join("tracked.txt")).unwrap(),
+            "original\n"
+        );
+        for (i, n) in NAMES.iter().enumerate() {
+            assert_eq!(
+                fs::read_to_string(p.join(n)).unwrap(),
+                format!("API_KEY=sk-fake-unix-delim-{i}\nJOB\n"),
+                "{n:?} keeps the job's bytes"
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(p.join(JOB_MADE)).unwrap(),
+            "API_KEY=sk-fake-unix-delim-job\n",
+            "the job-made secret is never deleted"
+        );
+        let names = |what: &str| -> Vec<String> {
+            so.lines()
+                .filter_map(|l| l.split_once(what).map(|(_, n)| n.to_string()))
+                .collect()
+        };
+        assert_eq!(
+            names("secret file the checkpoint did not save, left as it is: "),
+            [".env.a|b", r".env.c\nd", r".env.e\rf"],
+            "read back whole from the record, control characters escaped: {so}"
+        );
+        let left = names("secret file left exactly as it is (a rollback never restores, overwrites or deletes one): ");
+        for n in NAMES.iter().chain([&JOB_MADE]) {
+            let shown = n.escape_debug().to_string();
+            assert!(left.contains(&shown), "{shown} is named: {so}");
+        }
+        assert!(
+            !so.contains("sk-fake-unix-delim"),
+            "names only, never content: {so}"
+        );
+        let after = only_record_parsed(&r);
+        assert_eq!(after.status(), "rolled_back");
+        let mut secret_left = broadsword::record::decode_list(after.get("secret_left"));
+        secret_left.sort();
+        let mut want: Vec<String> = NAMES
+            .iter()
+            .chain([&JOB_MADE])
+            .map(|s| s.to_string())
+            .collect();
+        want.sort();
+        assert_eq!(
+            secret_left, want,
+            "secret_left round-trips through the record"
+        );
+        let rf = format!("refs/broadsword/interrupted/{id}/1");
+        let paths = tree_paths(&p, &rf);
+        assert!(
+            !paths.iter().any(|f| f.contains(".env.")),
+            "{rf}: {paths:?}"
+        );
+        for n in NAMES.iter().chain([&JOB_MADE]) {
+            let h = git(&p, &["hash-object", "--no-filters", "--", n]);
+            assert_unreachable_from_broadsword_refs(&p, &h);
+        }
+        r.children.clear();
+    }
+}
+
+/// Mid-run symlink swap: the job deletes the committed `notes.txt` and puts a symlink `notes.txt -> .env.swap` (a real
+/// secret that existed before the job) in its place. Rollback must not write the checkpoint's `notes.txt` through the link
+/// into `.env.swap`: the link is left as it is, `recover` reports a PARTIAL rollback naming `notes.txt`, the record stays
+/// `running`, and the secret's bytes never reach a `refs/broadsword/*` ref. Once the link is removed by hand, a second
+/// `recover` restores `notes.txt` as a regular file and still leaves `.env.swap` byte for byte.
+#[cfg(unix)]
+#[test]
+fn a_tracked_file_swapped_mid_run_for_a_symlink_to_env_swap_is_never_written_through() {
+    let mut r = Root::new("unix-swaplink");
+    let p = r.project();
+    fs::write(p.join("notes.txt"), "ordinary notes\n").unwrap();
+    git(&p, &["add", "notes.txt"]);
+    git(&p, &["commit", "-q", "-m", "notes"]);
+    let secret = b"API_KEY=sk-fake-swaplink-original\n";
+    fs::write(p.join(".env.swap"), secret).unwrap();
+    let secret_blob = git(&p, &["hash-object", "--no-filters", ".env.swap"]);
+    let line = "echo changed > tracked.txt; rm notes.txt; ln -s .env.swap notes.txt; sleep 30";
+    let bs_pid = r.spawn(&["run", "p", "--", line]);
+    wait_until(
+        "the job to have swapped notes.txt for a symlink",
+        90,
+        || {
+            let recs = r.records();
+            recs.len() == 1
+                && !Root::field(&recs[0], "child_pid").is_empty()
+                && fs::symlink_metadata(p.join("notes.txt"))
+                    .is_ok_and(|m| m.file_type().is_symlink())
+                && fs::read_to_string(p.join("tracked.txt")).is_ok_and(|s| s.contains("changed"))
+        },
+    );
+    let rec = r.only_record();
+    let id = Root::field(&rec, "id");
+    assert_eq!(Root::field(&rec, "secret_skipped"), ".env.swap", "{rec}");
+    let ckpt = format!("refs/broadsword/checkpoints/{id}");
+    assert_eq!(
+        git(&p, &["show", &format!("{ckpt}:notes.txt")]),
+        "ordinary notes"
+    );
+    assert!(!tree_paths(&p, &ckpt).iter().any(|f| f == ".env.swap"));
+
+    kill_hard(bs_pid);
+    let out = r.run(&["recover", &id]);
+    let so = text(&out.stdout);
+    println!("{so}{}", text(&out.stderr));
+    assert_ne!(
+        out.status.code(),
+        Some(0),
+        "a partial rollback is an error: {so}"
+    );
+    assert!(so.contains("PARTIAL rollback"), "{so}");
+    assert!(
+        so.lines().any(|l| l.ends_with(
+            "not restored (current copy not captured, left exactly as it is): notes.txt"
+        )),
+        "the link is named: {so}"
+    );
+    assert_eq!(
+        fs::read(p.join(".env.swap")).unwrap(),
+        secret,
+        "never written through the link"
+    );
+    assert_eq!(
+        fs::read_link(p.join("notes.txt")).unwrap(),
+        Path::new(".env.swap"),
+        "the link is left as it is"
+    );
+    assert_eq!(
+        fs::read_to_string(p.join("tracked.txt")).unwrap(),
+        "original\n",
+        "ordinary files roll back"
+    );
+    assert!(!so.contains("sk-fake-swaplink"), "names only: {so}");
+    assert_eq!(Root::field(&r.only_record(), "status"), "running");
+    assert_unreachable_from_broadsword_refs(&p, &secret_blob);
+
+    // the operator removes the link; the next attempt restores notes.txt as a regular file
+    fs::remove_file(p.join("notes.txt")).unwrap();
+    let out = r.run(&["recover", &id]);
+    let so = text(&out.stdout);
+    println!("{so}{}", text(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "{so}{}", text(&out.stderr));
+    let m = fs::symlink_metadata(p.join("notes.txt")).unwrap();
+    assert!(m.is_file(), "a regular file, not a link");
+    assert_eq!(
+        fs::read_to_string(p.join("notes.txt")).unwrap(),
+        "ordinary notes\n"
+    );
+    assert_eq!(fs::read(p.join(".env.swap")).unwrap(), secret);
+    assert_eq!(Root::field(&r.only_record(), "status"), "rolled_back");
+    assert_unreachable_from_broadsword_refs(&p, &secret_blob);
+    r.children.clear();
+}
+
+/// Mid-run symlink swap the other way: the job replaces the real secret `.env.swap` with a symlink `.env.swap -> notes.txt`
+/// and writes through it (so the committed `notes.txt` changes). Rollback restores `notes.txt` (a regular file, written in
+/// place, so the link now reads the original notes), never deletes or replaces the link, and the original secret bytes
+/// (captured by nothing) are not reachable from any `refs/broadsword/*` ref.
+#[cfg(unix)]
+#[test]
+fn a_secret_swapped_mid_run_for_a_symlink_to_a_tracked_file_is_left_and_the_target_rolls_back() {
+    let mut r = Root::new("unix-linkswap");
+    let p = r.project();
+    fs::write(p.join("notes.txt"), "ordinary notes\n").unwrap();
+    git(&p, &["add", "notes.txt"]);
+    git(&p, &["commit", "-q", "-m", "notes"]);
+    fs::write(p.join(".env.swap"), "API_KEY=sk-fake-linkswap-original\n").unwrap();
+    let secret_blob = git(&p, &["hash-object", "--no-filters", ".env.swap"]);
+    let line = "rm .env.swap; ln -s notes.txt .env.swap; echo via-link > .env.swap; sleep 30";
+    let bs_pid = r.spawn(&["run", "p", "--", line]);
+    wait_until(
+        "the job to have written through the .env.swap link",
+        90,
+        || {
+            let recs = r.records();
+            recs.len() == 1
+                && !Root::field(&recs[0], "child_pid").is_empty()
+                && fs::symlink_metadata(p.join(".env.swap"))
+                    .is_ok_and(|m| m.file_type().is_symlink())
+                && fs::read_to_string(p.join("notes.txt")).is_ok_and(|s| s.contains("via-link"))
+        },
+    );
+    let rec = r.only_record();
+    let id = Root::field(&rec, "id");
+    assert_eq!(Root::field(&rec, "secret_skipped"), ".env.swap", "{rec}");
+    kill_hard(bs_pid);
+    let out = r.run(&["recover", &id]);
+    let so = text(&out.stdout);
+    println!("{so}{}", text(&out.stderr));
+    assert_eq!(out.status.code(), Some(0), "{so}{}", text(&out.stderr));
+    let m = fs::symlink_metadata(p.join("notes.txt")).unwrap();
+    assert!(m.is_file(), "notes.txt stays a regular file");
+    assert_eq!(
+        fs::read_to_string(p.join("notes.txt")).unwrap(),
+        "ordinary notes\n"
+    );
+    assert_eq!(
+        fs::read_link(p.join(".env.swap")).unwrap(),
+        Path::new("notes.txt"),
+        "the secret-named link is never deleted or replaced"
+    );
+    for rf in [
+        format!("refs/broadsword/checkpoints/{id}"),
+        format!("refs/broadsword/interrupted/{id}/1"),
+    ] {
+        assert!(
+            !tree_paths(&p, &rf).iter().any(|f| f == ".env.swap"),
+            "{rf}"
+        );
+    }
+    assert!(!so.contains("sk-fake-linkswap"), "names only: {so}");
+    assert_unreachable_from_broadsword_refs(&p, &secret_blob);
+    r.children.clear();
+}
