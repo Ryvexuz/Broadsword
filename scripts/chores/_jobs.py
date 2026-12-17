@@ -22,8 +22,10 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shlex
 import subprocess
 import sys
+import threading
 import time
 from typing import Any
 
@@ -70,7 +72,15 @@ def new_id(prefix: str) -> str:
 def _atomic(path: Path, text: str) -> None:
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    for attempt in range(50):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            # Windows refuses to replace a file another process has open (a reader of <id>.json).
+            if os.name != "nt" or attempt == 49:
+                raise
+            time.sleep(0.02)
 
 
 def write_job(data: dict[str, Any]) -> None:
@@ -102,11 +112,42 @@ def child_pid(handle: str) -> int | None:
     return _read_int(job_dir() / f"{handle}.pid")
 
 
-def find_by_pid(pid: int) -> dict[str, Any] | None:
-    """The detached job whose supervisor or chore process has this pid, if any."""
+def process_args(pid: int) -> list[str] | None:
+    """pid's argv from /proc, or None where that is unavailable (not Linux, gone, no access)."""
+    try:
+        raw = (Path("/proc") / str(pid) / "cmdline").read_bytes()
+    except OSError:
+        return None
+    return [part.decode("utf-8", "replace") for part in raw.split(b"\0") if part] or None
+
+
+def _owns(data: dict[str, Any], pid: int, args: list[str]) -> bool:
+    """Whether the live process with argv args is this job's supervisor or chore process."""
+    if pid == data.get("pid") and data["id"] in args:
+        return True  # The supervisor's argv ends with the handle.
+    return pid == child_pid(data["id"]) and bool(data.get("module")) and data["module"] in args
+
+
+def find_by_pid(pid: int, *, alive: bool) -> dict[str, Any] | None:
+    """The detached job whose supervisor or chore process has this pid, if any. alive says whether
+    pid runs now. Job files are never pruned, so after pid reuse several jobs can name the pid:
+    active jobs (no exit file) come first, newest first. A live pid never maps to a finished job,
+    since that job's processes have exited, except the supervisor itself in the moment between
+    writing the exit file and exiting. Where /proc shows the live process's argv, a job whose
+    processes it is not (a reused pid) is skipped too."""
+    matches = []
     for path in job_dir().glob("*.json"):
         data = read_job(path.stem)
         if data and data.get("kind") == "detach" and pid in (data.get("pid"), child_pid(path.stem)):
+            matches.append((exit_code(path.stem) is None, float(data.get("started") or 0), path.stem, data))
+    args = process_args(pid) if alive else None
+    for active, _, _, data in sorted(matches, key=lambda m: m[:3], reverse=True):
+        if not alive:
+            return data
+        if args is not None:
+            if _owns(data, pid, args):
+                return data
+        elif active:
             return data
     return None
 
@@ -141,6 +182,9 @@ def launch(prefix: str, module: str, args: Sequence[str], *, logs: Location | No
         line = f"detach failed: {exc}"
         return ChoreResult(ok=False, summary=line, counts={}, key_lines=[line],
                            wall_s=round(time.monotonic() - start, 4), log_path=str(log))
+    # Reap the supervisor when it exits, so an in-process caller keeps no zombie and Popen never
+    # warns that it was dropped while running. The thread only waits; it never signals.
+    threading.Thread(target=proc.wait, name=f"reap-{handle}", daemon=True).start()
     data["pid"] = proc.pid
     write_job(data)
     line = f"DETACHED | handle {handle} | log {log}"
@@ -151,7 +195,7 @@ def launch(prefix: str, module: str, args: Sequence[str], *, logs: Location | No
 
 def resume(handle: str, return_by: str | None = None) -> str:
     extra = f', return_by="{return_by}"' if return_by else ""
-    flag = f" --return-by {return_by}" if return_by else ""
+    flag = f" --return-by {shlex.quote(return_by)}" if return_by else ""
     return f'resume: wait_for(job="{handle}"{extra}) | wait-for --job {handle}{flag}'
 
 

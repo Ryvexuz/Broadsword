@@ -29,6 +29,7 @@ if not __package__:  # `discover -s scripts/chores` without `-t scripts`; see _d
 
 from . import bs_cargo, bs_lock, check_suite, pre_push_report, wait_for
 from ._common import Run, done
+from ._jobs import find_by_pid, write_job
 from .wait import DEFAULT_TIMEOUT_S, BadInput, parse_duration
 
 HERE = Path(__file__).resolve().parent
@@ -40,8 +41,9 @@ HOLD = ("import fcntl, sys\nf = open(sys.argv[1], 'ab')\nfcntl.flock(f, fcntl.LO
         "print('held', flush=True)\nsys.stdin.read()\n")
 
 
-@unittest.skipUnless(os.name == "posix", "flock and process-group checks are POSIX; Windows paths are noted in wait.py")
-class WaitTests(unittest.TestCase):
+class WaitBase(unittest.TestCase):
+    """Temp ledger, job and log dirs, and helpers shared by the test classes below."""
+
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.ledger = self.root / "usage.jsonl"
@@ -67,9 +69,13 @@ class WaitTests(unittest.TestCase):
                                   stdout=subprocess.PIPE, text=True)
 
         def stop():
+            # Not communicate(): before 3.13 it flushes stdin and raises ValueError when a test has
+            # already closed it to release the lock (CI runs 3.12). Closing twice is a no-op.
             if holder.poll() is None:
                 holder.kill()
-            holder.communicate()
+            holder.wait()
+            holder.stdin.close()
+            holder.stdout.close()
         self.addCleanup(stop)
         self.assertEqual(holder.stdout.readline().strip(), "held")
         return holder
@@ -84,6 +90,161 @@ class WaitTests(unittest.TestCase):
     def wait_job_files(self, handle):
         return sorted(p.name for p in (self.root / "jobs").iterdir() if p.name.startswith(handle))
 
+    def stale_job(self, handle, pid, *, started, code=0, child=None):
+        """The files an earlier detached run left behind (job files are never pruned): after a reboot
+        or pid wraparound its pid can belong to another process."""
+        jobs = self.root / "jobs"
+        jobs.mkdir(exist_ok=True)
+        out = jobs / f"{handle}.out"
+        out.write_text(json.dumps(dict(ok=code == 0, summary=f"old run | exit {code}")) + "\n")
+        write_job(dict(id=handle, kind="detach", module="scripts.chores.locking", args=[], argv=[], cwd=str(self.root),
+                       pid=pid, log_path=str(self.root / f"{handle}.log"), start_offset=0, lock_path=None,
+                       started=started, out_path=str(out)))
+        if child is not None:
+            (jobs / f"{handle}.pid").write_text(str(child))
+        if code is not None:
+            (jobs / f"{handle}.exit").write_text(str(code))
+
+    def brain(self, conv=CONV):
+        dst = self.root / "brain"
+        if not dst.exists():
+            shutil.copytree(FIXTURES / "brain", dst)
+        generated = dst / conv / ".system_generated"
+        (generated / "messages").mkdir(parents=True, exist_ok=True)
+        (generated / "tasks").mkdir(parents=True, exist_ok=True)
+        return generated
+
+    def deliver(self, conv, name, delay=0.0):
+        target = self.root / "brain" / conv / ".system_generated" / "messages" / name
+
+        def move():
+            time.sleep(delay)
+            tmp = target.with_suffix(".part")
+            shutil.copyfile(FIXTURES / "messages" / conv / name, tmp)
+            os.replace(tmp, target)
+        if delay:
+            threading.Thread(target=move).start()
+        else:
+            move()
+
+
+class PortableWaitTests(WaitBase):
+    """Run on Windows CI too: agy task records and file:// URLs, pids (OpenProcess there), durations."""
+
+    def test_pid_exit_including_unreaped_child(self):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.8)"])
+        self.addCleanup(child.wait)
+        result = wait_for(pid=child.pid, timeout_s=20)  # The child stays a zombie: we never reap it here.
+        self.assertTrue(result["ok"], result)
+        self.assertRegex(result["summary"], rf"^DONE pass \| pid {child.pid} exited \| exit n/a \| waited ")
+        self.assertEqual(result["counts"]["target_exit"], -1)
+
+    def test_pid_running_times_out_without_signalling(self):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        self.addCleanup(lambda: (child.kill(), child.wait()))
+        result = wait_for(pid=child.pid, timeout_s=0.3)
+        self.assertEqual(result["counts"]["code"], 75, result)
+        self.assertIn(f"| pid {child.pid} running", result["summary"])
+        self.assertIsNone(child.poll())
+
+    def test_task_log_waits_for_agy_finished_message(self):
+        generated = self.brain()
+        transcript = generated / "logs" / "transcript_full.jsonl"
+        transcript.write_text(transcript.read_text().splitlines()[0] + "\n")  # Only "running as a background task".
+        task_log = generated / "tasks" / "task-153.log"
+        waiting = wait_for(task_log=task_log, timeout_s=0.3)
+        self.assertEqual(waiting["counts"]["code"], 75, waiting)
+        self.assertIn(f"agy task {CONV}/task-153 running", waiting["summary"])
+        handle = waiting["summary"].split(" | ")[1].split()[1]
+        self.deliver(CONV, "d983d531-e8b4-4031-9705-8bbc8c53efe0.json", delay=0.5)
+        result = wait_for(job=handle, timeout_s=20)
+        self.assertTrue(result["ok"], result)
+        self.assertRegex(result["summary"], rf"^DONE pass \| agy task {CONV}/task-153 \| exit 0 \| waited \S+")
+        self.assertEqual(result["key_lines"][0], "summary: cargo-test | exit 0")
+        self.assertTrue(result["key_lines"][1].startswith("from: message "), result)
+        self.assertEqual(result["counts"]["target_exit"], 0)
+
+    def test_task_log_file_url_failure_and_transcript_fallback(self):
+        generated = self.brain()
+        self.deliver(CONV, "afbd37ad-dd80-4d18-a235-f35c6f4724ee.json")
+        url = (generated / "tasks" / "task-167.log").as_uri()  # file:///C:/... on Windows
+        failed = wait_for(task_log=url, timeout_s=5, tail=1)
+        self.assertEqual(failed["counts"]["code"], 1, failed)
+        self.assertTrue(failed["summary"].startswith(f"DONE fail | agy task {CONV}/task-167 | exit 101 | waited "))
+        self.assertEqual(failed["counts"]["target_exit"], 101)
+        self.assertEqual(failed["key_lines"][0], "summary: run failed | cargo-test | exit 101")
+        self.assertEqual(failed["key_lines"][-1], f"log: {generated / 'tasks' / 'task-167.log'}")
+        # task-153 has no message file here, only the delivered SYSTEM_MESSAGE in the transcript.
+        fallback = wait_for(task_log=generated / "tasks" / "task-153.log", timeout_s=5)
+        self.assertTrue(fallback["ok"], fallback)
+        self.assertIn("from: transcript ", fallback["key_lines"][1])
+        self.assertTrue(fallback["key_lines"][1].endswith("step 155"), fallback)
+
+    def test_task_log_file_url_is_decoded(self):
+        # agy prints file:// URLs; a percent-encoded space (as Path.as_uri writes it) must decode.
+        spaced = self.root / "home dir" / "brain"
+        shutil.copytree(FIXTURES / "brain", spaced)
+        generated = spaced / CONV / ".system_generated"
+        (generated / "messages").mkdir(exist_ok=True)
+        shutil.copyfile(FIXTURES / "messages" / CONV / "afbd37ad-dd80-4d18-a235-f35c6f4724ee.json",
+                        generated / "messages" / "afbd37ad-dd80-4d18-a235-f35c6f4724ee.json")
+        task_log = generated / "tasks" / "task-167.log"
+        for url in (task_log.as_uri(), "file://localhost" + task_log.as_uri()[len("file://"):]):
+            self.assertIn("%20", url)
+            failed = wait_for(task_log=url, timeout_s=5, tail=1)
+            self.assertEqual(failed["counts"]["code"], 1, failed)
+            self.assertEqual(failed["key_lines"][-1], f"log: {task_log}")
+
+    def test_task_log_still_running_notice_then_truncated_finish(self):
+        conv = "2a696ebb-206b-4b89-b4bc-94dbf087c372"
+        generated = self.brain(conv)
+        task_log = generated / "tasks" / "task-61.log"
+        self.deliver(conv, "6155c6c0-f1d6-4f1c-b6f0-d1e867822e0b.json")
+        # Once delivered, the same notice also reaches the transcript (same shape as the task-153
+        # SYSTEM_MESSAGE step). It is one notice, not two.
+        notice = json.loads((FIXTURES / "messages" / conv / "6155c6c0-f1d6-4f1c-b6f0-d1e867822e0b.json").read_text())
+        (generated / "logs").mkdir(exist_ok=True)
+        (generated / "logs" / "transcript_full.jsonl").write_text(json.dumps(dict(
+            step_index=70, source="SYSTEM", type="SYSTEM_MESSAGE", status="DONE",
+            content=("<SYSTEM_MESSAGE>\n[Message] timestamp=" + notice["timestamp"] + " sender=" + notice["sender"]
+                     + " priority=" + notice["priority"] + " content=" + notice["content"]))) + "\n")
+        waiting = wait_for(task_log=task_log, timeout_s=0.3)
+        self.assertEqual(waiting["counts"]["code"], 75, waiting)
+        self.assertIn(f"agy task {conv}/task-61 running (1 still-running notices)", waiting["summary"])
+        self.deliver(conv, "2e734a10-87c5-4f9f-afa6-2ec9dcf596e7.json")
+        result = wait_for(task_log=task_log, timeout_s=5)
+        self.assertTrue(result["ok"], result)
+        self.assertIn(f"agy task {conv}/task-61 | exit 0", result["summary"])
+
+    def test_task_log_canceled_is_a_failure(self):
+        conv = "1e62c827-ca2c-423f-bda1-fda736715999"
+        generated = self.brain(conv)
+        self.deliver(conv, "1e8b12e1-f322-41f3-9afd-b80f9a0f0aaa.json")
+        result = wait_for(task_log=generated / "tasks" / "task-122.log", timeout_s=5)
+        self.assertEqual(result["counts"]["code"], 1, result)
+        self.assertIn(f"agy task {conv}/task-122 canceled | exit n/a", result["summary"])
+
+    def test_task_log_rejects_other_paths(self):
+        result = wait_for(task_log=self.root / "task-1.log")
+        self.assertEqual(result["counts"]["code"], 125)
+        self.assertTrue(result["summary"].startswith("ERROR | "), result)
+
+    def test_parse_duration(self):
+        self.assertEqual(parse_duration("13m"), 780)
+        self.assertEqual(parse_duration("780"), 780)
+        self.assertEqual(parse_duration("780s"), 780)
+        self.assertEqual(parse_duration("1m30s"), 90)
+        self.assertEqual(parse_duration("1h"), 3600)
+        self.assertEqual(parse_duration(2.5), 2.5)
+        self.assertIsNone(parse_duration(None))
+        for bad in ("", "13x", "m", "0", "-5", "1m30", "inf"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(BadInput):
+                    parse_duration(bad)
+
+
+@unittest.skipUnless(os.name == "posix", "flock and process-group checks are POSIX; Windows paths are noted in wait.py")
+class WaitTests(WaitBase):
     # Lock ------------------------------------------------------------------------------------------
 
     def test_lock_waits_reports_holder_and_resumes_handle_without_holding(self):
@@ -104,7 +265,9 @@ class WaitTests(unittest.TestCase):
         # The probe never holds the lock: the holder still owns it exclusively and nobody else does.
         self.assertIsNone(holder.poll())
 
-        threading.Timer(0.8, holder.stdin.close).start()
+        release = threading.Timer(0.8, holder.stdin.close)
+        release.start()
+        self.addCleanup(release.join)  # Runs before the holder's cleanup, so the two never overlap.
         resumed = wait_for(job=handle, timeout_s=20)
         self.assertTrue(resumed["ok"], resumed)
         self.assertRegex(resumed["summary"], rf"^DONE pass \| lock {self.lock} free \| waited \S+ \| total \S+$")
@@ -138,14 +301,6 @@ class WaitTests(unittest.TestCase):
 
     # Pid -------------------------------------------------------------------------------------------
 
-    def test_pid_exit_including_unreaped_child(self):
-        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.8)"])
-        self.addCleanup(child.wait)
-        result = wait_for(pid=child.pid, timeout_s=20)  # The child stays a zombie: we never reap it here.
-        self.assertTrue(result["ok"], result)
-        self.assertRegex(result["summary"], rf"^DONE pass \| pid {child.pid} exited \| exit n/a \| waited ")
-        self.assertEqual(result["counts"]["target_exit"], -1)
-
     def test_pid_timeout_names_command_and_never_signals(self):
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
         self.addCleanup(lambda: (child.kill(), child.wait()))
@@ -153,6 +308,46 @@ class WaitTests(unittest.TestCase):
         self.assertEqual(result["counts"]["code"], 75)
         self.assertIn(f"pid {child.pid} running ({sys.executable} -c import time; time.sleep(30))", result["summary"])
         self.assertIsNone(child.poll())
+
+    def test_pid_reused_by_live_process_never_maps_to_finished_job(self):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        self.addCleanup(lambda: (child.kill(), child.wait()))
+        # An old finished job named this pid as its supervisor, another as its chore process.
+        self.stale_job("lock-0ld1", child.pid, started=time.time() - 86400)
+        self.stale_job("lock-0ld2", 1, started=time.time() - 3600, code=3, child=child.pid)
+        self.assertIsNone(find_by_pid(child.pid, alive=True))
+        result = wait_for(pid=child.pid, timeout_s=0.3)
+        self.assertEqual(result["counts"]["code"], 75, result)
+        self.assertIn(f"pid {child.pid} running (", result["summary"])
+        self.assertIsNone(child.poll())
+        # Once that pid is gone, the newest job that named it reports its real exit code.
+        child.kill()
+        child.wait()
+        self.assertEqual(find_by_pid(child.pid, alive=False)["id"], "lock-0ld2")
+        gone = wait_for(pid=child.pid, timeout_s=5)
+        self.assertRegex(gone["summary"], r"^DONE fail \| job lock-0ld2 \| exit 3 \| ")
+
+    def test_pid_prefers_the_active_job_over_older_finished_ones(self):
+        started = bs_lock("t", [sys.executable, "-c", "import time; time.sleep(1.5)"], lock_path=self.lock,
+                          detach=True)
+        handle = started["summary"].split(" | ")[1].split()[1]
+        pid = started["counts"]["pid"]
+        # Older finished jobs that once had the same supervisor pid, one dated in the future so
+        # that order alone would pick it: the live supervisor's argv names its own handle.
+        self.stale_job("lock-0ld3", pid, started=time.time() - 86400, code=0)
+        self.stale_job("lock-0ld4", pid, started=time.time() + 86400, code=0)
+        self.assertEqual(find_by_pid(pid, alive=True)["id"], handle)
+        result = wait_for(pid=pid, timeout_s=30)
+        self.assertTrue(result["ok"], result)
+        self.assertRegex(result["summary"], rf"^DONE pass \| job {handle} \| exit 0 \| ")
+        # Without a live process, an active job (no exit file) still comes before finished ones,
+        # and the newest finished job before older ones.
+        self.stale_job("lock-0ld5", 2, started=time.time() - 7200, code=None)
+        self.stale_job("lock-0ld6", 2, started=time.time() - 60, code=1)
+        self.stale_job("lock-0ld7", 2, started=time.time() - 30, code=0)
+        self.assertEqual(find_by_pid(2, alive=False)["id"], "lock-0ld5")
+        (self.root / "jobs" / "lock-0ld5.exit").write_text("0")
+        self.assertEqual(find_by_pid(2, alive=False)["id"], "lock-0ld7")
 
     # Log marker ------------------------------------------------------------------------------------
 
@@ -331,103 +526,7 @@ class WaitTests(unittest.TestCase):
         self.assertIn(hint, blocked["key_lines"])
         self.assertIsNone(holder.poll())
 
-    # agy background tasks ------------------------------------------------------------------------
-
-    def brain(self, conv=CONV):
-        dst = self.root / "brain"
-        if not dst.exists():
-            shutil.copytree(FIXTURES / "brain", dst)
-        generated = dst / conv / ".system_generated"
-        (generated / "messages").mkdir(parents=True, exist_ok=True)
-        (generated / "tasks").mkdir(parents=True, exist_ok=True)
-        return generated
-
-    def deliver(self, conv, name, delay=0.0):
-        target = self.root / "brain" / conv / ".system_generated" / "messages" / name
-
-        def move():
-            time.sleep(delay)
-            tmp = target.with_suffix(".part")
-            shutil.copyfile(FIXTURES / "messages" / conv / name, tmp)
-            os.replace(tmp, target)
-        if delay:
-            threading.Thread(target=move).start()
-        else:
-            move()
-
-    def test_task_log_waits_for_agy_finished_message(self):
-        generated = self.brain()
-        transcript = generated / "logs" / "transcript_full.jsonl"
-        transcript.write_text(transcript.read_text().splitlines()[0] + "\n")  # Only "running as a background task".
-        task_log = generated / "tasks" / "task-153.log"
-        waiting = wait_for(task_log=task_log, timeout_s=0.3)
-        self.assertEqual(waiting["counts"]["code"], 75, waiting)
-        self.assertIn(f"agy task {CONV}/task-153 running", waiting["summary"])
-        handle = waiting["summary"].split(" | ")[1].split()[1]
-        self.deliver(CONV, "d983d531-e8b4-4031-9705-8bbc8c53efe0.json", delay=0.5)
-        result = wait_for(job=handle, timeout_s=20)
-        self.assertTrue(result["ok"], result)
-        self.assertRegex(result["summary"], rf"^DONE pass \| agy task {CONV}/task-153 \| exit 0 \| waited \S+")
-        self.assertEqual(result["key_lines"][0], "summary: cargo-test | exit 0")
-        self.assertTrue(result["key_lines"][1].startswith("from: message "), result)
-        self.assertEqual(result["counts"]["target_exit"], 0)
-
-    def test_task_log_file_url_failure_and_transcript_fallback(self):
-        generated = self.brain()
-        self.deliver(CONV, "afbd37ad-dd80-4d18-a235-f35c6f4724ee.json")
-        url = "file://" + str(generated / "tasks" / "task-167.log")
-        failed = wait_for(task_log=url, timeout_s=5, tail=1)
-        self.assertEqual(failed["counts"]["code"], 1, failed)
-        self.assertTrue(failed["summary"].startswith(f"DONE fail | agy task {CONV}/task-167 | exit 101 | waited "))
-        self.assertEqual(failed["counts"]["target_exit"], 101)
-        self.assertEqual(failed["key_lines"][0], "summary: run failed | cargo-test | exit 101")
-        self.assertEqual(failed["key_lines"][-1], f"log: {generated / 'tasks' / 'task-167.log'}")
-        # task-153 has no message file here, only the delivered SYSTEM_MESSAGE in the transcript.
-        fallback = wait_for(task_log=generated / "tasks" / "task-153.log", timeout_s=5)
-        self.assertTrue(fallback["ok"], fallback)
-        self.assertIn("from: transcript ", fallback["key_lines"][1])
-        self.assertTrue(fallback["key_lines"][1].endswith("step 155"), fallback)
-
-    def test_task_log_still_running_notice_then_truncated_finish(self):
-        conv = "2a696ebb-206b-4b89-b4bc-94dbf087c372"
-        generated = self.brain(conv)
-        task_log = generated / "tasks" / "task-61.log"
-        self.deliver(conv, "6155c6c0-f1d6-4f1c-b6f0-d1e867822e0b.json")
-        waiting = wait_for(task_log=task_log, timeout_s=0.3)
-        self.assertEqual(waiting["counts"]["code"], 75, waiting)
-        self.assertIn(f"agy task {conv}/task-61 running (1 still-running notices)", waiting["summary"])
-        self.deliver(conv, "2e734a10-87c5-4f9f-afa6-2ec9dcf596e7.json")
-        result = wait_for(task_log=task_log, timeout_s=5)
-        self.assertTrue(result["ok"], result)
-        self.assertIn(f"agy task {conv}/task-61 | exit 0", result["summary"])
-
-    def test_task_log_canceled_is_a_failure(self):
-        conv = "1e62c827-ca2c-423f-bda1-fda736715999"
-        generated = self.brain(conv)
-        self.deliver(conv, "1e8b12e1-f322-41f3-9afd-b80f9a0f0aaa.json")
-        result = wait_for(task_log=generated / "tasks" / "task-122.log", timeout_s=5)
-        self.assertEqual(result["counts"]["code"], 1, result)
-        self.assertIn(f"agy task {conv}/task-122 canceled | exit n/a", result["summary"])
-
-    def test_task_log_rejects_other_paths(self):
-        result = wait_for(task_log=self.root / "task-1.log")
-        self.assertEqual(result["counts"]["code"], 125)
-        self.assertTrue(result["summary"].startswith("ERROR | "), result)
-
     # Return-by keep-alive and defaults -----------------------------------------------------------
-
-    def test_parse_duration(self):
-        self.assertEqual(parse_duration("13m"), 780)
-        self.assertEqual(parse_duration("780"), 780)
-        self.assertEqual(parse_duration("780s"), 780)
-        self.assertEqual(parse_duration("1m30s"), 90)
-        self.assertEqual(parse_duration("1h"), 3600)
-        self.assertEqual(parse_duration(2.5), 2.5)
-        self.assertIsNone(parse_duration(None))
-        for bad in ("", "13x", "m", "0", "-5", "1m30", "inf"):
-            with self.subTest(bad=bad):
-                with self.assertRaises(BadInput):
-                    parse_duration(bad)
 
     def test_return_by_returns_early_with_handle_and_hint(self):
         holder = self.hold()
@@ -457,6 +556,9 @@ class WaitTests(unittest.TestCase):
         holder = self.hold()
         late = wait_for(lock=self.lock, timeout_s=0.3, return_by="13m")  # Timeout comes first: labelled timeout.
         self.assertTrue(late["summary"].endswith("| timeout 0.3s"), late)
+        alone = wait_for(lock=self.lock, return_by="0.3s")  # return-by alone set the limit: labelled return-by.
+        self.assertTrue(alone["summary"].endswith("| return-by 0.3s"), alone)
+        self.assertTrue(alone["key_lines"][-1].endswith("--return-by 0.3s"), alone)
         self.assertIsNone(holder.poll())
 
     # CLI -------------------------------------------------------------------------------------------

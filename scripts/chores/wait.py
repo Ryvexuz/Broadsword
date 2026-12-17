@@ -19,6 +19,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 import argparse
+import functools
 import json
 import math
 import os
@@ -28,9 +29,11 @@ import signal
 import sys
 import time
 from typing import Any
+import urllib.parse
+import urllib.request
 
 from ._common import ChoreResult, LOG_HELP, Location, Run, header, lock_holders
-from ._jobs import child_pid, exit_code, find_by_pid, new_id, read_job, resume, write_job
+from ._jobs import child_pid, exit_code, find_by_pid, new_id, process_args, read_job, resume, write_job
 from .usage import append_live
 
 # Claude Code's Bash tool kills a command after 120 s unless the call raises its timeout (max
@@ -85,12 +88,12 @@ def _alive(pid: int) -> bool:
         # os.kill(pid, 0) would call TerminateProcess on Windows. Ask for the exit code instead.
         import ctypes
 
-        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        kernel32 = _kernel32()
         handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
         if not handle:
-            return kernel32.GetLastError() == 5  # ERROR_ACCESS_DENIED: exists, not ours
+            return ctypes.get_last_error() == 5  # ERROR_ACCESS_DENIED: exists, not ours
         try:
-            code = ctypes.c_ulong()
+            code = ctypes.wintypes.DWORD()
             if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
                 return True
             return code.value == 259  # STILL_ACTIVE
@@ -111,12 +114,33 @@ def _alive(pid: int) -> bool:
         return True
 
 
+@functools.cache
+def _kernel32() -> Any:
+    """kernel32 with its own function prototypes: use_last_error so ctypes.get_last_error() reads the
+    error of our call, and HANDLE-sized handles (a default c_int result truncates them on Win64)."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+    kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    return kernel32
+
+
+def _file_url_path(url: str) -> str:
+    """The local path of a file: URL as agy prints it: file:///home/a%20b/x.log -> /home/a b/x.log,
+    file:///C:/Users/x.log -> C:\\Users\\x.log on Windows, file://server/share/x -> a UNC path."""
+    parsed = urllib.parse.urlparse(url)
+    host = parsed.netloc if parsed.netloc.lower() not in ("", "localhost") else ""
+    return urllib.request.url2pathname(f"//{host}{parsed.path}" if host else parsed.path)
+
+
 def _cmdline(pid: int) -> str:
-    try:
-        raw = (Path("/proc") / str(pid) / "cmdline").read_bytes()
-    except OSError:
-        return ""
-    text = " ".join(part.decode("utf-8", "replace") for part in raw.split(b"\0") if part)
+    text = " ".join(process_args(pid) or [])
     return text if len(text) <= 120 else text[:117] + "..."
 
 
@@ -351,7 +375,7 @@ class TaskTarget(Target):
     kind = "task_log"
 
     def __init__(self, path: str):
-        text = path[len("file://"):] if path.startswith("file://") else path
+        text = _file_url_path(path) if path.lower().startswith("file:") else path
         self.path = Path(text).expanduser().absolute()
         match = _TASK.search(self.path.as_posix())
         if not match:
@@ -365,7 +389,7 @@ class TaskTarget(Target):
             raise BadInput(f"agy conversation directory {generated} not found")
         self.seen: set[str] = set()
         self.transcript_offset = 0
-        self.notices = 0
+        self.notices: set[str] = set()
 
     def handle_data(self) -> dict[str, Any]:
         return dict(task_log=str(self.path))
@@ -373,7 +397,8 @@ class TaskTarget(Target):
     def _outcome(self, content: str, source: str) -> Outcome | None:
         head = content.split("\n", 1)[0]
         if "still running after" in head:
-            self.notices += 1
+            # The same notice can be read from a message file and later from the transcript.
+            self.notices.add(head.strip())
             return None
         if "was canceled with result" in head:
             return Outcome(False, f"agy task {self.task_id} canceled | exit n/a", extra=[f"from: {source}"],
@@ -430,8 +455,10 @@ class TaskTarget(Target):
                 step = json.loads(raw)
             except ValueError:
                 continue
-            content = step.get("content", "") if isinstance(step, dict) else ""
-            if step.get("type") != "SYSTEM_MESSAGE" or not sender.search(content):
+            if not isinstance(step, dict):
+                continue
+            content = step.get("content", "")
+            if step.get("type") != "SYSTEM_MESSAGE" or not isinstance(content, str) or not sender.search(content):
                 continue
             body = content.split("content=", 1)[1] if "content=" in content else content
             outcome = self._outcome(body, f"transcript {self.transcript} step {step.get('step_index')}")
@@ -440,7 +467,7 @@ class TaskTarget(Target):
         return None
 
     def status(self) -> str:
-        return f"agy task {self.task_id} running" + (f" ({self.notices} still-running notices)" if self.notices else "")
+        return f"agy task {self.task_id} running" + (f" ({len(self.notices)} still-running notices)" if self.notices else "")
 
     def log(self) -> Path | None:
         return self.path
@@ -461,7 +488,7 @@ def _target(lock: Location | None, pid: int | None, job: str | None, log: Locati
     if lock is not None:
         return LockTarget(str(lock)), None
     if pid is not None:
-        detached = find_by_pid(pid)
+        detached = find_by_pid(pid, alive=_alive(pid))
         return (JobTarget(detached), None) if detached else (PidTarget(pid), None)
     if log is not None:
         if not marker:
@@ -563,7 +590,8 @@ def _wait(*, stoppable: bool = False, **kw: Any) -> ChoreResult:
         if kw["tail"] < 0:
             raise BadInput("tail must be >= 0")
         limit = min(timeout, return_by_s) if return_by_s is not None else timeout
-        keepalive = return_by_s is not None and return_by_s < timeout
+        # Labelled return-by when it set the limit: shorter than timeout_s, or given without one.
+        keepalive = return_by_s is not None and (kw["timeout_s"] is None or return_by_s < timeout)
         target, saved = _target(kw["lock"], kw["pid"], kw["job"], kw["log"], kw["marker"], kw["since"], kw["task_log"])
         started = float(saved["started"]) if saved and saved.get("started") else (
             float(target.data["started"]) if isinstance(target, JobTarget) and target.data.get("started") else start_wall)
