@@ -463,3 +463,16 @@ CLI `python -m scripts.chores.failure_summary`
 | `run_id` | `str \| None` | `None` | Optional CI/local run identifier. |
 | `attempt` | `int \| None` | `None` | Optional attempt number. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
+
+## ppm_accounting
+
+Summarize PPM pilot accounting JSONL after deduplicating by task, run, and attempt.
+
+Deduplicated per-job PPM pilot accounting summary (distinct runs, retries, diagnosis counts, and null-preserving token/wall totals written as JSON to log_path).
+
+CLI `python -m scripts.chores.pilot_accounting`
+
+| Argument | Type | Default | Meaning |
+|---|---|---|---|
+| `path` | `Location` | `required` | JSONL file of pilot accounting records or usage-log.jsonl rows. |
+| `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
