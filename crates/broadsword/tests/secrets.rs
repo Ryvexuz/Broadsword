@@ -1228,3 +1228,231 @@ fn a_secret_swapped_mid_run_for_a_symlink_to_a_tracked_file_is_left_and_the_targ
     assert_unreachable_from_broadsword_refs(&p, &secret_blob);
     r.children.clear();
 }
+
+/// Mid-run hard-link swap (GAP2-02 decision 3): the job deletes the committed `notes.txt` and puts a hard link
+/// `ln .env.swap notes.txt` in its place. Rollback must refuse the hard-linked file the same way symlinks are refused:
+/// never read or save `.env.swap`'s bytes into any git object or ref, never write through the shared inode into
+/// `.env.swap`, roll back ordinary files (`tracked.txt`), report a PARTIAL rollback naming `notes.txt`, leave the
+/// record `running`, and exit non-zero. Once the hard link is removed, a second `recover` restores `notes.txt` as an
+/// ordinary single-link file and leaves `.env.swap` byte-identical.
+#[cfg(unix)]
+#[test]
+fn a_tracked_file_swapped_mid_run_for_a_hard_link_to_env_swap_is_never_saved_or_written_through() {
+    use std::os::unix::fs::MetadataExt;
+    let mut r = Root::new("unix-hardlink");
+    let p = r.project();
+    fs::write(p.join("notes.txt"), "ordinary notes\n").unwrap();
+    git(&p, &["add", "notes.txt"]);
+    git(&p, &["commit", "-q", "-m", "notes"]);
+    let secret = b"API_KEY=sk-fake-hardlink-original\n";
+    fs::write(p.join(".env.swap"), secret).unwrap();
+    let secret_blob = git(&p, &["hash-object", "--no-filters", ".env.swap"]);
+    let env_meta_before = fs::symlink_metadata(p.join(".env.swap")).unwrap();
+    let line = "echo changed > tracked.txt; rm notes.txt; ln .env.swap notes.txt; sleep 30";
+    let bs_pid = r.spawn(&["run", "p", "--", line]);
+    wait_until(
+        "the job to have swapped notes.txt for a hard link to .env.swap",
+        90,
+        || {
+            let recs = r.records();
+            recs.len() == 1
+                && !Root::field(&recs[0], "child_pid").is_empty()
+                && fs::symlink_metadata(p.join("notes.txt")).is_ok_and(|m| {
+                    m.is_file()
+                        && m.nlink() == 2
+                        && m.dev() == env_meta_before.dev()
+                        && m.ino() == env_meta_before.ino()
+                })
+                && fs::read_to_string(p.join("tracked.txt")).is_ok_and(|s| s.contains("changed"))
+        },
+    );
+    let rec = r.only_record();
+    let id = Root::field(&rec, "id");
+    assert_eq!(Root::field(&rec, "secret_skipped"), ".env.swap", "{rec}");
+    let ckpt = format!("refs/broadsword/checkpoints/{id}");
+    assert_eq!(
+        git(&p, &["show", &format!("{ckpt}:notes.txt")]),
+        "ordinary notes"
+    );
+    assert!(!tree_paths(&p, &ckpt).iter().any(|f| f == ".env.swap"));
+
+    kill_hard(bs_pid);
+    let out = r.run(&["recover", &id]);
+    let so = text(&out.stdout);
+    let se = text(&out.stderr);
+    println!("{so}{se}");
+    assert_ne!(
+        out.status.code(),
+        Some(0),
+        "a partial rollback must fail closed: {so}{se}"
+    );
+    assert!(so.contains("PARTIAL rollback"), "{so}");
+    assert!(
+        so.lines().any(|l| l.ends_with(
+            "not restored (current copy not captured, left exactly as it is): notes.txt"
+        )),
+        "the hard-linked path is named clearly: {so}"
+    );
+    assert_eq!(
+        fs::read(p.join(".env.swap")).unwrap(),
+        secret,
+        "never written through the shared inode"
+    );
+    let notes_meta = fs::symlink_metadata(p.join("notes.txt")).unwrap();
+    let env_meta_after = fs::symlink_metadata(p.join(".env.swap")).unwrap();
+    assert_eq!(notes_meta.nlink(), 2, "hard link left untouched");
+    assert_eq!(
+        (notes_meta.dev(), notes_meta.ino()),
+        (env_meta_after.dev(), env_meta_after.ino()),
+        "notes.txt still points to the same inode as .env.swap"
+    );
+    assert_eq!(
+        fs::read_to_string(p.join("tracked.txt")).unwrap(),
+        "original\n",
+        "ordinary files roll back"
+    );
+    assert!(!so.contains("sk-fake-hardlink"), "names only: {so}");
+    assert!(
+        !se.contains("sk-fake-hardlink"),
+        "names only on stderr too: {se}"
+    );
+    assert_eq!(Root::field(&r.only_record(), "status"), "running");
+    for rf in [
+        format!("refs/broadsword/interrupted/{id}/1"),
+        format!("refs/broadsword/interrupted-raw/{id}/1"),
+    ] {
+        let paths = tree_paths(&p, &rf);
+        assert!(
+            !paths.iter().any(|f| f == "notes.txt" || f == ".env.swap"),
+            "hard-linked file must not be captured in {rf}: {paths:?}"
+        );
+    }
+    assert_unreachable_from_broadsword_refs(&p, &secret_blob);
+    assert!(
+        !git_out(&p, &["cat-file", "-e", &secret_blob])
+            .status
+            .success(),
+        "no loose secret blob may even be written to the object store"
+    );
+
+    // Once the operator removes the hard link, a second recover restores notes.txt as a fresh
+    // regular file (nlink == 1, distinct inode) and still leaves .env.swap byte-identical.
+    fs::remove_file(p.join("notes.txt")).unwrap();
+    let out = r.run(&["recover", &id]);
+    let so = text(&out.stdout);
+    let se = text(&out.stderr);
+    println!("{so}{se}");
+    assert_eq!(out.status.code(), Some(0), "{so}{se}");
+    let m = fs::symlink_metadata(p.join("notes.txt")).unwrap();
+    assert!(m.is_file(), "a regular file, not a link");
+    assert_eq!(m.nlink(), 1, "restored as a single-link regular file");
+    let env_meta_final = fs::symlink_metadata(p.join(".env.swap")).unwrap();
+    assert_eq!(env_meta_final.nlink(), 1);
+    assert_ne!(
+        (m.dev(), m.ino()),
+        (env_meta_final.dev(), env_meta_final.ino()),
+        "restored notes.txt must have its own inode"
+    );
+    assert_eq!(
+        fs::read_to_string(p.join("notes.txt")).unwrap(),
+        "ordinary notes\n"
+    );
+    assert_eq!(fs::read(p.join(".env.swap")).unwrap(), secret);
+    assert_eq!(Root::field(&r.only_record(), "status"), "rolled_back");
+    assert_unreachable_from_broadsword_refs(&p, &secret_blob);
+    assert!(
+        !git_out(&p, &["cat-file", "-e", &secret_blob])
+            .status
+            .success(),
+        "secret blob stays absent from the object store after second recover"
+    );
+    r.children.clear();
+}
+
+/// Mid-run untracked hard link: the job creates a brand-new hard link `ln .env.swap leak.txt` alongside ordinary edits
+/// and a new ordinary file. Rollback must never save `leak.txt` or `.env.swap` into any ref or git object, must leave
+/// `.env.swap` untouched, and must still roll back ordinary files normally.
+#[cfg(unix)]
+#[test]
+fn a_new_hard_link_to_env_swap_created_mid_run_is_never_saved_and_ordinary_files_roll_back() {
+    use std::os::unix::fs::MetadataExt;
+    let mut r = Root::new("unix-newhardlink");
+    let p = r.project();
+    let secret = b"API_KEY=sk-fake-newhardlink-secret\n";
+    fs::write(p.join(".env.swap"), secret).unwrap();
+    let secret_blob = git(&p, &["hash-object", "--no-filters", ".env.swap"]);
+    let env_meta_before = fs::symlink_metadata(p.join(".env.swap")).unwrap();
+    let line =
+        "echo changed > tracked.txt; echo made > ordinary.txt; ln .env.swap leak.txt; sleep 30";
+    let bs_pid = r.spawn(&["run", "p", "--", line]);
+    wait_until(
+        "the job to have created leak.txt hard link and ordinary edits",
+        90,
+        || {
+            let recs = r.records();
+            recs.len() == 1
+                && !Root::field(&recs[0], "child_pid").is_empty()
+                && fs::symlink_metadata(p.join("leak.txt")).is_ok_and(|m| {
+                    m.is_file()
+                        && m.nlink() == 2
+                        && m.dev() == env_meta_before.dev()
+                        && m.ino() == env_meta_before.ino()
+                })
+                && fs::read_to_string(p.join("ordinary.txt")).is_ok_and(|s| s.contains("made"))
+                && fs::read_to_string(p.join("tracked.txt")).is_ok_and(|s| s.contains("changed"))
+        },
+    );
+    let rec = r.only_record();
+    let id = Root::field(&rec, "id");
+    kill_hard(bs_pid);
+
+    let out = r.run(&["recover", &id]);
+    let so = text(&out.stdout);
+    let se = text(&out.stderr);
+    println!("{so}{se}");
+    assert_eq!(out.status.code(), Some(0), "{so}{se}");
+    assert_eq!(
+        fs::read_to_string(p.join("tracked.txt")).unwrap(),
+        "original\n",
+        "ordinary tracked file restored"
+    );
+    assert!(
+        !p.join("ordinary.txt").exists(),
+        "ordinary new file removed on rollback"
+    );
+    assert_eq!(
+        git(
+            &p,
+            &[
+                "show",
+                &format!("refs/broadsword/interrupted/{id}/1:ordinary.txt")
+            ]
+        ),
+        "made",
+        "ordinary new file was preserved in interrupted ref"
+    );
+    assert_eq!(fs::read(p.join(".env.swap")).unwrap(), secret);
+    assert!(!so.contains("sk-fake-newhardlink"), "names only: {so}");
+    assert!(
+        !se.contains("sk-fake-newhardlink"),
+        "names only on stderr too: {se}"
+    );
+    for rf in [
+        format!("refs/broadsword/interrupted/{id}/1"),
+        format!("refs/broadsword/interrupted-raw/{id}/1"),
+    ] {
+        let paths = tree_paths(&p, &rf);
+        assert!(
+            !paths.iter().any(|f| f == "leak.txt" || f == ".env.swap"),
+            "hard-linked file must not be captured in {rf}: {paths:?}"
+        );
+    }
+    assert_unreachable_from_broadsword_refs(&p, &secret_blob);
+    assert!(
+        !git_out(&p, &["cat-file", "-e", &secret_blob])
+            .status
+            .success(),
+        "no loose secret blob written to the object store"
+    );
+    r.children.clear();
+}

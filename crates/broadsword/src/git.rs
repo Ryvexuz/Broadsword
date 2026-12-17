@@ -799,10 +799,97 @@ fn list_files(dir: &Path, args: &[&str]) -> Result<Vec<String>> {
         .collect())
 }
 
-fn is_regular(dir: &Path, rel: &str) -> bool {
-    std::fs::symlink_metadata(dir.join(rel))
-        .map(|m| m.is_file())
-        .unwrap_or(false)
+fn regular_meta(path: &Path) -> Option<std::fs::Metadata> {
+    std::fs::symlink_metadata(path).ok().filter(|m| m.is_file())
+}
+
+/// True only for an ordinary regular file with a single directory link (never a symlink,
+/// directory, reparse point, or hard-linked file). Fails closed if the link count cannot be read.
+#[cfg(unix)]
+fn is_plain_file_at(_path: &Path, meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    meta.is_file() && meta.nlink() == 1
+}
+
+/// Same single-link regular-file check on an already-open handle.
+#[cfg(unix)]
+fn is_plain_file_handle(_file: &std::fs::File, meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    meta.is_file() && meta.nlink() == 1
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct ByHandleFileInformation {
+    file_attributes: u32,
+    _creation_time: [u32; 2],
+    _last_access_time: [u32; 2],
+    _last_write_time: [u32; 2],
+    _volume_serial_number: u32,
+    _file_size_high: u32,
+    _file_size_low: u32,
+    number_of_links: u32,
+    _file_index_high: u32,
+    _file_index_low: u32,
+}
+
+/// Same single-link regular-file check on an already-open handle via `GetFileInformationByHandle`.
+#[cfg(windows)]
+fn is_plain_file_handle(file: &std::fs::File, meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::io::{AsRawHandle, RawHandle};
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFileInformationByHandle(file: RawHandle, info: *mut ByHandleFileInformation) -> i32;
+    }
+    if !meta.is_file() {
+        return false;
+    }
+    let mut info = std::mem::MaybeUninit::<ByHandleFileInformation>::zeroed();
+    // SAFETY: `file` is an open handle and `info` points to valid writable storage for
+    // `ByHandleFileInformation` for the duration of the call.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) } == 0 {
+        return false;
+    }
+    // SAFETY: `GetFileInformationByHandle` returned nonzero and initialized `info`.
+    let info = unsafe { info.assume_init() };
+    info.file_attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) == 0
+        && info.number_of_links == 1
+}
+
+/// True only for an ordinary regular file with a single directory link (never a symlink,
+/// directory, reparse point, or hard-linked file). Opens a metadata-only handle (`access_mode(0)`,
+/// `FILE_FLAG_OPEN_REPARSE_POINT`) so file contents are never read and competing locks are not blocked.
+/// Fails closed if metadata or link count cannot be read.
+#[cfg(windows)]
+fn is_plain_file_at(path: &Path, meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_SHARE_ALL: u32 = 1 | 2 | 4;
+    if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return false;
+    }
+    let Ok(file) = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .share_mode(FILE_SHARE_ALL)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+    else {
+        return false;
+    };
+    is_plain_file_handle(&file, meta)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn is_plain_file_at(_path: &Path, _meta: &std::fs::Metadata) -> bool {
+    false
+}
+
+#[cfg(not(any(unix, windows)))]
+fn is_plain_file_handle(_file: &std::fs::File, _meta: &std::fs::Metadata) -> bool {
+    false
 }
 
 #[cfg(unix)]
@@ -1062,15 +1149,20 @@ pub fn capture(dir: &Path, state: &Path, tag: &str, opts: &Opts) -> Result<Captu
     let mut files = list_files(dir, &["ls-files", "-z", "-c", "-o", "--exclude-standard"])?;
     files.sort();
     files.dedup();
-    files.retain(|p| is_regular(dir, p)); // tracked files deleted from disk are simply absent from the snapshot
-                                          // Secret files are dropped here, before any blob is written: nothing below ever sees their bytes.
+    // Tracked files deleted from disk, symlinks, hard-linked files (nlink > 1, which may alias a
+    // secret inode), and secret files are dropped here before any blob is written: nothing below
+    // ever reads or saves their bytes.
     let mut secret_skipped: Vec<String> = Vec::new();
     files.retain(|p| {
-        let secret = is_secret_in(dir, p);
-        if secret {
+        let full = dir.join(p);
+        let Some(meta) = regular_meta(&full) else {
+            return false;
+        };
+        if is_secret_in(dir, p) {
             secret_skipped.push(p.clone());
+            return false;
         }
-        !secret
+        is_plain_file_at(&full, &meta)
     });
     let raw_tree = tree_of(dir, state, tag, &files, &modes)?;
     let tree = staged_tree_of(dir, state, &format!("{tag}-add"), &files, &tracked)?;
@@ -1079,21 +1171,26 @@ pub fn capture(dir: &Path, state: &Path, tag: &str, opts: &Opts) -> Result<Captu
     let mut skipped = Vec::new();
     let mut used = 0u64;
     for p in list_files(dir, &["ls-files", "-z", "-o", "-i", "--exclude-standard"])? {
-        if excluded(&p, opts) || !is_regular(dir, &p) {
+        if excluded(&p, opts) {
             continue;
         }
+        let full = dir.join(&p);
+        let Some(meta) = regular_meta(&full) else {
+            continue;
+        };
         if is_secret_in(dir, &p) {
             if !secret_skipped.contains(&p) {
                 secret_skipped.push(p);
             }
             continue;
         }
-        if !opts.capture_ignored || !allowlist_matches(&p, &opts.ignored_allowlist) {
+        if !opts.capture_ignored
+            || !allowlist_matches(&p, &opts.ignored_allowlist)
+            || !is_plain_file_at(&full, &meta)
+        {
             continue;
         }
-        let len = std::fs::metadata(dir.join(&p))
-            .map(|m| m.len())
-            .unwrap_or(0);
+        let len = meta.len();
         if used.saturating_add(len) > opts.ignored_max_bytes {
             skipped.push((p, len));
         } else {
@@ -1406,7 +1503,7 @@ impl Guard<'_> {
                 };
             }
             Err(e) => return Err(io(e)),
-            Ok(m) if !m.is_file() => return Ok(None),
+            Ok(m) if !is_plain_file_at(&full, &m) => return Ok(None),
             Ok(_) => {}
         }
         let Some(sha) = self.snapshot.get(rel) else {
@@ -1426,7 +1523,7 @@ impl Guard<'_> {
         }
         let mut file = opts.open(&full).map_err(io)?;
         let meta = file.metadata().map_err(io)?;
-        if !meta.is_file() || meta.len() != original.len() as u64 {
+        if !is_plain_file_handle(&file, &meta) || meta.len() != original.len() as u64 {
             return Ok(None);
         }
         let mut buffer = [0u8; 8192];
@@ -3633,6 +3730,133 @@ mod tests {
             cat_file_sizes(&d, &[&s1, "0000000000000000000000000000000000000000", &s2]).unwrap();
         assert_eq!(sizes, vec![Some(10), None, Some(5)]);
         assert!(cat_file_batch(&d, &["0000000000000000000000000000000000000000"]).is_err());
+        let _ = fs::remove_dir_all(d.parent().unwrap());
+    }
+
+    /// Hard-linked files (nlink > 1) are never captured by `checkpoint` (tracked, untracked, or
+    /// allowlisted ignored) and are refused by `Guard::write` and `Guard::remove` even if hard-linked
+    /// after capture, while ordinary single-link files are unchanged.
+    #[cfg(unix)]
+    #[test]
+    fn checkpoint_and_guard_refuse_hard_linked_files_while_keeping_ordinary_files() {
+        let d = temp_repo("hardlink-unit");
+        fs::write(d.join("tracked_link.txt"), "before link").unwrap();
+        git_text(&d, &["add", "tracked_link.txt"], None).unwrap();
+        git_text(&d, &["commit", "-q", "-m", "tracked_link"], None).unwrap();
+
+        let secret = b"API_KEY=sk-fake-unit-hardlink\n";
+        fs::write(d.join(".env.swap"), secret).unwrap();
+        fs::remove_file(d.join("tracked_link.txt")).unwrap();
+        fs::hard_link(d.join(".env.swap"), d.join("tracked_link.txt")).unwrap();
+        fs::hard_link(d.join(".env.swap"), d.join("untracked_link.txt")).unwrap();
+        fs::hard_link(d.join(".env.swap"), d.join("ignored_link.log")).unwrap();
+        fs::write(d.join("ordinary.txt"), "ordinary body").unwrap();
+        fs::write(d.join("ordinary.log"), "ordinary ignored").unwrap();
+
+        let state = state_for("hardlink-unit");
+        let c = checkpoint(&d, &state, "hl", &opts()).unwrap();
+        for rf in [
+            c.ref_name.as_str(),
+            &format!("{CHECKPOINT_RAW_REFS}/hl"),
+            c.ignored_ref.as_deref().unwrap(),
+        ] {
+            let paths = tree_paths(&d, rf);
+            for forbidden in [
+                ".env.swap",
+                "tracked_link.txt",
+                "untracked_link.txt",
+                "ignored_link.log",
+            ] {
+                assert!(
+                    !paths.iter().any(|p| p == forbidden),
+                    "{forbidden} must not be in {rf}: {paths:?}"
+                );
+            }
+        }
+        assert!(
+            !has_object(&d, secret),
+            "hard-linked secret bytes must never enter the object store"
+        );
+        assert_eq!(show(&d, &c.ref_name, "tracked.txt"), "one");
+        assert_eq!(show(&d, &c.ref_name, "ordinary.txt"), "ordinary body");
+        assert_eq!(
+            show(&d, c.ignored_ref.as_deref().unwrap(), "ordinary.log"),
+            "ordinary ignored"
+        );
+        assert_eq!(c.secret_skipped, [".env.swap"]);
+
+        // Guard TOCTOU defense: even when a path IS in `snapshot` with matching bytes, creating a
+        // hard link before `Guard::write` or `Guard::remove` must cause both to refuse and skip.
+        let blob = |bytes: &[u8]| {
+            String::from_utf8_lossy(
+                &git(
+                    &d,
+                    &["hash-object", "-w", "--no-filters", "--stdin"],
+                    None,
+                    Some(bytes),
+                )
+                .unwrap(),
+            )
+            .trim()
+            .to_string()
+        };
+        let change = |p: &str, sha: &str| Change {
+            status: 'M',
+            mode: "100644".into(),
+            sha: sha.into(),
+            path: p.into(),
+        };
+        let target = blob(b"checkpoint replacement");
+        fs::write(d.join("snap_write.txt"), "shared write").unwrap();
+        fs::write(d.join("snap_remove.txt"), "shared remove").unwrap();
+        fs::write(d.join("plain_write.txt"), "plain write").unwrap();
+        fs::write(d.join("plain_remove.txt"), "plain remove").unwrap();
+        let mut snapshot = HashMap::new();
+        snapshot.insert("snap_write.txt".to_string(), blob(b"shared write"));
+        snapshot.insert("snap_remove.txt".to_string(), blob(b"shared remove"));
+        snapshot.insert("plain_write.txt".to_string(), blob(b"plain write"));
+        snapshot.insert("plain_remove.txt".to_string(), blob(b"plain remove"));
+
+        fs::hard_link(d.join("snap_write.txt"), d.join("alias_write.txt")).unwrap();
+        fs::hard_link(d.join("snap_remove.txt"), d.join("alias_remove.txt")).unwrap();
+
+        let mut g = Guard {
+            dir: &d,
+            snapshot,
+            prefetched_blobs: HashMap::new(),
+            skipped: Vec::new(),
+            secret_skipped: Vec::new(),
+        };
+        assert!(!g.write(&change("snap_write.txt", &target)).unwrap());
+        assert!(!g.remove("snap_remove.txt").unwrap());
+        assert_eq!(
+            fs::read_to_string(d.join("snap_write.txt")).unwrap(),
+            "shared write"
+        );
+        assert_eq!(
+            fs::read_to_string(d.join("alias_write.txt")).unwrap(),
+            "shared write"
+        );
+        assert_eq!(
+            fs::read_to_string(d.join("snap_remove.txt")).unwrap(),
+            "shared remove"
+        );
+        assert_eq!(
+            fs::read_to_string(d.join("alias_remove.txt")).unwrap(),
+            "shared remove"
+        );
+        assert_eq!(g.skipped, ["snap_write.txt", "snap_remove.txt"]);
+
+        // Ordinary single-link files still restore and remove cleanly.
+        assert!(g.write(&change("plain_write.txt", &target)).unwrap());
+        assert_eq!(
+            fs::read_to_string(d.join("plain_write.txt")).unwrap(),
+            "checkpoint replacement"
+        );
+        assert!(g.remove("plain_remove.txt").unwrap());
+        assert!(!d.join("plain_remove.txt").exists());
+
+        let _ = fs::remove_dir_all(&state);
         let _ = fs::remove_dir_all(d.parent().unwrap());
     }
 }
