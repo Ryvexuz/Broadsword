@@ -21,6 +21,8 @@ Run in the root from a terminal with Git, Python 3.11+, Rust 1.89+ for x86_64 Wi
 
 This builds the CLI and Forge mediaio offline, runs the root JSON tests, Forge arena tests and FFmpeg dynamic-library version and LGPL check, and installs the tested CLI at `build/bin/broadsword.exe` only when absent. Existing installations stay untouched. These are smoke tests. Run the wider suites separately. To repeat in disposable clean copies of both local main branches, use `python -I -B scripts/fresh_clone_check.py` directly outside a Broadsword job.
 
+**Linux (`x86_64-unknown-linux-gnu`):** Run the same command (`python3 -I -B scripts/bootstrap.py` when `python` is not aliased) in a terminal with Git, Python 3.11+, Rust 1.89+ for `x86_64-unknown-linux-gnu`, and a C/C++ linker. Stage the local Linux native SDKs into `shared/native` first via `python3 -I -B scripts/stage_linux_native.py` (or point `FORGE_NATIVE_ROOT` at a verified staged Linux native root). Bootstrap runs the same offline CLI, Forge `foundation`, and `mediaio` FFmpeg LGPL checks and installs the tested executable at `build/bin/broadsword` only when absent. To rehearse against disposable clean copies of both local `main` branches on Linux, run `python3 -I -B scripts/fresh_clone_check.py` outside any Broadsword job.
+
 ## Common Commands
 
 All Cargo builds share the root `build/` target directory (`.cargo/config.toml`). Never create per-crate `target/` folders.

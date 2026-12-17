@@ -50,6 +50,7 @@ DOC_FILES = ("README.md", "AGENTS.md")
 COMMAND_RE = re.compile(r"one[ -]command\s*:\s*`([^`]+)`", re.IGNORECASE)
 CLONE_PREFIX = "fresh-clone-"
 BOOTSTRAP = "python -I -B scripts/bootstrap.py"
+BOOTSTRAP_COMMANDS = (BOOTSTRAP, "python3 -I -B scripts/bootstrap.py")
 
 
 class Refused(Exception):
@@ -107,11 +108,20 @@ def documented_command(clone):
     return None
 
 
-EXE = ".exe"  # docs/MOVING.md names the Windows binaries; the bootstrap follows that document literally
+EXE = ".exe"  # legacy Windows suffix kept for Windows docs/MOVING.md and existing callers
+EXE_SUFFIX = ".exe" if os.name == "nt" else ""
 MOVING_CARGO = "cargo build --offline"
 MOVING_COPY_FROM, MOVING_COPY_TO = "build/debug/broadsword.exe", "scratch/bs-boot.exe"
 MOVING_BOOT_BUILD = "scratch/bs-boot.exe build broadsword"
 MOVING_INSTALL = "build/debug/broadsword.exe install"
+
+
+def _moving_literals(exe):
+    copy_from = f"build/debug/broadsword{exe}"
+    copy_to = f"scratch/bs-boot{exe}"
+    boot_build = f"{copy_to} build broadsword"
+    install = f"{copy_from} install"
+    return MOVING_CARGO, copy_from, copy_to, boot_build, install
 
 
 def clone_config(clone):
@@ -129,11 +139,14 @@ def needs_bootstrap(clone, command, cfg):
     if os.path.isabs(first):
         return False
     target = pathlib.Path(clone) / first
-    installed = pathlib.Path(clone) / cfg["install_dir"] / ("broadsword" + EXE)
-    return norm(target) == norm(installed) and not target.exists()
+    candidates = {
+        norm(pathlib.Path(clone) / cfg["install_dir"] / ("broadsword" + suffix))
+        for suffix in (EXE_SUFFIX, EXE)
+    }
+    return norm(target) in candidates and not target.exists()
 
 
-def bootstrap_steps(clone, cfg):
+def bootstrap_steps(clone, cfg, exe=None):
     """[(label, ('run', argv, env_overrides) or ('copy', src, dst))]: docs/MOVING.md step 4, checked against the clone's own copy
     of that file, which must contain every command quoted here (otherwise Refused: the doc and the script have drifted)."""
     clone = pathlib.Path(clone)
@@ -141,17 +154,28 @@ def bootstrap_steps(clone, cfg):
         doc = (clone / "docs" / "MOVING.md").read_text(encoding="utf-8")
     except OSError as e:
         raise Refused(f"cannot bootstrap: docs/MOVING.md is not readable in the clone ({e})")
-    for lit in (MOVING_CARGO, MOVING_COPY_FROM, MOVING_COPY_TO, MOVING_BOOT_BUILD, MOVING_INSTALL):
+    if exe is None:
+        native_lits = _moving_literals(EXE_SUFFIX)
+        if all(f"`{lit}`" in doc for lit in native_lits):
+            chosen_exe, lits = EXE_SUFFIX, native_lits
+        elif EXE_SUFFIX != EXE and all(f"`{lit}`" in doc for lit in _moving_literals(EXE)):
+            chosen_exe, lits = EXE, _moving_literals(EXE)
+        else:
+            chosen_exe, lits = EXE_SUFFIX, native_lits
+    else:
+        chosen_exe, lits = exe, _moving_literals(exe)
+    cargo_cmd, copy_from, copy_to, boot_build, install_cmd = lits
+    for lit in lits:
         if f"`{lit}`" not in doc:
             raise Refused(f"cannot bootstrap: docs/MOVING.md does not contain `{lit}`; refusing to run a command the document does not give")
     build = clone / cfg["build_dir"]
-    boot = clone / MOVING_COPY_TO
-    built = build / "debug" / ("broadsword" + EXE)
+    boot = clone / copy_to
+    built = build / "debug" / ("broadsword" + chosen_exe)
     return [
-        (f"{MOVING_CARGO}  (the one plain-cargo bootstrap exception in docs/MOVING.md)", ("run", MOVING_CARGO.split(), {"CARGO_TARGET_DIR": str(build)})),
-        (f"copy {MOVING_COPY_FROM} to {MOVING_COPY_TO}", ("copy", built, boot)),
-        (MOVING_BOOT_BUILD, ("run", [str(boot), "build", "broadsword"], {})),
-        (MOVING_INSTALL, ("run", [str(built), "install"], {})),
+        (f"{cargo_cmd}  (the one plain-cargo bootstrap exception in docs/MOVING.md)", ("run", cargo_cmd.split(), {"CARGO_TARGET_DIR": str(build)})),
+        (f"copy {copy_from} to {copy_to}", ("copy", built, boot)),
+        (boot_build, ("run", [str(boot), "build", "broadsword"], {})),
+        (install_cmd, ("run", [str(built), "install"], {})),
     ]
 
 
@@ -187,7 +211,9 @@ def do_bootstrap(clone, cfg, crash_sim, env, timeout, outfile):
         note(f"== bootstrap step: {label}\n")
         if step[0] == "copy":
             try:
+                pathlib.Path(step[2]).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(step[1], step[2])
+                shutil.copymode(step[1], step[2])
             except OSError as e:
                 note(f"copy failed: {e}\n")
                 return label
@@ -251,6 +277,8 @@ def run_command(command, cwd, env, timeout, outfile, append=False):
         first, _, rest = command.partition(" ")
         if "/" in first and not os.path.isabs(first):
             argv = f'"{pathlib.Path(cwd) / first}"' + (" " + rest if rest else "")
+    elif argv and argv[0] == "python" and shutil.which("python", path=env.get("PATH")) is None and sys.executable:
+        argv[0] = sys.executable
     kw = {"start_new_session": True} if os.name != "nt" else {}
     with open(outfile, "ab" if append else "wb") as f:
         try:
@@ -271,20 +299,40 @@ def run_command(command, cwd, env, timeout, outfile, append=False):
             return "timeout", f"timed out after {timeout} s; the command and its child processes were killed\n"
 
 
-def provision_forge(repo, root, clone, env):
+def resolve_forge_source(repo, forge_source=None):
+    """Locate a local Forge Git checkout (never a URL). Falls back to the main checkout for linked worktrees."""
+    if forge_source is not None:
+        source = pathlib.Path(forge_source)
+        if not source.is_dir() or not (source / ".git").exists():
+            raise Refused(
+                f"missing Forge checkout at {source}. Give a local Git repo folder via --forge DIR (a URL is never cloned)."
+            )
+        return source.resolve()
+    source = repo / "projects" / "forge"
+    if (source / ".git").exists():
+        return source
+    main_co = main_checkout_of(repo)
+    if main_co is not None and norm(main_co) != norm(repo):
+        main_forge = main_co / "projects" / "forge"
+        if (main_forge / ".git").exists():
+            return main_forge
+    raise Refused(f"missing Forge checkout at {source}. Restore its separate local Git backup under projects/forge.")
+
+
+def provision_forge(repo, root, clone, env, forge_source=None, branch="main"):
     """Borrow tracked objects, never the original worktree's files or runner."""
     cfg = tomllib.loads((root / "broadsword.toml").read_text(encoding="utf-8"))
-    source = repo / "projects" / "forge"
-    if not (source / ".git").exists():
-        raise Refused(f"missing Forge checkout at {source}. Restore its separate local Git backup under projects/forge.")
+    source = resolve_forge_source(repo, forge_source=forge_source)
     dst = clone / "projects" / "forge"
     if not dst.resolve().is_relative_to(clone.resolve()):
         raise Refused("Forge destination escapes disposable clone")
-    result = run(["git", "clone", "--local", "--shared", "--branch", "main", "--", str(source), str(dst)])
+    result = run(["git", "clone", "--local", "--shared", "--branch", branch, "--", str(source), str(dst)])
     if result.returncode:
-        raise Refused(f"cannot clone local Forge main from {source}: " + result.stdout.decode("utf-8", "replace"))
+        raise Refused(f"cannot clone local Forge {branch} from {source}: " + result.stdout.decode("utf-8", "replace"))
     env["CARGO_TARGET_DIR"] = str(root / cfg["build_dir"])
-    env["FORGE_NATIVE_ROOT"] = str(root / cfg["native_dir"])
+    root_native = root / cfg["native_dir"]
+    if root_native.is_dir() or not env.get("FORGE_NATIVE_ROOT"):
+        env["FORGE_NATIVE_ROOT"] = str(root_native)
 
 
 def main(argv=None, env=None):
@@ -293,6 +341,9 @@ def main(argv=None, env=None):
     ap = argparse.ArgumentParser(prog="fresh_clone_check.py", description="Clone main fresh and run its one command.")
     ap.add_argument("--repo", default=str(here_root), help="repository to clone (default: this checkout)")
     ap.add_argument("--root", default=str(here_root), help="Broadsword root whose scratch/ gets the clone")
+    ap.add_argument("--branch", default="main", help="local branch to clone from --repo (default: main)")
+    ap.add_argument("--forge", default=None, help="local Forge repo to clone when running scripts/bootstrap.py (default: <repo>/projects/forge, else main checkout's)")
+    ap.add_argument("--forge-branch", default="main", help="local branch to clone from Forge (default: main)")
     ap.add_argument("--crash-sim", default=None, help="local crash-sim repo to clone into the fresh clone when it must be bootstrapped (default: <root>/projects/crash-sim, else the main checkout's)")
     ap.add_argument("--timeout", type=int, help="seconds for each bootstrap step and for the one command (default unlimited)")
     args = ap.parse_args(argv)
@@ -316,7 +367,7 @@ def main(argv=None, env=None):
         if not pathlib.Path(args.repo).is_dir():
             print("fresh_clone_check: git clone failed: supply a local repository directory")
             return 2
-        c = run(["git", "clone", "--local", "--shared", "--branch", "main", "--", str(args.repo), str(clone)])
+        c = run(["git", "clone", "--local", "--shared", "--branch", args.branch, "--", str(args.repo), str(clone)])
         if c.returncode:
             print("fresh_clone_check: git clone failed:\n" + c.stdout.decode("utf-8", "replace"))
             return 2
@@ -348,9 +399,16 @@ def main(argv=None, env=None):
             print(out, end="" if out.endswith("\n") or not out else "\n")
             print(f"FAIL: bootstrap step failed: {boot_failed}; the one command was not run. Output saved to {outfile}")
             return 1
-        if command == BOOTSTRAP:
+        if command in BOOTSTRAP_COMMANDS:
             try:
-                provision_forge(pathlib.Path(args.repo), pathlib.Path(args.root), clone, child_env)
+                provision_forge(
+                    pathlib.Path(args.repo),
+                    pathlib.Path(args.root),
+                    clone,
+                    child_env,
+                    forge_source=args.forge,
+                    branch=args.forge_branch,
+                )
             except (Refused, OSError, KeyError, ValueError) as exc:
                 print(f"FAIL (nothing judged): {exc}")
                 return 2
