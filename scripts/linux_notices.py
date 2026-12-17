@@ -1,27 +1,35 @@
 #!/usr/bin/env python3
 """Build a Linux third-party notice report from staged SDK `build-receipt.json` files.
 
-Each package directory directly under `--sdk-root` that holds a `build-receipt.json` is
-one entry. That covers the local SDK prefix (`~/.local/share/broadsword-sdk`, or
+Each real (non-symlink) package directory directly under `--sdk-root` that holds a
+`build-receipt.json` is one entry; symlinked or junction package directories (such as the
+`opencolorio-2.6.0 -> opencolorio-2.6.0-linux-x86_64` compatibility link) are skipped so a
+package is reported once and nothing outside the prefix is followed. That covers the local SDK prefix (`~/.local/share/broadsword-sdk`, or
 `$BROADSWORD_SDK_PREFIX`) and a staged `shared/native/`. For each receipt the tool:
 
-* fails closed on a receipt that is unreadable, not schema 1, or missing its package,
-  version, license, linkage or file list;
+* fails closed on a receipt that is a symlink, not a regular file, larger than
+  MAX_RECEIPT_BYTES, unreadable, not schema 1, or missing its package, version, license,
+  linkage or file list;
 * applies the zero-GPL rule from `native_deps.validate_license_and_linkage` to every term
   of the license expression. A GPL term is a violation. An LGPL term is allowed only with
   `linkage = "dynamic-lgpl"`. Terms that are on neither allow-list (for example
-  `LicenseRef-*`) are listed as unreviewed but are not violations;
+  `LicenseRef-*`) are listed as unreviewed but are not violations. A `WITH` exception is
+  checked too: a GPL-named exception that is not on KNOWN_EXCEPTIONS is a violation, and any
+  other unknown exception makes the term unreviewed;
 * takes the license files from the `native/manifest.toml` Linux target when the package
   has one, or otherwise from license-like files the receipt lists, and checks that each
-  is a regular file inside the package whose SHA-256 matches the receipt.
+  is a regular file inside the package (no symlinked ancestors, at most MAX_LICENSE_BYTES)
+  whose SHA-256 matches the receipt. Receipt-recorded symlinks are followed at most
+  MAX_SYMLINK_HOPS times and must be relative, in-package POSIX targets.
 
 Output is deterministic: entries are sorted, and no timestamps or absolute paths are
 written. The tool never edits `THIRD_PARTY_NOTICES.md` or changes `check_licenses.py`.
 
 Modes:
   --summary        print one line per package and the totals (default)
-  --write PATH     write the Markdown report to PATH (atomic; refuses THIRD_PARTY_NOTICES.md)
-  --check PATH     fail unless PATH equals the report that would be written
+  --write PATH     write the Markdown report to PATH (atomic; refuses THIRD_PARTY_NOTICES.md,
+                   a symlinked/junction PATH or ancestor, and a PATH that is not a regular file)
+  --check PATH     fail unless PATH (a regular, non-symlink file) equals the report
 """
 
 from __future__ import annotations
@@ -50,6 +58,13 @@ import native_deps  # noqa: E402
 RECEIPT = "build-receipt.json"
 TARGET = "linux-x86_64"
 PROTECTED = REPO / "THIRD_PARTY_NOTICES.md"
+# Byte caps for untrusted inputs. The largest staged receipt today is ~2.4 MB (lldb-dap) and the
+# largest license file ~110 KB.
+MAX_RECEIPT_BYTES = 32 * 1024 * 1024
+MAX_LICENSE_BYTES = 8 * 1024 * 1024
+MAX_SYMLINK_HOPS = native_deps._MAX_SYMLINK_HOPS
+# SPDX license exceptions reviewed for this repo (see native/manifest.toml).
+KNOWN_EXCEPTIONS = frozenset({"LLVM-exception", "OCCT-exception-1.0"})
 LICENSE_NAME_RE = re.compile(r"^(LICEN[CS]E|COPYING|COPYRIGHT|NOTICE)([._-].*)?$", re.IGNORECASE)
 
 
@@ -134,15 +149,18 @@ def _safe_rel(label: str, raw: object) -> str:
 # ---------------------------------------------------------------- license policy
 
 
-def license_terms(expr: str) -> list[list[str]]:
-    """Split an SPDX-style expression into AND groups of OR alternatives, with `WITH` exceptions dropped."""
+def license_terms(expr: str) -> list[list[tuple[str, str | None]]]:
+    """Split an SPDX-style expression into AND groups of OR alternatives `(license, exception)`."""
     groups = []
     for and_part in re.split(r"\s+AND\s+", expr.replace("(", " ").replace(")", " ").strip()):
         alts = []
         for alt in re.split(r"\s+OR\s+", and_part.strip()):
-            term = re.split(r"\s+WITH\s+", alt.strip())[0].strip()
-            if term:
-                alts.append(term)
+            pieces = [x.strip() for x in re.split(r"\s+WITH\s+", alt.strip())]
+            term = pieces[0]
+            # `A WITH` (empty exception) or `A WITH B WITH C` keep the raw tail so it is not accepted.
+            exception = None if len(pieces) == 1 else " WITH ".join(pieces[1:])
+            if term or exception is not None:
+                alts.append((term, exception))
         if alts:
             groups.append(alts)
     return groups
@@ -159,8 +177,18 @@ def classify_license(pkg: str, expr: str, linkage: str) -> tuple[list[str], list
         problems: list[str] = []
         unknown: list[str] = []
         accepted = False
-        for term in alts:
-            if term in native_deps.LGPL_LICENSES or "GPL" in term.upper():
+        for term, exception in alts:
+            label = term if exception is None else f"{term} WITH {exception}"
+            if exception is not None and exception not in KNOWN_EXCEPTIONS:
+                if "GPL" in exception.upper():
+                    problems.append(f"{pkg}: license exception {exception!r} in {label!r} is GPL-named "
+                                    "and not a reviewed exception")
+                else:
+                    unknown.append(label)
+                continue
+            if not term:
+                unknown.append(label)
+            elif term in native_deps.LGPL_LICENSES or "GPL" in term.upper():
                 # Receipts use free-form linkage labels ("dynamic", "tool-process", ...). Only
                 # "dynamic-lgpl" satisfies the LGPL rule; any other label is checked as a
                 # non-LGPL linkage so the shared rule rejects it.
@@ -186,12 +214,30 @@ def classify_license(pkg: str, expr: str, linkage: str) -> tuple[list[str], list
 # ---------------------------------------------------------------- receipts
 
 
-def _sha256(path: Path) -> str:
-    h = hashlib.sha256()
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or path.is_junction()
+
+
+def _read_regular_capped(path: Path, cap: int, label: str) -> bytes:
+    """Read a regular, non-link file of at most `cap` bytes."""
+    if _is_link(path):
+        raise NoticeError(f"{label} is a symlink or junction")
+    if not path.is_file():
+        raise NoticeError(f"{label} is missing or not a regular file")
     with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+        data = fh.read(cap + 1)
+    if len(data) > cap:
+        raise NoticeError(f"{label} is larger than {cap} bytes")
+    return data
+
+
+def _assert_no_link_ancestors(base: Path, rel: str) -> None:
+    """Same rule as native_deps._assert_no_symlink_ancestors, raising NoticeError."""
+    cur = base
+    for part in rel.split("/")[:-1]:
+        cur = cur / part
+        if _is_link(cur):
+            raise NoticeError(f"path {rel!r} traverses symlink ancestor {part!r}")
 
 
 def _receipt_files(receipt: dict) -> dict[str, dict]:
@@ -209,6 +255,7 @@ def _receipt_files(receipt: dict) -> dict[str, dict]:
 def _resolve_in_receipt(rel: str, files: dict[str, dict]) -> tuple[str, dict]:
     """Follow receipt-recorded symlinks (inside the package) to the file entry."""
     seen = set()
+    hops = 0
     while True:
         item = files.get(rel)
         if item is None:
@@ -218,9 +265,14 @@ def _resolve_in_receipt(rel: str, files: dict[str, dict]) -> tuple[str, dict]:
         if rel in seen:
             raise NoticeError(f"license file {rel} is a symlink loop")
         seen.add(rel)
+        hops += 1
+        if hops > MAX_SYMLINK_HOPS:
+            raise NoticeError(f"license symlink {rel} exceeds {MAX_SYMLINK_HOPS} hops")
         target = item.get("target")
-        if not isinstance(target, str):
+        if not isinstance(target, str) or not target:
             raise NoticeError(f"license symlink {rel} has no target")
+        if target.startswith("/") or "\\" in target or "\0" in target or re.match(r"^[A-Za-z]:", target):
+            raise NoticeError(f"license symlink {rel} has an absolute or non-POSIX target {target!r}")
         joined = PurePosixPath(rel).parent / target
         parts: list[str] = []
         for part in joined.parts:
@@ -233,23 +285,25 @@ def _resolve_in_receipt(rel: str, files: dict[str, dict]) -> tuple[str, dict]:
         rel = "/".join(parts)
 
 
-def _check_license_file(pkg_dir: Path, rel: str, files: dict[str, dict]) -> LicenseFile:
+def _check_license_file(pkg_dir: Path, rel: str, files: dict[str, dict], include_text: bool = False) -> LicenseFile:
     real_rel, item = _resolve_in_receipt(rel, files)
     if item.get("kind", "file") != "file":
         raise NoticeError(f"license file {rel} is a {item.get('kind')!r}, not a file")
+    want = item.get("sha256")
+    if not isinstance(want, str) or not re.fullmatch(r"[0-9a-f]{64}", want):
+        raise NoticeError(f"license file {rel} has no sha256 in the receipt")
+    _assert_no_link_ancestors(pkg_dir, real_rel)
     path = pkg_dir / real_rel
-    if path.is_symlink() or not path.is_file():
+    if _is_link(path) or not path.is_file():
         raise NoticeError(f"license file {rel} is missing or not a regular file on disk")
     resolved = path.resolve()
     if not resolved.is_relative_to(pkg_dir.resolve()):
         raise NoticeError(f"license file {rel} resolves outside the package")
-    digest = _sha256(path)
-    want = item.get("sha256")
-    if not isinstance(want, str) or not re.fullmatch(r"[0-9a-f]{64}", want):
-        raise NoticeError(f"license file {rel} has no sha256 in the receipt")
+    data = _read_regular_capped(path, MAX_LICENSE_BYTES, f"license file {rel}")
+    digest = hashlib.sha256(data).hexdigest()
     if digest != want:
         raise NoticeError(f"license file {rel} sha256 {digest} does not match the receipt ({want})")
-    text = path.read_bytes().decode("utf-8", errors="replace")
+    text = data.decode("utf-8", errors="replace") if include_text else ""
     return LicenseFile(rel, digest, text)
 
 
@@ -264,12 +318,15 @@ def _discovered_license_files(files: dict[str, dict]) -> list[str]:
     return sorted(found)
 
 
-def read_entry(pkg_dir: Path, manifest: dict[str, ManifestTarget]) -> Entry:
+def read_entry(pkg_dir: Path, manifest: dict[str, ManifestTarget], include_texts: bool = False) -> Entry:
     entry = Entry(directory=pkg_dir.name)
     try:
+        if _is_link(pkg_dir):
+            raise NoticeError("package directory is a symlink or junction")
         try:
-            receipt = json.loads((pkg_dir / RECEIPT).read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            raw = _read_regular_capped(pkg_dir / RECEIPT, MAX_RECEIPT_BYTES, RECEIPT)
+            receipt = json.loads(raw.decode("utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError, RecursionError) as exc:
             raise NoticeError(f"unreadable {RECEIPT}: {exc}") from exc
         if not isinstance(receipt, dict):
             raise NoticeError(f"{RECEIPT} is not a JSON object")
@@ -306,7 +363,7 @@ def read_entry(pkg_dir: Path, manifest: dict[str, ManifestTarget]) -> Entry:
             raise NoticeError("no license files declared in the manifest or listed in the receipt")
         for rel in wanted:
             try:
-                entry.license_files.append(_check_license_file(pkg_dir, rel, files))
+                entry.license_files.append(_check_license_file(pkg_dir, rel, files, include_texts))
             except (NoticeError, OSError) as exc:
                 entry.errors.append(str(exc))
     except NoticeError as exc:
@@ -314,14 +371,17 @@ def read_entry(pkg_dir: Path, manifest: dict[str, ManifestTarget]) -> Entry:
     return entry
 
 
-def scan(sdk_root: Path, manifest_path: Path) -> list[Entry]:
+def scan(sdk_root: Path, manifest_path: Path, include_texts: bool = False) -> list[Entry]:
     if not sdk_root.is_dir():
         raise NoticeError(f"SDK root {sdk_root} is not a directory")
     manifest = load_manifest_targets(manifest_path)
-    dirs = sorted(p for p in sdk_root.iterdir() if p.is_dir() and (p / RECEIPT).exists())
+    dirs = sorted(
+        p for p in sdk_root.iterdir()
+        if not _is_link(p) and p.is_dir() and (_is_link(p / RECEIPT) or (p / RECEIPT).exists())
+    )
     if not dirs:
         raise NoticeError(f"no */{RECEIPT} under {sdk_root}")
-    return [read_entry(d, manifest) for d in dirs]
+    return [read_entry(d, manifest, include_texts) for d in dirs]
 
 
 # ---------------------------------------------------------------- output
@@ -362,7 +422,8 @@ def render(entries: list[Entry], include_texts: bool) -> str:
             out.append(f"  - `{lf.path}` sha256 `{lf.sha256}`")
         if include_texts:
             for lf in e.license_files:
-                fence = "````" if "```" in lf.text else "```"
+                longest = max((len(m) for m in re.findall(r"`+", lf.text)), default=0)
+                fence = "`" * max(3, longest + 1)
                 out += ["", f"### {e.directory}/{lf.path}", "", fence + "text", lf.text.rstrip("\n"), fence]
     return "\n".join(out) + "\n"
 
@@ -387,8 +448,29 @@ def print_summary(entries: list[Entry]) -> None:
           f"{unreviewed} unreviewed terms")
 
 
+def _assert_safe_destination(path: Path) -> None:
+    """Refuse a --write/--check PATH that is, or sits under, a symlink or junction.
+
+    `path` must be absolute (not resolved). Every existing component is checked, as is the
+    final one: it may be absent but otherwise must be a regular file.
+    """
+    cur = Path(path.anchor)
+    for part in path.parts[1:-1]:
+        cur = cur / part
+        if _is_link(cur):
+            raise NoticeError(f"refusing {path}: ancestor {cur} is a symlink or junction")
+        if cur.exists() and not cur.is_dir():
+            raise NoticeError(f"refusing {path}: ancestor {cur} is not a directory")
+    if _is_link(path):
+        raise NoticeError(f"refusing {path}: it is a symlink or junction")
+    if path.exists() and not path.is_file():
+        raise NoticeError(f"refusing {path}: it is not a regular file")
+
+
 def _atomic_write(path: Path, data: bytes) -> None:
+    _assert_safe_destination(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    _assert_safe_destination(path)
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as fh:
@@ -419,7 +501,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     sdk_root = (args.sdk_root or default_sdk_root()).expanduser()
     try:
-        entries = scan(sdk_root, args.manifest)
+        entries = scan(sdk_root, args.manifest, args.include_texts)
     except NoticeError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -430,15 +512,29 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     report = render(entries, args.include_texts).encode("utf-8")
     if args.write:
-        dest = args.write.expanduser().resolve()
-        if dest == PROTECTED.resolve():
+        # Keep the unresolved path for writing; resolve only to compare with PROTECTED.
+        dest = Path(os.path.abspath(args.write.expanduser()))
+        if dest.resolve() == PROTECTED.resolve():
             print(f"error: refusing to overwrite {PROTECTED.name}; write a separate file", file=sys.stderr)
             return 2
-        _atomic_write(dest, report)
+        try:
+            _atomic_write(dest, report)
+        except NoticeError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
         print(f"wrote {dest}")
     elif args.check:
+        target = Path(os.path.abspath(args.check.expanduser()))
         try:
-            current = args.check.expanduser().read_bytes()
+            _assert_safe_destination(target)
+            # CRLF can at most double the size; anything larger cannot match.
+            current = _read_regular_capped(target, 2 * len(report), str(args.check))
+        except NoticeError as exc:
+            if "larger than" in str(exc):
+                print(f"linux notices: {args.check} is out of date; rerun with --write", file=sys.stderr)
+                return 1
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
         except OSError as exc:
             print(f"error: cannot read {args.check}: {exc}", file=sys.stderr)
             return 1

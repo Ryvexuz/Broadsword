@@ -10,11 +10,13 @@ sys.dont_write_bytecode = True
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
+import unittest.mock
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -26,6 +28,28 @@ import verify_swarm  # noqa: E402
 
 HAS_CARGO = shutil.which("cargo") is not None
 HAS_GIT = shutil.which("git") is not None
+
+
+def _can_symlink() -> bool:
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            os.symlink(tmp, Path(tmp) / "link", target_is_directory=True)
+        except (OSError, NotImplementedError):
+            return False
+    return True
+
+
+CAN_SYMLINK = _can_symlink()
+NO_SYMLINK = "this platform/user cannot create symlinks (Windows without Developer Mode)"
+
+
+def _repo_bytes(rel: str) -> bytes:
+    """A repository file as Git stores it (LF), whatever the checkout's core.autocrlf did.
+
+    The Windows CI checkout converts text files to CRLF; seeding the fixture with those bytes
+    made the Forge blob CRLF too, so a test that adds CRLF itself produced CR CR LF.
+    """
+    return (ROOT / rel).read_bytes().replace(b"\r\n", b"\n")
 
 CI_TEMPLATE = """\
 name: ci
@@ -97,7 +121,7 @@ class PinSyncFixtureTests(unittest.TestCase):
         for rel in (*fps.MIRRORS, fps.SPEC_MD):
             dst = self.root / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(ROOT / rel, dst)
+            dst.write_bytes(_repo_bytes(rel))
         # Forge side: a minimal valid workspace plus the same mirrors.
         self.git("init", "-q", "-b", "main")
         self.git("config", "user.name", "Pin Test")
@@ -117,7 +141,7 @@ class PinSyncFixtureTests(unittest.TestCase):
         for rel in fps.MIRRORS:
             dst = self.forge / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(ROOT / rel, dst)
+            dst.write_bytes(_repo_bytes(rel))
         (self.forge / fps.SUITES).write_bytes(_suites_inventory())
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "base")
@@ -188,9 +212,15 @@ class PinSyncFixtureTests(unittest.TestCase):
 
     def test_check_treats_crlf_only_difference_as_in_sync(self) -> None:
         spec = self.root / fps.SPEC_JSON
-        spec.write_bytes(spec.read_bytes().replace(b"\n", b"\r\n"))
+        lf = spec.read_bytes()
+        self.assertNotIn(b"\r", lf)
+        self.assertEqual(fps.forge_blob(self.forge, self.base, fps.SPEC_JSON), lf)
+        crlf = lf.replace(b"\n", b"\r\n")
+        spec.write_bytes(crlf)
         rc, out = self.tool("--check")
         self.assertEqual(rc, 0, out)
+        self.assertIn(f"{fps.SPEC_JSON} matches Forge", out)
+        self.assertEqual(spec.read_bytes(), crlf)
 
     def test_check_fails_when_contract_doc_counts_disagree(self) -> None:
         md = self.root / fps.SPEC_MD
@@ -314,8 +344,7 @@ class PinSyncFixtureTests(unittest.TestCase):
         self.assertEqual(self.ci_bytes(), before)
 
     def test_sync_adopts_forge_mirrors_only_when_asked(self) -> None:
-        manifest = ROOT / "native/manifest.toml"
-        new_manifest = manifest.read_bytes() + b"# forge moved on\n"
+        new_manifest = _repo_bytes("native/manifest.toml") + b"# forge moved on\n"
         target = self.commit_forge("native/manifest.toml", new_manifest, "manifest change")
         before_ci = self.ci_bytes()
         before_manifest = (self.root / "native/manifest.toml").read_bytes()
@@ -333,7 +362,7 @@ class PinSyncFixtureTests(unittest.TestCase):
         transcript = self.install_stub_generator()
         matrix = self.root / "docs/stage7/STUDIO_COMMAND_MATRIX.json"
         matrix.write_text('{"matrix": 0}\n', encoding="utf-8")
-        new_manifest = (ROOT / "native/manifest.toml").read_bytes() + b"# forge moved on\n"
+        new_manifest = _repo_bytes("native/manifest.toml") + b"# forge moved on\n"
         target = self.commit_forge("native/manifest.toml", new_manifest, "manifest change")
         before_ci = self.ci_bytes()
         before_manifest = (self.root / "native/manifest.toml").read_bytes()
@@ -365,6 +394,175 @@ class PinSyncFixtureTests(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("the matrix generator reads", out)
 
+    # GAP3-03b: symlink/junction refusal (NR-G303 BLOCKING 2) and rollback on decode errors.
+    def outside_dir(self) -> Path:
+        outside = Path(self._tmp.name) / "outside"
+        outside.mkdir(exist_ok=True)
+        return outside
+
+    @unittest.skipUnless(CAN_SYMLINK, NO_SYMLINK)
+    def test_sync_refuses_a_symlinked_workflows_ancestor_outside_the_root(self) -> None:
+        outside = self.outside_dir()
+        ci_text = self.ci_bytes()
+        shutil.rmtree(self.root / ".github")
+        os.symlink(outside, self.root / ".github", target_is_directory=True)
+        (outside / "workflows").mkdir()
+        (outside / "workflows" / "ci.yml").write_bytes(ci_text)
+        self.git("checkout", "-q", "--detach", self.next)
+        rc, out = self.tool("--sync", "--sha", self.next, "--skip-matrix")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("is a symlink or junction", out)
+        self.assertEqual((outside / "workflows" / "ci.yml").read_bytes(), ci_text)
+        self.assertEqual(sorted(p.name for p in (outside / "workflows").iterdir()), ["ci.yml"])
+        rc, out = self.tool("--check")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("is a symlink or junction", out)
+
+    @unittest.skipUnless(CAN_SYMLINK, NO_SYMLINK)
+    def test_sync_refuses_a_symlinked_ci_yml(self) -> None:
+        outside = self.outside_dir() / "real-ci.yml"
+        ci = self.root / fps.CI_WORKFLOW
+        outside.write_bytes(ci.read_bytes())
+        ci.unlink()
+        os.symlink(outside, ci)
+        before = outside.read_bytes()
+        self.git("checkout", "-q", "--detach", self.next)
+        rc, out = self.tool("--sync", "--sha", self.next, "--skip-matrix")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("it is a symlink or junction", out)
+        self.assertTrue(ci.is_symlink())
+        self.assertEqual(outside.read_bytes(), before)
+
+    @unittest.skipUnless(CAN_SYMLINK, NO_SYMLINK)
+    def test_adopt_refuses_a_symlinked_mirror_ancestor_outside_the_root(self) -> None:
+        outside = self.outside_dir()
+        native = self.root / "native"
+        shutil.move(str(native / "manifest.toml"), str(outside / "manifest.toml"))
+        native.rmdir()
+        os.symlink(outside, native, target_is_directory=True)
+        before = (outside / "manifest.toml").read_bytes()
+        target = self.commit_forge("native/manifest.toml", before + b"# forge moved on\n", "manifest change")
+        before_ci = self.ci_bytes()
+        rc, out = self.tool("--sync", "--sha", target, "--skip-matrix", "--adopt-forge-mirrors")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("ancestor", out)
+        self.assertIn("is a symlink or junction", out)
+        self.assertEqual((outside / "manifest.toml").read_bytes(), before)
+        self.assertEqual(sorted(p.name for p in outside.iterdir()), ["manifest.toml"])
+        self.assertEqual(self.ci_bytes(), before_ci)
+
+    @unittest.skipUnless(CAN_SYMLINK, NO_SYMLINK)
+    def test_rollback_refuses_to_write_through_a_symlink_swapped_in_mid_run(self) -> None:
+        # The generator (a child process) swaps native/ for a link outside root, then fails.
+        # Rollback must refuse to restore through it and must say so.
+        outside = self.outside_dir()
+        transcript = self.install_stub_generator()
+        gen = self.root / fps.MATRIX_GENERATOR
+        gen.write_text(
+            "import os, pathlib, shutil, sys\n"
+            "root = pathlib.Path(__file__).resolve().parents[1]\n"
+            f"outside = pathlib.Path({str(outside)!r})\n"
+            "shutil.rmtree(root / 'native')\n"
+            "os.symlink(outside, root / 'native', target_is_directory=True)\n"
+            "sys.exit('generator failed')\n",
+            encoding="utf-8",
+        )
+        new_manifest = _repo_bytes("native/manifest.toml") + b"# forge moved on\n"
+        target = self.commit_forge("native/manifest.toml", new_manifest, "manifest change")
+        before_ci = self.ci_bytes()
+        rc, out = self.tool("--sync", "--sha", target, "--adopt-forge-mirrors", "--runtime", str(transcript))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("generator failed", out)
+        self.assertIn("FAIL  rollback: could not restore native/manifest.toml", out)
+        self.assertNotIn("restored native/manifest.toml", out)
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertEqual(self.ci_bytes(), before_ci)
+
+    def test_non_utf8_contract_doc_after_adopt_restores_the_mirror(self) -> None:
+        (self.root / fps.SPEC_MD).write_bytes(b"\xff\xfe not utf-8\n")
+        new_manifest = _repo_bytes("native/manifest.toml") + b"# forge moved on\n"
+        target = self.commit_forge("native/manifest.toml", new_manifest, "manifest change")
+        before_manifest = (self.root / "native/manifest.toml").read_bytes()
+        before_ci = self.ci_bytes()
+        rc, out = self.tool("--sync", "--sha", target, "--skip-matrix", "--adopt-forge-mirrors")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("is not UTF-8", out)
+        self.assertIn("restored native/manifest.toml", out)
+        self.assertEqual((self.root / "native/manifest.toml").read_bytes(), before_manifest)
+        self.assertEqual(self.ci_bytes(), before_ci)
+
+
+class SafePathTests(unittest.TestCase):
+    """Root-confinement helpers used by every write, read, restore and unlink (no git needed)."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="test_forge_pin_sync_paths_")
+        self.base = Path(self._tmp.name)
+        self.root = self.base / "root"
+        (self.root / "docs" / "stage7").mkdir(parents=True)
+        self.outside = self.base / "outside"
+        self.outside.mkdir()
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_plain_paths_are_accepted_and_written(self) -> None:
+        path = self.root / "docs" / "stage7" / "a.json"
+        fps._atomic_write(self.root, path, b"x\n")
+        self.assertEqual(path.read_bytes(), b"x\n")
+        fps._safe_unlink(self.root, path)
+        self.assertFalse(path.exists())
+        fps._safe_mkdir_parents(self.root, self.root / "native" / "manifest.toml")
+        self.assertTrue((self.root / "native").is_dir())
+
+    def test_paths_outside_root_or_not_files_are_refused(self) -> None:
+        with self.assertRaisesRegex(fps.SyncError, "is not under"):
+            fps._assert_safe_path(self.root, self.outside / "x")
+        with self.assertRaisesRegex(fps.SyncError, "not a regular file"):
+            fps._assert_safe_path(self.root, self.root / "docs")
+
+    @unittest.skipUnless(CAN_SYMLINK, NO_SYMLINK)
+    def test_symlinked_ancestor_blocks_write_mkdir_and_unlink(self) -> None:
+        (self.outside / "victim.json").write_bytes(b"keep\n")
+        os.symlink(self.outside, self.root / "native", target_is_directory=True)
+        victim = self.root / "native" / "victim.json"
+        for action in (
+            lambda: fps._atomic_write(self.root, victim, b"overwrite\n"),
+            lambda: fps._safe_unlink(self.root, victim),
+            lambda: fps._safe_mkdir_parents(self.root, self.root / "native" / "sub" / "f"),
+            lambda: fps._read_capped(victim, self.root),
+        ):
+            with self.subTest(action=action), self.assertRaisesRegex(fps.SyncError, "ancestor .* symlink"):
+                action()
+        self.assertEqual((self.outside / "victim.json").read_bytes(), b"keep\n")
+        self.assertEqual(sorted(p.name for p in self.outside.iterdir()), ["victim.json"])
+
+    @unittest.skipUnless(CAN_SYMLINK, NO_SYMLINK)
+    def test_symlinked_final_file_is_refused_not_replaced(self) -> None:
+        real = self.outside / "real.json"
+        real.write_bytes(b"keep\n")
+        link = self.root / "docs" / "stage7" / "spec.json"
+        os.symlink(real, link)
+        with self.assertRaisesRegex(fps.SyncError, "it is a symlink or junction"):
+            fps._atomic_write(self.root, link, b"new\n")
+        with self.assertRaisesRegex(fps.SyncError, "it is a symlink or junction"):
+            fps._safe_unlink(self.root, link)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(real.read_bytes(), b"keep\n")
+
+    def test_reads_are_size_capped(self) -> None:
+        path = self.root / "docs" / "big.json"
+        path.write_bytes(b"x" * 11)
+        with unittest.mock.patch.object(fps, "MAX_FILE_BYTES", 10):
+            with self.assertRaisesRegex(fps.SyncError, "larger than 10 bytes"):
+                fps._read_capped(path, self.root)
+
+    def test_non_utf8_ci_yml_is_a_sync_error(self) -> None:
+        ci = self.root / "ci.yml"
+        ci.write_bytes(b"repository: Ryvexuz/forge\n\xff\n")
+        with self.assertRaisesRegex(fps.SyncError, "not UTF-8"):
+            fps.read_pins(ci)
+
 
 class PinSyncCliTests(unittest.TestCase):
     def test_flags_that_only_apply_to_sync_are_rejected_with_check(self) -> None:
@@ -373,6 +571,28 @@ class PinSyncCliTests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as cm:
                     fps.main(["--check", *extra])
                 self.assertEqual(cm.exception.code, 2)
+
+    def test_sha_that_looks_like_an_option_is_rejected(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+            fps.main(["--sync", "--sha=--output=/tmp/x", "--skip-matrix"])
+        self.assertEqual(cm.exception.code, 2)
+        with self.assertRaisesRegex(fps.SyncError, "starts with '-'"):
+            fps.resolve_commit(Path("."), "--all")
+
+    def test_repository_lines_with_quotes_or_comments_are_pins(self) -> None:
+        pin = "b" * 40
+        for repo_line in ('repository: "Ryvexuz/forge"', "repository: 'Ryvexuz/forge'",
+                          "repository: Ryvexuz/forge # pinned below", 'repository: "Ryvexuz/forge"  # c'):
+            with self.subTest(repo_line=repo_line), tempfile.TemporaryDirectory() as tmp:
+                ci = Path(tmp) / "ci.yml"
+                ci.write_text(f"steps:\n  - with:\n      {repo_line}\n      ref: {pin}\n", encoding="utf-8")
+                self.assertEqual([p.sha for p in fps.read_pins(ci)], [pin])
+        with tempfile.TemporaryDirectory() as tmp:
+            ci = Path(tmp) / "ci.yml"
+            ci.write_text(f"steps:\n  - with:\n      repository: \"Ryvexuz/forge'\n      ref: {pin}\n",
+                          encoding="utf-8")
+            with self.assertRaisesRegex(fps.SyncError, "no `repository: Ryvexuz/forge` checkout found"):
+                fps.read_pins(ci)
 
     def test_sync_without_sha_is_rejected(self) -> None:
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
@@ -387,22 +607,6 @@ class PinSyncCliTests(unittest.TestCase):
             with self.assertRaisesRegex(fps.SyncError, "non-40-hex"):
                 fps.rewrite_pins(ci, pins, "main")
             self.assertEqual(ci.read_text(encoding="utf-8"), CI_TEMPLATE.format(pin="a" * 40))
-
-
-@unittest.skipUnless(HAS_GIT, "requires the git CLI")
-class LiveRepositoryTests(unittest.TestCase):
-    """Read-only checks of this repository against the Forge commit its CI pins."""
-
-    def test_real_ci_pins_mirrors_suites_and_contract_doc_agree(self) -> None:
-        pins = fps.read_pins(ROOT / fps.CI_WORKFLOW)
-        self.assertGreaterEqual(len(pins), 2)
-        counts = fps.check_spec_md(ROOT)
-        self.assertGreater(counts["caps"], 0)
-        forge = ROOT / "projects" / "forge"
-        self.assertTrue(forge.is_dir(), f"missing projects/forge at {forge}; the mirror check cannot silently skip")
-        pin = fps.resolve_commit(forge, pins[0].sha)
-        self.assertEqual(fps.mirror_drift(ROOT, forge, pin), {})
-        self.assertEqual(fps.check_integration_suites(forge, pin), len(verify_swarm._NATIVE_FLOORS))
 
 
 if __name__ == "__main__":

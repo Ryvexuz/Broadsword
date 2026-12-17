@@ -22,6 +22,11 @@ It runs the steps of a root-to-Forge pin bump (see the GAP2-01 handoff) in a fix
 `--check` changes nothing. `--sync` writes nothing unless every step passes. If a later step
 fails after `--adopt-forge-mirrors` copied a mirror, the original root mirrors are
 restored. It never checks out, fetches or edits the Forge checkout.
+
+Every root file it reads, writes, restores or deletes must be reached without a symlink or
+junction: the file itself and each directory between `--root` and the file are checked
+(the same rule as `native_deps._assert_no_symlink_ancestors`), and the parent must resolve
+inside `--root`. Reads are size-capped and Git/child processes have timeouts.
 """
 
 from __future__ import annotations
@@ -54,8 +59,15 @@ MATRIX_CAPTURE_HINT = (
     "(stage native SDKs first; see docs/stage7/CAPABILITY_CONTRACT_SPEC.md)"
 )
 SHA_RE = re.compile(r"[0-9a-f]{40}")
-REPO_LINE_RE = re.compile(r"^(?P<indent>[ \t]*)repository:[ \t]*(?P<repo>\S+)[ \t]*$")
+REPO_LINE_RE = re.compile(
+    r"^(?P<indent>[ \t]*)repository:[ \t]*(?P<q>[\"']?)(?P<repo>[^\s\"'#]+)(?P=q)[ \t]*(?:#.*)?$"
+)
 REF_LINE_RE = re.compile(r"^(?P<indent>[ \t]*)ref:[ \t]*(?P<ref>[^\s#]+)(?P<tail>[ \t]*(?:#.*)?)$")
+# Upper bounds for root files and Forge blobs this tool loads (the real ones are < 200 KiB).
+MAX_FILE_BYTES = 16 * 1024 * 1024
+GIT_TIMEOUT_S = 120
+CHECK_DEPS_TIMEOUT_S = 600
+MATRIX_TIMEOUT_S = 1800
 MD_COUNTS_RE = re.compile(
     r"All `(?P<caps>\d+)` registered capabilities \(`(?P<backends>\d+)` backend descriptors "
     r"across `(?P<domains>\d+)` domains\) and all `(?P<providers>\d+)` Layer-3"
@@ -97,11 +109,11 @@ def _split_lines(raw: bytes) -> list[bytes]:
 
 def read_pins(ci_path: Path) -> list[PinLine]:
     """Return every `ref:` line that belongs to a `repository: Ryvexuz/forge` checkout step."""
+    raw = _read_capped(ci_path)
     try:
-        raw = ci_path.read_bytes()
-    except OSError as exc:
-        raise SyncError(f"cannot read {ci_path}: {exc}") from exc
-    lines = [ln.decode("utf-8").rstrip("\r\n") for ln in _split_lines(raw)]
+        lines = [ln.decode("utf-8").rstrip("\r\n") for ln in _split_lines(raw)]
+    except UnicodeDecodeError as exc:
+        raise SyncError(f"{ci_path} is not UTF-8: {exc}") from exc
     pins: list[PinLine] = []
     for i, line in enumerate(lines):
         m = REPO_LINE_RE.match(line)
@@ -146,28 +158,96 @@ def read_pins(ci_path: Path) -> list[PinLine]:
     return pins
 
 
-def rewrite_pins(ci_path: Path, pins: list[PinLine], new_sha: str) -> None:
-    """Replace the SHA on each pin line and write the file atomically, keeping line endings and mode."""
+def rewrite_pins(ci_path: Path, pins: list[PinLine], new_sha: str, root: Path | None = None) -> None:
+    """Replace the SHA on each pin line and write the file atomically, keeping line endings and mode.
+
+    `root` bounds the symlink check (default: the file's own directory).
+    """
     if not SHA_RE.fullmatch(new_sha):
         raise SyncError(f"refusing to write non-40-hex pin {new_sha!r}")
-    raw = ci_path.read_bytes()
+    root = ci_path.parent if root is None else root
+    _assert_safe_path(root, ci_path)
+    raw = _read_capped(ci_path)
     lines = _split_lines(raw)
     for pin in pins:
         line = lines[pin.index]
-        text = line.decode("utf-8")
+        try:
+            text = line.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise SyncError(f"{ci_path}:{pin.index + 1} is not UTF-8: {exc}") from exc
         body = text.rstrip("\r\n")
         ending = text[len(body):]
         m = REF_LINE_RE.match(body)
         if not m or m.group("ref") != pin.sha:
             raise SyncError(f"{ci_path}:{pin.index + 1}: pin line changed while syncing")
         lines[pin.index] = f"{m.group('indent')}ref: {new_sha}{m.group('tail')}{ending}".encode("utf-8")
-    _atomic_write(ci_path, b"".join(lines))
+    _atomic_write(root, ci_path, b"".join(lines))
     after = read_pins(ci_path)
     if [p.index for p in after] != [p.index for p in pins] or {p.sha for p in after} != {new_sha}:
         raise SyncError(f"{ci_path}: pins did not read back as {new_sha}")
 
 
-def _atomic_write(path: Path, data: bytes) -> None:
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or path.is_junction()
+
+
+def _assert_safe_path(root: Path, path: Path) -> None:
+    """Refuse `path` unless it and every component between `root` and it is a real (non-link) entry.
+
+    Mirrors `native_deps._assert_no_symlink_ancestors` plus a final-component check: the target
+    may be absent, but if present it must be a regular file, and its parent must resolve inside
+    `root`. `root` itself is the caller's trusted anchor.
+    """
+    try:
+        rel = path.relative_to(root)
+    except ValueError as exc:
+        raise SyncError(f"{path} is not under {root}") from exc
+    if not rel.parts or ".." in rel.parts:
+        raise SyncError(f"{path} is not a file path under {root}")
+    cur = root
+    for part in rel.parts[:-1]:
+        cur = cur / part
+        if _is_link(cur):
+            raise SyncError(f"refusing {path}: ancestor {cur} is a symlink or junction")
+        if cur.exists() and not cur.is_dir():
+            raise SyncError(f"refusing {path}: ancestor {cur} is not a directory")
+    if _is_link(path):
+        raise SyncError(f"refusing {path}: it is a symlink or junction")
+    if path.exists() and not path.is_file():
+        raise SyncError(f"refusing {path}: it is not a regular file")
+    parent = path.parent
+    if parent.exists() and not parent.resolve().is_relative_to(root.resolve()):
+        raise SyncError(f"refusing {path}: its directory resolves outside {root}")
+
+
+def _safe_mkdir_parents(root: Path, path: Path) -> None:
+    """Create the missing directories between `root` and `path` without following links."""
+    _assert_safe_path(root, path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _assert_safe_path(root, path)
+
+
+def _safe_unlink(root: Path, path: Path) -> None:
+    _assert_safe_path(root, path)
+    path.unlink(missing_ok=True)
+
+
+def _read_capped(path: Path, root: Path | None = None) -> bytes:
+    """Read a regular file of at most MAX_FILE_BYTES (checked against `root` when given)."""
+    if root is not None:
+        _assert_safe_path(root, path)
+    try:
+        with path.open("rb") as fh:
+            data = fh.read(MAX_FILE_BYTES + 1)
+    except OSError as exc:
+        raise SyncError(f"cannot read {path}: {exc}") from exc
+    if len(data) > MAX_FILE_BYTES:
+        raise SyncError(f"{path} is larger than {MAX_FILE_BYTES} bytes")
+    return data
+
+
+def _atomic_write(root: Path, path: Path, data: bytes) -> None:
+    _assert_safe_path(root, path)
     mode = path.stat().st_mode & 0o777 if path.exists() else 0o644
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     try:
@@ -189,15 +269,21 @@ def _atomic_write(path: Path, data: bytes) -> None:
 
 
 def _git(forge: Path, *args: str, binary: bool = False) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["git", "-C", str(forge), *args],
-        capture_output=True,
-        text=not binary,
-        check=False,
-    )
+    try:
+        return subprocess.run(
+            ["git", "-C", str(forge), *args],
+            capture_output=True,
+            text=not binary,
+            check=False,
+            timeout=GIT_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise SyncError(f"git {args[0]} in {forge} timed out after {GIT_TIMEOUT_S}s") from exc
 
 
 def resolve_commit(forge: Path, ref: str) -> str:
+    if not ref or ref.startswith("-"):
+        raise SyncError(f"refusing Forge ref {ref!r} (empty or starts with '-')")
     res = _git(forge, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
     sha = res.stdout.strip() if res.returncode == 0 else ""
     if not SHA_RE.fullmatch(sha):
@@ -226,6 +312,8 @@ def forge_blob(forge: Path, sha: str, rel: str) -> bytes:
     res = _git(forge, "show", f"{sha}:{rel}", binary=True)
     if res.returncode != 0:
         raise SyncError(f"Forge {sha[:12]} has no {rel}")
+    if len(res.stdout) > MAX_FILE_BYTES:
+        raise SyncError(f"Forge {sha[:12]}:{rel} is larger than {MAX_FILE_BYTES} bytes")
     return res.stdout
 
 
@@ -234,7 +322,10 @@ def forge_blob(forge: Path, sha: str, rel: str) -> bytes:
 
 def run_check_deps(forge: Path) -> str:
     cmd = [sys.executable, "-I", "-B", str(HERE / "forge_merge.py"), "check-deps", "--forge", str(forge)]
-    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=CHECK_DEPS_TIMEOUT_S)
+    except subprocess.TimeoutExpired as exc:
+        raise SyncError(f"forge_merge.py check-deps timed out after {CHECK_DEPS_TIMEOUT_S}s") from exc
     out = (res.stdout.strip() + "\n" + res.stderr.strip()).strip()
     if res.returncode != 0:
         raise SyncError(f"forge_merge.py check-deps exited {res.returncode}: {out[-2000:]}")
@@ -250,10 +341,9 @@ def mirror_drift(root: Path, forge: Path, sha: str) -> dict[str, bytes]:
     drift: dict[str, bytes] = {}
     for rel in MIRRORS:
         theirs = forge_blob(forge, sha, rel)
-        try:
-            ours = (root / rel).read_bytes()
-        except OSError:
-            ours = None
+        path = root / rel
+        _assert_safe_path(root, path)
+        ours = _read_capped(path) if path.exists() else None
         if ours is None or _norm(ours) != _norm(theirs):
             drift[rel] = theirs
     return drift
@@ -298,11 +388,11 @@ def contract_counts(spec_json: bytes) -> dict[str, int]:
 
 
 def check_spec_md(root: Path) -> dict[str, int]:
-    counts = contract_counts((root / SPEC_JSON).read_bytes())
+    counts = contract_counts(_read_capped(root / SPEC_JSON, root))
     try:
-        text = (root / SPEC_MD).read_text(encoding="utf-8")
-    except OSError as exc:
-        raise SyncError(f"cannot read {SPEC_MD}: {exc}") from exc
+        text = _read_capped(root / SPEC_MD, root).decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise SyncError(f"{SPEC_MD} is not UTF-8: {exc}") from exc
     m = MD_COUNTS_RE.search(text)
     if not m:
         raise SyncError(f"{SPEC_MD}: summary count sentence not found")
@@ -327,13 +417,17 @@ def run_matrix(root: Path, forge: Path, runtime: Path, write: bool) -> str:
     passes = [["--write"], []] if write else [[]]
     out = ""
     for extra in passes:
-        res = subprocess.run(
-            [sys.executable, "-I", "-B", str(generator), "--runtime", str(runtime.resolve()), *extra],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        try:
+            res = subprocess.run(
+                [sys.executable, "-I", "-B", str(generator), "--runtime", str(runtime.resolve()), *extra],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=MATRIX_TIMEOUT_S,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise SyncError(f"{MATRIX_GENERATOR} timed out after {MATRIX_TIMEOUT_S}s") from exc
         out = (res.stdout.strip() + "\n" + res.stderr.strip()).strip()
         if res.returncode != 0:
             mode = "write" if extra else "check"
@@ -348,10 +442,12 @@ def run(args: argparse.Namespace) -> int:
     root = Path(args.root).resolve()
     forge = Path(args.forge).resolve() if args.forge else root / "projects" / "forge"
     ci_path = root / CI_WORKFLOW
+    matrix_path = root / "docs/stage7/STUDIO_COMMAND_MATRIX.json"
     report = Report()
     restore: dict[str, bytes | None] = {}
     wrote = False
     try:
+        _assert_safe_path(root, ci_path)
         pins = read_pins(ci_path)
         current = pins[0].sha
         report.ok("ci.yml pins", f"{len(pins)} Forge ref line(s) at {current}")
@@ -380,9 +476,9 @@ def run(args: argparse.Namespace) -> int:
             raise SyncError(f"root mirrors differ from Forge {target[:12]}: {', '.join(sorted(drift))}{hint}")
         for rel, theirs in sorted(drift.items()):
             path = root / rel
-            restore[rel] = path.read_bytes() if path.exists() else None
-            path.parent.mkdir(parents=True, exist_ok=True)
-            _atomic_write(path, theirs)
+            restore[rel] = _read_or_none(root, path)
+            _safe_mkdir_parents(root, path)
+            _atomic_write(root, path, theirs)
             report.ok("mirror", f"{rel} copied from Forge {target[:12]}")
         for rel in MIRRORS:
             if rel not in drift:
@@ -399,8 +495,7 @@ def run(args: argparse.Namespace) -> int:
         if args.runtime:
             write = bool(args.sync and args.write_matrix)
             if write:
-                restore.setdefault("docs/stage7/STUDIO_COMMAND_MATRIX.json", _read_or_none(
-                    root / "docs/stage7/STUDIO_COMMAND_MATRIX.json"))
+                restore.setdefault("docs/stage7/STUDIO_COMMAND_MATRIX.json", _read_or_none(root, matrix_path))
             report.ok("studio matrix", run_matrix(root, forge, Path(args.runtime), write))
         elif args.sync and not args.skip_matrix:
             raise SyncError(f"--sync needs --runtime <transcript> (or --skip-matrix); {MATRIX_CAPTURE_HINT}")
@@ -411,19 +506,25 @@ def run(args: argparse.Namespace) -> int:
             if target == current:
                 report.ok("ci.yml", f"already pinned to {target}; not rewritten")
             else:
-                rewrite_pins(ci_path, pins, target)
+                rewrite_pins(ci_path, pins, target, root)
                 wrote = True
                 report.ok("ci.yml", f"{len(pins)} pin line(s) {current[:12]} -> {target}")
-    except (SyncError, OSError) as exc:
+    except (SyncError, OSError, UnicodeDecodeError) as exc:
         report.fail("pin sync", str(exc))
+        restored: list[str] = []
         for rel, data in restore.items():
             path = root / rel
-            if data is None:
-                path.unlink(missing_ok=True)
+            try:
+                if data is None:
+                    _safe_unlink(root, path)
+                else:
+                    _atomic_write(root, path, data)
+            except (SyncError, OSError) as rexc:
+                report.fail("rollback", f"could not restore {rel}: {rexc}")
             else:
-                _atomic_write(path, data)
-        if restore:
-            report.lines.append(f"      restored {', '.join(sorted(restore))}")
+                restored.append(rel)
+        if restored:
+            report.lines.append(f"      restored {', '.join(sorted(restored))}")
     for line in report.lines:
         print(line)
     if report.failures:
@@ -433,8 +534,9 @@ def run(args: argparse.Namespace) -> int:
     return 0
 
 
-def _read_or_none(path: Path) -> bytes | None:
-    return path.read_bytes() if path.exists() else None
+def _read_or_none(root: Path, path: Path) -> bytes | None:
+    _assert_safe_path(root, path)
+    return _read_capped(path) if path.exists() else None
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -466,6 +568,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.sync and not args.sha:
         parser.error("--sync needs --sha <commit>")
+    if args.sha is not None and args.sha.startswith("-"):
+        parser.error("--sha must be a commit, not an option-like value")
     if args.check and (args.sha or args.write_matrix or args.skip_matrix
                        or args.adopt_forge_mirrors or args.allow_non_descendant):
         parser.error("--sha, --write-matrix, --skip-matrix, --adopt-forge-mirrors and "

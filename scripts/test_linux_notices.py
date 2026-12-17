@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+import unittest.mock
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -332,6 +333,159 @@ class LinuxNoticesTests(unittest.TestCase):
         self.assertIn("refusing to overwrite THIRD_PARTY_NOTICES.md", out)
         after = ln.PROTECTED.read_bytes() if ln.PROTECTED.exists() else None
         self.assertEqual(before, after)
+
+    # GAP3-03b (NR-G303 BLOCKING 1, 3, 4 and NIT 3)
+    @unittest.skipUnless(CAN_SYMLINK, NO_SYMLINK)
+    def test_write_refuses_a_symlink_destination_and_keeps_its_target(self) -> None:
+        self.sdk.package("zlib-1.4-linux-x86_64", license="Zlib")
+        victim = self.base / "victim.md"
+        victim.write_bytes(b"keep\n")
+        link = self.base / "report.md"
+        os.symlink(victim, link)
+        rc, out = self.run_tool("--write", str(link))
+        self.assertEqual(rc, 2, out)
+        self.assertIn("it is a symlink or junction", out)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(victim.read_bytes(), b"keep\n")
+
+    @unittest.skipUnless(CAN_SYMLINK, NO_SYMLINK)
+    def test_write_refuses_a_symlinked_ancestor_directory(self) -> None:
+        self.sdk.package("zlib-1.4-linux-x86_64", license="Zlib")
+        outside = self.base / "outside"
+        outside.mkdir()
+        os.symlink(outside, self.base / "linked", target_is_directory=True)
+        for dest in (self.base / "linked" / "report.md", self.base / "linked" / "new" / "report.md"):
+            with self.subTest(dest=dest):
+                rc, out = self.run_tool("--write", str(dest))
+                self.assertEqual(rc, 2, out)
+                self.assertIn("is a symlink or junction", out)
+                self.assertEqual(list(outside.iterdir()), [])
+
+    def test_write_refuses_a_directory_destination(self) -> None:
+        self.sdk.package("zlib-1.4-linux-x86_64", license="Zlib")
+        folder = self.base / "a-dir"
+        folder.mkdir()
+        rc, out = self.run_tool("--write", str(folder))
+        self.assertEqual(rc, 2, out)
+        self.assertIn("it is not a regular file", out)
+        self.assertEqual(list(folder.iterdir()), [])
+
+    @unittest.skipUnless(CAN_SYMLINK, NO_SYMLINK)
+    def test_check_refuses_a_symlinked_report(self) -> None:
+        self.sdk.package("zlib-1.4-linux-x86_64", license="Zlib")
+        report = self.base / "real.md"
+        rc, out = self.run_tool("--write", str(report))
+        self.assertEqual(rc, 0, out)
+        link = self.base / "link.md"
+        os.symlink(report, link)
+        rc, out = self.run_tool("--check", str(link))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("it is a symlink or junction", out)
+
+    def test_check_does_not_load_an_oversized_report(self) -> None:
+        self.sdk.package("zlib-1.4-linux-x86_64", license="Zlib")
+        report = self.base / "real.md"
+        rc, out = self.run_tool("--write", str(report))
+        self.assertEqual(rc, 0, out)
+        crlf = report.read_bytes().replace(b"\n", b"\r\n")
+        report.write_bytes(crlf)
+        rc, out = self.run_tool("--check", str(report))
+        self.assertEqual(rc, 0, out)
+        report.write_bytes(crlf + b"x" * (len(crlf) + 1))
+        rc, out = self.run_tool("--check", str(report))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("out of date", out)
+
+    @unittest.skipUnless(CAN_SYMLINK, NO_SYMLINK)
+    def test_symlinked_package_directories_are_not_scanned(self) -> None:
+        self.sdk.package("opencolorio-2.6.0-linux-x86_64", license="BSD-3-Clause")
+        os.symlink("opencolorio-2.6.0-linux-x86_64", self.sdk.root / "opencolorio-2.6.0", target_is_directory=True)
+        escaped = SdkFixture(self.base / "elsewhere")
+        escaped.package("evil-1-linux-x86_64", license="GPL-3.0-only")
+        os.symlink(escaped.root / "evil-1-linux-x86_64", self.sdk.root / "evil-1-linux-x86_64",
+                   target_is_directory=True)
+        rc, out = self.run_tool()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("linux notices: 1 receipts", out)
+        self.assertEqual([e.directory for e in ln.scan(self.sdk.root, self.sdk.manifest)],
+                         ["opencolorio-2.6.0-linux-x86_64"])
+
+    @unittest.skipUnless(CAN_SYMLINK, NO_SYMLINK)
+    def test_symlinked_receipt_fails_closed(self) -> None:
+        pkg = self.sdk.package("zlib-1.4-linux-x86_64", license="Zlib")
+        real = self.base / "receipt-elsewhere.json"
+        (pkg / ln.RECEIPT).rename(real)
+        os.symlink(real, pkg / ln.RECEIPT)
+        self.assert_fails(f"{ln.RECEIPT} is a symlink or junction")
+
+    def test_non_regular_receipt_fails_closed(self) -> None:
+        pkg = self.sdk.package("zlib-1.4-linux-x86_64", license="Zlib")
+        (pkg / ln.RECEIPT).unlink()
+        (pkg / ln.RECEIPT).mkdir()
+        (pkg / ln.RECEIPT / "x").write_text("{}", encoding="utf-8")
+        self.assert_fails("missing or not a regular file")
+
+    def test_oversized_receipt_and_license_fail_closed(self) -> None:
+        pkg = self.sdk.package("zlib-1.4-linux-x86_64", license="Zlib")
+        size = (pkg / ln.RECEIPT).stat().st_size
+        with unittest.mock.patch.object(ln, "MAX_RECEIPT_BYTES", size - 1):
+            self.assert_fails(f"is larger than {size - 1} bytes")
+        with unittest.mock.patch.object(ln, "MAX_LICENSE_BYTES", 4):
+            self.assert_fails("is larger than 4 bytes")
+
+    @unittest.skipUnless(CAN_SYMLINK, NO_SYMLINK)
+    def test_license_file_under_a_symlinked_directory_fails_closed(self) -> None:
+        # The receipt records a regular file, but share/licenses on disk is a link (here back into
+        # the package, so the resolved path alone would still look in-package).
+        pkg = self.sdk.package("zlib-1.4-linux-x86_64", license="Zlib", files={
+            "share/licenses/zlib.txt": b"zlib\n", "share/doc/zlib.txt": b"zlib\n"})
+        os.replace(pkg / "share/licenses/zlib.txt", pkg / "share/doc/zlib.txt")
+        (pkg / "share/licenses").rmdir()
+        os.symlink("doc", pkg / "share/licenses", target_is_directory=True)
+        self.assert_fails("traverses symlink ancestor 'licenses'")
+
+    def test_receipt_symlink_targets_are_bounded_and_validated(self) -> None:
+        chain = {f"l{i}": {"kind": "symlink", "target": f"l{i + 1}"} for i in range(ln.MAX_SYMLINK_HOPS + 1)}
+        chain[f"l{ln.MAX_SYMLINK_HOPS + 1}"] = {"kind": "file", "sha256": "00" * 32}
+        with self.assertRaisesRegex(ln.NoticeError, f"exceeds {ln.MAX_SYMLINK_HOPS} hops"):
+            ln._resolve_in_receipt("l0", chain)
+        short = {k: v for k, v in chain.items() if int(k[1:]) >= 2}
+        self.assertEqual(ln._resolve_in_receipt("l2", short)[0], f"l{ln.MAX_SYMLINK_HOPS + 1}")
+        for target in ("/etc/passwd", "..\\x", "a\0b", "C:x", ""):
+            with self.subTest(target=target), self.assertRaises(ln.NoticeError):
+                ln._resolve_in_receipt("a/lic", {"a/lic": {"kind": "symlink", "target": target},
+                                                 "etc/passwd": {"kind": "file"}})
+
+    def test_license_text_is_loaded_only_with_include_texts(self) -> None:
+        self.sdk.package("zlib-1.4-linux-x86_64", license="Zlib")
+        plain = ln.scan(self.sdk.root, self.sdk.manifest)
+        self.assertEqual([lf.text for e in plain for lf in e.license_files], [""])
+        texts = ln.scan(self.sdk.root, self.sdk.manifest, include_texts=True)
+        self.assertEqual([lf.text for e in texts for lf in e.license_files], ["zlib-1.4-linux-x86_64 license\n"])
+
+    def test_with_exceptions_are_checked(self) -> None:
+        cases = {
+            ("MIT WITH GPL-3.0-only", "dynamic"): (True, []),
+            ("Apache-2.0 WITH Classpath-GPL-exception AND Zlib", "dynamic"): (True, []),
+            ("MIT WITH proprietary-restriction", "dynamic"): (False, ["MIT WITH proprietary-restriction"]),
+            ("MIT WITH", "dynamic"): (False, ["MIT WITH"]),
+            ("Apache-2.0 WITH LLVM-exception", "tool-process"): (False, []),
+            ("MIT WITH proprietary-restriction OR Zlib", "dynamic"): (False, []),
+        }
+        for (expr, linkage), (violates, unreviewed) in cases.items():
+            with self.subTest(expr=expr):
+                got_v, got_u = ln.classify_license("p", expr, linkage)
+                self.assertEqual((bool(got_v), got_u), (violates, unreviewed))
+        self.sdk.package("evil-1-linux-x86_64", license="MIT WITH GPL-3.0-only")
+        self.assert_fails("is GPL-named and not a reviewed exception")
+
+    def test_include_texts_fence_outgrows_any_backtick_run(self) -> None:
+        self.sdk.package("xz-5.8.5-linux-x86_64", license="0BSD",
+                         files={"share/licenses/xz/COPYING": b"a ```` b\n`````\n"})
+        report = self.base / "n.md"
+        rc, out = self.run_tool("--write", str(report), "--include-texts")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("``````text\na ```` b\n`````\n``````\n", report.read_text(encoding="utf-8"))
 
 
 class StagedSdkTests(unittest.TestCase):
