@@ -17,9 +17,10 @@ A row has no cost-weighted value (None) when a count is negative, not a number, 
 when input is less than cached plus cache writes: rows logged on Dec 15-16, before
 `tokens.input` included cached input, would otherwise come out negative.
 
-Rows use the ledger's `tokens` object (input includes cached input and, for Claude, cache
-writes). agy (Neon) rows therefore use the swarm lead's JSON usage, the same source as the
-raw token columns, not `transcript_tokens`.
+weighted() reads the row's `tokens` object (input includes cached input and, for Claude, cache
+writes). Since MS0f the scoreboard passes agy (Neon) rows that carry `transcript_tokens` with
+`tokens` replaced by it (lead plus swarm members), the same source as its token columns; other
+rows keep `tokens`.
 
 A rate matches a row when every key it gives matches: `model` is a case-folded prefix of
 the row's model, `agent` equals the row's agent. The first match wins. Overrides (the

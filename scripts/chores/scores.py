@@ -110,6 +110,27 @@ def _tokens(row: dict[str, Any]) -> int | None:
     return None
 
 
+def _whole(row: dict[str, Any]) -> dict[str, Any] | None:
+    """transcript_tokens when the row carries it with input and output (log_job writes it for agy
+    rows only: lead plus swarm members), else None."""
+    whole = row.get("transcript_tokens")
+    if isinstance(whole, dict) and whole.get("input") is not None and whole.get("output") is not None:
+        return whole
+    return None
+
+
+def _usage(row: dict[str, Any]) -> dict[str, Any]:
+    """The token counts the Window and Staged rollout sections score (MS0f): transcript_tokens on agy
+    rows that carry it, else tokens. The default report keeps tokens."""
+    return _whole(row) or row.get("tokens") or {}
+
+
+def _scored(row: dict[str, Any]) -> dict[str, Any]:
+    """The row with tokens replaced by _usage(row), for the Window and Staged rollout figures."""
+    whole = _whole(row)
+    return row if whole is None else dict(row, tokens=whole)
+
+
 def _uncached(row: dict[str, Any]) -> int | None:
     usage = row.get("tokens") or {}
     if usage.get("input") is not None and usage.get("cached") is not None:
@@ -140,7 +161,7 @@ def _with_weights(rows: list[dict[str, Any]], table: list[dict[str, Any]]) -> li
             out.append(row)
             continue
         entry = _rates.match(row, table)
-        out.append(dict(row, **{_WEIGHTED: _rates.weighted(row, entry), _RATE: entry}))
+        out.append(dict(row, **{_WEIGHTED: _rates.weighted(_scored(row), entry), _RATE: entry}))
     return out
 
 
@@ -153,9 +174,8 @@ def _weight_note(jobs: list[dict[str, Any]]) -> str:
     missing = sum(1 for r in jobs if r.get(_WEIGHTED) is None)
     text = ("Cost-weighted tokens are uncached input + cache writes x write rate + cached input x cached rate "
             "(+ output x output rate where a rate gives one; by default output is excluded and has its own "
-            "column), in base-input-token units per model, from the row's tokens. agy (Neon) rows use "
-            "tokens (the swarm lead's JSON usage), the same source as the raw token columns, not "
-            "transcript_tokens. Claude cache writes (tok_cache_write) are part of input and are weighted "
+            "column), in base-input-token units per model, from the same counts as the token columns: "
+            "transcript_tokens on agy (Neon) rows that carry it (whole swarm), else tokens. Claude cache writes (tok_cache_write) are part of input and are weighted "
             "separately; rows without the field keep them at weight 1. Compare cost-weighted figures within "
             "one agent only: rates differ by provider. Rates used: "
             + ("; ".join(_rates.label(e) for e in used.values()) or "none") + ".")
@@ -228,18 +248,20 @@ def _with_lock_wait(rows: list[dict[str, Any]], receipts: list[dict[str, Any]]) 
 
 
 # Agent job medians: name, value of one row, format. Success is a rate, not a median.
+# Token measures read _scored(row): transcript_tokens on agy rows that carry it, else tokens.
 _MEASURES: list[tuple[str, Callable[[dict[str, Any]], Any], str]] = [
-    ("tokens", _tokens, ",.0f"), ("uncached", _uncached, ",.0f"),
-    ("cached", lambda r: (r.get("tokens") or {}).get("cached"), ",.0f"),
-    ("output", lambda r: (r.get("tokens") or {}).get("output"), ",.0f"),
+    ("tokens", lambda r: _tokens(_scored(r)), ",.0f"), ("uncached", lambda r: _uncached(_scored(r)), ",.0f"),
+    ("cached", lambda r: _usage(r).get("cached"), ",.0f"),
+    ("output", lambda r: _usage(r).get("output"), ",.0f"),
     ("turns", lambda r: r.get("turns"), ",.1f"), ("wall_s", lambda r: r.get("wall_s"), ",.1f"),
     ("model_calls", lambda r: r.get("model_calls"), ",.1f"), ("tool_calls", lambda r: r.get("tool_calls"), ",.1f"),
     ("lock_wait_s", lambda r: r.get(_LOCK), ",.1f"),
-    ("weighted", lambda r: r.get(_WEIGHTED), ",.0f")]
+    ("weighted", lambda r: r.get(_WEIGHTED), ",.0f"),
+    ("lead_tokens", _tokens, ",.0f")]
 _FORMATS = ({name: fmt for name, _, fmt in _MEASURES}
             | {"success": ".1%", "per_success": ",.0f", "weighted_per_success": ",.0f"})
-_COLUMNS = ([name for name, _, _ in _MEASURES if name != "weighted"]
-            + ["success", "per_success", "weighted", "weighted_per_success"])
+_COLUMNS = ([name for name, _, _ in _MEASURES if name not in ("weighted", "lead_tokens")]
+            + ["success", "per_success", "weighted", "weighted_per_success", "lead_tokens"])
 _DELTAS = ["tokens", "uncached", "turns", "wall_s", "model_calls", "tool_calls", "lock_wait_s", "success",
            "per_success", "weighted", "weighted_per_success"]
 # Per-job behaviour counts (MS0c rows; definitions in _behavior.py): name, value of one row, heading.
@@ -296,7 +318,7 @@ def _summary(rows: list[dict[str, Any]]) -> dict[str, _Measure]:
     outcomes = [o for o in map(_outcome, rows) if o is not None]
     result["success"] = _Measure(sum(outcomes) / len(outcomes) if outcomes else None,
                                  wilson(sum(outcomes), len(outcomes)), outcomes)
-    pairs = _pairs(rows)
+    pairs = _pairs(rows, lambda r: _tokens(_scored(r)))
     result["per_success"] = _Measure(_per_success(pairs), bootstrap(_per_success, pairs), pairs)
     pairs = _pairs(rows, lambda r: r.get(_WEIGHTED))
     result["weighted_per_success"] = _Measure(_per_success(pairs), bootstrap(_per_success, pairs), pairs)
@@ -404,10 +426,17 @@ def _stratum(row: dict[str, Any]) -> tuple[str, str]:
 
 _MEDIAN_HEADS = ("Median tokens | Median uncached | Median cached | Median output | Median turns "
                  "| Median wall (s) | Median model requests | Median tool calls | Median lock wait (s) "
-                 "| Success | Tokens per success | Median cost-weighted tokens | Cost-weighted tokens per success")
+                 "| Success | Tokens per success | Median cost-weighted tokens | Cost-weighted tokens per success "
+                 "| Median lead-only tokens")
 _MEASURE_NOTE = ("Model requests are model_calls (Claude assistant messages, agy planner steps, Codex "
                  "rollout requests) and tool calls are tool_calls, both from the job's transcript; use them "
                  "rather than turns, which is the CLI's own count (1 per agy or Codex job).")
+_SOURCE_NOTE = ("Token source: agy (Neon) rows that carry transcript_tokens are scored on it (lead plus swarm "
+                "members, summed from the transcripts), because agy's JSON usage covers the swarm lead only; "
+                "every other row uses tokens. This applies to the token, uncached, cached and output medians, "
+                "tokens per success, the cost-weighted figures and the Read. Median lead-only tokens is the "
+                "ledger's tokens field (input plus output) for every row: the lead only on agy rows, the same "
+                "as Median tokens elsewhere, and the figure Median tokens showed before MS0f.")
 _BEHAVIOR_HEADS = " | ".join(head for _, _, head in _BEHAVIOR)
 _BEHAVIOR_NOTE = ("Medians per job over rows that carry the counts (written since MS0c), with the same 95% "
                   "ranges. Definitions are in scripts/chores/_behavior.py: wait/poll calls (sleep, tail -f, "
@@ -449,6 +478,7 @@ def _window(rows: list[dict[str, Any]], start: datetime | None, end: datetime | 
              "tokens over jobs with both tokens and a known outcome, divided by those jobs' successes. "
              "Rows that pool agents or chore types mix CLIs whose turns differ in meaning.", "",
              _MEASURE_NOTE + " " + _LOCK_NOTE, "",
+             _SOURCE_NOTE, "",
              _weight_note(jobs), "",
              _RANGES, "",
              f"| Chore | Agent | Jobs | {_MEDIAN_HEADS} |",
@@ -565,6 +595,7 @@ def _staged(run: Run, repo: Location, stages: Any, rows: list[dict[str, Any]],
              f"{HEAVY_OVERLAP:.0%} of the narrower range, or when the delta's range includes 0. Read uses raw "
              "tokens per success; the cost-weighted columns and deltas sit beside it.", "",
              _MEASURE_NOTE + " " + _LOCK_NOTE, "",
+             _SOURCE_NOTE, "",
              _weight_note([r for r in jobs if any(s["start"] and _within(r, s["start"], None) for s in plan)]), "",
              _RANGES, "",
              f"| Stage | Commit | Landed | Chore | Agent | Group | Jobs | Adoption | {_MEDIAN_HEADS} | Δ tokens "
