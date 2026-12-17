@@ -457,6 +457,26 @@ Executable `scripts/chores/bin/scoreboard`
 | `rates` | `list[Any] \| dict[str, Any] \| Location \| None` | `None` | Cost-weighted token rates (Window and Staged rollout): a JSON list, or an object with a rates list, inline or in a file. Each rate has model (prefix) and/or agent, cached (weight of cached input, such as 0.05), optional cache_write and output weights, and source. output is the output/input price ratio used only by the incl.-output figures. They take precedence over the defaults in scripts/chores/_rates.py. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
 
+## swarm_breakdown
+
+Break agy (Neon) jobs down by swarm member: swarm or single, member count, and per member uncached
+input, cached input, output, model calls and empty wait yields, lead first.
+
+Counts agy_jobs, swarm_jobs, single_jobs, members (conversations read, leads included), missing (agy jobs with no lead transcript) and legacy_logger rows among agy_jobs. Key lines give the report.
+
+CLI `python -m scripts.chores.swarms`
+
+Executable `scripts/chores/bin/swarm-breakdown`
+
+| Argument | Type | Default | Meaning |
+|---|---|---|---|
+| `target` | `Location \| None` | `None` | Read Usage JSONL. Defaults to BS_USAGE_LOG or ~/Desktop/Broadsword/review/usage-log.jsonl. |
+| `output` | `Location` | `'~/Desktop/Broadsword/review/feed/swarm-breakdown.md'` | Markdown destination. |
+| `since` | `str \| None` | `None` | Window start (ISO date or timestamp, naive means UTC); rows finished at or after it. |
+| `until` | `str \| None` | `None` | Window end, exclusive. Same format as since. |
+| `agy_dir` | `Location \| None` | `None` | agy brain directory, defaults to BS_AGY_BRAIN or ~/.gemini/antigravity-cli/brain. |
+| `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
+
 ## test_failure_summary
 
 Index test outcomes, coverage, suites, and failure line references from CI logs or bs_cargo receipts.
