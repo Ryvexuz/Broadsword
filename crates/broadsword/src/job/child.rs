@@ -267,7 +267,7 @@ pub(super) fn run_child_opts(
     })
 }
 
-/// `cargo <sub> --offline` in `project_dir` (the caller sets the shared build folder).
+/// `cargo <sub> --offline` in `project_dir` (the caller sets the job target).
 pub(super) fn cargo_command(cfg: &Config, project_dir: &Path, sub: &str) -> Command {
     let mut c = buildsrc::cargo(cfg); // the one cargo factory: scrubbed environment
     c.arg(sub).arg("--offline").current_dir(project_dir);
@@ -287,7 +287,7 @@ pub(super) fn native_command(cfg: &Config, project_dir: &Path, argv: &[&str]) ->
     c
 }
 
-/// An arbitrary command line run through the system shell in `project_dir` (the caller sets the shared build folder).
+/// An arbitrary command line run through the system shell in `project_dir` (the caller sets the job target).
 pub(super) fn shell_command(project_dir: &Path, line: &str) -> Command {
     #[cfg(windows)]
     let mut c = {

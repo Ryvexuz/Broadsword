@@ -123,6 +123,7 @@ impl SandboxRoot {
 
     fn cmd(&self, args: &[&str]) -> Command {
         let mut c = Command::new(bin());
+        support::worktree_cache(&mut c, &self.dir);
         c.args(args)
             .current_dir(&self.dir)
             .env_remove("BROADSWORD_INTERNAL_TEST_BUILD_SYNC_GATE_FILE")
@@ -656,6 +657,7 @@ fn worktree_remove_and_prune_invalidate_build_sources_and_clean_artifacts() {
         .trim()
         .to_string();
     r.ok(&["task", "start", &id1, "--owner", "coder", "--worktree"]);
+    support::share_worktree_target(&r.dir, &r.dir.join("worktrees/proj").join(&id1));
     r.ok(&["test", "proj", "--task", &id1]);
     assert_eq!(
         fs::read_to_string(r.dir.join("state/build-sources/provprobe"))

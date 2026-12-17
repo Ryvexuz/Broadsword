@@ -1,6 +1,6 @@
 //! Job runner: `broadsword build | test | check | run <project>` and `broadsword projects`.
 //!
-//! Every cargo step runs with `CARGO_TARGET_DIR` pointing at the main root's shared build
+//! Every cargo step runs with `CARGO_TARGET_DIR` pointing at the job's selected target
 //! folder, is guarded by the disk reserve before it starts, is watched while it runs, and is
 //! tee'd to the terminal and to `scratch/logs/jobs/`.
 //!

@@ -167,7 +167,7 @@ impl Context {
         Self {
             active_dirs,
             roots,
-            build_dirs: path_variants(&cfg.build_dir),
+            build_dirs: path_variants(cfg.cargo_target()),
             worktrees_dirs: path_variants(&cfg.worktrees_dir),
             projects_dirs: path_variants(&cfg.projects_dir),
             state_dirs: path_variants(&cfg.state_dir),
@@ -482,7 +482,7 @@ fn is_compiled_exe_in_out(path: &Path) -> bool {
     ext.is_empty()
 }
 
-/// Inspect existing build artifacts for one package `pkg` (and its `bins`) in `cfg.build_dir`
+/// Inspect existing build artifacts for one package `pkg` (and its `bins`) in the active Cargo target
 /// across `CLEAN_PROFILES` (`debug`, `release`). Returns the first contamination found, if any.
 pub fn inspect_package_artifacts(
     cfg: &Config,
@@ -490,13 +490,13 @@ pub fn inspect_package_artifacts(
     pkg: &str,
     bins: &[String],
 ) -> Option<Contamination> {
-    if !cfg.build_dir.is_dir() {
+    if !cfg.cargo_target().is_dir() {
         return None;
     }
     let ctx = Context::new(cfg, dir);
     let ident = pkg.replace('-', "_");
     for profile in CLEAN_PROFILES {
-        let pdir = cfg.build_dir.join(profile.dir());
+        let pdir = cfg.cargo_target().join(profile.dir());
         if !pdir.is_dir() {
             continue;
         }
@@ -595,7 +595,7 @@ pub fn inspect_executable(ctx: &Context, exe: &Path) -> Option<Contamination> {
 /// Verify whether any artifact of `pkg` (`bins` or unit `out/` files) explicitly references `needle_dir`
 /// (used when deleting or pruning a specific worktree path).
 pub fn package_references_dir(cfg: &Config, pkg: &str, bins: &[String], needle_dir: &Path) -> bool {
-    if !cfg.build_dir.is_dir() {
+    if !cfg.cargo_target().is_dir() {
         return false;
     }
     let needles = path_variants(needle_dir);
@@ -620,7 +620,7 @@ pub fn package_references_dir(cfg: &Config, pkg: &str, bins: &[String], needle_d
     };
 
     for profile in CLEAN_PROFILES {
-        let pdir = cfg.build_dir.join(profile.dir());
+        let pdir = cfg.cargo_target().join(profile.dir());
         if !pdir.is_dir() {
             continue;
         }

@@ -32,7 +32,7 @@ impl StepBins {
 /// after the build folder was prepared and right before the step runs. For a source that is not a main checkout it records
 /// nothing (`refresh_main_bins` refreshes nothing for it anyway).
 pub fn snapshot_main_bins(cfg: &Config, dir: &Path, source: &str) -> StepBins {
-    if main_folder(cfg, source).as_deref() != Some(source) {
+    if cfg.private_target.is_some() || main_folder(cfg, source).as_deref() != Some(source) {
         return StepBins {
             before: Ok(Vec::new()),
         };
@@ -195,7 +195,7 @@ pub fn refresh_main_bins(
     source: &str,
     before: &StepBins,
 ) -> Result<Vec<String>, String> {
-    if main_folder(cfg, source).as_deref() != Some(source) {
+    if cfg.private_target.is_some() || main_folder(cfg, source).as_deref() != Some(source) {
         return Ok(Vec::new());
     }
     if let Err(e) = &before.before {

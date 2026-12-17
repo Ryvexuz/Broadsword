@@ -44,7 +44,8 @@ def _available() -> float | None:
 
 
 def phase(run: Run, label: str, argv: Sequence[str], lock_path: Location | None,
-          target: Location | None, name: str, lock_wait_s: float | None = None) -> int:
+          target: Location | None, name: str, lock_wait_s: float | None = None, *,
+          cargo_environment: dict[str, str] | None = None) -> int:
     cmd = shlex.join(argv)
     run.write(f"[{name}] $ {cmd}")
     start = time.monotonic()
@@ -55,7 +56,7 @@ def phase(run: Run, label: str, argv: Sequence[str], lock_path: Location | None,
 
         with ExitStack() as stack:
             log = stack.enter_context(run.path.open("a+b"))
-            env = os.environ.copy()
+            env = os.environ.copy() if cargo_environment is None else cargo_environment.copy()
             pass_fds = ()
             if lock_path is not None:
                 path = Path(lock_path).expanduser()
@@ -114,8 +115,10 @@ def phase(run: Run, label: str, argv: Sequence[str], lock_path: Location | None,
     run.write(line)
     run.lines.append(line)
     run.counts.update(phases=run.counts.get("phases", 0) + 1, exit_code=code)
+    cargo_target_dir = cargo_environment.get("CARGO_TARGET_DIR") if cargo_environment is not None else None
     append_live(run, target, label, cmd, code, wall, cmd=cmd, phase=name, wait_s=wait,
-                hold_s=hold, peak_rss_mb=rss, MemAvailable_mb=memory, identify=True)
+                hold_s=hold, peak_rss_mb=rss, MemAvailable_mb=memory, identify=True,
+                **({"cargo_target_dir": cargo_target_dir} if cargo_target_dir is not None else {}))
     return code
 
 

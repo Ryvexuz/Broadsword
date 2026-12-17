@@ -30,6 +30,7 @@ impl Root {
 
     fn run(&self, args: &[&str]) -> Output {
         Command::new(bin())
+            .env_remove("CARGO_TARGET_DIR")
             .args(args)
             .current_dir(&self.dir)
             .stdin(Stdio::null())
@@ -377,6 +378,7 @@ fn an_mcp_option_like_id_is_refused_and_changes_nothing() {
     fs::write(&rec, format!("id = 20260101-000002-g-run\nproject = g\nkind = run\nstatus = running\npid = {dead}\ncheckpoint = refs/broadsword/checkpoints/does-not-exist\n")).unwrap();
     let before = fs::read_to_string(&rec).unwrap();
     let mut child = Command::new(bin())
+        .env_remove("CARGO_TARGET_DIR")
         .arg("mcp")
         .current_dir(&r.dir)
         .stdin(Stdio::piped())

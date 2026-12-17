@@ -132,6 +132,7 @@ impl Root {
 
     fn run(&self, args: &[&str], success: bool) -> (String, String) {
         let mut command = Command::new(support::bin());
+        command.env_remove("CARGO_TARGET_DIR");
         command
             .args(args)
             .current_dir(&self.dir)

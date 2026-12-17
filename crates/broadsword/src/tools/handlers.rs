@@ -2,8 +2,14 @@ use super::*;
 
 // ---- handlers ---------------------------------------------------------------------------
 
+fn build_disk(cfg: &Config) -> Result<sys::Disk, String> {
+    // Outside a job only the managed build is in scope. Jobs probe their
+    // actual target volume, including an override outside the cache.
+    crate::cargo_target::disk(&cfg.root, &cfg.build_dir)
+}
+
 fn free_now(cfg: &Config) -> u64 {
-    sys::disk(&cfg.root).map(|d| d.free).unwrap_or_else(|e| {
+    build_disk(cfg).map(|d| d.free).unwrap_or_else(|e| {
         eprintln!("disk check failed: {e}");
         0
     })
@@ -18,7 +24,7 @@ fn flag(ok: bool) -> &'static str {
 }
 
 pub(super) fn cmd_status(cfg: &Config) -> crate::error::Result<()> {
-    let d = sys::disk(&cfg.root).map_err(Error::Sys)?;
+    let d = build_disk(cfg).map_err(Error::Sys)?;
     let memory = sys::ram_status().map_err(Error::Sys)?;
     let cpu = sys::cpu_percent(Duration::from_secs(1)).map_err(Error::Sys)?;
     println!(
@@ -53,9 +59,9 @@ pub(super) fn cmd_status(cfg: &Config) -> crate::error::Result<()> {
     Ok(())
 }
 
-pub(super) fn run_cleanup(cfg: &Config) {
+pub(super) fn run_cleanup(cfg: &Config, sizes: bool) {
     let r = cleanup::cleanup_pass(cfg, SystemTime::now(), &mut || free_now(cfg), true);
-    cleanup::print_report(&r);
+    cleanup::print_report_with_sizes(&r, sizes);
 }
 
 pub(super) fn cmd_watch(cfg: &Config) -> crate::error::Result<()> {
@@ -65,7 +71,7 @@ pub(super) fn cmd_watch(cfg: &Config) -> crate::error::Result<()> {
     );
     let every = Duration::from_secs(cfg.cleanup_every_hours * 3600);
     let mut last = Instant::now();
-    run_cleanup(cfg);
+    run_cleanup(cfg, false);
     loop {
         std::thread::sleep(Duration::from_secs(cfg.disk_check_every_seconds));
         let free = free_now(cfg);
@@ -75,11 +81,11 @@ pub(super) fn cmd_watch(cfg: &Config) -> crate::error::Result<()> {
                 pause::now_string(),
                 pause::gb(free)
             );
-            run_cleanup(cfg);
+            run_cleanup(cfg, false);
             last = Instant::now();
         } else if last.elapsed() >= every {
             println!("[{}] scheduled cleanup", pause::now_string());
-            run_cleanup(cfg);
+            run_cleanup(cfg, false);
             last = Instant::now();
         }
     }

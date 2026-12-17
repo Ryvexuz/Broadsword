@@ -96,6 +96,7 @@ pub fn guard_decision(paused: bool, free: u64, reserve: u64, floor: u64) -> Resu
 /// scratch are ignored, and use is announced on stderr.
 pub fn hooked_free_source(cfg: &Config) -> Box<dyn FnMut() -> u64> {
     let root = cfg.root.clone();
+    let target = cfg.cargo_target().to_path_buf();
     if let Ok(v) = std::env::var(TEST_FREE_HOOK_ENV) {
         let path = PathBuf::from(&v);
         let inside = match (path.canonicalize(), cfg.scratch_dir.canonicalize()) {
@@ -116,14 +117,14 @@ pub fn hooked_free_source(cfg: &Config) -> Box<dyn FnMut() -> u64> {
                     .copied()
                     .unwrap_or(0);
                 n += 1;
-                hooked.min(real_free(&root))
+                hooked.min(real_free(&root, &target))
             });
         }
         eprintln!(
             "broadsword: ignoring {TEST_FREE_HOOK_ENV}: file is not inside the scratch folder"
         );
     }
-    Box::new(move || real_free(&root))
+    Box::new(move || real_free(&root, &target))
 }
 
 /// The cleanup a low-disk kill or refusal runs, once: the same pass as `broadsword cleanup` (scratch by age, log caps, the
@@ -139,10 +140,12 @@ pub(super) fn low_disk_cleanup(
     r
 }
 
-/// Real free space on the root's disk.
-fn real_free(root: &Path) -> u64 {
-    sys::disk(root).map(|d| d.free).unwrap_or_else(|e| {
-        eprintln!("disk check failed: {e}");
-        0
-    })
+/// Real free space on the root and target disks.
+fn real_free(root: &Path, target: &Path) -> u64 {
+    crate::cargo_target::disk(root, target)
+        .map(|d| d.free)
+        .unwrap_or_else(|e| {
+            eprintln!("disk check failed: {e}");
+            0
+        })
 }
