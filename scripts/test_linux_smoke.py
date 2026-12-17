@@ -95,7 +95,65 @@ required_paths = [
     "lib/libusd_usd.so",
     "lib/usd/plugInfo.json",
 ]
+
+[[packages]]
+id = "clap"
+version = "1.2.11"
+platform = "any"
+rel_dir = "shared/native/clap-1.2.11"
+license_files = ["LICENSE"]
+required_paths = ["include/clap/clap.h", "include/clap/version.h"]
+
+[[packages]]
+id = "lldb-dap"
+version = "23.1.7-llvm-mingw-20261202"
+rel_dir = "shared/native/lldb-dap-23.1.7"
+
+[packages.targets.linux-x86_64]
+kind = "archive"
+version = "23.1.7"
+license_files = ["include/llvm/Support/LICENSE.TXT"]
+required_paths = ["bin/lldb-dap", "bin/lldb", "lib/liblldb.so"]
+health_checks = [
+    ["bin/lldb-dap", "--version"],
+    ["bin/lldb", "--version"],
+]
+
+[[packages]]
+id = "proj-gdal"
+version = "9.9.0-3.13.3"
+rel_dir = "shared/native/proj-gdal-3.13.3"
+
+[packages.targets.linux-x86_64]
+kind = "source-build"
+version = "9.9.0-3.13.3"
+license_files = ["share/doc/proj/COPYING"]
+required_paths = ["lib/libproj.so.25", "lib/libgdal.so.39", "share/proj/proj.db"]
+
+[[packages]]
+id = "oidn"
+version = "2.5.1"
+rel_dir = "shared/native/oidn-2.5.1"
+
+[packages.targets.linux-x86_64]
+kind = "source-build"
+version = "2.5.1"
+license_files = ["doc/LICENSE.txt"]
+required_paths = ["lib/libOpenImageDenoise.so.2", "include/OpenImageDenoise/oidn.h"]
+
+[[packages]]
+id = "embree"
+version = "4.5.0"
+rel_dir = "shared/native/embree-4.5.0"
+
+[packages.targets.linux-x86_64]
+kind = "source-build"
+version = "4.5.0"
+license_files = ["share/doc/embree/LICENSE.txt"]
+required_paths = ["lib/libembree4.so.4", "include/embree4/rtcore.h"]
 """
+
+SDK_IDS = ("sdk.proj_gdal", "sdk.lldb_dap", "sdk.clap", "sdk.oidn", "sdk.embree")
 
 
 def _write_exec(path: Path, body: str) -> Path:
@@ -305,6 +363,27 @@ class ParserAndSchemaTests(unittest.TestCase):
             self.assertIn(pkg_id, specs)
             self.assertTrue(specs[pkg_id].required_paths)
             self.assertTrue(specs[pkg_id].license_files)
+
+    def test_load_real_manifest_covers_staged_linux_sdk_probes(self):
+        manifest = ROOT / "native" / "manifest.toml"
+        specs = ls.load_linux_manifest(manifest)
+        for pkg_id in ("proj-gdal", "lldb-dap", "oidn", "embree"):
+            self.assertIn(pkg_id, specs)
+            self.assertTrue(specs[pkg_id].required_paths)
+            self.assertTrue(specs[pkg_id].license_files)
+        # clap is header-only (`platform = "any"`) with no Linux target table.
+        self.assertNotIn("clap", specs)
+        clap = ls.load_portable_spec(manifest, "clap")
+        self.assertIsNotNone(clap)
+        self.assertEqual(clap.version, "1.2.11")
+        self.assertIn("include/clap/clap.h", clap.required_paths)
+        self.assertEqual(clap.license_files, ("LICENSE",))
+        self.assertIsNone(ls.load_portable_spec(manifest, "no-such-package"))
+        self.assertEqual(ls.resolve_selected_probes(["sdk"]), set(SDK_IDS))
+        self.assertEqual(
+            ls.resolve_selected_probes(["example"]), {"example.window_input", "example.audio_inspect"}
+        )
+        self.assertEqual(len(ls.resolve_selected_probes(["native"])), 9)
 
     def test_resolve_selected_probes_and_rejects_unknown(self):
         all_ids = ls.resolve_selected_probes([])
@@ -761,12 +840,366 @@ class LinuxIntegrationAndNegativeTests(unittest.TestCase):
         self.assertEqual(data["summary"]["total"], 3)
         self.assertEqual(data["summary"]["failed"], 3)
 
+    # ---- GAP2-02: canonical sealed bridges, staged SDK probes, optional examples ----
+
+    def _canonical_bridges(self, *, occt_ver: str = "8.0.2", usd_abi: int = 1, seal: bool = True) -> tuple[Path, Path]:
+        occt = _compile_so(
+            '#include <stdint.h>\n'
+            'const char* bsw_occt_version(int32_t* ma, int32_t* mi, int32_t* mt) {\n'
+            '  if (ma) *ma = 8; if (mi) *mi = 0; if (mt) *mt = 2;\n'
+            f'  return "{occt_ver}";\n'
+            '}\n',
+            self.native_root / "bridges" / "occt" / "libocct_c_bridge.so",
+        )
+        usd = _compile_so(
+            f"#include <stdint.h>\nuint32_t bsw_usd_abi_version(void) {{ return {usd_abi}u; }}\n",
+            self.native_root / "bridges" / "openusd-native" / "libpxr_usd_c_bridge.so",
+        )
+        if seal:
+            for lib, sdk_id, ver in ((occt, "occt", "8.0.2"), (usd, "openusd-native", "26.08")):
+                (lib.parent / ".broadsword-bridge.json").write_text(
+                    json.dumps({"sdk_id": sdk_id, "sdk_version": ver, "files_sha256": {lib.name: "ab" * 32}}),
+                    encoding="utf-8",
+                )
+        return occt, usd
+
+    def _run_native(self, *only: str) -> tuple[int, dict]:
+        argv = [
+            "--root", str(self.root),
+            "--bin-dir", str(self.bin_dir),
+            "--native-root", str(self.native_root),
+            "--sdk-root", str(self.sdk_root),
+            "--json",
+        ]
+        for item in only:
+            argv += ["--only", item]
+        rc, out, err = _run_main(argv, env={})
+        try:
+            return rc, json.loads(out)
+        except ValueError:
+            self.fail(f"non-JSON output rc={rc} stdout={out!r} stderr={err!r}")
+
+    def _populate_staged_sdks(
+        self,
+        *,
+        gdal_ver: str = "3.13.3",
+        proj_patch: int = 0,
+        lldb_ver: str = "23.1.7",
+        clap_rev: int = 11,
+        oidn_ver: int = 20501,
+        embree_ver: int = 40500,
+    ) -> None:
+        # proj-gdal: real ELF libs exporting proj_info (struct by value) + GDAL version/driver API.
+        pg = self.native_root / "proj-gdal-3.13.3"
+        _compile_so(
+            "#include <stddef.h>\n"
+            "typedef struct { int major, minor, patch; const char* release; const char* version;\n"
+            "  const char* searchpath; const char* const* paths; size_t path_count; } PJ_INFO;\n"
+            f"PJ_INFO proj_info(void) {{ PJ_INFO i = {{9, 9, {proj_patch}, \"Rel\", \"v\", \"\", 0, 0}}; return i; }}\n",
+            pg / "lib" / "libproj.so.25",
+        )
+        _compile_so(
+            f'const char* GDALVersionInfo(const char* k) {{ (void)k; return "{gdal_ver}"; }}\n'
+            "void GDALAllRegister(void) {}\n"
+            "int GDALGetDriverCount(void) { return 186; }\n",
+            pg / "lib" / "libgdal.so.39",
+        )
+        (pg / "share" / "proj").mkdir(parents=True, exist_ok=True)
+        (pg / "share" / "proj" / "proj.db").write_bytes(b"SQLite format 3\0")
+        (pg / "share" / "doc" / "proj").mkdir(parents=True, exist_ok=True)
+        (pg / "share" / "doc" / "proj" / "COPYING").write_text("MIT\n", encoding="utf-8")
+
+        # lldb-dap: executable tools printing their version.
+        ll = self.native_root / "lldb-dap-23.1.7"
+        for tool in ("lldb-dap", "lldb"):
+            _write_exec(ll / "bin" / tool, f"#!/bin/sh\necho '{tool}: LLVM version {lldb_ver}'\nexit 0\n")
+        _compile_so("int lldb_dummy(void) { return 23; }\n", ll / "lib" / "liblldb.so")
+        lic = ll / "include" / "llvm" / "Support" / "LICENSE.TXT"
+        lic.parent.mkdir(parents=True, exist_ok=True)
+        lic.write_text("Apache-2.0 WITH LLVM-exception\n", encoding="utf-8")
+
+        # clap: header-only.
+        cl = self.native_root / "clap-1.2.11"
+        (cl / "include" / "clap").mkdir(parents=True, exist_ok=True)
+        (cl / "include" / "clap" / "clap.h").write_text('#include "version.h"\n', encoding="utf-8")
+        (cl / "include" / "clap" / "version.h").write_text(
+            "#define CLAP_VERSION_MAJOR 1\n#define CLAP_VERSION_MINOR 2\n"
+            f"#define CLAP_VERSION_REVISION {clap_rev}\n",
+            encoding="utf-8",
+        )
+        (cl / "LICENSE").write_text("MIT\n", encoding="utf-8")
+
+        # oidn: CPU device API.
+        od = self.native_root / "oidn-2.5.1"
+        _compile_so(
+            "static int g_dev;\n"
+            "void* oidnNewDevice(int t) { (void)t; return &g_dev; }\n"
+            "void oidnCommitDevice(void* d) { (void)d; }\n"
+            "int oidnGetDeviceError(void* d, const char** m) { (void)d; if (m) *m = 0; return 0; }\n"
+            f"int oidnGetDeviceInt(void* d, const char* n) {{ (void)d; (void)n; return {oidn_ver}; }}\n"
+            "void oidnReleaseDevice(void* d) { (void)d; }\n",
+            od / "lib" / "libOpenImageDenoise.so.2",
+        )
+        (od / "include" / "OpenImageDenoise").mkdir(parents=True, exist_ok=True)
+        (od / "include" / "OpenImageDenoise" / "oidn.h").write_text("/* oidn */\n", encoding="utf-8")
+        (od / "doc").mkdir(parents=True, exist_ok=True)
+        (od / "doc" / "LICENSE.txt").write_text("Apache-2.0\n", encoding="utf-8")
+
+        # embree: device API.
+        em = self.native_root / "embree-4.5.0"
+        _compile_so(
+            "#include <sys/types.h>\n"
+            "static int g_dev;\n"
+            "void* rtcNewDevice(const char* c) { (void)c; return &g_dev; }\n"
+            f"ssize_t rtcGetDeviceProperty(void* d, int p) {{ (void)d; return p == 0 ? {embree_ver} : -1; }}\n"
+            "void rtcReleaseDevice(void* d) { (void)d; }\n",
+            em / "lib" / "libembree4.so.4",
+        )
+        (em / "include" / "embree4").mkdir(parents=True, exist_ok=True)
+        (em / "include" / "embree4" / "rtcore.h").write_text("/* rtcore */\n", encoding="utf-8")
+        (em / "share" / "doc" / "embree").mkdir(parents=True, exist_ok=True)
+        (em / "share" / "doc" / "embree" / "LICENSE.txt").write_text("Apache-2.0\n", encoding="utf-8")
+
+    def test_canonical_sealed_bridges_preferred_over_legacy_names(self):
+        self._populate_native_sdks(with_bridges=True)  # legacy libbroadsword_occt.so / libbsw_usd_bridge.so
+        occt, usd = self._canonical_bridges(occt_ver="8.0.2-canonical", usd_abi=7)
+        rc, data = self._run_native("native")
+        self.assertEqual(rc, 0, data)
+        self.assertEqual(data["summary"]["total"], 9)
+        by_id = {p["id"]: p for p in data["probes"]}
+        ob, ub = by_id["native.occt_bridge"], by_id["native.openusd_bridge"]
+        self.assertEqual(ob["status"], "pass", ob)
+        self.assertEqual(ob["metrics"]["bridge"], str(occt))
+        self.assertIn("libocct_c_bridge.so loaded; bsw_occt_version=8.0.2-canonical", ob["detail"])
+        self.assertEqual(ob["metrics"]["seal"]["sdk_id"], "occt")
+        self.assertEqual(ob["metrics"]["seal"]["sealed_digest"], "ab" * 32)
+        self.assertEqual(ub["status"], "pass", ub)
+        self.assertEqual(ub["metrics"]["bridge"], str(usd))
+        self.assertIn("libpxr_usd_c_bridge.so loaded; bsw_usd_abi_version=7", ub["detail"])
+        self.assertEqual(ub["metrics"]["seal"]["sdk_version"], "26.08")
+        self.assertEqual(by_id["native.ocio_bridge"]["status"], "pass")
+
+    def test_canonical_bridges_alone_pass_and_legacy_fallback_still_resolves(self):
+        self._populate_native_sdks(with_bridges=False)
+        _compile_so(
+            'const char* bsw_ocio_version(void) { return "2.6.0"; }\n',
+            self.native_root / "bridges" / "opencolorio" / "libocio_c_bridge.so",
+        )
+        self._canonical_bridges(seal=False)
+        rc, data = self._run_native("native.ocio_bridge", "native.occt_bridge", "native.openusd_bridge")
+        self.assertEqual(rc, 0, data)
+        self.assertEqual(data["summary"]["passed"], 3)
+        by_id = {p["id"]: p for p in data["probes"]}
+        self.assertIsNone(by_id["native.occt_bridge"]["metrics"]["seal"])
+
+        # Remove canonical bridges: legacy names are still found (fallback kept).
+        shutil.rmtree(self.native_root / "bridges" / "occt")
+        shutil.rmtree(self.native_root / "bridges" / "openusd-native")
+        _compile_so(
+            '#include <stdint.h>\nconst char* bsw_occt_version(int32_t* a, int32_t* b, int32_t* c)'
+            ' { *a = 8; *b = 0; *c = 2; return "8.0.2-legacy"; }\n',
+            self.native_root / "bridges" / "occt" / "libbroadsword_occt.so",
+        )
+        _compile_so(
+            "#include <stdint.h>\nuint32_t bsw_usd_abi_version(void) { return 3u; }\n",
+            self.native_root / "openusd-26.08" / "lib" / "libbsw_usd_bridge.so",
+        )
+        rc2, data2 = self._run_native("native.occt_bridge", "native.openusd_bridge")
+        self.assertEqual(rc2, 0, data2)
+        by_id2 = {p["id"]: p for p in data2["probes"]}
+        self.assertIn("libbroadsword_occt.so loaded; bsw_occt_version=8.0.2-legacy", by_id2["native.occt_bridge"]["detail"])
+        self.assertIn("libbsw_usd_bridge.so loaded; bsw_usd_abi_version=3", by_id2["native.openusd_bridge"]["detail"])
+
+    def test_canonical_bridges_missing_corrupt_or_escaping_fail_closed(self):
+        self._populate_native_sdks(with_bridges=False)
+        rc0, data0 = self._run_native("native.occt_bridge", "native.openusd_bridge")
+        self.assertEqual(rc0, 1)
+        for p in data0["probes"]:
+            self.assertEqual(p["status"], "fail")
+        by0 = {p["id"]: p for p in data0["probes"]}
+        self.assertIn("libocct_c_bridge.so / libbroadsword_occt.so not found", by0["native.occt_bridge"]["detail"])
+        self.assertIn("libpxr_usd_c_bridge.so", by0["native.openusd_bridge"]["detail"])
+
+        # Corrupt canonical bridges must fail even when a working legacy bridge exists (no silent fallback).
+        self._populate_native_sdks(with_bridges=True)
+        occt, usd = self._canonical_bridges()
+        occt.write_bytes(b"not-an-elf-binary")
+        usd.write_bytes(b"\x7fELF-truncated")
+        rc1, data1 = self._run_native("native.occt_bridge", "native.openusd_bridge")
+        self.assertEqual(rc1, 1)
+        by1 = {p["id"]: p for p in data1["probes"]}
+        self.assertEqual(by1["native.occt_bridge"]["status"], "fail")
+        self.assertIn("dlopen probe failed", by1["native.occt_bridge"]["detail"])
+        self.assertEqual(by1["native.openusd_bridge"]["status"], "fail")
+        self.assertIn("dlopen probe failed", by1["native.openusd_bridge"]["detail"])
+
+        # A canonical bridge symlinked outside native_root is a confinement violation.
+        outside = self.base / "outside_bridge.so"
+        shutil.copy2(self.native_root / "bridges" / "occt" / "libbroadsword_occt.so", outside)
+        occt.unlink()
+        occt.symlink_to(outside)
+        rc2, data2 = self._run_native("native.occt_bridge")
+        self.assertEqual(rc2, 1)
+        self.assertIn("bridge confinement violation", data2["probes"][0]["detail"])
+
+        # Wrong OCCT major from the canonical bridge fails closed.
+        occt.unlink()
+        _compile_so(
+            '#include <stdint.h>\nconst char* bsw_occt_version(int32_t* a, int32_t* b, int32_t* c)'
+            ' { *a = 7; *b = 9; *c = 0; return "7.9.0"; }\n',
+            occt,
+        )
+        rc3, data3 = self._run_native("native.occt_bridge")
+        self.assertEqual(rc3, 1)
+        self.assertEqual(data3["probes"][0]["status"], "fail")
+
+    def test_staged_sdk_probes_all_pass(self):
+        self._populate_staged_sdks()
+        rc, data = self._run_native("sdk")
+        self.assertEqual(rc, 0, data)
+        self.assertEqual([p["id"] for p in data["probes"]], list(SDK_IDS))
+        self.assertEqual(data["summary"]["passed"], 5)
+        by_id = {p["id"]: p for p in data["probes"]}
+        self.assertEqual(by_id["sdk.proj_gdal"]["metrics"]["proj"], "9.9.0")
+        self.assertEqual(by_id["sdk.proj_gdal"]["metrics"]["gdal"], "3.13.3")
+        self.assertEqual(by_id["sdk.proj_gdal"]["metrics"]["drivers"], 186)
+        self.assertEqual(by_id["sdk.lldb_dap"]["metrics"]["checks"], ["lldb-dap", "lldb"])
+        self.assertEqual(by_id["sdk.clap"]["metrics"]["version"], "1.2.11")
+        self.assertEqual(by_id["sdk.oidn"]["metrics"]["version_num"], 20501)
+        self.assertEqual(by_id["sdk.embree"]["metrics"]["version_num"], 40500)
+
+    def test_staged_sdk_probes_missing_fail_closed(self):
+        rc, data = self._run_native("sdk")
+        self.assertEqual(rc, 1)
+        self.assertEqual(data["summary"]["failed"], 5)
+        for p in data["probes"]:
+            self.assertIn("SDK directory not found", p["detail"], p)
+
+    def test_staged_sdk_probes_wrong_versions_corrupt_libs_and_missing_license_fail_closed(self):
+        self._populate_staged_sdks(gdal_ver="3.12.0", lldb_ver="22.1.0", clap_rev=10, oidn_ver=20400, embree_ver=40400)
+        rc, data = self._run_native("sdk")
+        self.assertEqual(rc, 1)
+        by_id = {p["id"]: p for p in data["probes"]}
+        self.assertIn("version mismatch", by_id["sdk.proj_gdal"]["detail"])
+        self.assertIn("did not report version 23.1.7", by_id["sdk.lldb_dap"]["detail"])
+        self.assertIn("CLAP headers report 1.2.10", by_id["sdk.clap"]["detail"])
+        self.assertIn("20400 != manifest 2.5.1", by_id["sdk.oidn"]["detail"])
+        self.assertIn("40400 != manifest 4.5.0", by_id["sdk.embree"]["detail"])
+        self.assertEqual(data["summary"]["failed"], 5)
+
+        # Corrupt/missing pieces after a clean staging.
+        shutil.rmtree(self.native_root)
+        self.native_root.mkdir(parents=True)
+        self._populate_staged_sdks()
+        (self.native_root / "proj-gdal-3.13.3" / "lib" / "libgdal.so.39").write_bytes(b"garbage")
+        _write_exec(self.native_root / "lldb-dap-23.1.7" / "bin" / "lldb", "#!/bin/sh\necho 'crash' >&2\nexit 3\n")
+        (self.native_root / "clap-1.2.11" / "LICENSE").unlink()
+        (self.native_root / "oidn-2.5.1" / "lib" / "libOpenImageDenoise.so.2").write_bytes(b"\x7fELF-trunc")
+        _compile_so(
+            "void* rtcNewDevice(const char* c) { (void)c; return 0; }\n"
+            "long rtcGetDeviceProperty(void* d, int p) { return 0; }\nvoid rtcReleaseDevice(void* d) {}\n",
+            self.native_root / "embree-4.5.0" / "lib" / "libembree4.so.4",
+        )
+        rc2, data2 = self._run_native("sdk")
+        self.assertEqual(rc2, 1)
+        by2 = {p["id"]: p for p in data2["probes"]}
+        self.assertIn("dlopen probe failed", by2["sdk.proj_gdal"]["detail"])
+        self.assertIn("bin/lldb --version failed", by2["sdk.lldb_dap"]["detail"])
+        self.assertIn("LICENSE", by2["sdk.clap"]["detail"])
+        self.assertIn("dlopen probe failed", by2["sdk.oidn"]["detail"])
+        self.assertIn("rtcNewDevice returned NULL", by2["sdk.embree"]["detail"])
+        self.assertEqual(data2["summary"]["failed"], 5)
+
+    def test_optional_examples_skip_when_not_built(self):
+        rc, data = self._run_native("example")
+        self.assertEqual(rc, 0, data)
+        self.assertEqual(data["summary"]["skipped"], 2)
+        by_id = {p["id"]: p for p in data["probes"]}
+        self.assertIn("not built", by_id["example.window_input"]["detail"])
+        self.assertIn("not built", by_id["example.audio_inspect"]["detail"])
+
+    def test_window_input_examples_pass_fail_and_stale_or_headless_skip(self):
+        ex = self.bin_dir / "examples"
+        _write_exec(ex / "two_windows", "#!/bin/sh\necho 'two_windows: ok windows=2 events_a=200 events_b=200'\n")
+        _write_exec(
+            ex / "latency",
+            '#!/bin/sh\n[ "$2" = 2000 ] && [ "$4" = 5000 ] || { echo "latency: FAIL args $*"; exit 1; }\n'
+            "echo 'latency: ok events=2000 received=2000 p50_us=1 p99_us=2 max_us=9'\n",
+        )
+        base = ["--root", str(self.root), "--bin-dir", str(self.bin_dir), "--only", "example.window_input", "--json"]
+        rc, out, _ = _run_main(base, env={"DISPLAY": ":99"})
+        self.assertEqual(rc, 0, out)
+        p = json.loads(out)["probes"][0]
+        self.assertEqual(p["status"], "pass")
+        self.assertIn("two_windows: ok", p["detail"])
+        self.assertIn("latency: ok events=2000", p["detail"])
+
+        # No display -> honest skip, not a pass.
+        rc_nd, out_nd, _ = _run_main(base, env={})
+        self.assertEqual(rc_nd, 0)
+        self.assertEqual(json.loads(out_nd)["probes"][0]["status"], "skip")
+        self.assertIn("no display", json.loads(out_nd)["probes"][0]["detail"])
+
+        # Latency over budget fails closed.
+        _write_exec(ex / "latency", "#!/bin/sh\necho 'latency: FAIL p99 events=2000 p99_us=9000'\nexit 1\n")
+        rc2, out2, _ = _run_main(base, env={"WAYLAND_DISPLAY": "wayland-9"})
+        self.assertEqual(rc2, 1)
+        self.assertIn("latency failed", json.loads(out2)["probes"][0]["detail"])
+
+        # Pre-GAP-05 build (Win32-only WindowHost) is reported as skipped with a rebuild hint.
+        _write_exec(
+            ex / "two_windows",
+            "#!/bin/sh\necho \"panicked at two_windows.rs:5:38:\" >&2\necho 'WindowHost::new failed: Unsupported' >&2\nexit 101\n",
+        )
+        rc3, out3, _ = _run_main(base, env={"DISPLAY": ":99"})
+        self.assertEqual(rc3, 0)
+        p3 = json.loads(out3)["probes"][0]
+        self.assertEqual(p3["status"], "skip")
+        self.assertIn("pre-GAP-05", p3["detail"])
+
+    def test_audio_inspect_pass_unsupported_and_failure(self):
+        self._populate_native_sdks(with_bridges=False)
+        dc = self.bin_dir / "examples" / "devicecheck"
+        _write_exec(
+            dc,
+            '#!/bin/sh\n[ "$SDL_AUDIO_DRIVER" = dummy ] || { echo "inspect: FAIL live driver"; exit 1; }\n'
+            "echo 'inspect backend=sdl3 driver=dummy'\necho 'inspect playback id=1 name=dummy'\n"
+            "echo 'inspect recording id=2 name=dummy'\n"
+            "echo 'inspect: PASS driver=dummy headless=true playback=1 recording=1 hardware=0 calibrated=false'\n",
+        )
+        rc, data = self._run_native("example.audio_inspect")
+        self.assertEqual(rc, 0, data)
+        p = data["probes"][0]
+        self.assertEqual(p["status"], "pass")
+        self.assertEqual(p["metrics"]["endpoints"], 2)
+        self.assertEqual(p["metrics"]["driver"], "dummy")
+
+        # Old devicecheck without --case inspect prints usage and exits 2 -> skip with rebuild hint.
+        _write_exec(dc, "#!/bin/sh\necho 'usage: devicecheck --case <synthetic|negative-controls>' >&2\nexit 2\n")
+        rc2, data2 = self._run_native("example.audio_inspect")
+        self.assertEqual(rc2, 0)
+        self.assertEqual(data2["probes"][0]["status"], "skip")
+        self.assertIn("pre-GAP-04", data2["probes"][0]["detail"])
+
+        # Refusal / failure fails closed.
+        _write_exec(dc, "#!/bin/sh\necho 'inspect: FAIL refusing live audio I/O' >&2\nexit 1\n")
+        rc3, data3 = self._run_native("example.audio_inspect")
+        self.assertEqual(rc3, 1)
+        self.assertIn("refusing live audio I/O", data3["probes"][0]["detail"])
+
+        # Without SDL3 the probe cannot run and fails closed.
+        shutil.rmtree(self.sdk_root / "sdl3-3.4.22-linux-x86_64")
+        rc4, data4 = self._run_native("example.audio_inspect")
+        self.assertEqual(rc4, 1)
+        self.assertIn("SDL3 SDK unavailable", data4["probes"][0]["detail"])
+
     def test_cli_subprocess_entrypoint_human_and_json(self):
         _make_fake_studio(self.bin_dir)
         _make_fake_game(self.bin_dir)
         _make_fake_habit(self.bin_dir)
         _make_fake_package_habit(self.bin_dir)
         self._populate_native_sdks(with_bridges=True)
+        self._populate_staged_sdks()
         script = str(ROOT / "scripts" / "linux_smoke.py")
         clean_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.base)}
         proc = subprocess.run(
@@ -784,7 +1217,9 @@ class LinuxIntegrationAndNegativeTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
         self.assertIn("Broadsword Linux E2E Smoke Report (report-only,", proc.stdout)
-        self.assertIn("21 passed, 0 failed, 0 skipped (21 total; report-only)", proc.stdout)
+        # 21 original probes + 5 staged-SDK probes pass; the 2 optional examples are not built -> skipped.
+        self.assertIn("26 passed, 0 failed, 2 skipped (28 total; report-only)", proc.stdout)
+        self.assertIn("SKIP  example.window_input", proc.stdout)
 
 
 if __name__ == "__main__":

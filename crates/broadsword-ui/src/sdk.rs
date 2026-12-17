@@ -97,6 +97,71 @@ fn package(root: &Path, prefix: &Path, id: &str, script: &str) -> J {
     }
 }
 
+/// Seal file written next to each sealed C-ABI bridge (`shared/native/bridges/<sdk>/`).
+const BRIDGE_SEAL: &str = ".broadsword-bridge.json";
+
+/// Verify one sealed bridge directory against its seal. Read-only: never rebuilds or repairs.
+/// Returns the number of sealed files on success.
+fn check_bridge(dir: &Path, seal: &J) -> Result<u64, &'static str> {
+    if field(seal, "sdk_id").is_empty() || field(seal, "sdk_version").is_empty() {
+        return Err("Seal identity missing");
+    }
+    let Some(J::Obj(files)) = seal.get("files_sha256") else {
+        return Err("Missing sealed file list");
+    };
+    if files.is_empty() {
+        return Err("Empty sealed file list");
+    }
+    for (name, digest) in files {
+        let rel = Path::new(name);
+        if name.is_empty() || !rel.components().all(|c| matches!(c, Component::Normal(_))) {
+            return Err("Invalid sealed path");
+        }
+        let abs = dir.join(rel);
+        let meta = abs.symlink_metadata().map_err(|_| "Missing sealed file")?;
+        if !meta.is_file() {
+            return Err("Sealed path is not a regular file");
+        }
+        let bytes = fs::read(&abs).map_err(|_| "Unreadable sealed file")?;
+        if Some(broadsword::task::sha256_hex(&bytes).as_str()) != digest.str() {
+            return Err("Sealed file digest differs");
+        }
+    }
+    Ok(files.len() as u64)
+}
+
+/// Inventory sealed C-ABI bridges under `<base>/bridges/*/` (read-only).
+fn bridges(root: &Path) -> J {
+    let mut out = vec![];
+    for base in ["shared/native", "projects/forge/shared/native"] {
+        for dir in entries(&root.join(base).join("bridges"))
+            .into_iter()
+            .filter(|p| p.is_dir() && !p.is_symlink())
+        {
+            let seal_path = dir.join(BRIDGE_SEAL);
+            let seal = seal_path.is_file().then(|| receipt(&seal_path)).flatten();
+            let status = match &seal {
+                Some(v) => check_bridge(&dir, v),
+                None => Err("Missing or invalid seal"),
+            };
+            let libs: Vec<J> = entries(&dir)
+                .into_iter()
+                .filter(|p| p.extension().is_some_and(|e| e == "so" || e == "dll"))
+                .filter_map(|p| p.file_name().map(|f| s(f.to_string_lossy())))
+                .collect();
+            out.push(object! {
+                "name":s(dir.file_name().unwrap_or_default().to_string_lossy()),
+                "base":s(base),"source":s(relative(root,&seal_path)),"time":mtime(&seal_path),
+                "libraries":J::Arr(libs),
+                "identity":seal.as_ref().map(|v|pick(v,&["sdk_id","sdk_version","sdk_platform","sdk_sha256","sdk_rel_dir"])).unwrap_or(J::Null),
+                "sealed":status.ok().map(n).unwrap_or(J::Null),
+                "problem":status.err().map(s).unwrap_or(J::Null)
+            });
+        }
+    }
+    J::Arr(out)
+}
+
 pub fn inventory(root: &Path) -> J {
     let prefix = std::env::var_os("BROADSWORD_SDK_PREFIX")
         .filter(|p| !p.is_empty())
@@ -161,7 +226,8 @@ pub fn inventory(root: &Path) -> J {
         }
     }
     object! {"packages":J::Arr(recipes),"prefix":s(prefix.display()),"manifest":mtime(&manifest),
-    "mirror":s(relative(root,&mirror)),"archives":J::Arr(archives),"bundles":J::Arr(bundles)}
+    "mirror":s(relative(root,&mirror)),"archives":J::Arr(archives),"bundles":J::Arr(bundles),
+    "bridges":bridges(root)}
 }
 
 #[cfg(test)]
@@ -191,5 +257,73 @@ mod tests {
         fs::write(dir.join("file"), b"a").unwrap();
         assert!(check(&dir, "lib", "1", &record).is_err());
         fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn bridge_seal_inventory_verifies_digests_read_only() {
+        let root = std::env::temp_dir().join(token().unwrap());
+        let ok_dir = root.join("shared/native/bridges/occt");
+        let bad_dir = root.join("projects/forge/shared/native/bridges/openusd-native");
+        let unsealed = root.join("shared/native/bridges/opencolorio");
+        for d in [&ok_dir, &bad_dir, &unsealed] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let lib = b"\x7fELF fake bridge bytes";
+        fs::write(ok_dir.join("libocct_c_bridge.so"), lib).unwrap();
+        let digest = broadsword::task::sha256_hex(lib);
+        let seal = format!(
+            r#"{{"sdk_id":"occt","sdk_version":"8.0.2","sdk_platform":"linux-x86_64","files_sha256":{{"libocct_c_bridge.so":"{digest}"}}}}"#
+        );
+        fs::write(ok_dir.join(BRIDGE_SEAL), &seal).unwrap();
+        fs::write(bad_dir.join("libpxr_usd_c_bridge.so"), b"tampered").unwrap();
+        fs::write(
+            bad_dir.join(BRIDGE_SEAL),
+            format!(
+                r#"{{"sdk_id":"openusd-native","sdk_version":"26.08","files_sha256":{{"libpxr_usd_c_bridge.so":"{digest}"}}}}"#
+            ),
+        )
+        .unwrap();
+        fs::write(unsealed.join("libocio_c_bridge.so"), lib).unwrap();
+
+        let J::Arr(items) = bridges(&root) else {
+            panic!("bridges must be an array")
+        };
+        assert_eq!(items.len(), 3);
+        let by = |name: &str| items.iter().find(|v| field(v, "name") == name).unwrap();
+        let occt = by("occt");
+        assert_eq!(occt.get("sealed"), Some(&n(1)));
+        assert_eq!(occt.get("problem"), Some(&J::Null));
+        assert_eq!(field(occt.get("identity").unwrap(), "sdk_version"), "8.0.2");
+        assert_eq!(field(occt, "base"), "shared/native");
+        let usd = by("openusd-native");
+        assert_eq!(field(usd, "problem"), "Sealed file digest differs");
+        assert_eq!(usd.get("sealed"), Some(&J::Null));
+        assert_eq!(
+            field(by("opencolorio"), "problem"),
+            "Missing or invalid seal"
+        );
+
+        // A sealed file that disappears fails closed; the inventory never recreates it.
+        fs::remove_file(ok_dir.join("libocct_c_bridge.so")).unwrap();
+        let J::Arr(items) = bridges(&root) else {
+            panic!("bridges must be an array")
+        };
+        let occt = items.iter().find(|v| field(v, "name") == "occt").unwrap();
+        assert_eq!(field(occt, "problem"), "Missing sealed file");
+        assert!(!ok_dir.join("libocct_c_bridge.so").exists());
+
+        // Path traversal in a seal is refused.
+        fs::write(
+            ok_dir.join(BRIDGE_SEAL),
+            format!(
+                r#"{{"sdk_id":"occt","sdk_version":"8.0.2","files_sha256":{{"../x":"{digest}"}}}}"#
+            ),
+        )
+        .unwrap();
+        let J::Arr(items) = bridges(&root) else {
+            panic!("bridges must be an array")
+        };
+        let occt = items.iter().find(|v| field(v, "name") == "occt").unwrap();
+        assert_eq!(field(occt, "problem"), "Invalid sealed path");
+        fs::remove_dir_all(root).unwrap();
     }
 }

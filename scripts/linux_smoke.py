@@ -8,9 +8,16 @@ Probes (never modifies the repo, board, shared/native, or CI gates):
     executable/fail-closed CLI verification (plus full `pack`/`--verify`/`--replay` when
     `package_habit`, `--habit-source`, or `--habit-package` is available).
   - Native SDKs & C-ABI bridges: `ffmpeg`, `ocio` (+ `libocio_c_bridge.so`),
-    `occt` (+ `libbroadsword_occt.so`), `openusd` (+ `libbsw_usd_bridge.so`),
-    `sdl3` (confined SDK load, no system `/usr/lib` fallback), and `audio-device`
-    (SDL3 audio subsystem init + optional `devicecheck`/`playback` examples).
+    `occt` (+ sealed `bridges/occt/libocct_c_bridge.so`, legacy `libbroadsword_occt.so`
+    fallback), `openusd` (+ sealed `bridges/openusd-native/libpxr_usd_c_bridge.so`, legacy
+    `bridges/openusd/libbsw_usd_bridge.so` fallback), `sdl3` (confined SDK load, no system
+    `/usr/lib` fallback), and `audio-device` (SDL3 audio subsystem init + optional
+    `devicecheck --case synthetic`/`playback` examples).
+  - Staged Linux SDKs (`sdk` category): `proj-gdal`, `lldb-dap`, `clap`, `oidn`, `embree`
+    (tree + license check, then an isolated dlopen/version or `--version` health check).
+  - Optional examples (`example` category): window-input `two_windows` and `latency`, and
+    audio-device `devicecheck --case inspect` (headless dummy driver unless the caller sets one);
+    reported as skipped when not built (or, for windows, when no display is available).
 
 Usage:
   python3 -I -B scripts/linux_smoke.py [--root DIR] [--bin-dir DIR] [--native-root DIR]
@@ -63,7 +70,7 @@ STUDIO_MODES: tuple[tuple[str, str, str, str], ...] = (
     ("geo", "4.11", "geo", "Geo Studio"),
 )
 
-ALL_CATEGORIES = ("studio", "binary", "native")
+ALL_CATEGORIES = ("studio", "binary", "native", "sdk", "example")
 ALL_PROBE_IDS: tuple[str, ...] = (
     "studio.smoke_session",
     *(f"studio.{sid}" for sid, _, _, _ in STUDIO_MODES),
@@ -78,7 +85,28 @@ ALL_PROBE_IDS: tuple[str, ...] = (
     "native.openusd_bridge",
     "native.sdl3",
     "native.audio_device",
+    "sdk.proj_gdal",
+    "sdk.lldb_dap",
+    "sdk.clap",
+    "sdk.oidn",
+    "sdk.embree",
+    "example.window_input",
+    "example.audio_inspect",
 )
+
+# Canonical sealed bridge names first (GAP-01 `.broadsword-bridge.json` layout), legacy names kept
+# as fallback so older staged trees still resolve. (subdir, library) pairs, searched in order.
+OCCT_BRIDGE_CANDIDATES: tuple[tuple[str, str], ...] = (
+    ("occt", "libocct_c_bridge.so"),
+    ("occt", "libbroadsword_occt.so"),
+)
+OPENUSD_BRIDGE_CANDIDATES: tuple[tuple[str, str], ...] = (
+    ("openusd-native", "libpxr_usd_c_bridge.so"),
+    ("openusd", "libpxr_usd_c_bridge.so"),
+    ("openusd", "libbsw_usd_bridge.so"),
+)
+WINDOW_LATENCY_EVENTS = 2000
+WINDOW_LATENCY_P99_BUDGET_US = 5000  # matches platform/window-input/tests/linux_host.rs
 
 _KV_RE = re.compile(r'([A-Za-z0-9_]+)=(?:"([^"]*)"|(\S+))')
 _LOADER_ERROR_MARKERS = (
@@ -632,6 +660,90 @@ def _resolve_bridge_file(
         return cand, searched, ""
 
     return None, searched, f"{lib_name} not found (searched: {', '.join(searched)})"
+
+
+def _resolve_bridge_candidates(
+    candidates: tuple[tuple[str, str], ...],
+    pkg_dir: Path,
+    native_root: Path,
+    forge: Path | None,
+    *,
+    env: dict[str, str],
+    dir_env_var: str,
+    file_env_var: str | None = None,
+    extra_pkg_subdirs: tuple[str, ...] = ("lib",),
+) -> tuple[Path | None, list[str], str]:
+    """Locate a bridge trying canonical sealed names before legacy names.
+
+    Order: explicit file override, explicit dir override (each name in order), then every
+    `(subdir, name)` pair under native_root/forge `bridges/`, then the SDK package subdirs.
+    Confinement violations fail closed immediately instead of falling through to a legacy name.
+    """
+    names: list[str] = []
+    for _sub, name in candidates:
+        if name not in names:
+            names.append(name)
+    if file_env_var and env.get(file_env_var, "").strip():
+        sub, name = candidates[0]
+        return _resolve_bridge_file(
+            name, sub, pkg_dir, native_root, forge, env=env, dir_env_var=dir_env_var, file_env_var=file_env_var
+        )
+    searched: list[str] = []
+    if env.get(dir_env_var, "").strip():
+        errors: list[str] = []
+        for name in names:
+            path, s, err = _resolve_bridge_file(
+                name, candidates[0][0], pkg_dir, native_root, forge, env=env, dir_env_var=dir_env_var
+            )
+            searched.extend(s)
+            if path is not None:
+                return path, searched, ""
+            errors.append(err)
+        return None, searched, "; ".join(errors)
+
+    roots: list[Path] = [native_root]
+    if forge is not None:
+        forge_native = forge / "shared" / "native"
+        if forge_native.resolve() != native_root.resolve():
+            roots.append(forge_native)
+    ordered: list[tuple[Path, Path]] = []
+    for sub, name in candidates:
+        for base in roots:
+            ordered.append((base, base / "bridges" / sub / name))
+    for name in names:
+        for sub in extra_pkg_subdirs:
+            ordered.append((pkg_dir, pkg_dir / sub / name))
+
+    for confine_root, cand in ordered:
+        searched.append(str(cand))
+        try:
+            cand.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            return None, searched, f"cannot inspect {cand}: {exc}"
+        ok, info = _is_confined_path(confine_root, cand)
+        if not ok:
+            return None, searched, f"bridge confinement violation: {info}"
+        return cand, searched, ""
+    return None, searched, f"{' / '.join(names)} not found (searched: {', '.join(searched)})"
+
+
+def _read_bridge_seal(bridge_path: Path) -> dict[str, Any] | None:
+    """Return the sealed-bridge metadata next to bridge_path (report-only), or None if absent/invalid."""
+    seal = bridge_path.parent / ".broadsword-bridge.json"
+    try:
+        data = json.loads(seal.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    files = data.get("files_sha256")
+    return {
+        "sdk_id": data.get("sdk_id"),
+        "sdk_version": data.get("sdk_version"),
+        "sealed_digest": files.get(bridge_path.name) if isinstance(files, dict) else None,
+    }
 
 
 def _probe_env(base_env: dict[str, str], native_root: Path, sdk_root: Path) -> dict[str, str]:
@@ -1365,9 +1477,8 @@ def probe_occt_bridge(
             int((time.monotonic() - t0) * 1000),
             "OCCT runtime libTKernel.so.8.0 unavailable",
         )
-    bridge_path, _searched, err = _resolve_bridge_file(
-        "libbroadsword_occt.so",
-        "occt",
+    bridge_path, _searched, err = _resolve_bridge_candidates(
+        OCCT_BRIDGE_CANDIDATES,
         occt_dir,
         native_root,
         forge,
@@ -1403,8 +1514,8 @@ def probe_occt_bridge(
         "native",
         "pass",
         dt_ms,
-        f"libbroadsword_occt.so loaded; bsw_occt_version={data.get('version')}",
-        metrics={"bridge": str(bridge_path), "version": data.get("version")},
+        f"{bridge_path.name} loaded; bsw_occt_version={data.get('version')}",
+        metrics={"bridge": str(bridge_path), "version": data.get("version"), "seal": _read_bridge_seal(bridge_path)},
     )
 
 
@@ -1499,9 +1610,8 @@ def probe_openusd_bridge(
             int((time.monotonic() - t0) * 1000),
             "OpenUSD runtime libusd_usd.so unavailable",
         )
-    bridge_path, _searched, err = _resolve_bridge_file(
-        "libbsw_usd_bridge.so",
-        "openusd",
+    bridge_path, _searched, err = _resolve_bridge_candidates(
+        OPENUSD_BRIDGE_CANDIDATES,
         openusd_dir,
         native_root,
         forge,
@@ -1536,8 +1646,8 @@ def probe_openusd_bridge(
         "native",
         "pass",
         dt_ms,
-        f"libbsw_usd_bridge.so loaded; bsw_usd_abi_version={data.get('abi_version')}",
-        metrics={"bridge": str(bridge_path), "abi_version": data.get("abi_version")},
+        f"{bridge_path.name} loaded; bsw_usd_abi_version={data.get('abi_version')}",
+        metrics={"bridge": str(bridge_path), "abi_version": data.get("abi_version"), "seal": _read_bridge_seal(bridge_path)},
     )
 
 
@@ -1691,6 +1801,457 @@ def probe_audio_device(
     return ProbeResult("native.audio_device", "native", "pass", dt_ms, "; ".join(details), metrics=metrics)
 
 
+def probe_audio_inspect(
+    devicecheck_bin: Path | None,
+    sdl_lib: Path | None,
+    *,
+    env: dict[str, str],
+    timeout: int,
+) -> ProbeResult:
+    """Optional GAP-04 `devicecheck --case inspect` (SDL3 endpoint listing)."""
+    t0 = time.monotonic()
+    if devicecheck_bin is None:
+        return ProbeResult(
+            "example.audio_inspect", "example", "skip", 0,
+            "audio-device example devicecheck not built (cargo build --examples -p audio-device)",
+        )
+    if sdl_lib is None:
+        return ProbeResult(
+            "example.audio_inspect", "example", "fail", 0, "SDL3 SDK unavailable; devicecheck inspect needs libSDL3.so.0"
+        )
+    run_env = dict(env)
+    run_env["FORGE_SDL3_DIR"] = str(sdl_lib.parent)
+    # Headless by default so the result is deterministic; an explicit caller driver is honoured.
+    if not (env.get("SDL_AUDIO_DRIVER", "").strip() or env.get("SDL_AUDIODRIVER", "").strip()):
+        run_env["SDL_AUDIO_DRIVER"] = "dummy"
+        run_env["SDL_AUDIODRIVER"] = "dummy"
+    rc, out, stderr, tag = _run_subprocess([str(devicecheck_bin), "--case", "inspect"], env=run_env, timeout=timeout)
+    dt_ms = int((time.monotonic() - t0) * 1000)
+    combined = f"{out}\n{stderr}"
+    if tag is None and rc == 2 and "usage:" in combined and "inspect: " not in combined:
+        return ProbeResult(
+            "example.audio_inspect", "example", "skip", dt_ms,
+            "this devicecheck build has no --case inspect (pre-GAP-04); rebuild audio-device examples",
+        )
+    if tag is not None or rc != 0 or "inspect: PASS" not in combined:
+        msg = tag or (stderr.strip() or out.strip() or f"exit {rc}")
+        return ProbeResult(
+            "example.audio_inspect", "example", "fail", dt_ms, f"devicecheck --case inspect failed: {msg[:240]}"
+        )
+    pass_line = next(ln.strip() for ln in combined.splitlines() if "inspect: PASS" in ln)
+    endpoints = sum(1 for ln in combined.splitlines() if ln.startswith(("inspect playback", "inspect recording")))
+    return ProbeResult(
+        "example.audio_inspect", "example", "pass", dt_ms, f"{pass_line}; endpoints={endpoints}",
+        metrics={"inspect": pass_line, "endpoints": endpoints, "driver": run_env.get("SDL_AUDIO_DRIVER")},
+    )
+
+
+def load_portable_spec(manifest_path: Path, pkg_id: str) -> LinuxPackageSpec | None:
+    """Load a platform-independent (`platform = "any"`) package such as header-only `clap`.
+
+    Such packages carry no `targets.linux-x86_64` table, so load_linux_manifest skips them.
+    """
+    try:
+        data = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise SmokeConfigError(f"cannot read manifest {manifest_path}: {exc}") from exc
+    for raw in data.get("packages", []):
+        if not isinstance(raw, dict) or raw.get("id") != pkg_id:
+            continue
+        target = raw.get("targets", {}).get(TARGET_PLATFORM)
+        source = target if isinstance(target, dict) else raw
+        if not isinstance(target, dict) and raw.get("platform") != "any":
+            return None
+        rel_dir = _validate_rel_path(f"manifest package {pkg_id!r} rel_dir", raw.get("rel_dir"))
+        return LinuxPackageSpec(
+            id=pkg_id,
+            rel_dir=rel_dir,
+            pkg_dir=PurePosixPath(rel_dir).name,
+            version=str(source.get("version", raw.get("version", ""))),
+            required_paths=tuple(
+                _validate_rel_path(f"{pkg_id} required_path", p) for p in source.get("required_paths", [])
+            ),
+            license_files=tuple(
+                _validate_rel_path(f"{pkg_id} license_file", p)
+                for p in source.get("license_files", [])
+                if isinstance(p, str)
+            ),
+            health_checks=tuple(
+                tuple(cmd)
+                for cmd in source.get("health_checks", [])
+                if isinstance(cmd, list) and cmd and all(isinstance(x, str) for x in cmd)
+            ),
+        )
+    return None
+
+
+def _sdk_preflight(
+    probe_id: str,
+    spec: LinuxPackageSpec | None,
+    pkg_label: str,
+    env_var: str,
+    native_root: Path,
+    *,
+    root: Path,
+    explicit_native_root: bool,
+    env: dict[str, str],
+    t0: float,
+) -> tuple[ProbeResult | None, Path | None]:
+    """Shared SDK resolution + tree/license check. Returns (failure, pkg_dir)."""
+    if spec is None:
+        return ProbeResult(probe_id, "sdk", "fail", 0, f"{pkg_label} missing from Linux manifest"), None
+    pkg_dir, err = _resolve_package_dir(
+        native_root, spec, env_var, root=root, explicit_native_root=explicit_native_root, env=env
+    )
+    if pkg_dir is None:
+        return ProbeResult(probe_id, "sdk", "fail", int((time.monotonic() - t0) * 1000), err), None
+    problems = _check_sdk_tree(pkg_dir, spec)
+    if problems:
+        return (
+            ProbeResult(
+                probe_id,
+                "sdk",
+                "fail",
+                int((time.monotonic() - t0) * 1000),
+                f"SDK incomplete at {pkg_dir}: {'; '.join(problems[:3])}",
+            ),
+            pkg_dir,
+        )
+    return None, pkg_dir
+
+
+def probe_proj_gdal(
+    native_root: Path,
+    manifest: dict[str, LinuxPackageSpec],
+    *,
+    root: Path,
+    explicit_native_root: bool,
+    env: dict[str, str],
+    timeout: int,
+) -> ProbeResult:
+    t0 = time.monotonic()
+    spec = manifest.get("proj-gdal")
+    fail, pkg_dir = _sdk_preflight(
+        "sdk.proj_gdal", spec, "proj-gdal", "FORGE_PROJ_GDAL_DIR", native_root,
+        root=root, explicit_native_root=explicit_native_root, env=env, t0=t0,
+    )
+    if fail is not None:
+        return fail
+    assert spec is not None and pkg_dir is not None
+    lib_dir = pkg_dir / "lib"
+    dl_script = (
+        "import ctypes, json, sys\n"
+        "lib_dir = sys.argv[1]\n"
+        "class PJ_INFO(ctypes.Structure):\n"
+        "    _fields_ = [('major', ctypes.c_int), ('minor', ctypes.c_int), ('patch', ctypes.c_int),\n"
+        "                ('release', ctypes.c_char_p), ('version', ctypes.c_char_p),\n"
+        "                ('searchpath', ctypes.c_char_p), ('paths', ctypes.c_void_p), ('path_count', ctypes.c_size_t)]\n"
+        "proj = ctypes.CDLL(lib_dir + '/libproj.so.25', mode=ctypes.RTLD_GLOBAL)\n"
+        "proj.proj_info.restype = PJ_INFO\n"
+        "info = proj.proj_info()\n"
+        "gdal = ctypes.CDLL(lib_dir + '/libgdal.so.39')\n"
+        "gdal.GDALVersionInfo.argtypes = [ctypes.c_char_p]\n"
+        "gdal.GDALVersionInfo.restype = ctypes.c_char_p\n"
+        "rel = gdal.GDALVersionInfo(b'RELEASE_NAME')\n"
+        "gdal.GDALAllRegister()\n"
+        "gdal.GDALGetDriverCount.restype = ctypes.c_int\n"
+        "n = int(gdal.GDALGetDriverCount())\n"
+        "gv = rel.decode('utf-8', 'replace') if rel else ''\n"
+        "pv = f'{info.major}.{info.minor}.{info.patch}'\n"
+        "print(json.dumps({'ok': bool(gv) and info.major > 0 and n > 0, 'proj': pv, 'gdal': gv, 'drivers': n}))\n"
+    )
+    ok, data, dl_err = _run_dlopen_probe(
+        dl_script, [str(lib_dir)], env_extra={"LD_LIBRARY_PATH": str(lib_dir)}, timeout=timeout
+    )
+    dt_ms = int((time.monotonic() - t0) * 1000)
+    if not ok:
+        return ProbeResult("sdk.proj_gdal", "sdk", "fail", dt_ms, dl_err)
+    metrics = {"path": str(pkg_dir), "proj": data.get("proj"), "gdal": data.get("gdal"), "drivers": data.get("drivers")}
+    want_proj, want_gdal = (spec.version.split("-", 1) + [""])[:2] if "-" in spec.version else ("", spec.version)
+    if (want_gdal and data.get("gdal") != want_gdal) or (want_proj and data.get("proj") != want_proj):
+        return ProbeResult(
+            "sdk.proj_gdal",
+            "sdk",
+            "fail",
+            dt_ms,
+            f"version mismatch: proj={data.get('proj')} gdal={data.get('gdal')} (manifest {spec.version})",
+            metrics=metrics,
+        )
+    return ProbeResult(
+        "sdk.proj_gdal",
+        "sdk",
+        "pass",
+        dt_ms,
+        f"SDK {spec.version} ok; PROJ {data.get('proj')} + GDAL {data.get('gdal')} loaded; {data.get('drivers')} GDAL drivers",
+        metrics=metrics,
+    )
+
+
+def probe_lldb_dap(
+    native_root: Path,
+    manifest: dict[str, LinuxPackageSpec],
+    *,
+    root: Path,
+    explicit_native_root: bool,
+    env: dict[str, str],
+    timeout: int,
+) -> ProbeResult:
+    t0 = time.monotonic()
+    spec = manifest.get("lldb-dap")
+    fail, pkg_dir = _sdk_preflight(
+        "sdk.lldb_dap", spec, "lldb-dap", "FORGE_LLDB_DAP_DIR", native_root,
+        root=root, explicit_native_root=explicit_native_root, env=env, t0=t0,
+    )
+    if fail is not None:
+        return fail
+    assert spec is not None and pkg_dir is not None
+    cmd_env = dict(env)
+    prev_ld = cmd_env.get("LD_LIBRARY_PATH", "")
+    lib_dir = pkg_dir / "lib"
+    cmd_env["LD_LIBRARY_PATH"] = f"{lib_dir}:{prev_ld}" if prev_ld else str(lib_dir)
+    checks = spec.health_checks or (("bin/lldb-dap", "--version"),)
+    ran: list[str] = []
+    dap_line = ""
+    for cmd in checks:
+        exe = pkg_dir / cmd[0]
+        rc, out, stderr, tag = _run_subprocess([str(exe), *cmd[1:]], env=cmd_env, timeout=timeout)
+        text = f"{out}\n{stderr}"
+        if tag is not None or rc != 0:
+            msg = tag or (stderr.strip() or out.strip() or f"exit {rc}")
+            return ProbeResult(
+                "sdk.lldb_dap", "sdk", "fail", int((time.monotonic() - t0) * 1000),
+                f"{' '.join(cmd)} failed: {msg[:200]}",
+            )
+        if spec.version and spec.version not in text:
+            return ProbeResult(
+                "sdk.lldb_dap", "sdk", "fail", int((time.monotonic() - t0) * 1000),
+                f"{' '.join(cmd)} did not report version {spec.version}",
+            )
+        if cmd[0].endswith("lldb-dap") and not dap_line:
+            dap_line = next((ln.strip() for ln in text.splitlines() if spec.version in ln), "")
+        ran.append(PurePosixPath(cmd[0]).name)
+    dt_ms = int((time.monotonic() - t0) * 1000)
+    return ProbeResult(
+        "sdk.lldb_dap",
+        "sdk",
+        "pass",
+        dt_ms,
+        f"SDK {spec.version} ok; --version ok for {', '.join(ran)}",
+        metrics={"path": str(pkg_dir), "version": spec.version, "checks": ran, "lldb_dap": dap_line},
+    )
+
+
+_CLAP_VERSION_RE = re.compile(r"^\s*#\s*define\s+CLAP_VERSION_(MAJOR|MINOR|REVISION)\s+(\d+)\b", re.MULTILINE)
+
+
+def probe_clap(
+    native_root: Path,
+    spec: LinuxPackageSpec | None,
+    *,
+    root: Path,
+    explicit_native_root: bool,
+    env: dict[str, str],
+) -> ProbeResult:
+    t0 = time.monotonic()
+    fail, pkg_dir = _sdk_preflight(
+        "sdk.clap", spec, "clap", "FORGE_CLAP_DIR", native_root,
+        root=root, explicit_native_root=explicit_native_root, env=env, t0=t0,
+    )
+    if fail is not None:
+        return fail
+    assert spec is not None and pkg_dir is not None
+    header = pkg_dir / "include" / "clap" / "version.h"
+    ok, info = _is_confined_path(pkg_dir, header)
+    if not ok:
+        return ProbeResult("sdk.clap", "sdk", "fail", int((time.monotonic() - t0) * 1000), f"version.h: {info}")
+    try:
+        text = Path(info).read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return ProbeResult("sdk.clap", "sdk", "fail", int((time.monotonic() - t0) * 1000), f"cannot read version.h: {exc}")
+    parts = {m.group(1): m.group(2) for m in _CLAP_VERSION_RE.finditer(text)}
+    dt_ms = int((time.monotonic() - t0) * 1000)
+    if set(parts) != {"MAJOR", "MINOR", "REVISION"}:
+        return ProbeResult("sdk.clap", "sdk", "fail", dt_ms, "version.h lacks CLAP_VERSION_MAJOR/MINOR/REVISION")
+    found = f"{parts['MAJOR']}.{parts['MINOR']}.{parts['REVISION']}"
+    metrics = {"path": str(pkg_dir), "version": found}
+    if spec.version and found != spec.version:
+        return ProbeResult("sdk.clap", "sdk", "fail", dt_ms, f"CLAP headers report {found}, manifest {spec.version}", metrics=metrics)
+    return ProbeResult("sdk.clap", "sdk", "pass", dt_ms, f"SDK {found} ok; header-only (version.h matches manifest)", metrics=metrics)
+
+
+def _encode_version(version: str, scale: int) -> int | None:
+    """`2.5.1` -> 20501 (scale=100) / `4.5.0` -> 40500. None if not a.b.c integers."""
+    parts = version.split(".")
+    if len(parts) != 3 or not all(p.isdigit() for p in parts):
+        return None
+    a, b, c = (int(p) for p in parts)
+    return (a * scale + b) * scale + c
+
+
+def probe_oidn(
+    native_root: Path,
+    manifest: dict[str, LinuxPackageSpec],
+    *,
+    root: Path,
+    explicit_native_root: bool,
+    env: dict[str, str],
+    timeout: int,
+) -> ProbeResult:
+    t0 = time.monotonic()
+    spec = manifest.get("oidn")
+    fail, pkg_dir = _sdk_preflight(
+        "sdk.oidn", spec, "oidn", "FORGE_OIDN_DIR", native_root,
+        root=root, explicit_native_root=explicit_native_root, env=env, t0=t0,
+    )
+    if fail is not None:
+        return fail
+    assert spec is not None and pkg_dir is not None
+    lib_dir = pkg_dir / "lib"
+    dl_script = (
+        "import ctypes, json, sys\n"
+        "lib = ctypes.CDLL(sys.argv[1])\n"
+        "lib.oidnNewDevice.argtypes = [ctypes.c_int]\n"
+        "lib.oidnNewDevice.restype = ctypes.c_void_p\n"
+        "lib.oidnCommitDevice.argtypes = [ctypes.c_void_p]\n"
+        "lib.oidnGetDeviceError.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_char_p)]\n"
+        "lib.oidnGetDeviceError.restype = ctypes.c_int\n"
+        "lib.oidnGetDeviceInt.argtypes = [ctypes.c_void_p, ctypes.c_char_p]\n"
+        "lib.oidnGetDeviceInt.restype = ctypes.c_int\n"
+        "lib.oidnReleaseDevice.argtypes = [ctypes.c_void_p]\n"
+        "dev = lib.oidnNewDevice(1)\n"  # OIDN_DEVICE_TYPE_CPU
+        "if not dev:\n"
+        "    print(json.dumps({'ok': False, 'error': 'oidnNewDevice(CPU) returned NULL'})); sys.exit(0)\n"
+        "lib.oidnCommitDevice(dev)\n"
+        "msg = ctypes.c_char_p()\n"
+        "code = int(lib.oidnGetDeviceError(dev, ctypes.byref(msg)))\n"
+        "ver = int(lib.oidnGetDeviceInt(dev, b'version'))\n"
+        "lib.oidnReleaseDevice(dev)\n"
+        "err = msg.value.decode('utf-8', 'replace') if msg.value else ''\n"
+        "print(json.dumps({'ok': code == 0 and ver > 0, 'version_num': ver, 'error': err or f'device error {code}'}))\n"
+    )
+    ok, data, dl_err = _run_dlopen_probe(
+        dl_script, [str(lib_dir / "libOpenImageDenoise.so.2")], env_extra={"LD_LIBRARY_PATH": str(lib_dir)}, timeout=timeout
+    )
+    dt_ms = int((time.monotonic() - t0) * 1000)
+    if not ok:
+        return ProbeResult("sdk.oidn", "sdk", "fail", dt_ms, dl_err)
+    vnum = int(data.get("version_num", 0))
+    want = _encode_version(spec.version, 100)
+    metrics = {"path": str(pkg_dir), "version_num": vnum}
+    if want is not None and vnum != want:
+        return ProbeResult("sdk.oidn", "sdk", "fail", dt_ms, f"OIDN device version {vnum} != manifest {spec.version} ({want})", metrics=metrics)
+    return ProbeResult("sdk.oidn", "sdk", "pass", dt_ms, f"SDK {spec.version} ok; CPU device committed (version={vnum})", metrics=metrics)
+
+
+def probe_embree(
+    native_root: Path,
+    manifest: dict[str, LinuxPackageSpec],
+    *,
+    root: Path,
+    explicit_native_root: bool,
+    env: dict[str, str],
+    timeout: int,
+) -> ProbeResult:
+    t0 = time.monotonic()
+    spec = manifest.get("embree")
+    fail, pkg_dir = _sdk_preflight(
+        "sdk.embree", spec, "embree", "FORGE_EMBREE_DIR", native_root,
+        root=root, explicit_native_root=explicit_native_root, env=env, t0=t0,
+    )
+    if fail is not None:
+        return fail
+    assert spec is not None and pkg_dir is not None
+    lib_dir = pkg_dir / "lib"
+    dl_script = (
+        "import ctypes, json, sys\n"
+        "lib = ctypes.CDLL(sys.argv[1])\n"
+        "lib.rtcNewDevice.argtypes = [ctypes.c_char_p]\n"
+        "lib.rtcNewDevice.restype = ctypes.c_void_p\n"
+        "lib.rtcGetDeviceProperty.argtypes = [ctypes.c_void_p, ctypes.c_int]\n"
+        "lib.rtcGetDeviceProperty.restype = ctypes.c_ssize_t\n"
+        "lib.rtcReleaseDevice.argtypes = [ctypes.c_void_p]\n"
+        "dev = lib.rtcNewDevice(None)\n"
+        "if not dev:\n"
+        "    print(json.dumps({'ok': False, 'error': 'rtcNewDevice returned NULL'})); sys.exit(0)\n"
+        "ver = int(lib.rtcGetDeviceProperty(dev, 0))\n"  # RTC_DEVICE_PROPERTY_VERSION
+        "lib.rtcReleaseDevice(dev)\n"
+        "print(json.dumps({'ok': ver > 0, 'version_num': ver}))\n"
+    )
+    ok, data, dl_err = _run_dlopen_probe(
+        dl_script, [str(lib_dir / "libembree4.so.4")], env_extra={"LD_LIBRARY_PATH": str(lib_dir)}, timeout=timeout
+    )
+    dt_ms = int((time.monotonic() - t0) * 1000)
+    if not ok:
+        return ProbeResult("sdk.embree", "sdk", "fail", dt_ms, dl_err)
+    vnum = int(data.get("version_num", 0))
+    want = _encode_version(spec.version, 100)
+    metrics = {"path": str(pkg_dir), "version_num": vnum}
+    if want is not None and vnum != want:
+        return ProbeResult("sdk.embree", "sdk", "fail", dt_ms, f"Embree device version {vnum} != manifest {spec.version} ({want})", metrics=metrics)
+    return ProbeResult("sdk.embree", "sdk", "pass", dt_ms, f"SDK {spec.version} ok; rtcNewDevice ok (version={vnum})", metrics=metrics)
+
+
+def probe_window_input(
+    two_windows_bin: Path | None,
+    latency_bin: Path | None,
+    *,
+    env: dict[str, str],
+    timeout: int,
+) -> ProbeResult:
+    """Optional GAP-05 window-input examples. Skipped (not failed) when not built or no display."""
+    t0 = time.monotonic()
+    if two_windows_bin is None and latency_bin is None:
+        return ProbeResult(
+            "example.window_input", "example", "skip", 0,
+            "window-input examples two_windows/latency not built (cargo build --examples -p window-input)",
+        )
+    if not (env.get("DISPLAY", "").strip() or env.get("WAYLAND_DISPLAY", "").strip()):
+        return ProbeResult(
+            "example.window_input", "example", "skip", 0,
+            "no display (DISPLAY/WAYLAND_DISPLAY unset); window examples need a real window system",
+        )
+    details: list[str] = []
+    metrics: dict[str, Any] = {}
+    if two_windows_bin is not None:
+        rc, out, stderr, tag = _run_subprocess([str(two_windows_bin)], env=env, timeout=timeout)
+        if tag is None and rc != 0 and "WindowHost::new failed: Unsupported" in f"{out}\n{stderr}":
+            return ProbeResult(
+                "example.window_input", "example", "skip", int((time.monotonic() - t0) * 1000),
+                "this two_windows build has no Linux WindowHost (pre-GAP-05); rebuild window-input examples",
+            )
+        if tag is not None or rc != 0 or "two_windows: ok" not in out:
+            msg = tag or (out.strip() or stderr.strip() or f"exit {rc}")
+            return ProbeResult(
+                "example.window_input", "example", "fail", int((time.monotonic() - t0) * 1000),
+                f"two_windows failed: {msg[:200]}", metrics=metrics,
+            )
+        line = next(ln.strip() for ln in out.splitlines() if "two_windows: ok" in ln)
+        details.append(line)
+        metrics["two_windows"] = line
+    if latency_bin is not None:
+        rc, out, stderr, tag = _run_subprocess(
+            [
+                str(latency_bin),
+                "--events", str(WINDOW_LATENCY_EVENTS),
+                "--p99-max-us", str(WINDOW_LATENCY_P99_BUDGET_US),
+            ],
+            env=env,
+            timeout=timeout,
+        )
+        if tag is not None or rc != 0 or "latency: ok" not in out:
+            msg = tag or (out.strip() or stderr.strip() or f"exit {rc}")
+            return ProbeResult(
+                "example.window_input", "example", "fail", int((time.monotonic() - t0) * 1000),
+                f"latency failed: {msg[:200]}", metrics=metrics,
+            )
+        line = next(ln.strip() for ln in out.splitlines() if "latency: ok" in ln)
+        details.append(line)
+        metrics["latency"] = line
+    return ProbeResult(
+        "example.window_input", "example", "pass", int((time.monotonic() - t0) * 1000), "; ".join(details), metrics=metrics
+    )
+
+
 def resolve_selected_probes(filters: list[str]) -> set[str]:
     """Expand --only filters (category names or exact probe IDs) into a set of probe IDs."""
     if not filters:
@@ -1820,6 +2381,12 @@ def run_smoke(args: argparse.Namespace, *, env: dict[str, str] | None = None) ->
     playback_bin = resolve_example_binary(
         "playback", explicit_bin_dir=explicit_bin_dir, discovered_dirs=discovered_dirs
     )
+    two_windows_bin = resolve_example_binary(
+        "two_windows", explicit_bin_dir=explicit_bin_dir, discovered_dirs=discovered_dirs
+    )
+    latency_bin = resolve_example_binary(
+        "latency", explicit_bin_dir=explicit_bin_dir, discovered_dirs=discovered_dirs
+    )
 
     child_env = _probe_env(base_env, native_root, sdk_root)
     timeout = args.timeout
@@ -1908,7 +2475,7 @@ def run_smoke(args: argparse.Namespace, *, env: dict[str, str] | None = None) ->
             probes.append(probe_openusd_bridge(openusd_dir, native_root, forge, env=base_env, timeout=timeout))
 
     sdl_lib: Path | None = None
-    if "native.sdl3" in selected or "native.audio_device" in selected:
+    if "native.sdl3" in selected or "native.audio_device" in selected or "example.audio_inspect" in selected:
         sdl_res, sdl_lib = probe_sdl3(native_root, sdk_root, env=base_env, timeout=timeout)
         if "native.sdl3" in selected:
             probes.append(sdl_res)
@@ -1922,6 +2489,22 @@ def run_smoke(args: argparse.Namespace, *, env: dict[str, str] | None = None) ->
                     timeout=timeout,
                 )
             )
+
+    sdk_kwargs = {"root": root, "explicit_native_root": explicit_native_root, "env": base_env}
+    if "sdk.proj_gdal" in selected:
+        probes.append(probe_proj_gdal(native_root, manifest, timeout=timeout, **sdk_kwargs))
+    if "sdk.lldb_dap" in selected:
+        probes.append(probe_lldb_dap(native_root, manifest, timeout=timeout, **sdk_kwargs))
+    if "sdk.clap" in selected:
+        probes.append(probe_clap(native_root, load_portable_spec(manifest_path, "clap"), **sdk_kwargs))
+    if "sdk.oidn" in selected:
+        probes.append(probe_oidn(native_root, manifest, timeout=timeout, **sdk_kwargs))
+    if "sdk.embree" in selected:
+        probes.append(probe_embree(native_root, manifest, timeout=timeout, **sdk_kwargs))
+    if "example.window_input" in selected:
+        probes.append(probe_window_input(two_windows_bin, latency_bin, env=child_env, timeout=timeout))
+    if "example.audio_inspect" in selected:
+        probes.append(probe_audio_inspect(devicecheck_bin, sdl_lib, env=child_env, timeout=timeout))
 
     resolved_bin_dir = (
         str(explicit_bin_dir)
@@ -1967,7 +2550,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--only",
         action="append",
         default=[],
-        help="Run only this category (studio, binary, native) or exact probe ID (repeatable)",
+        help="Run only this category (studio, binary, native, sdk, example) or exact probe ID (repeatable)",
     )
     parser.add_argument("--studio-frames", type=int, default=9, help="Frames for broadsword-studio --smoke-frames")
     parser.add_argument("--game-frames", type=int, default=30, help="Frames for broadsword-game --smoke-frames")
