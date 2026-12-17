@@ -231,7 +231,9 @@ class RolloutTests(unittest.TestCase):
         # tokens (agy's JSON usage) stay in their own column: 907,413. One job has no 95% median range.
         self.assertEqual(rows[0][8:10], ["1,054,959 [n<6]", "211,853 [n<6]"])
         self.assertEqual(rows[0][17:19], ["100.0% [20.7% to 100.0%]", "1,054,959 [n<6]"])  # Wilson for 1 of 1
-        self.assertEqual(rows[0][21], "907,413 [n<6]")
+        self.assertEqual(rows[0][23], "907,413 [n<6]")
+        # Incl. output (Gemini 4 output x5): 252,976.6 + 5 x 20,634 = 356,146.6.
+        self.assertEqual(rows[0][21:23], ["356,147 [n<6]", "356,147 [n<6]"])
         self.assertEqual(rows[0][7], "scripts_called 1/1")  # Stage 0 baseline: coverage
         # Cost-weighted (agent neon, model "model": Gemini 4, cached x0.05) on transcript_tokens:
         # 211,853 + 0.05 x 822,472 = 252,976.6.
@@ -243,7 +245,7 @@ class RolloutTests(unittest.TestCase):
         # Astra (OCIO2, 4,575,414 tokens) uses rg; GAP-10 (neon) too; GAP-06b predates scripts_called.
         self.assertEqual(rows[1][8], "4,575,414 [n<6]")
         self.assertEqual(rows[5][8], "1,763,286 [n<6]")
-        self.assertEqual(rows[1][21], "4,575,414 [n<6]")  # no transcript_tokens: lead-only = tokens
+        self.assertEqual(rows[1][23], "4,575,414 [n<6]")  # no transcript_tokens: lead-only = tokens
         # Codex without a rollout: no model requests; GAP-06b predates tool_calls and behaviour.
         self.assertEqual(rows[1][14:16], ["—", "5.0 [n<6]"])
         self.assertEqual(rows[5][14:16], ["—", "—"])
@@ -280,7 +282,9 @@ class RolloutTests(unittest.TestCase):
         # GAP-10 1,054,959 (transcript_tokens, whole swarm) and GAP-06b 1,763,286 tokens (no
         # transcript_tokens: pre-MS0); uncached 211,853 and 125,656. Lead-only: 907,413 and 1,763,286.
         self.assertEqual(neon[3:5], ["1,409,122 [n<6]", "168,754 [n<6]"])
-        self.assertEqual(neon[16], "1,335,350 [n<6] |")
+        self.assertEqual(neon[18], "1,335,350 [n<6] |")
+        # Incl. output x5: GAP-10 356,146.6 and GAP-06b 206,733.15 + 5 x 16,087 = 287,168.15.
+        self.assertEqual(neon[16:18], ["321,657 [n<6]", "321,657 [n<6]"])
         self.assertIn(("| implementation", "astra", "1"), table)
         self.assertIn(("| implementation", "all", "3"), table)
         self.assertIn(("| review", "opus", "1"), table)
@@ -295,11 +299,12 @@ class RolloutTests(unittest.TestCase):
         self.assertEqual(neon[14], "229,855 [n<6]")
         claude = table[("| writer-claude", "opus", "1")]
         self.assertEqual(claude[14:16], ["2,065,498 [n<6]", "2,065,498 [n<6]"])
+        self.assertEqual(claude[16], "3,181,573 [n<6]")  # + 5 x 223,215 output (Opus 5.5 output x5)
         self.assertEqual(table[("| implementation", "astra", "1")][14], "309,744 [n<6]")
         self.assertIn("transcript_tokens on agy (Neon) rows that carry it (whole swarm), else tokens", text)
         self.assertIn("Token source: agy (Neon) rows that carry transcript_tokens are scored on it", text)
-        self.assertIn("model gemini-4: cached x0.05, output excluded (Google AI Studio", text)
-        self.assertIn("agent opus: cached x0.05, cache writes x2, output excluded", text)
+        self.assertIn("model gemini-4: cached x0.05, output x5 in incl.-output figures (Google AI Studio pricing", text)
+        self.assertIn("agent opus: cached x0.05, cache writes x2, output x5 in incl.-output figures", text)
         self.assertNotIn("have no cost-weighted value", text.split("## Staged rollout")[0])
         # Overrides beat the defaults: Opus 5.5 rates with output x5 (inline), Gemini 3 for neon (file).
         rates = self.root / "rates.json"
@@ -311,13 +316,16 @@ class RolloutTests(unittest.TestCase):
             # Overrides come before every default, so both neon rows take x0.1, GAP-06b's model rate
             # included: GAP-10 211,853 + 82,247.2, GAP-06b 125,656 + 162,154.3.
             self.assertEqual(row[14], "290,955 [n<6]")
-            self.assertIn("agent neon: cached x0.1, output excluded (test file)", alt)
+            self.assertIn("agent neon: cached x0.1, no output ratio (test file)", alt)
+            self.assertEqual(row[16:18], ["—", "—"])  # the override gives neon no output ratio
+            self.assertIn("2 job(s) have no cost-weighted incl. output value", alt)
         _, alt = self.score(since="2026-12-17T06:00:00Z", window="3h", rates=json.dumps(
             [dict(agent="opus", cached=0.05, cache_write=1.25, output=5)]))
         claude = next(line.split(" | ") for line in alt.splitlines() if line.startswith("| writer-claude | opus |"))
-        # 632,253.25 + 0.05 x 21,081,722 + 5 x 223,215 output.
-        self.assertEqual(claude[14], "2,802,414 [n<6]")
-        self.assertIn("output x5 (rates option)", alt)
+        # The main figure stays input only: 632,253.25 + 0.05 x 21,081,722; incl. output adds 5 x 223,215.
+        self.assertEqual(claude[14], "1,686,339 [n<6]")
+        self.assertEqual(claude[16], "2,802,414 [n<6]")
+        self.assertIn("output x5 in incl.-output figures (rates option)", alt)
         for bad in ([dict(agent="opus")], [dict(cached=0.1)], [dict(agent="opus", cached=-1)],
                     [dict(agent="opus", cached=0.1, price=3)], '{"rate": [{"agent": "opus", "cached": 0.1}]}',
                     [dict(agent="opus", cached=float("nan"))]):
@@ -373,6 +381,8 @@ class RateTests(unittest.TestCase):
                    tokens=dict(input=768069, cached=699008, output=6882), cost_usd=0.8298096)
         cost = 4e-6 * (weighted(row, match(row, rate_table())) + 5 * 6882)
         self.assertAlmostEqual(cost, row["cost_usd"], places=6)
+        # The default output weight (x5) gives the same through output=True.
+        self.assertAlmostEqual(4e-6 * weighted(row, match(row, rate_table()), output=True), row["cost_usd"], places=6)
         old = dict(agent="opus", cached=0.1, cache_write=1.25, source="MS0d default")
         self.assertGreater(abs(4e-6 * (weighted(row, old) + 5 * 6882) - row["cost_usd"]), 0.05)
 
@@ -394,7 +404,15 @@ class RateTests(unittest.TestCase):
         self.assertIsNone(weighted(neon, None))
         first = rate_table([dict(model="gemini-4", cached=0.5, output=2, source="test")])[0]
         self.assertEqual(match(neon, rate_table([first])), first)
-        self.assertAlmostEqual(weighted(neon, first), 452658 + 9000510 * 0.5 + 80474 * 2)
+        self.assertAlmostEqual(weighted(neon, first), 452658 + 9000510 * 0.5)  # output only on request
+        self.assertAlmostEqual(weighted(neon, first, output=True), 452658 + 9000510 * 0.5 + 80474 * 2)
+        # Defaults: Gemini 4 and gpt-6.3-astra output x5 (price pages); no ratio for Gemini 3 or Fable 5.2.
+        self.assertAlmostEqual(weighted(neon, match(neon, table), output=True), 902683.5 + 80474 * 5)
+        self.assertAlmostEqual(weighted(astra, match(astra, table), output=True), 54123.25 + 3205 * 5)
+        for model in ("gemini-3.1-pro", "claude-fable-5-2"):
+            other = dict(neon, model=model, agent="")
+            self.assertIsNotNone(weighted(other, match(other, table)))
+            self.assertIsNone(weighted(other, match(other, table), output=True), model)
 
     def test_weighted_rejects_legacy_and_bad_counts(self):
         table = rate_table()
@@ -421,7 +439,8 @@ class RateTests(unittest.TestCase):
             self.assertIsNone(weighted(dict(claude, tok_cache_write=writes), match(claude, table)), writes)
         with_output = dict(entry, output=2.0)
         for output in (-1, True, None):
-            self.assertIsNone(weighted(dict(good, tokens=dict(good["tokens"], output=output)), with_output))
+            self.assertIsNone(weighted(dict(good, tokens=dict(good["tokens"], output=output)), with_output,
+                                       output=True))
 
     def test_rate_table_rejects_malformed_overrides(self):
         self.assertEqual(rate_table(None), DEFAULT_RATES)
@@ -502,20 +521,21 @@ class StratifiedRolloutTests(unittest.TestCase):
         self.assertEqual(used[19], "146 [145 to 148]")
         self.assertEqual(other[19], "196 [195 to 198]")
         self.assertEqual(used[20].split(" [")[0], "146")  # per success: 877.5 / 6
-        self.assertEqual(used[21], "1,025 [1,000 to 1,050]")  # lead-only: no transcript_tokens
-        delta = used[22]
+        self.assertEqual(used[21:23], used[19:21])  # incl. output equals input only here: output is 0
+        self.assertEqual(used[23], "1,025 [1,000 to 1,050]")  # lead-only: no transcript_tokens
+        delta = used[24]
         self.assertTrue(delta.startswith("-1,000 (-49.4%) ["), delta)
         low, high = (float(x.replace(",", "")) for x in delta.split(" [")[1].rstrip("]").split(" to "))
         self.assertTrue(-1050 <= low <= high <= -950, delta)  # within the arms' median ranges
-        self.assertTrue(used[29].startswith("+0.0 pp ["), used[29])
-        self.assertTrue(used[30].startswith("-1,000 (-49.4%) ["), used[30])
-        for cell in used[31:33]:  # cost-weighted median and per-success deltas: -50 of 196.25
+        self.assertTrue(used[31].startswith("+0.0 pp ["), used[31])
+        self.assertTrue(used[32].startswith("-1,000 (-49.4%) ["), used[32])
+        for cell in used[33:37]:  # cost-weighted median and per-success deltas: -50 of 196.25
             self.assertTrue(cell.startswith("-50 (-25.5%) ["), cell)
             low, high = (float(x.replace(",", "")) for x in cell.split(" [")[1].rstrip("]").split(" to "))
             self.assertTrue(-52.5 <= low <= high <= -47.5, cell)
-        self.assertEqual(used[33], "fewer tokens per success when used |")
-        self.assertEqual(rows[("neon", "used")][33], "inconclusive: an arm has no jobs |")
-        self.assertIn("Rates used: agent astra: cached x0.05, output excluded (OpenAI API pricing", text)
+        self.assertEqual(used[37], "fewer tokens per success when used |")
+        self.assertEqual(rows[("neon", "used")][37], "inconclusive: an arm has no jobs |")
+        self.assertIn("Rates used: agent astra: cached x0.05, output x5 in incl.-output figures (OpenAI API pricing", text)
 
     def test_cost_sensitivity_flags_a_flip(self):
         # Used: 200 uncached, nothing cached. Not used: 100 uncached + 600 cached. At cached 0.05 and 0.10
@@ -544,8 +564,8 @@ class StratifiedRolloutTests(unittest.TestCase):
                                        if 'T06:0' not in line or 'T06:05' in line))
         text = self.report()
         row = next(line.split(" | ") for line in text.splitlines() if line.startswith("| 1 | — | 2026-12-17T06:00:00Z | implementation | astra | used"))
-        self.assertTrue(row[22].endswith("[n<6]"), row[22])
-        self.assertEqual(row[33], "inconclusive: under 6 jobs with tokens and outcome in an arm |")
+        self.assertTrue(row[24].endswith("[n<6]"), row[24])
+        self.assertEqual(row[37], "inconclusive: under 6 jobs with tokens and outcome in an arm |")
 
 
 class LockWaitTests(unittest.TestCase):

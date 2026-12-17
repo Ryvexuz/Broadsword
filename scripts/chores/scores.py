@@ -154,6 +154,7 @@ _WEIGHTED = "_weighted_tokens"
 _RATE = "_rate"
 # Cost-weighted tokens at each _rates.SENSITIVITY cached weight (Codex and Gemini rows re-rated, others as is).
 _SENSITIVE = "_weighted_sensitivity"
+_WEIGHTED_OUT = "_weighted_with_output"  # cost-weighted tokens plus output x the rate's output weight
 
 
 def _with_weights(rows: list[dict[str, Any]], table: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -166,7 +167,8 @@ def _with_weights(rows: list[dict[str, Any]], table: list[dict[str, Any]]) -> li
         value = _rates.weighted(_scored(row), entry)
         sensitive = {rate: (_rates.weighted(_scored(row), dict(entry, cached=rate)) if _rates.resensitive(entry)
                             else value) for rate in _rates.SENSITIVITY}
-        out.append(dict(row, **{_WEIGHTED: value, _RATE: entry, _SENSITIVE: sensitive}))
+        out.append(dict(row, **{_WEIGHTED: value, _RATE: entry, _SENSITIVE: sensitive,
+                                _WEIGHTED_OUT: _rates.weighted(_scored(row), entry, output=True)}))
     return out
 
 
@@ -177,9 +179,11 @@ def _weight_note(jobs: list[dict[str, Any]]) -> str:
         if row.get(_RATE) is not None:
             used.setdefault(id(row[_RATE]), row[_RATE])
     missing = sum(1 for r in jobs if r.get(_WEIGHTED) is None)
-    text = ("Cost-weighted tokens are uncached input + cache writes x write rate + cached input x cached rate "
-            "(+ output x output rate where a rate gives one; by default output is excluded and has its own "
-            "column), in base-input-token units per model, from the same counts as the token columns: "
+    text = ("Cost-weighted tokens are uncached input + cache writes x write rate + cached input x cached rate, "
+            "in base-input-token units per model; output is excluded there and has its own column. "
+            "Cost-weighted incl. output adds output x the rate's output weight (the provider's output/input "
+            "price ratio: x5 for Opus/Sonnet 5.5, Gemini 4 and gpt-6.3-astra by default; the rates option "
+            "key output overrides it), and is — for rates without one. Both come from the same counts as the token columns: "
             "transcript_tokens on agy (Neon) rows that carry it (whole swarm), else tokens. Claude cache writes (tok_cache_write) are part of input and are weighted "
             "separately; rows without the field keep them at weight 1. Compare cost-weighted figures within "
             "one agent only: rates differ by provider. Rates used: "
@@ -188,6 +192,10 @@ def _weight_note(jobs: list[dict[str, Any]]) -> str:
         text += (f" {missing} job(s) have no cost-weighted value (no matching rate, no valid input and cached "
                  "counts, or a Dec 15-16 row whose input does not include cached input); rates and defaults are in scripts/chores/_rates.py and the rates option overrides "
                  "them.")
+    partial = sum(1 for r in jobs if r.get(_WEIGHTED) is not None and r.get(_WEIGHTED_OUT) is None)
+    if partial:
+        text += (f" {partial} job(s) have no cost-weighted incl. output value (their rate has no output ratio, "
+                 "or the row has no output count).")
     return text
 
 
@@ -262,13 +270,16 @@ _MEASURES: list[tuple[str, Callable[[dict[str, Any]], Any], str]] = [
     ("model_calls", lambda r: r.get("model_calls"), ",.1f"), ("tool_calls", lambda r: r.get("tool_calls"), ",.1f"),
     ("lock_wait_s", lambda r: r.get(_LOCK), ",.1f"),
     ("weighted", lambda r: r.get(_WEIGHTED), ",.0f"),
+    ("weighted_out", lambda r: r.get(_WEIGHTED_OUT), ",.0f"),
     ("lead_tokens", _tokens, ",.0f")]
 _FORMATS = ({name: fmt for name, _, fmt in _MEASURES}
-            | {"success": ".1%", "per_success": ",.0f", "weighted_per_success": ",.0f"})
-_COLUMNS = ([name for name, _, _ in _MEASURES if name not in ("weighted", "lead_tokens")]
-            + ["success", "per_success", "weighted", "weighted_per_success", "lead_tokens"])
+            | {"success": ".1%", "per_success": ",.0f", "weighted_per_success": ",.0f",
+               "weighted_out_per_success": ",.0f"})
+_COLUMNS = ([name for name, _, _ in _MEASURES if name not in ("weighted", "weighted_out", "lead_tokens")]
+            + ["success", "per_success", "weighted", "weighted_per_success", "weighted_out",
+               "weighted_out_per_success", "lead_tokens"])
 _DELTAS = ["tokens", "uncached", "turns", "wall_s", "model_calls", "tool_calls", "lock_wait_s", "success",
-           "per_success", "weighted", "weighted_per_success"]
+           "per_success", "weighted", "weighted_per_success", "weighted_out", "weighted_out_per_success"]
 # Per-job behaviour counts (MS0c rows; definitions in _behavior.py): name, value of one row, heading.
 _BEHAVIOR: list[tuple[str, Callable[[dict[str, Any]], Any], str]] = [
     *((name, (lambda key: lambda r: (r.get("behavior") or {}).get(key))(name), head) for name, head in (
@@ -327,6 +338,8 @@ def _summary(rows: list[dict[str, Any]]) -> dict[str, _Measure]:
     result["per_success"] = _Measure(_per_success(pairs), bootstrap(_per_success, pairs), pairs)
     pairs = _pairs(rows, lambda r: r.get(_WEIGHTED))
     result["weighted_per_success"] = _Measure(_per_success(pairs), bootstrap(_per_success, pairs), pairs)
+    pairs = _pairs(rows, lambda r: r.get(_WEIGHTED_OUT))
+    result["weighted_out_per_success"] = _Measure(_per_success(pairs), bootstrap(_per_success, pairs), pairs)
     return result
 
 
@@ -352,7 +365,7 @@ def _difference(name: str, used: dict[str, _Measure], other: dict[str, _Measure]
         if span is None:
             return "—", None
         return f"{gap * 100:+.1f} pp [{span[0] * 100:+.1f} to {span[1] * 100:+.1f}]", span
-    if name in ("per_success", "weighted_per_success"):
+    if name in ("per_success", "weighted_per_success", "weighted_out_per_success"):
         span = bootstrap(_per_success_gap, a.sample, b.sample)
     else:
         span = bootstrap(_median_gap, a.sample, b.sample)
@@ -482,6 +495,7 @@ def _stratum(row: dict[str, Any]) -> tuple[str, str]:
 _MEDIAN_HEADS = ("Median tokens | Median uncached | Median cached | Median output | Median turns "
                  "| Median wall (s) | Median model requests | Median tool calls | Median lock wait (s) "
                  "| Success | Tokens per success | Median cost-weighted tokens | Cost-weighted tokens per success "
+                 "| Median cost-weighted incl. output | Cost-weighted incl. output per success "
                  "| Median lead-only tokens")
 _MEASURE_NOTE = ("Model requests are model_calls (Claude assistant messages, agy planner steps, Codex "
                  "rollout requests) and tool calls are tool_calls, both from the job's transcript; use them "
@@ -660,7 +674,8 @@ def _staged(run: Run, repo: Location, stages: Any, rows: list[dict[str, Any]],
              _RANGES, "",
              f"| Stage | Commit | Landed | Chore | Agent | Group | Jobs | Adoption | {_MEDIAN_HEADS} | Δ tokens "
              "| Δ uncached | Δ turns | Δ wall (s) | Δ model requests | Δ tool calls | Δ lock wait (s) | Δ success "
-             "| Δ tokens per success | Δ cost-weighted tokens | Δ cost-weighted per success | Read |",
+             "| Δ tokens per success | Δ cost-weighted tokens | Δ cost-weighted per success "
+             "| Δ cost-weighted incl. output | Δ cost-weighted incl. output per success | Read |",
              "|---|---|---|---|---|---|---:|---:|" + "---:|" * len(_COLUMNS) + "---:|" * len(_DELTAS) + "---|"]
     behaviour = ["", "### Staged rollout: behaviour per job", "", _BEHAVIOR_NOTE, "",
                  f"| Stage | Chore | Agent | Group | Jobs with counts | {_BEHAVIOR_HEADS} |",
@@ -746,8 +761,9 @@ def _staged(run: Run, repo: Location, stages: Any, rows: list[dict[str, Any]],
         "tokens per success and a plain reading; an unresolvable commit shows as pending.",
         rates="Cost-weighted token rates (Window and Staged rollout): a JSON list, or an object with a rates "
         "list, inline or in a file. Each rate has model (prefix) and/or agent, cached (weight of cached "
-        "input, such as 0.05), optional cache_write and output weights, and source. They take precedence "
-        "over the defaults in scripts/chores/_rates.py.",
+        "input, such as 0.05), optional cache_write and output weights, and source. output is the output/input "
+        "price ratio used only by the incl.-output figures. They take precedence over the defaults in "
+        "scripts/chores/_rates.py.",
         log_dir=LOG_HELP)
 def scoreboard(*, target: Location | None = None, repo: Location = ".",
                landed: dict[str, str] | Location | None = None, output: Location = REVIEW + "/feed/scoreboard.md",
