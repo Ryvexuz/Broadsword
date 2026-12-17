@@ -36,6 +36,7 @@ pub(super) fn python_command(cfg: &Config, project_dir: &Path, script: &str) -> 
     if scrub::is_forge_project("", project_dir) {
         scrub::apply_forge_env(&mut c, cfg);
     }
+    c.env("CARGO_TARGET_DIR", cfg.cargo_target());
     c.args(["-I", "-B", script]).current_dir(project_dir);
     c
 }

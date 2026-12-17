@@ -12,6 +12,8 @@ use std::time::{Duration, SystemTime};
 #[derive(Debug, Default)]
 pub struct Report {
     pub sweep_note: String,
+    /// List only. These are outside cargo-sweep's remit, even when idle.
+    pub private_targets: Vec<PathBuf>,
     /// True only if `cargo sweep` really ran on the build folder; false when it was skipped, missing or failed (the note says which).
     pub swept: bool,
     pub deleted: Vec<(PathBuf, u64)>,
@@ -143,6 +145,28 @@ fn reject_link(md: &fs::Metadata) -> std::io::Result<()> {
         return Err(std::io::Error::other("linked cleanup path"));
     }
     Ok(())
+}
+
+/// Discover both worktree targets and older hand-selected bs-target-* caches.
+/// Do not traverse them, probe their locks, or feed them to deletion code.
+fn private_targets(cache: &Path) -> Vec<PathBuf> {
+    let mut targets = Vec::new();
+    if let Ok(entries) = fs::read_dir(cache) {
+        for entry in entries.flatten() {
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("bs-target-")
+                && entry
+                    .metadata()
+                    .is_ok_and(|m| m.is_dir() && reject_link(&m).is_ok())
+            {
+                targets.push(entry.path());
+            }
+        }
+    }
+    targets.sort();
+    targets
 }
 
 // Direct Cargo invocations lock the profile directory, including custom profiles
@@ -326,6 +350,9 @@ pub fn cleanup_pass_in(
 ) -> Report {
     let mut r = Report {
         free_before: free(),
+        private_targets: crate::cargo_target::cache_root()
+            .map(|cache| private_targets(&cache))
+            .unwrap_or_default(),
         ..Default::default()
     };
     (r.sweep_note, r.swept) = if run_sweep {
@@ -390,6 +417,9 @@ pub fn cleanup_pass_in(
 
 pub fn print_report(r: &Report) {
     println!("{}", r.sweep_note);
+    for path in &r.private_targets {
+        println!("private Cargo target (list only): {}", path.display());
+    }
     for (p, s) in &r.deleted {
         println!("deleted {} ({} bytes)", p.display(), s);
     }

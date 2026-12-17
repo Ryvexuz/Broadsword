@@ -517,6 +517,13 @@ class Bootstrap(Base):
 
 
 class Refusals(Base):
+    def test_refused_in_a_run_with_a_private_worktree_target(self):
+        code, out = self.go({"CARGO_TARGET_DIR": str(self.tmp / "private"),
+                             "BROADSWORD_RUN_HOLDS_BUILD_LOCK": "job-1:123"})
+        self.assertEqual(code, 2, out)
+        self.assertIn("holds the build lock", out)
+        self.assertEqual(list((self.root / "scratch").iterdir()), [])
+
     def test_refused_when_cargo_target_dir_is_the_shared_build_folder_a_job_sets(self):
         n, t = doc("python -I check.py")
         self.make_repo({n: t, "check.py": "print('ok')\n"})
@@ -533,7 +540,7 @@ class Refusals(Base):
         self.assertEqual(list((self.root / "scratch").iterdir()), [])
 
     def test_refused_in_a_worktree_whose_job_got_the_main_checkouts_shared_build_folder(self):
-        # job.rs gives a job in a worktree the MAIN root's build folder, not the worktree's own
+        # A worktree can opt back into the MAIN root's build folder.
         n, t = doc("python -I check.py")
         self.repo.mkdir()
         git(self.repo, "init", "-q", "-b", "main")

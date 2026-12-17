@@ -67,6 +67,8 @@ impl Root {
         Command::new(exe)
             .args(args)
             .current_dir(&self.dir)
+            // The repair fixture builds its own "broadsword" and must never replace the test driver.
+            .env_remove("CARGO_TARGET_DIR")
             .stdin(Stdio::null())
             .output()
             .unwrap()

@@ -2,8 +2,13 @@ use super::*;
 
 // ---- handlers ---------------------------------------------------------------------------
 
+fn build_disk(cfg: &Config) -> Result<sys::Disk, String> {
+    let root = crate::cargo_target::cache_root().unwrap_or_else(|| cfg.root.clone());
+    crate::cargo_target::disk(&cfg.root, &root)
+}
+
 fn free_now(cfg: &Config) -> u64 {
-    sys::disk(&cfg.root).map(|d| d.free).unwrap_or_else(|e| {
+    build_disk(cfg).map(|d| d.free).unwrap_or_else(|e| {
         eprintln!("disk check failed: {e}");
         0
     })
@@ -18,7 +23,7 @@ fn flag(ok: bool) -> &'static str {
 }
 
 pub(super) fn cmd_status(cfg: &Config) -> crate::error::Result<()> {
-    let d = sys::disk(&cfg.root).map_err(Error::Sys)?;
+    let d = build_disk(cfg).map_err(Error::Sys)?;
     let memory = sys::ram_status().map_err(Error::Sys)?;
     let cpu = sys::cpu_percent(Duration::from_secs(1)).map_err(Error::Sys)?;
     println!(

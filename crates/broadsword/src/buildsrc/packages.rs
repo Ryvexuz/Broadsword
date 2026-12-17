@@ -87,6 +87,7 @@ pub fn parse_bins(metadata: &str) -> Result<Vec<(String, Vec<String>)>, String> 
 pub fn cargo(cfg: &Config) -> Command {
     let mut c = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
     crate::scrub::apply(&mut c, cfg);
+    c.env("CARGO_TARGET_DIR", cfg.cargo_target());
     c
 }
 

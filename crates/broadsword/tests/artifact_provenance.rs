@@ -122,8 +122,10 @@ impl SandboxRoot {
     }
 
     fn cmd(&self, args: &[&str]) -> Command {
+        // These regressions deliberately exercise two checkouts sharing a target.
         let mut c = Command::new(bin());
-        c.args(args)
+        c.env("CARGO_TARGET_DIR", self.dir.join("build"))
+            .args(args)
             .current_dir(&self.dir)
             .env_remove("BROADSWORD_INTERNAL_TEST_BUILD_SYNC_GATE_FILE")
             .env_remove("BROADSWORD_RUN_HOLDS_BUILD_LOCK")

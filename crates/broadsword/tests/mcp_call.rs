@@ -93,6 +93,7 @@ impl Server {
     /// `envs` are added to the server's environment (the test process's own stays).
     fn start_env(root: Root, envs: &[(&str, &str)]) -> Server {
         let mut child = Command::new(bin())
+            .env_remove("CARGO_TARGET_DIR")
             .arg("mcp")
             .envs(envs.iter().copied())
             .env_remove("OPENAI_API_KEY")
@@ -637,6 +638,7 @@ fn the_pause_hook_lets_read_only_mcp_tools_through() {
     .unwrap();
     let hook = |tool: &str| {
         let mut c = Command::new(bin())
+            .env_remove("CARGO_TARGET_DIR")
             .args(["hook", "pre-tool"])
             .current_dir(&root.dir)
             .stdin(Stdio::piped())
@@ -863,6 +865,7 @@ fn main() {
     )
     .unwrap();
     let build = Command::new(bin())
+        .env_remove("CARGO_TARGET_DIR")
         .args(["build", "p"])
         .current_dir(&dir)
         .output()
@@ -910,6 +913,7 @@ fn main() {
             assert_eq!(exit_code(&reply), "0", "{}", text(&reply));
         } else {
             let output = Command::new(bin())
+                .env_remove("CARGO_TARGET_DIR")
                 .args(["run", "p", "--"])
                 .args(&args)
                 .current_dir(&dir)
@@ -947,6 +951,7 @@ fn main() {
     } else {
         let invoke = |args: &[&str]| {
             let output = Command::new(bin())
+                .env_remove("CARGO_TARGET_DIR")
                 .args(["run", "p", "--"])
                 .args(args)
                 .current_dir(&dir)
@@ -1352,6 +1357,7 @@ mod input_parity {
         let root = Root::new("input-parity", 128);
         root.project("p", PASSING, false);
         let out = Command::new(bin())
+            .env_remove("CARGO_TARGET_DIR")
             .args(cli)
             .current_dir(&root.dir)
             .output()

@@ -176,6 +176,9 @@ pub fn prepare_for_run(
             lines.extend(manifests);
             lines
         }
+        Err(e) if cfg.private_target.is_some() => vec![format!(
+            "build source: private target, packages could not be listed: {e}"
+        )],
         Err(e) => {
             // The packages cannot be listed (a broken Cargo.toml the command may be there to repair), but whatever the command
             // builds must still never be installable: note every package name still findable, else mark the whole folder.
@@ -420,6 +423,25 @@ fn prepare_packages(
     as_run: bool,
 ) -> Result<Prepared, String> {
     let packages: Vec<String> = targets.iter().map(|(p, _)| p.clone()).collect();
+    // A path chosen by the caller or under the user's cache is never
+    // authority to clean files or vouch for an installed main binary.
+    // Check the real output directory, including pre-existing raw builds.
+    if let Some(target) = &cfg.private_target {
+        for (pkg, bins) in &targets {
+            if let Some(hit) = provenance::inspect_package_artifacts(cfg, dir, pkg, bins) {
+                return Err(format!(
+                    "artifact provenance mismatch for `{pkg}` in {}: {} `{}`. Select a fresh CARGO_TARGET_DIR. Private target {} was left intact",
+                    hit.artifact.display(), hit.kind, hit.foreign_path, target.display()
+                ));
+            }
+        }
+        return Ok(Prepared {
+            lines: vec![format!(
+                "build source: {source} (packages: {})",
+                packages.join(", ")
+            )],
+        });
+    }
     let bins_of_pkg = |p: &str| -> &[String] {
         targets
             .iter()
@@ -548,6 +570,12 @@ pub fn clean_contaminated_packages(
 ) -> Result<Vec<String>, String> {
     if pkgs.is_empty() {
         return Ok(Vec::new());
+    }
+    if let Some(target) = &cfg.private_target {
+        return Err(format!(
+            "contaminated test artifacts in private target {}. Select a fresh CARGO_TARGET_DIR",
+            target.display()
+        ));
     }
     let targets = bins_of(cfg, dir)?;
     let mains = mains_with_packages(cfg)?;

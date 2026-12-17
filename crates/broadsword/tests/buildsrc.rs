@@ -444,8 +444,10 @@ impl Root {
     }
 
     fn cmd(&self, args: &[&str]) -> Command {
+        // These regressions deliberately exercise two checkouts sharing a target.
         let mut c = Command::new(bin());
-        c.args(args)
+        c.env("CARGO_TARGET_DIR", self.dir.join("build"))
+            .args(args)
             .current_dir(&self.dir)
             .env_remove(SYNC_GATE)
             .env_remove(RUN_MARKER)
@@ -576,6 +578,122 @@ fn finish(mut c: Child, secs: u64) -> i32 {
 }
 
 // ---- --task builds the worktree's code; main afterwards gives main's ------------------------
+
+#[test]
+fn task_targets_survive_other_builds_and_cleanup_without_claiming_main() {
+    let r = Root::new("private", 120);
+    let a = r.task("a", "MARK-a");
+    let b = r.task("b", "MARK-b");
+    let home = r.dir.join("home with spaces");
+    fs::create_dir_all(&home).unwrap();
+    let cmd = |args: &[&str]| {
+        let mut c = r.cmd(args);
+        support::worktree_cache(&mut c, &home);
+        c
+    };
+    let run = |c: &mut Command| {
+        let out = c.output().unwrap();
+        assert!(out.status.success(), "{c:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let check = |task: &str| {
+        let before = r.job_records();
+        let text = run(&mut cmd(&["check", "proj", "--task", task]));
+        assert!(text.contains("test: ok"), "{text}");
+        let after = r.job_records();
+        let record = after.iter().find(|p| !before.contains(p)).unwrap();
+        let record = broadsword::record::load(record).unwrap();
+        let target = PathBuf::from(record.get("cargo_target_dir"));
+        assert_eq!(target.parent().unwrap(), home.join(".cache"));
+        assert!(target
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("bs-target-"));
+        let log = fs::read_to_string(record.get("log")).unwrap();
+        assert!(log.contains(&format!("cargo target: {}", target.display())));
+        assert!(log.contains("build lock: released"), "{log}");
+        assert!(!r.worktree(task).join("target").exists());
+        target
+    };
+    let probe = |target: &Path| {
+        run(&mut Command::new(
+            target
+                .join("debug")
+                .join(format!("markprobe{}", std::env::consts::EXE_SUFFIX)),
+        ))
+    };
+    run(&mut cmd(&["build", "proj"]));
+    let first = check(&a);
+    let second = check(&b);
+    assert_ne!(first, second);
+    assert_eq!(first, check(&a));
+    assert_eq!(probe(&first), "MARK-a");
+    assert_eq!(probe(&second), "MARK-b");
+    assert_eq!(r.probe(), "MARK-main");
+    assert_eq!(r.note().as_deref(), Some("projects/proj"));
+    assert_eq!(r.bin_note().as_deref(), Some("projects/proj"));
+
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(r.dir.join("state/build.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    let report = run(&mut cmd(&["cleanup"]));
+    assert!(
+        report.contains("cargo-sweep skipped (build lock"),
+        "{report}"
+    );
+    lock.unlock().unwrap();
+    for target in [&first, &second] {
+        assert!(
+            report.contains(&format!(
+                "private Cargo target (list only): {}",
+                target.display()
+            )),
+            "{report}"
+        );
+    }
+    let report = run(&mut cmd(&["cleanup"]));
+    assert!(report.contains("free space:"), "{report}");
+    assert_eq!(probe(&first), "MARK-a");
+    assert_eq!(probe(&second), "MARK-b");
+
+    let custom = r.dir.join("outside main");
+    run(cmd(&["build", "proj", "--task", &a]).env("CARGO_TARGET_DIR", &custom));
+    assert_eq!(probe(&custom), "MARK-a");
+    // A caller can point two jobs at the same private path. Foreign artifacts
+    // must still be detected, without authorizing a clean of the caller's files.
+    let mixed = cmd(&["build", "proj", "--task", &b])
+        .env("CARGO_TARGET_DIR", &custom)
+        .output()
+        .unwrap();
+    assert_eq!(mixed.status.code(), Some(1), "{mixed:?}");
+    assert!(
+        String::from_utf8_lossy(&mixed.stderr).contains("artifact provenance mismatch"),
+        "{mixed:?}"
+    );
+    assert_eq!(probe(&custom), "MARK-a");
+    let flag = r.dir.join("flag target");
+    run(cmd(&[
+        "run",
+        "proj",
+        "--task",
+        &b,
+        "--",
+        "cargo",
+        "build",
+        "--offline",
+        "-j1",
+        "--target-dir",
+        flag.to_str().unwrap(),
+    ])
+    .env("CARGO_TARGET_DIR", &custom));
+    assert_eq!(probe(&flag), "MARK-b");
+    assert_eq!(probe(&custom), "MARK-a");
+    assert_eq!(r.probe(), "MARK-main");
+}
 
 #[test]
 fn task_builds_the_worktrees_code_and_main_afterwards_is_not_stale() {
@@ -3106,6 +3224,7 @@ fn mcp_check_with_task_builds_and_tests_the_worktree() {
     let t1 = r.task("a", "MARK-t1");
     r.ok(&["build", "proj"]); // main first, so the call below has to clean
     let mut child = Command::new(bin())
+        .env("CARGO_TARGET_DIR", r.dir.join("build"))
         .arg("mcp")
         .current_dir(&r.dir)
         .stdin(Stdio::piped())

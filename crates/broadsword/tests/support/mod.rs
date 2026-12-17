@@ -73,6 +73,19 @@ pub fn bin() -> &'static str {
     )
 }
 
+/// Keep automatic worktree targets inside the sandbox, using the actual toolchain.
+#[allow(dead_code)]
+pub fn worktree_cache(cmd: &mut std::process::Command, home: &std::path::Path) {
+    cmd.env_remove("CARGO_TARGET_DIR")
+        .env("HOME", home)
+        .env("USERPROFILE", home);
+    for (key, folder) in [("CARGO_HOME", ".cargo"), ("RUSTUP_HOME", ".rustup")] {
+        if std::env::var_os(key).is_none() {
+            cmd.env(key, std::env::home_dir().unwrap().join(folder));
+        }
+    }
+}
+
 /// `config` without the key `missing`, for the "a required key is missing" tests. Panics if `Config::TEST_DEFAULTS` lacks it.
 #[allow(dead_code)]
 pub fn config_without(missing: &str) -> String {
