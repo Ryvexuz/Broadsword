@@ -1327,6 +1327,37 @@ fn empty_parent_cleanup_never_removes_a_junction() {
     fs::remove_dir(&link).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn empty_parent_cleanup_never_removes_a_symlink() {
+    let r = Root::new("symlink");
+    let ext = r.dir.join("scratch").join("elsewhere");
+    fs::create_dir_all(&ext).unwrap();
+    fs::write(ext.join("keep.txt"), "mine\n").unwrap();
+    fs::create_dir_all(r.dir.join("worktrees")).unwrap();
+    let link = r.dir.join("worktrees/p");
+    std::os::unix::fs::symlink(&ext, &link).unwrap();
+    let id = r.started("src");
+    let o = r.run(&["task", "done", &id]);
+    assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
+    assert!(!ext.join(&id).exists(), "the worktree was removed");
+    assert!(
+        !link.join(&id).exists(),
+        "the worktree is gone through the symlink too"
+    );
+    assert!(
+        fs::symlink_metadata(&link)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false),
+        "the symlink itself must stay"
+    );
+    assert_eq!(
+        fs::read_to_string(ext.join("keep.txt")).unwrap().trim(),
+        "mine"
+    );
+    fs::remove_file(&link).unwrap();
+}
+
 // ---- MCP ---------------------------------------------------------------------------------
 
 fn mcp_call(r: &Root, name: &str, args: &str) -> (bool, String, i64) {
