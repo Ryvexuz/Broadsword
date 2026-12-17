@@ -458,11 +458,59 @@ def exit_code_of(result: dict) -> int | None:
     return None
 
 
+_ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+_ACTIONS_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z ?")
+_PY_FAIL_HEAD_RE = re.compile(r"^(FAIL|ERROR):\s+(\S+)\s+\(([^)]+)\)\s*$")
+_RUST_FAIL_LINE_RE = re.compile(r"^test (.+?) \.\.\. FAILED$")
+_RUST_COMPILE_ERR_RE = re.compile(r"^error\[(E\d+)\]:\s*(.*)$")
+
+
+def capture_failure_headings(text: str, *, max_headings: int = 64) -> list[dict[str, object]]:
+    """Extract failing test IDs and compiler errors with 1-based normalized line numbers before truncation."""
+    cleaned = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "")
+    headings: list[dict[str, object]] = []
+    seen: set[tuple[str, int]] = set()
+    for lineno, raw_line in enumerate(cleaned.splitlines(), 1):
+        line = _ACTIONS_TS_RE.sub("", _ANSI_RE.sub("", raw_line))
+        tid: str | None = None
+        if m := _PY_FAIL_HEAD_RE.match(line):
+            tid = f"{m.group(2)} ({m.group(3)})"
+        elif m := _RUST_FAIL_LINE_RE.match(line):
+            tid = m.group(1).strip()
+        elif m := _RUST_COMPILE_ERR_RE.match(line):
+            tid = f"error[{m.group(1)}]"
+        if tid is not None and (tid, lineno) not in seen:
+            seen.add((tid, lineno))
+            headings.append({"id": tid, "line": lineno, "heading": line.strip()})
+            if len(headings) >= max_headings:
+                break
+    return headings
+
+
 def truncate_tail(text: str, limit: int) -> str:
     """Keep the last `limit` characters and say so."""
     if limit <= 0 or len(text) <= limit:
         return text
     return f"[tool result truncated: only the last {limit} of {len(text)} characters are shown]\n" + text[-limit:]
+
+
+def truncate_tail_with_headings(
+    text: str,
+    limit: int,
+    *,
+    capture_headings: bool = False,
+    max_headings: int = 64,
+) -> str:
+    """Opt-in helper: preserve failure headings/IDs from full text before `truncate_tail`."""
+    tail = truncate_tail(text, limit)
+    if not capture_headings or limit <= 0 or len(text) <= limit:
+        return tail
+    headings = capture_failure_headings(text, max_headings=max_headings)
+    if not headings:
+        return tail
+    lines = [f"[failure headings captured before truncation: {len(headings)}]"]
+    lines.extend(f"L{h['line']}: {h['heading']}" for h in headings)
+    return "\n".join(lines) + "\n" + tail
 
 
 def preview(text: str, head: int = 5, tail: int = 5) -> str:
@@ -835,7 +883,14 @@ def run_tool_call(args, server: McpServer, allowed: set[str], run: Run, messages
     run.events.append(event)
     text = redact(text)
     event["result"] = text
-    messages.append({"role": "tool", "tool_call_id": call_id, "content": truncate_tail(text, args.max_tool_chars)})
+    if getattr(args, "capture_failure_headings", False):
+        headings = capture_failure_headings(text)
+        if headings:
+            event["failure_headings"] = headings
+        content = truncate_tail_with_headings(text, args.max_tool_chars, capture_headings=True)
+    else:
+        content = truncate_tail(text, args.max_tool_chars)
+    messages.append({"role": "tool", "tool_call_id": call_id, "content": content})
 
 
 # ---- main -------------------------------------------------------------------------------------
@@ -859,6 +914,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--root", help="project root (default: found by walking up from the current folder to broadsword.toml)")
     p.add_argument("--max-turns", type=int, default=8, help="most model calls before stopping (default 8)")
     p.add_argument("--max-tool-chars", type=int, default=20000, help="a tool result longer than this is cut to its tail before the model sees it (default 20000)")
+    p.add_argument("--capture-failure-headings", action="store_true", help="opt-in: capture failure headings and line references before truncating long tool results")
     p.add_argument("--timeout", type=float, default=120.0, help="seconds to wait for one API response (default 120)")
     p.add_argument("--mcp-timeout", type=float, help="optional seconds to wait for a tool call (default unlimited)")
     p.add_argument("--backoff", type=float, default=1.0, help="base seconds before a retry of HTTP 429/5xx when there is no Retry-After (doubles each time; default 1)")

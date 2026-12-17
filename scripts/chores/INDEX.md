@@ -441,3 +441,25 @@ Executable `scripts/chores/bin/scoreboard`
 | `landed` | `dict[str, str] \| Location \| None` | `None` | Override chore types with ISO dates or timestamps in a JSON object or JSON file. |
 | `output` | `Location` | `'~/Desktop/Broadsword/review/feed/scoreboard.md'` | Markdown destination. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
+
+## failure_summary
+
+Index test outcomes, coverage, suites, and failure line references from CI or local test output.
+
+Outcome/coverage counts, failing test IDs with normalized 1-based line references, and full test.failure_summary JSON written to log_path. Read-only and opt-in.
+
+CLI `python -m scripts.chores.failure_summary`
+
+| Argument | Type | Default | Meaning |
+|---|---|---|---|
+| `path` | `Location` | `required` | CI/test log file (.log, .txt, .gz) or '-' for stdin. |
+| `exit_status` | `int \| None` | `None` | Optional process exit status to cross-check against parsed evidence. |
+| `expected_suites` | `Sequence[str]` | `()` | Optional expected suite names (e.g. 'unittests src/lib.rs'). |
+| `truncated` | `bool` | `False` | Whether transport truncation occurred before parsing. |
+| `job` | `str \| None` | `None` | Optional CI job identifier or name. |
+| `lane` | `str \| None` | `None` | Optional lane identifier (e.g. build-test, python-scripts). |
+| `project` | `str \| None` | `None` | Optional project name for provenance metadata. |
+| `revision` | `str \| None` | `None` | Optional Git SHA or revision. |
+| `run_id` | `str \| None` | `None` | Optional CI/local run identifier. |
+| `attempt` | `int \| None` | `None` | Optional attempt number. |
+| `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
