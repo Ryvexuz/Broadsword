@@ -35,7 +35,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: Ryvexuz/forge
-          ref: df455b8bacc5380efa208ff85316b185e300b53e
+          ref: 90ff0e6f417f0d8a4cf0b81efe9efb971d927de1
           path: projects/forge
           fetch-depth: 0
           persist-credentials: false
@@ -65,7 +65,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           repository: Ryvexuz/forge
-          ref: df455b8bacc5380efa208ff85316b185e300b53e
+          ref: 90ff0e6f417f0d8a4cf0b81efe9efb971d927de1
           path: projects/forge
           fetch-depth: 0
           persist-credentials: false

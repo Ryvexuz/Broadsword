@@ -69,6 +69,6 @@ Recorded from Lazlo's decisions in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 - **Rebuild `tools/vkval` from pinned source.** Done (root `9f3aa7c`).
 - **OCIO color bridge (owner: Astra).** Done (root `8b9a92b` + forge `df455b8b`; `/opt` placeholders kept).
-- **OS-decoder codec path.** Design approved (`review/backlog-wave/CODEC-design.md`, not in git); WP-2 codec layer in review on forge PR #9; removals await Lazlo. Patent-encumbered codecs stay off in bundled SDKs; OS/GPU decoders first (VA-API, NVDEC, Windows Media Foundation), with royalty-free formats (AV1, VP9, Opus, FLAC) as the fallback, and possibly Cisco's prebuilt OpenH264.
+- **OS-decoder codec path.** Design approved (`review/backlog-wave/CODEC-design.md`, not in git); WP-2 codec layer merged (forge `fcfb2243`), WP-F1 NVENC fixtures merged (forge `fb763c3c`) and WP-3 Linux NVDEC backend merged (forge `1ba8ea32`, GAP2-09); removals await Lazlo. Patent-encumbered codecs stay off in bundled SDKs; OS/GPU decoders first (VA-API, NVDEC, Windows Media Foundation), with royalty-free formats (AV1, VP9, Opus, FLAC) as the fallback, and possibly Cisco's prebuilt OpenH264.
 - **Shared SDL3 SDK rebuilt with audio.** Done (no code change).
 - **Linux Studio window via WX3.** Done (forge `c863cc6c`).
