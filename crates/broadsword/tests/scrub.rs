@@ -62,12 +62,6 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     ),
     (
         "sys.rs",
-        "Command::new(\"kill\")",
-        1,
-        "system binary given only a PID (kill_tree); it reads nothing secret from its environment",
-    ),
-    (
-        "sys.rs",
         "Command::new(\"df\")",
         1,
         "system binary querying POSIX filesystem capacity with cleared env",

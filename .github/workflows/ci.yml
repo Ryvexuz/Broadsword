@@ -55,8 +55,9 @@ jobs:
   # No path filters: every suite reads paths across the repo, so none is safe to skip.
   linux:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 45
     steps:
+      # Roadmap evidence in the scripts suite includes tags and ancestor commits in both histories.
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
@@ -68,6 +69,7 @@ jobs:
           path: projects/forge
           fetch-depth: 0
           persist-credentials: false
+      # Keyed on Cargo.lock and rust-toolchain.toml; .cargo/config.toml puts the target dir at build/.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: ". -> build"
@@ -77,87 +79,28 @@ jobs:
           free -m
           nproc
           uname -a
-          cat /proc/sys/kernel/pid_max /proc/sys/kernel/ns_last_pid /proc/sys/fs/file-nr
-          ps -eo pid,ppid,pgid,sid,stat,args | grep -E "PID|Runner|bash|hca"
-      - name: Compile broadsword tests
-        timeout-minutes: 5
-        run: timeout -k 15s 4m cargo test --locked -p broadsword --no-run
-      - name: Test broadsword (setsid + file redirect, full suite)
-        timeout-minutes: 7
-        run: |
-          set +e
-          setsid --wait timeout -k 15s 5m cargo test --locked -p broadsword > "$RUNNER_TEMP/bs.log" 2>&1
-          rc=$?
-          cat "$RUNNER_TEMP/bs.log"
-          echo "=== rc=$rc ==="
-          cat /proc/sys/kernel/ns_last_pid /proc/sys/fs/file-nr
-          df -h .
-          free -m
-          ps -eo pid,ppid,pgid,sid,stat,args | grep -E "PID|Runner|cargo|broadsword|sleep|git"
-          exit "$rc"
-
-  linux-diag-2204:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          fetch-depth: 0
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: ". -> build"
-      - name: Runner diagnostics
-        run: |
-          df -h
-          free -m
-          nproc
-          uname -a
-          cat /proc/sys/kernel/pid_max /proc/sys/kernel/ns_last_pid /proc/sys/fs/file-nr
-          ps -eo pid,ppid,pgid,sid,stat,args | grep -E "PID|Runner|bash|hca"
-      - name: Test broadsword (full suite on ubuntu-22.04)
-        timeout-minutes: 7
-        run: timeout -k 15s 5m cargo test --locked -p broadsword
-
-  linux-diag-2404-serial:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          fetch-depth: 0
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: ". -> build"
-      - name: Compile broadsword tests
-        timeout-minutes: 5
-        run: timeout -k 15s 4m cargo test --locked -p broadsword --no-run
-      - name: Test worktrees (unsplit, serial)
-        timeout-minutes: 3
-        run: timeout -k 10s 2m cargo test --locked -p broadsword --test worktrees -- --test-threads=1
-      - name: Test jobs (unsplit, serial)
-        timeout-minutes: 3
-        run: timeout -k 10s 2m cargo test --locked -p broadsword --test jobs -- --test-threads=1
-      - name: Test buildsrc (unsplit, serial)
-        timeout-minutes: 3
-        run: timeout -k 10s 2m cargo test --locked -p broadsword --test buildsrc -- --test-threads=1
-      - name: Test recovery (unsplit, serial)
-        timeout-minutes: 3
-        run: timeout -k 10s 2m cargo test --locked -p broadsword --test recovery -- --test-threads=1
-      - name: Test tasks (unsplit, serial)
-        timeout-minutes: 3
-        run: timeout -k 10s 2m cargo test --locked -p broadsword --test tasks -- --test-threads=1
-      - name: Check runner state
-        run: |
-          df -h .
-          free -m
-          cat /proc/sys/kernel/ns_last_pid /proc/sys/fs/file-nr
-          ls -la scratch/ 2>/dev/null | head -n 40 || true
-          ps -e | wc -l
-      - name: Test remaining targets (serial)
-        timeout-minutes: 5
-        run: |
-          timeout -k 10s 4m cargo test --locked -p broadsword \
-            --lib --test affected --test artifact_provenance --test checkpoint_secret \
-            --test cli --test deprule --test flake_rerun --test install --test install_other_checkout \
-            --test mcp --test mcp_call --test python_parallel --test scrub --test secrets \
-            --test tools --test wtgit -- --test-threads=1
+          git --version
+          rustc --version
+          cargo --version
+          dpkg-query -W procps || true
+      - name: Format check
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Build
+        run: cargo build --locked --workspace
+      - name: Test broadsword
+        timeout-minutes: 15
+        run: timeout -k 15s 12m cargo test --locked -p broadsword
+      - name: Test broadsword-ui
+        timeout-minutes: 10
+        run: timeout -k 15s 5m cargo test --locked -p broadsword-ui
+      - name: Fetch locked dependencies for offline license checks
+        run: cargo fetch --locked --manifest-path projects/forge/Cargo.toml
+      # -v prints each skipped test with its reason (Windows-only features, missing optional tools).
+      - name: Test scripts
+        timeout-minutes: 15
+        run: timeout -k 15s 10m python3 -I -B -m unittest discover -v -s scripts
+      - name: Test clients
+        timeout-minutes: 10
+        run: timeout -k 15s 8m python3 -I -B -m unittest discover -v -s clients
