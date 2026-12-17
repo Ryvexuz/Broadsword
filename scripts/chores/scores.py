@@ -14,6 +14,7 @@ from typing import Any, NamedTuple
 
 from ._common import ChoreResult, LOG_HELP, Location, Run, cli, header
 from ._ledger import source_hash
+from . import _rates
 from ._ranges import RESAMPLES, SMALL, Range, bootstrap, median_range, rate_difference, wilson
 from .usage import LIVE_TARGET
 from ._reports import REVIEW, Folded, fold, ledger, report
@@ -126,6 +127,44 @@ def _stats(kind: str, landed: str | None, period: str, rows: list[dict[str, Any]
     return f"| {kind} | {landed or '—'} | {period} | {len(rows)} | {seconds} | {total} | {rate} |"
 
 
+# Cost-weighted tokens and the rate used, set on agent job copies (_with_weights; see _rates.py).
+_WEIGHTED = "_weighted_tokens"
+_RATE = "_rate"
+
+
+def _with_weights(rows: list[dict[str, Any]], table: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out = []
+    for row in rows:
+        if not _agent_job(row):
+            out.append(row)
+            continue
+        entry = _rates.match(row, table)
+        out.append(dict(row, **{_WEIGHTED: _rates.weighted(row, entry), _RATE: entry}))
+    return out
+
+
+def _weight_note(jobs: list[dict[str, Any]]) -> str:
+    """How cost-weighted tokens were computed for these jobs, with each rate that matched one."""
+    used: dict[int, dict[str, Any]] = {}
+    for row in jobs:
+        if row.get(_RATE) is not None:
+            used.setdefault(id(row[_RATE]), row[_RATE])
+    missing = sum(1 for r in jobs if r.get(_WEIGHTED) is None)
+    text = ("Cost-weighted tokens are uncached input + cache writes x write rate + cached input x cached rate "
+            "(+ output x output rate where a rate gives one; by default output is excluded and has its own "
+            "column), in base-input-token units per model, from the row's tokens. agy (Neon) rows use "
+            "tokens (the swarm lead's JSON usage), the same source as the raw token columns, not "
+            "transcript_tokens. Claude cache writes (tok_cache_write) are part of input and are weighted "
+            "separately; rows without the field keep them at weight 1. Compare cost-weighted figures within "
+            "one agent only: rates differ by provider. Rates used: "
+            + ("; ".join(_rates.label(e) for e in used.values()) or "none") + ".")
+    if missing:
+        text += (f" {missing} job(s) have no cost-weighted value (no matching rate, or no input and cached "
+                 "counts); rates and defaults are in scripts/chores/_rates.py and the rates option overrides "
+                 "them.")
+    return text
+
+
 # Lock wait joined from bs-cargo and bs-lock rows onto agent job copies (_with_lock_wait).
 _LOCK = "_lock_wait_s"
 _LOCK_TOOLS = re.compile(r"^(?:bs-cargo|bs-lock)$|^python -m scripts\.chores\.(?:suite|cargo|locking|sdk)$"
@@ -194,11 +233,14 @@ _MEASURES: list[tuple[str, Callable[[dict[str, Any]], Any], str]] = [
     ("output", lambda r: (r.get("tokens") or {}).get("output"), ",.0f"),
     ("turns", lambda r: r.get("turns"), ",.1f"), ("wall_s", lambda r: r.get("wall_s"), ",.1f"),
     ("model_calls", lambda r: r.get("model_calls"), ",.1f"), ("tool_calls", lambda r: r.get("tool_calls"), ",.1f"),
-    ("lock_wait_s", lambda r: r.get(_LOCK), ",.1f")]
-_FORMATS = {name: fmt for name, _, fmt in _MEASURES} | {"success": ".1%", "per_success": ",.0f"}
-_COLUMNS = [name for name, _, _ in _MEASURES] + ["success", "per_success"]
+    ("lock_wait_s", lambda r: r.get(_LOCK), ",.1f"),
+    ("weighted", lambda r: r.get(_WEIGHTED), ",.0f")]
+_FORMATS = ({name: fmt for name, _, fmt in _MEASURES}
+            | {"success": ".1%", "per_success": ",.0f", "weighted_per_success": ",.0f"})
+_COLUMNS = ([name for name, _, _ in _MEASURES if name != "weighted"]
+            + ["success", "per_success", "weighted", "weighted_per_success"])
 _DELTAS = ["tokens", "uncached", "turns", "wall_s", "model_calls", "tool_calls", "lock_wait_s", "success",
-           "per_success"]
+           "per_success", "weighted", "weighted_per_success"]
 # Per-job behaviour counts (MS0c rows; definitions in _behavior.py): name, value of one row, heading.
 _BEHAVIOR: list[tuple[str, Callable[[dict[str, Any]], Any], str]] = [
     *((name, (lambda key: lambda r: (r.get("behavior") or {}).get(key))(name), head) for name, head in (
@@ -226,9 +268,9 @@ def _numbers(rows: list[dict[str, Any]], value: Callable[[dict[str, Any]], Any])
     return [v for v in map(value, rows) if isinstance(v, (int, float)) and not isinstance(v, bool)]
 
 
-def _pairs(rows: list[dict[str, Any]]) -> list[tuple[int, bool]]:
+def _pairs(rows: list[dict[str, Any]], value: Callable[[dict[str, Any]], Any] = _tokens) -> list[tuple[Any, bool]]:
     """(tokens, succeeded) of rows with both known: tokens per success uses one set of rows."""
-    return [(t, o) for t, o in ((_tokens(r), _outcome(r)) for r in rows) if t is not None and o is not None]
+    return [(t, o) for t, o in ((value(r), _outcome(r)) for r in rows) if t is not None and o is not None]
 
 
 def _per_success(pairs: list[tuple[int, bool]]) -> float | None:
@@ -255,6 +297,8 @@ def _summary(rows: list[dict[str, Any]]) -> dict[str, _Measure]:
                                  wilson(sum(outcomes), len(outcomes)), outcomes)
     pairs = _pairs(rows)
     result["per_success"] = _Measure(_per_success(pairs), bootstrap(_per_success, pairs), pairs)
+    pairs = _pairs(rows, lambda r: r.get(_WEIGHTED))
+    result["weighted_per_success"] = _Measure(_per_success(pairs), bootstrap(_per_success, pairs), pairs)
     return result
 
 
@@ -280,7 +324,7 @@ def _difference(name: str, used: dict[str, _Measure], other: dict[str, _Measure]
         if span is None:
             return "—", None
         return f"{gap * 100:+.1f} pp [{span[0] * 100:+.1f} to {span[1] * 100:+.1f}]", span
-    if name == "per_success":
+    if name in ("per_success", "weighted_per_success"):
         span = bootstrap(_per_success_gap, a.sample, b.sample)
     else:
         span = bootstrap(_median_gap, a.sample, b.sample)
@@ -359,7 +403,7 @@ def _stratum(row: dict[str, Any]) -> tuple[str, str]:
 
 _MEDIAN_HEADS = ("Median tokens | Median uncached | Median cached | Median output | Median turns "
                  "| Median wall (s) | Median model requests | Median tool calls | Median lock wait (s) "
-                 "| Success | Tokens per success")
+                 "| Success | Tokens per success | Median cost-weighted tokens | Cost-weighted tokens per success")
 _MEASURE_NOTE = ("Model requests are model_calls (Claude assistant messages, agy planner steps, Codex "
                  "rollout requests) and tool calls are tool_calls, both from the job's transcript; use them "
                  "rather than turns, which is the CLI's own count (1 per agy or Codex job).")
@@ -404,6 +448,7 @@ def _window(rows: list[dict[str, Any]], start: datetime | None, end: datetime | 
              "tokens over jobs with both tokens and a known outcome, divided by those jobs' successes. "
              "Rows that pool agents or chore types mix CLIs whose turns differ in meaning.", "",
              _MEASURE_NOTE + " " + _LOCK_NOTE, "",
+             _weight_note(jobs), "",
              _RANGES, "",
              f"| Chore | Agent | Jobs | {_MEDIAN_HEADS} |",
              "|---|---|---:|" + "---:|" * len(_COLUMNS)]
@@ -516,12 +561,14 @@ def _staged(run: Run, repo: Location, stages: Any, rows: list[dict[str, Any]],
              "scripts_called that called one of the stage's marks (Wilson range); a baseline row shows how "
              "many jobs have scripts_called at all. Read is inconclusive when an arm has under "
              f"{SMALL} jobs, when the arms' tokens-per-success ranges overlap by at least "
-             f"{HEAVY_OVERLAP:.0%} of the narrower range, or when the delta's range includes 0.", "",
+             f"{HEAVY_OVERLAP:.0%} of the narrower range, or when the delta's range includes 0. Read uses raw "
+             "tokens per success; the cost-weighted columns and deltas sit beside it.", "",
              _MEASURE_NOTE + " " + _LOCK_NOTE, "",
+             _weight_note([r for r in jobs if any(s["start"] and _within(r, s["start"], None) for s in plan)]), "",
              _RANGES, "",
              f"| Stage | Commit | Landed | Chore | Agent | Group | Jobs | Adoption | {_MEDIAN_HEADS} | Δ tokens "
              "| Δ uncached | Δ turns | Δ wall (s) | Δ model requests | Δ tool calls | Δ lock wait (s) | Δ success "
-             "| Δ tokens per success | Read |",
+             "| Δ tokens per success | Δ cost-weighted tokens | Δ cost-weighted per success | Read |",
              "|---|---|---|---|---|---|---:|---:|" + "---:|" * len(_COLUMNS) + "---:|" * len(_DELTAS) + "---|"]
     behaviour = ["", "### Staged rollout: behaviour per job", "", _BEHAVIOR_NOTE, "",
                  f"| Stage | Chore | Agent | Group | Jobs with counts | {_BEHAVIOR_HEADS} |",
@@ -589,11 +636,16 @@ def _staged(run: Run, repo: Location, stages: Any, rows: list[dict[str, Any]],
         "scripts_called names (such as find-repeats or python -m scripts.chores.ci) that show a job used it. "
         "No marks makes a baseline row. Rows are per chore type and agent, with 95% ranges, "
         "tokens per success and a plain reading; an unresolvable commit shows as pending.",
+        rates="Cost-weighted token rates (Window and Staged rollout): a JSON list, or an object with a rates "
+        "list, inline or in a file. Each rate has model (prefix) and/or agent, cached (weight of cached "
+        "input, such as 0.05), optional cache_write and output weights, and source. They take precedence "
+        "over the defaults in scripts/chores/_rates.py.",
         log_dir=LOG_HELP)
 def scoreboard(*, target: Location | None = None, repo: Location = ".",
                landed: dict[str, str] | Location | None = None, output: Location = REVIEW + "/feed/scoreboard.md",
                since: str | None = None, until: str | None = None, window: str | None = None,
                stages: list[Any] | dict[str, Any] | Location | None = None,
+               rates: list[Any] | dict[str, Any] | Location | None = None,
                log_dir: Location | None = None) -> ChoreResult:
     """Report runs, median seconds and tokens, and success rates before and after each module landed.
     Optional sections summarize agent jobs over a time window and per rollout stage."""
@@ -638,7 +690,7 @@ def scoreboard(*, target: Location | None = None, repo: Location = ".",
             lines.append(_stats(kind, date, "After", after))
         start, end = _bounds(since, until, window)
         if since or until or window or stages is not None:
-            rows = _with_lock_wait(rows, receipts)
+            rows = _with_weights(_with_lock_wait(rows, receipts), _rates.rate_table(rates))
         if since or until or window:
             lines += _window(rows, start, end)
             run.counts["window_jobs"] = sum(1 for r in rows if _agent_job(r) and _within(r, start, end))
