@@ -324,6 +324,11 @@ drivers = [sdl.SDL_GetVideoDriver(i) for i in range(sdl.SDL_GetNumVideoDrivers()
 print("SDL", version, drivers)
 if not {b"x11", b"wayland"}.issubset(drivers):
     raise SystemExit("Missing SDL desktop video backend")
+sdl.SDL_GetAudioDriver.restype = c.c_char_p
+audio = [sdl.SDL_GetAudioDriver(i) for i in range(sdl.SDL_GetNumAudioDrivers())]
+print("SDL_GetAudioDriver", audio)
+if not {b"pipewire", b"pulseaudio", b"alsa", b"dummy", b"disk"}.issubset(audio):
+    raise SystemExit("Missing SDL audio backend")
 sdl.SDL_Init.restype = c.c_bool
 sdl.SDL_CreateWindow.restype = c.c_void_p
 sdl.SDL_CreateWindow.argtypes = [c.c_char_p, c.c_int, c.c_int, c.c_uint64]

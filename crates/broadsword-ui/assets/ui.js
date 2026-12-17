@@ -72,6 +72,18 @@ let data,
   filter = "all";
 const results = new Map();
 const date = (t) => (typeof t === "number" ? new Date(t * 1000) : new Date(t));
+const shortDate = (t) =>
+  t ? date(t).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : "date unknown";
+const stamp = (t) =>
+  t
+    ? date(t).toLocaleString("en-US", {
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      })
+    : "unknown time";
 function age(t) {
   if (!t) return "unknown";
   const seconds = Math.max(0, Math.floor((Date.now() - date(t)) / 1000));
@@ -97,7 +109,8 @@ const source = (path, t = data.time, label = "read") =>
   `<div class="source"><code title="${esc(path)}">${esc(pathName(path))}</code><span>${label} ${when(t)}</span></div>`;
 const file = (doc) => source(doc.source, doc.time, "modified");
 const missing = (reason) => `<p class="empty"><strong>Not wired yet</strong> · ${esc(reason)}</p>`;
-const badge = (label, color = "") => `<span class="badge ${color}">${esc(label)}</span>`;
+const badge = (label, color = "", tip = "") =>
+  `<span class="badge ${color}"${tip ? ` title="${esc(tip)}"` : ""}>${esc(label)}</span>`;
 const link = (id, text) => `<a class="link" href="#${id}">${esc(text)} ${icon("arrow", 15)}</a>`;
 const title = (name, heading, extra = "") =>
   `<div class="card-title">${icon(name, 19)}<h2>${esc(heading)}</h2>${extra}</div>`;
@@ -109,6 +122,21 @@ const row = (left, right = "") => `<div class="row"><div>${left}</div>${right}</
 const detail = (name, text) =>
   `<details><summary>${name}</summary><div class="detail">${text}</div></details>`;
 const latestWave = () => data.review.waves.filter((w) => w.value?.survey).sort((a, b) => b.time - a.time)[0];
+const surveyDateInfo = (wave) => {
+  const recorded = wave?.value?.survey?.date;
+  if (recorded)
+    return {
+      label: recorded,
+      tag: `${recorded} survey`,
+      historic: `Historical (${recorded})`,
+    };
+  const updatedLabel = `STATE.md updated ${shortDate(wave?.time)}`;
+  return {
+    label: updatedLabel,
+    tag: updatedLabel,
+    historic: `Historical (${updatedLabel})`,
+  };
+};
 const sdkOk = () => data.native.packages.filter((p) => !p.problem).length;
 const appsOk = () => data.apps.filter((p) => !p.problem).length;
 const records = (text) =>
@@ -201,20 +229,44 @@ function terrain() {
 }
 const landscape = terrain();
 function hero() {
+  const latest = data.review.latest_test;
+  if (latest?.value) {
+    const v = latest.value,
+      crashed = v.crashed_targets ?? 0,
+      unaccounted = v.unaccounted ?? 0,
+      hasCrashes = crashed > 0 || unaccounted > 0,
+      total = v.passed + v.failed + unaccounted,
+      percent = total ? (100 * v.passed) / total : null,
+      jobDir = latest.source.split("/").slice(-2, -1)[0] ?? "",
+      job = jobDir.replace(/-evidence$/, "") || "evidence";
+    const ringBody = hasCrashes
+      ? `<strong>${crashed ? num(crashed) : "!"}</strong><span>${crashed ? "Crashed" : "Incomplete"}</span>`
+      : `<strong>${percent == null ? "—" : percent.toFixed(1)}<small>%</small></strong><span>Pass rate</span>`;
+    const crashedStat = hasCrashes
+      ? `<span class="crashed">${icon("attention", 16)}${num(crashed)} crashed target${crashed === 1 ? "" : "s"}${unaccounted ? ` · ${num(unaccounted)} unaccounted` : ""}</span>`
+      : "";
+    return `<section class="card hero">${landscape}<div class="hero-inner"><div class="ring${hasCrashes ? " crashed" : ""}">
+      <svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="53"/><circle class="arc" cx="60" cy="60" r="53" pathLength="100" stroke-dasharray="${percent || 0} 100"/></svg>
+      ${ringBody}</div>
+      <div class="reading"><div class="eyebrow">Linux port <i></i> Latest run · ${esc(job)}${v.exit == null ? " · unconfirmed" : ""}${hasCrashes ? " · incomplete" : ""}</div>
+      <h2>Desktop Studio</h2>${originLine(latest.origin)}<div class="stats"><span>${icon("check", 16)}${num(v.passed)} passed</span><span>${icon("fail", 16)}${num(v.failed)} failed</span>${crashedStat}${v.ignored ? `<span class="ignored">${icon("clock", 16)}${num(v.ignored)} ignored</span>` : ""}</div>
+      ${link("tests", "Inspect results")}</div></div><div class="source"><code title="${esc(latest.source)}">${esc(pathName(latest.source))}</code><span>recorded ${esc(stamp(latest.time))} · ${when(latest.time)}</span></div></section>`;
+  }
   const wave = latestWave();
   if (!wave)
     return panel(
       title("tests", "Linux port"),
-      missing("A measured desktop-studio survey with failure classes in a review wave is needed."),
-      source("review/*/STATE.md"),
+      missing("Need desktop-studio Cargo test logs under review/*/*-evidence/."),
+      source("review/*/*-evidence/*desktop-studio*.log"),
     );
   const v = wave.value.survey,
+    info = surveyDateInfo(wave),
     total = v.passed + v.failed,
     percent = total ? (100 * v.passed) / total : null;
   return `<section class="card hero">${landscape}<div class="hero-inner"><div class="ring">
     <svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="53"/><circle class="arc" cx="60" cy="60" r="53" pathLength="100" stroke-dasharray="${percent || 0} 100"/></svg>
     <strong>${percent == null ? "—" : percent.toFixed(1)}<small>%</small></strong><span>Pass rate</span></div>
-    <div class="reading"><div class="eyebrow">Linux port <i></i> ${esc(wave.source.split("/")[1].replace("team-wave", "Wave "))} survey</div>
+    <div class="reading"><div class="eyebrow">Linux port <i></i> Historical ${esc(wave.source.split("/")[1].replace("team-wave", "Wave "))} survey · ${esc(info.label)}</div>
     <h2>Desktop Studio</h2><div class="stats"><span>${icon("check", 16)}${v.passed} passed</span><span>${icon("fail", 16)}${v.failed} failed</span></div>
     ${link("tests", "Inspect results")}</div></div>${file(wave)}</section>`;
 }
@@ -244,11 +296,21 @@ function priorities() {
     if (lastLogs.has(job)) continue;
     lastLogs.add(job);
     const log = f.source.split("/").pop();
-    if (f.value?.exit == null || !f.value.summaries)
+    const crashed = f.value?.crashed_targets ?? 0;
+    const unaccounted = f.value?.unaccounted ?? 0;
+    if (f.value?.exit == null || (!f.value.summaries && !crashed))
       add(
         "amber",
         "Unconfirmed test run · " + job.split("/").pop(),
         (f.value?.exit == null ? "No exit marker in " : "No test summaries in ") + log,
+        "tests",
+        file(f),
+      );
+    else if (crashed > 0)
+      add(
+        "red",
+        "Crashed Studio run · " + job.split("/").pop(),
+        `${crashed} crashed target${crashed === 1 ? "" : "s"} (${unaccounted} unaccounted) · ${f.value.failed} failed · ${f.value.passed} passed · ${log}`,
         "tests",
         file(f),
       );
@@ -271,7 +333,8 @@ function priorities() {
         file(f),
       );
   }
-  if (wave)
+  if (wave) {
+    const info = surveyDateInfo(wave);
     for (const c of wave.value.survey.classes) {
       const name = c.label.startsWith("unstaged native")
         ? "Native SDK staging"
@@ -280,8 +343,15 @@ function priorities() {
           : c.label.includes("package-game")
             ? "Game packaging"
             : c.label;
-      add("red", name, `${c.count} failed in survey · ${c.label}`, "tests", file(wave));
+      add(
+        "amber",
+        `${name} · ${info.tag}`,
+        `${info.historic}: ${c.count} failed · ${c.label}`,
+        "tests",
+        file(wave),
+      );
     }
+  }
   if (!wave)
     add(
       "amber",
@@ -369,7 +439,7 @@ function overview() {
   return (
     page("Mission control", "", `<a class="primary" href="#play">${icon("play", 15)} Try a build</a>`) +
     hero() +
-    `<div class="grid three">${metric("play", "Linux builds", fraction(appsOk(), data.apps.length), "Runnable demos", source("build/ · ~/.cache/bs-target-*"), strip(data.apps.map((a) => (a.problem ? "muted" : "orange"))))}
+    `<div class="grid three">${metric("play", "Linux builds", fraction(appsOk(), data.apps.length), "Detected", source("build/ · ~/.cache/bs-target-*"), strip(data.apps.map((a) => (a.problem ? "muted" : "orange"))))}
     ${metric("sdks", "Native SDKs", fraction(sdkOk(), pkg.length), pkg.length ? "Installed with matching inventory" : "Not wired yet · need SDK recipes", source("native/build/ · receipts"), strip(pkg.map((p) => (p.problem ? "amber" : "green"))))}
     ${metric(
       "pipeline",
@@ -407,7 +477,7 @@ const names = {
 const demos = {
   "broadsword-studio": [
     "layers",
-    "Build a model and blend a material graph in memory. Interactive windows require the Win32 presenter.",
+    "Build a model and blend a material graph in memory. Interactive Linux windows launch directly via SDL3 (set FORGE_SDL3_DIR; SDL software presenter, Vulkan GPU viewport).",
   ],
   broadsword: ["terminal", "Read disk, memory, CPU, build identity and pause status."],
   derby: ["gauge", "Drive against one AI car in the enclosed arena."],
@@ -419,6 +489,28 @@ const demos = {
     "Follow the oval input script and report track geometry and final position.",
   ],
 };
+function originLine(origin) {
+  if (!origin || origin.kind === "build") return "";
+  const where = origin.branch
+    ? `Branch <code>${esc(origin.branch)}</code>` +
+      (origin.worktree ? ` · worktree <code>${esc(origin.worktree)}</code>` : "")
+    : origin.worktree
+      ? `Worktree <code>${esc(origin.worktree)}</code>`
+      : origin.tag
+        ? `${origin.kind === "evidence" ? "Job" : "Agent cache"} <code>${esc(origin.tag)}</code>`
+        : "External build";
+  const tip =
+    origin.kind === "evidence"
+      ? "Reflects the job worktree or branch's current HEAD against local origin/main (local origin/main may be stale)."
+      : "Reflects the worktree or branch's current HEAD against local origin/main, not the commit the cached binary was built from (local origin/main may be stale).";
+  const status =
+    origin.unmerged === true
+      ? badge("Unmerged · not in origin/main", "amber", tip)
+      : origin.unmerged === false
+        ? badge("In origin/main", "green", tip)
+        : badge("Merge status unknown", "amber", "Could not compare current HEAD against local origin/main.");
+  return `<div class="origin"><span>${where}</span>${status}</div>`;
+}
 function play() {
   return (
     page("Try it", "Run a local build and inspect its output. Race demos simulate one second.") +
@@ -433,7 +525,7 @@ function play() {
             names[a.id],
             badge(ready ? (a.input ? "Headless" : "Linux ELF") : "Unavailable", ready ? "green" : "amber"),
           ),
-          `<p>${esc(desc)}</p>${a.problem ? `<p class="amber">${esc(a.problem)}</p>` : ""}
+          `<p>${esc(desc)}</p>${a.problem ? `<p class="amber">${esc(a.problem)}</p>` : ""}${originLine(a.origin)}
         ${detail(esc(a.id) + " · command", `<code>${esc(pathName(a.cwd))}</code><pre>${esc((pathName(a.path) ?? a.id) + " " + a.args)}</pre>${a.input ? `<pre>${esc(a.input)}</pre>` : ""}`)}
         <div class="controls"><button class="run" data-run="${a.id}" ${!ready || running ? "disabled" : ""}>${icon("play", 14)} ${running === a.id ? "Running…" : a.input ? "Run Studio script" : "Run"}</button>
         ${report ? `<button data-result="${a.id}" class="${report.exit === 0 ? "green" : "red"}">Last output ${icon("up", 14)}</button>` : ""}</div>`,
@@ -442,13 +534,13 @@ function play() {
         );
       })
       .join("")}</div>
-    <p class="note">Demos use the displayed local executable, including agent builds. Check the path and command before running. A Linux ELF file can still have missing runtime libraries.</p>` +
+    <p class="note">Demos use the displayed local executable, including agent builds. Check the path, branch and command before running. A Linux ELF file can still have missing runtime libraries.</p>` +
     panel(
       title("layers", "Other Forge targets"),
       data.other
         .map((t) =>
           row(
-            `<strong>${esc(t.id)}</strong><p>${esc(t.reason)}</p>${t.path ? source(t.path, t.time, "built") : ""}`,
+            `<strong>${esc(t.id)}</strong><p>${esc(t.reason)}</p>${originLine(t.origin)}${t.path ? source(t.path, t.time, "built") : ""}`,
           ),
         )
         .join(""),
@@ -569,7 +661,8 @@ function sdks() {
 const testLogs = () => data.review.tests.slice().sort((a, b) => b.time - a.time);
 function tests() {
   const wave = latestWave(),
-    survey = wave?.value.survey;
+    survey = wave?.value.survey,
+    surveyInfo = survey ? surveyDateInfo(wave) : null;
   return (
     page(
       "Tests",
@@ -577,9 +670,13 @@ function tests() {
     ) +
     (survey
       ? panel(
-          title("tests", "Desktop Studio · Linux", badge("Recorded survey")),
-          `<div class="numbers"><div>${num(survey.passed + survey.failed)}<p>Tests reported</p></div><div class="green">${num(survey.passed)}<p>Passed</p></div><div class="red">${num(survey.failed)}<p>Failed</p></div></div>
-      <p>${esc(survey.scope)}</p>${survey.classes.map((c) => row(esc(c.label), `<meter min="0" max="${survey.failed}" value="${c.count}" aria-label="Share of failures"></meter>${badge(c.count + " failed", "red")}`)).join("")}`,
+          title(
+            "tests",
+            "Desktop Studio · Historical survey",
+            badge("Historical · " + surveyInfo.label, "amber"),
+          ),
+          `<div class="numbers"><div>${num(survey.passed + survey.failed)}<p>Tests reported</p></div><div class="green">${num(survey.passed)}<p>Passed</p></div><div class="amber">${num(survey.failed)}<p>Failed (${esc(surveyInfo.label)})</p></div></div>
+      <p>${esc(survey.scope)}</p>${survey.classes.map((c) => row(esc(c.label), `<meter class="amber" min="0" max="${survey.failed}" value="${c.count}" aria-label="Share of historical failures"></meter>${badge(c.count + " failed · " + surveyInfo.label, "amber")}`)).join("")}`,
           file(wave),
         )
       : hero()) +
@@ -588,14 +685,29 @@ function tests() {
       testLogs()
         .map((f) => {
           const r = f.value;
+          const crashed = r?.crashed_targets ?? 0;
+          const unaccounted = r?.unaccounted ?? 0;
           const status =
-            r?.exit == null || !r.summaries ? "Unknown" : r.exit === 0 && !r.failed ? "Passed" : "Failed";
+            r?.exit == null || (!r.summaries && !crashed)
+              ? "Unknown"
+              : crashed > 0
+                ? "Crashed"
+                : r.exit === 0 && !r.failed
+                  ? "Passed"
+                  : "Failed";
+          const summary =
+            r?.summaries || crashed
+              ? `${r.passed} passed · ${r.failed} failed` +
+                (crashed ? ` · ${crashed} crashed (${unaccounted} unaccounted)` : "") +
+                ` · ${r.ignored} ignored · ${r.summaries} summaries` +
+                (r.targets_failed != null ? ` · ${r.targets_failed} targets failed` : "")
+              : "No readable test summaries";
           return `<div class="testlog">${row(
             `<strong>${esc(f.source.split("/").slice(-2).join(" / "))}</strong>
-      <p>${r?.summaries ? `${r.passed} passed · ${r.failed} failed · ${r.ignored} ignored · ${r.summaries} summaries` : "No readable test summaries"} · ${r?.exit == null ? "No exit marker" : "Exit " + r.exit}</p>`,
-            badge(status, status === "Unknown" ? "amber" : status === "Failed" ? "red" : "green"),
+      <p>${summary} · ${r?.exit == null ? "No exit marker" : "Exit " + r.exit}</p>${originLine(f.origin)}`,
+            badge(status, status === "Unknown" ? "amber" : status === "Passed" ? "green" : "red"),
           )}
-      ${r?.cases.length ? detail("Recorded failures", r.cases.map((c) => `<code>${esc(c)}</code><br>`).join("")) : ""}${file(f)}</div>`;
+      ${r?.crashed?.length ? detail("Crashed targets", r.crashed.map((c) => `<code>${esc(c.target)}</code>${c.tests != null ? ` (${num(c.tests)} unaccounted)` : ""} · ${esc(c.detail)}<br>`).join("")) : ""}${r?.cases.length ? detail("Recorded failures", r.cases.map((c) => `<code>${esc(c)}</code><br>`).join("")) : ""}${file(f)}</div>`;
         })
         .join("") || missing("Need desktop-studio Cargo test logs under review/*/*-evidence/"),
       source("review/*/*-evidence/*desktop-studio*.log"),
@@ -922,8 +1034,11 @@ async function refresh() {
 }
 function show(id) {
   const dlg = $("#output"),
-    report = results.get(id);
+    report = results.get(id),
+    app = data.apps.find((a) => a.id === id),
+    origin = report?.origin ?? app?.origin;
   dlg.innerHTML = `<div class="card-title">${icon("terminal")}<h2>${esc(names[id])}</h2><button id="close" aria-label="Close output">${icon("close")}</button></div>
+    ${originLine(origin)}
     ${
       running === id
         ? '<p role="status">Running locally…</p>'
@@ -940,12 +1055,14 @@ async function launch(id) {
   render();
   show(id);
   try {
+    const res = await request("run/" + id, { method: "POST", headers: { "X-Build": app.stamp } });
     results.set(id, {
-      ...(await request("run/" + id, { method: "POST", headers: { "X-Build": app.stamp } })),
+      ...res,
       path: app.path,
+      origin: res.origin ?? app.origin,
     });
   } catch (e) {
-    results.set(id, { output: e.message, path: app.path, time: Date.now() / 1000 });
+    results.set(id, { output: e.message, path: app.path, origin: app.origin, time: Date.now() / 1000 });
   }
   running = null;
   if ($("#output").open) show(id);
