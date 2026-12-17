@@ -30,7 +30,7 @@
         "shared_script_lines": []
       },
       "Click": {
-        "arguments": "{ x: i32, y: i32 }",
+        "arguments": "{ x: i32, y: i32, }",
         "direct_typed_operation": null,
         "named_in_host_lib": true,
         "related_script": null,
@@ -135,7 +135,7 @@
         "shared_script_lines": []
       },
       "OrbitDelta": {
-        "arguments": "{ dyaw: f32, dpitch: f32 }",
+        "arguments": "{ dyaw: f32, dpitch: f32, }",
         "direct_typed_operation": null,
         "named_in_host_lib": true,
         "related_script": null,
@@ -149,7 +149,7 @@
         "shared_script_lines": []
       },
       "PanDelta": {
-        "arguments": "{ dx: f32, dy: f32 }",
+        "arguments": "{ dx: f32, dy: f32, }",
         "direct_typed_operation": null,
         "named_in_host_lib": true,
         "related_script": null,
@@ -170,7 +170,7 @@
         "shared_script_lines": []
       },
       "PlaytestMove": {
-        "arguments": "{ forward: f32, right: f32 }",
+        "arguments": "{ forward: f32, right: f32, }",
         "direct_typed_operation": null,
         "named_in_host_lib": true,
         "related_script": null,
@@ -338,7 +338,7 @@
         "shared_script_lines": []
       },
       "TransformSelected": {
-        "arguments": "{ dpos: [f32; 3], drot: [f32; 3], dscale: [f32; 3] }",
+        "arguments": "{ dpos: [f32; 3], drot: [f32; 3], dscale: [f32; 3], }",
         "direct_typed_operation": null,
         "named_in_host_lib": true,
         "related_script": null,
@@ -542,6 +542,13 @@
         "related_script": null,
         "shared_script_lines": []
       },
+      "DevGoToDefinition": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
       "DevJumpError": {
         "arguments": "",
         "direct_typed_operation": null,
@@ -606,6 +613,13 @@
         "shared_script_lines": []
       },
       "DevRunTest": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "DevSafeRename": {
         "arguments": "",
         "direct_typed_operation": null,
         "named_in_host_lib": true,
@@ -1166,6 +1180,18 @@
       ],
       "without_generic_provider": []
     },
+    "cad.brep_solid_and_export": {
+      "declared_scope": "scene_mutate",
+      "descriptor_fields": [
+        "solid_kind",
+        "length_mm",
+        "fillet_r_mm"
+      ],
+      "registered": [
+        "brep_kernel"
+      ],
+      "without_generic_provider": []
+    },
     "code_intel.analyze": {
       "declared_scope": "read_only",
       "descriptor_fields": [
@@ -1179,6 +1205,17 @@
       ],
       "without_generic_provider": []
     },
+    "dcc.physics_pathtrace_export": {
+      "declared_scope": "scene_mutate",
+      "descriptor_fields": [
+        "samples_per_pixel",
+        "denoise"
+      ],
+      "registered": [
+        "path_tracer_cpu"
+      ],
+      "without_generic_provider": []
+    },
     "denoising.denoise_aovs": {
       "declared_scope": "compute",
       "descriptor_fields": [
@@ -1189,6 +1226,18 @@
         "joint_atrous",
         "oidn_dynlib"
       ]
+    },
+    "eda.pcb_drc_and_fab": {
+      "declared_scope": "compute",
+      "descriptor_fields": [
+        "min_clearance_mm",
+        "min_edge_clearance_mm",
+        "active_layer"
+      ],
+      "registered": [
+        "eda_pcb"
+      ],
+      "without_generic_provider": []
     },
     "enhancement.upscale_or_enhance": {
       "declared_scope": "compute",
@@ -1329,6 +1378,18 @@
         "live_document"
       ]
     },
+    "sim.fem_elasticity_solve": {
+      "declared_scope": "compute",
+      "descriptor_fields": [
+        "load_kn",
+        "stiffness_gpa",
+        "length_m"
+      ],
+      "registered": [
+        "fem_tet_linear"
+      ],
+      "without_generic_provider": []
+    },
     "simulation.fem": {
       "declared_scope": "compute",
       "descriptor_fields": [
@@ -1353,19 +1414,19 @@
       ]
     }
   },
-  "contract_sorted_json_sha256": "11cedbc618ef06e01414b83f6dd01c15068365c3d4e94964cec6a54944d29c69",
+  "contract_sorted_json_sha256": "72edc03c2ef624915ab012895d77a682d64bfd3e3e7418a99bcba94341d4a63f",
   "counts": {
     "HostEvent": 54,
-    "ModeUiAction": 92,
+    "ModeUiAction": 94,
     "StudioAction": 11,
-    "capabilities": 15,
-    "executed_provider_actions": 20,
+    "capabilities": 19,
+    "executed_provider_actions": 24,
     "local_model_actions": 7,
     "modes": 11,
     "presets": 9,
-    "registered_provider_actions": 20,
+    "registered_provider_actions": 24,
     "script_commands": 65,
-    "script_queries": 17,
+    "script_queries": 18,
     "ui_fields": 11,
     "ui_pipelines": 4,
     "wire_operations": 9
@@ -1843,6 +1904,38 @@
       "shape_gaps": {}
     },
     {
+      "action": "build_and_export_step",
+      "backend": "brep_kernel",
+      "capability": "cad.brep_solid_and_export",
+      "inputs": {
+        "fillet_r_mm": "number",
+        "length_mm": "number",
+        "solid_kind": "string"
+      },
+      "observed_default_call": {
+        "details": [
+          "format",
+          "part_id",
+          "sha256"
+        ],
+        "label": "Broadsword brep-kernel",
+        "metrics": [
+          "edge_count",
+          "face_count",
+          "mass_kg",
+          "step_bytes",
+          "vertex_count",
+          "volume_m3"
+        ],
+        "output_uri": "cad://exports/filleted_bracket.step",
+        "software_fallback": false,
+        "status": "executed"
+      },
+      "required": [],
+      "scope": "scene_mutate",
+      "shape_gaps": {}
+    },
+    {
       "action": "parse_cst",
       "backend": "tree_sitter_cst",
       "capability": "code_intel.analyze",
@@ -1894,6 +1987,63 @@
       },
       "required": [],
       "scope": "read_only",
+      "shape_gaps": {}
+    },
+    {
+      "action": "drop_render_png",
+      "backend": "path_tracer_cpu",
+      "capability": "dcc.physics_pathtrace_export",
+      "inputs": {
+        "denoise": "boolean",
+        "samples_per_pixel": "integer"
+      },
+      "observed_default_call": {
+        "details": [
+          "denoise",
+          "sha256"
+        ],
+        "label": "Broadsword path-tracer + rigid-body",
+        "metrics": [
+          "final_y_m",
+          "height",
+          "png_bytes",
+          "steps",
+          "width"
+        ],
+        "output_uri": "renders/agent_drop_box/physics_frame.png",
+        "software_fallback": false,
+        "status": "executed"
+      },
+      "required": [],
+      "scope": "scene_mutate",
+      "shape_gaps": {}
+    },
+    {
+      "action": "drc_and_gerber",
+      "backend": "eda_pcb",
+      "capability": "eda.pcb_drc_and_fab",
+      "inputs": {
+        "active_layer": "string",
+        "min_clearance_mm": "number",
+        "min_edge_clearance_mm": "number"
+      },
+      "observed_default_call": {
+        "details": [
+          "layer",
+          "sha256"
+        ],
+        "label": "Broadsword eda-pcb",
+        "metrics": [
+          "drc_violations",
+          "drill_bytes",
+          "gerber_bytes"
+        ],
+        "output_uri": "eda://boards/main_top.gbr",
+        "software_fallback": false,
+        "status": "executed"
+      },
+      "required": [],
+      "scope": "compute",
       "shape_gaps": {}
     },
     {
@@ -2287,6 +2437,35 @@
       "shape_gaps": {}
     },
     {
+      "action": "solve_static",
+      "backend": "fem_tet_linear",
+      "capability": "sim.fem_elasticity_solve",
+      "inputs": {
+        "length_m": "number",
+        "load_kn": "number",
+        "stiffness_gpa": "number"
+      },
+      "observed_default_call": {
+        "details": [
+          "sha256",
+          "solver"
+        ],
+        "label": "Broadsword fem",
+        "metrics": [
+          "dof_count",
+          "max_deflection_m",
+          "max_von_mises_pa",
+          "tet_count"
+        ],
+        "output_uri": "sim://fem/beam_solution.json",
+        "software_fallback": false,
+        "status": "executed"
+      },
+      "required": [],
+      "scope": "compute",
+      "shape_gaps": {}
+    },
+    {
       "action": "solve_linear_and_reuse",
       "backend": "fem_direct_factor",
       "capability": "simulation.fem",
@@ -2633,6 +2812,12 @@
       "host_only": true,
       "result": "query_text"
     },
+    "query eda_doc": {
+      "arguments": "",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "query_text"
+    },
     "query graph": {
       "arguments": "",
       "direct_typed_operation": null,
@@ -2874,26 +3059,26 @@
         "fillet_r_mm": {
           "default": "12.0",
           "required": false,
-          "same_pipeline_and_field": false,
+          "same_pipeline_and_field": true,
           "type": "f64",
           "widget": "Slider"
         },
         "length_mm": {
           "default": "240.0",
           "required": true,
-          "same_pipeline_and_field": false,
+          "same_pipeline_and_field": true,
           "type": "f64",
           "widget": "Slider"
         },
         "solid_kind": {
           "default": "filleted_bracket",
           "required": true,
-          "same_pipeline_and_field": false,
+          "same_pipeline_and_field": true,
           "type": "enum",
           "widget": "ComboBox"
         }
       },
-      "registered_capability": false,
+      "registered_capability": true,
       "studio": "Cad"
     },
     "dcc.physics_pathtrace_export": {
@@ -2901,19 +3086,19 @@
         "denoise": {
           "default": "true",
           "required": false,
-          "same_pipeline_and_field": false,
+          "same_pipeline_and_field": true,
           "type": "bool",
           "widget": "Toggle"
         },
         "samples_per_pixel": {
           "default": "8",
           "required": true,
-          "same_pipeline_and_field": false,
+          "same_pipeline_and_field": true,
           "type": "u32",
           "widget": "Slider"
         }
       },
-      "registered_capability": false,
+      "registered_capability": true,
       "studio": "Dcc"
     },
     "eda.pcb_drc_and_fab": {
@@ -2921,26 +3106,26 @@
         "active_layer": {
           "default": "top",
           "required": true,
-          "same_pipeline_and_field": false,
+          "same_pipeline_and_field": true,
           "type": "enum",
           "widget": "ComboBox"
         },
         "min_clearance_mm": {
           "default": "0.20",
           "required": true,
-          "same_pipeline_and_field": false,
+          "same_pipeline_and_field": true,
           "type": "f64",
           "widget": "NumericInput"
         },
         "min_edge_clearance_mm": {
           "default": "0.30",
           "required": true,
-          "same_pipeline_and_field": false,
+          "same_pipeline_and_field": true,
           "type": "f64",
           "widget": "NumericInput"
         }
       },
-      "registered_capability": false,
+      "registered_capability": true,
       "studio": "Eda"
     },
     "sim.fem_elasticity_solve": {
@@ -2948,26 +3133,26 @@
         "length_m": {
           "default": "2.0",
           "required": true,
-          "same_pipeline_and_field": false,
+          "same_pipeline_and_field": true,
           "type": "f64",
           "widget": "NumericInput"
         },
         "load_kn": {
           "default": "12.0",
           "required": true,
-          "same_pipeline_and_field": false,
+          "same_pipeline_and_field": true,
           "type": "f64",
           "widget": "Slider"
         },
         "stiffness_gpa": {
           "default": "200.0",
           "required": true,
-          "same_pipeline_and_field": false,
+          "same_pipeline_and_field": true,
           "type": "f64",
           "widget": "Slider"
         }
       },
-      "registered_capability": false,
+      "registered_capability": true,
       "studio": "SimAnalysis"
     }
   }
