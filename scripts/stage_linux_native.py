@@ -131,7 +131,16 @@ def repo_root() -> Path:
 
 def default_sdk_root() -> Path:
     raw = os.environ.get("BROADSWORD_SDK_PREFIX", "").strip()
-    return Path(raw).expanduser() if raw else Path.home() / ".local" / "share" / "broadsword-sdk"
+    if not raw:
+        return Path.home() / ".local" / "share" / "broadsword-sdk"
+    if "\0" in raw:
+        raise StageError(f"BROADSWORD_SDK_PREFIX must not contain NUL bytes: {raw!r}")
+    path = Path(raw)
+    if not path.is_absolute():
+        raise StageError(f"BROADSWORD_SDK_PREFIX must be an absolute directory path: {raw!r}")
+    if ".." in path.parts or ".." in raw.replace("\\", "/").split("/"):
+        raise StageError(f"BROADSWORD_SDK_PREFIX must not contain `..` traversal: {raw!r}")
+    return path
 
 
 def default_neutral_source(root: Path) -> Path:
@@ -619,7 +628,31 @@ def _compiler_identity(pkg_id: str = "opencolorio") -> bytes:
     return os.fsencode(cxx) + b"\0" + version
 
 
-def stage_bridge(manifest: native_deps.ManifestData, sdk: native_deps.PackageSpec, *, dry_run: bool) -> str:
+def _resolve_openusd_tbb_include_dir(staged_sdk: Path, sdk_root: Path | None) -> Path:
+    marker = Path("tbb/enumerable_thread_specific.h")
+    sdk_include = staged_sdk / "include"
+    if (sdk_include / marker).is_file():
+        return sdk_include.resolve()
+    candidates = [staged_sdk.parent / "tools" / "include"]
+    prefix_root = sdk_root.expanduser() if sdk_root is not None else default_sdk_root()
+    candidates.append(prefix_root.resolve() / "tools" / "include")
+    for cand in candidates:
+        if (cand / marker).is_file():
+            return cand.resolve()
+    searched = ", ".join(str(c) for c in (sdk_include, *candidates))
+    raise StageError(
+        f"openusd-native: bundled oneTBB headers ({marker}) not found (searched: {searched}); "
+        "refusing to build against system /usr/include/tbb"
+    )
+
+
+def stage_bridge(
+    manifest: native_deps.ManifestData,
+    sdk: native_deps.PackageSpec,
+    *,
+    dry_run: bool,
+    sdk_root: Path | None = None,
+) -> str:
     spec = BRIDGES.get(sdk.id)
     if spec is None:
         raise StageError(f"{sdk.id}: no Linux bridge specification defined")
@@ -641,7 +674,22 @@ def stage_bridge(manifest: native_deps.ManifestData, sdk: native_deps.PackageSpe
     sources = (builder.read_bytes(), *(builder.with_name(name).read_bytes() for name in spec.source_names))
     if dry_run:
         return f"{sdk.id}: would verify or build and seal {library}"
-    inputs = hashlib.sha256(b"\0".join((*sources, _compiler_identity(sdk.id)))).hexdigest()
+    extra_stamp_parts: list[bytes] = []
+    extra_env: list[str] = []
+    if sdk.id == "openusd-native":
+        tbb_include_dir = _resolve_openusd_tbb_include_dir(forge / sdk.rel_dir, sdk_root)
+        extra_stamp_parts.append(b"tbb_include_dir=" + os.fsencode(tbb_include_dir))
+        extra_stamp_parts.append(
+            b"tbb_marker=" + (tbb_include_dir / "tbb" / "enumerable_thread_specific.h").read_bytes()
+        )
+        tools_receipt = tbb_include_dir.parent / BUILD_RECEIPT
+        if tools_receipt.is_file():
+            extra_stamp_parts.append(b"tools_receipt=" + tools_receipt.read_bytes())
+        if sdk_root is not None:
+            extra_env.append(f"BROADSWORD_SDK_PREFIX={sdk_root.expanduser().resolve()}")
+    inputs = hashlib.sha256(
+        b"\0".join((*sources, _compiler_identity(sdk.id), *extra_stamp_parts))
+    ).hexdigest()
     if (library.is_file() and stamp.is_file() and stamp.read_bytes() == inputs.encode()
             and native_deps.verify_bridge_layer(manifest, sdk) == "staged"):
         return f"{sdk.id}: sealed bridge up to date at {library}"
@@ -650,8 +698,17 @@ def stage_bridge(manifest: native_deps.ManifestData, sdk: native_deps.PackageSpe
     # Pin both paths even when the caller has overrides for another checkout.
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent, prefix=spec.tmp_prefix) as tmp:
-        command = ["env", f"{spec.sdk_env_var}={sdk.rel_dir}", sys.executable, "-I", "-B", str(builder),
-                   "--output-dir", str(Path(tmp).relative_to(forge))]
+        command = [
+            "env",
+            f"{spec.sdk_env_var}={sdk.rel_dir}",
+            *extra_env,
+            sys.executable,
+            "-I",
+            "-B",
+            str(builder),
+            "--output-dir",
+            str(Path(tmp).relative_to(forge)),
+        ]
         result = bs_lock(spec.lock_label, command)
         if not result["ok"]:
             raise StageError(f"{sdk.id}: {result['summary']}; see {result['log_path']}")
@@ -683,9 +740,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="Verify and report without writing anything")
     args = parser.parse_args(argv)
 
-    sdk_root = (args.sdk_root or default_sdk_root()).expanduser()
     neutral_root = (args.neutral_source or default_neutral_source(root)).expanduser()
     try:
+        sdk_root = (args.sdk_root or default_sdk_root()).expanduser()
         packages = load_packages(args.manifest)
         if args.native_root is not None:
             forge = None
@@ -729,7 +786,7 @@ def main(argv: list[str] | None = None) -> int:
                 plan = plan_bridge_sdk(plan, manifest)
             print(stage(plan, native_root, replace=args.replace, dry_run=args.dry_run))
             if manifest and plan.sdk:
-                print(stage_bridge(manifest, plan.sdk, dry_run=args.dry_run))
+                print(stage_bridge(manifest, plan.sdk, dry_run=args.dry_run, sdk_root=sdk_root))
         except (StageError, native_deps.NativeDepsError) as exc:
             failures += 1
             print(f"error: {exc}", file=sys.stderr)

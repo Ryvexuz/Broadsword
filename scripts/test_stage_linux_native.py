@@ -312,6 +312,10 @@ payload = b"".join(Path(__file__).with_name(n).read_bytes() for n in {source_lis
                 encoding="utf-8",
             )
 
+        tbb_hdr = self.fx.sdk / "tools/include/tbb/enumerable_thread_specific.h"
+        tbb_hdr.parent.mkdir(parents=True, exist_ok=True)
+        tbb_hdr.write_text("// stub oneTBB v1\n", encoding="utf-8")
+
         self.cxx = self.base / "cxx"
         self.cxx.write_text('#!/bin/sh\ntest "$1" = --version || exit 1\necho version-1\n', encoding="utf-8")
         self.cxx.chmod(0o755)
@@ -541,6 +545,74 @@ payload = b"".join(Path(__file__).with_name(n).read_bytes() for n in {source_lis
                 # Previous sealed bridge must remain intact and valid.
                 self.assertEqual(library.read_bytes(), good_bytes)
                 self.assertEqual(sln.native_deps.verify_bridge_layer(self.manifest, sdk), "staged")
+
+    def test_openusd_bridge_stamp_tracks_tbb_headers_and_fails_closed_when_missing(self):
+        pkg_id = "openusd-native"
+        sdk = self.sdks[pkg_id]
+        builds = self.fx.forge / f"builds-{pkg_id}"
+        tbb_hdr = self.fx.sdk / "tools/include/tbb/enumerable_thread_specific.h"
+        tools_receipt = self.fx.sdk / "tools" / sln.BUILD_RECEIPT
+
+        def expect_builds(count: int, *extra):
+            code, out, err = self._run_packages(pkg_id, extra=extra)
+            self.assertEqual(code, 0, err)
+            self.assertIn(f"{pkg_id}: built and sealed", out)
+            self.assertEqual(builds.read_text(encoding="utf-8"), "built\n" * count)
+            self.assertEqual(sln.native_deps.verify_bridge_layer(self.manifest, sdk), "staged")
+
+        expect_builds(1)
+        code, out, err = self._run_packages(pkg_id)
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"{pkg_id}: sealed bridge up to date", out)
+
+        # Updating the TBB header content invalidates the .inputs.sha256 stamp.
+        tbb_hdr.write_text("// stub oneTBB v2\n", encoding="utf-8")
+        expect_builds(2)
+
+        # Adding or modifying tools/build-receipt.json invalidates the stamp.
+        tools_receipt.write_text('{"package": "tools", "v": 1}\n', encoding="utf-8")
+        expect_builds(3)
+        tools_receipt.write_text('{"package": "tools", "v": 2}\n', encoding="utf-8")
+        expect_builds(4)
+
+        # Switching to an alternate resolved TBB header directory (with identical bytes)
+        # invalidates the stamp because the resolved directory path is part of .inputs.sha256.
+        alt_tbb = self.fx.native / "tools/include/tbb/enumerable_thread_specific.h"
+        alt_tbb.parent.mkdir(parents=True, exist_ok=True)
+        alt_tbb.write_text(tbb_hdr.read_text(encoding="utf-8"), encoding="utf-8")
+        expect_builds(5)
+        shutil.rmtree(self.fx.native / "tools")
+        expect_builds(6)
+
+        # Missing TBB headers everywhere must fail closed (never fall back to /usr/include/tbb).
+        tbb_hdr.unlink()
+        code, _, err = self._run_packages(pkg_id)
+        self.assertEqual(code, 1)
+        self.assertIn("bundled oneTBB headers", err)
+        self.assertIn("refusing to build against system /usr/include/tbb", err)
+
+    def test_broadsword_sdk_prefix_rejects_relative_and_traversal(self):
+        for bad in ("relative/sdk", "~/sdk", "/tmp/sdk/../escape", "/tmp/sdk/.."):
+            with self.subTest(bad=bad):
+                with mock.patch.dict(os.environ, BROADSWORD_SDK_PREFIX=bad):
+                    with self.assertRaises(sln.StageError):
+                        sln.default_sdk_root()
+                out, err = io.StringIO(), io.StringIO()
+                argv = [
+                    "--forge",
+                    str(self.fx.forge),
+                    "--neutral-source",
+                    str(self.fx.neutral),
+                    "--manifest",
+                    str(self.fx.manifest),
+                    "--package",
+                    "occt",
+                ]
+                with mock.patch.dict(os.environ, BROADSWORD_SDK_PREFIX=bad):
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                        code = sln.main(argv)
+                self.assertEqual(code, 2, f"expected exit 2 for {bad!r}, stderr={err.getvalue()!r}")
+                self.assertIn("BROADSWORD_SDK_PREFIX", err.getvalue())
 
 
 class StageLinuxNative(unittest.TestCase):
