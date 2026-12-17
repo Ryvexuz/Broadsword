@@ -344,6 +344,7 @@ class RolloutTests(unittest.TestCase):
         sens = {tuple(line.split(" | ")[:2]): line.split(" | ")[2:] for line in
                 text.split("### Window: cost sensitivity to the cached rate")[1].split("## Staged rollout")[0]
                 .splitlines() if line.startswith("| ") and " | " in line}
+        self.assertIn("rate set to 0.05, 0.10 and 0.25, each", text)
         # OCIO2: 85,991 + 4,475,065 x 0.05 / 0.10 / 0.25 = 309,744.25 / 533,497.5 / 1,204,757.25.
         self.assertEqual(sens[("| implementation", "astra")][:6],
                          ["1", "1", "309,744", "309,744", "533,498", "1,204,757"])
@@ -668,6 +669,8 @@ class StratifiedRolloutTests(unittest.TestCase):
              "0.100 |"),
             # Cheaper at every rate (the stratified setUp shape): 100 + 900 c vs 100 + 1,900 c.
             ((100, 900, 0), (100, 1900, 0), ["-50", "-100", "-250"], "stable", "— |"),
+            # Same uncached, used caches 1,000 more: r* = -0 / 1,000 prints as 0.000, not -0.000.
+            ((100, 1000, 0), (100, 0, 0), ["+50", "+100", "+250"], "stable", "0.000 |"),
         ]
         for used, other, deltas, label, break_even in cases:
             with self.subTest(used=used, other=other):

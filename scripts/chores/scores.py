@@ -409,7 +409,7 @@ _SENSITIVITY_HEADS = ("Median cost-weighted tokens | " + " | ".join(f"at cached 
                       + " | ".join(f"at cached {r:.2f}" for r in _rates.SENSITIVITY))
 _SENSITIVITY_NOTE = ("Cost-weighted tokens (input only, as in the main table) with the cached weight of every "
                      "Codex (model gpt*, agent astra) and Gemini (model gemini*, agent neon) rate set to "
-                     + " and ".join(f"{r:.2f}" for r in _rates.SENSITIVITY) + ", each provider's other "
+                     + ", ".join(f"{r:.2f}" for r in _rates.SENSITIVITY[:-1]) + f" and {_rates.SENSITIVITY[-1]:.2f}, each provider's other "
                      "weights kept; Claude rows keep their rates. The default columns use the rates named "
                      "above (Codex and Gemini 4: cached 0.05 from the providers' price pages), so they match "
                      "the 0.05 columns unless a rates option changes a Codex or Gemini cached weight. Re-rated "
@@ -484,7 +484,7 @@ def _break_even(used: list[dict[str, Any]], other: list[dict[str, Any]]) -> str:
     if a is None or b is None or a[1] - b[1] <= 0:
         return "—"
     uncached, cached, output = (x - y for x, y in zip(a, b))
-    return format(-(uncached + _BREAK_EVEN_OUTPUT * output) / cached, ".3f")
+    return format(round(-(uncached + _BREAK_EVEN_OUTPUT * output) / cached, 3) or 0.0, ".3f")  # no "-0.000"
 
 
 def _sensitivity_deltas(used: list[dict[str, Any]], other: list[dict[str, Any]]) -> list[str]:
