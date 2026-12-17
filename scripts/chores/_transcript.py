@@ -8,7 +8,11 @@ the transcripts of swarm members it added. ``run_command`` calls give commands.
 Model calls count PLANNER_RESPONSE steps. Their per-step token counts give
 transcript_tokens for the whole swarm, since agy's JSON usage covers the lead only.
 Codex: ``codex exec --json`` logs carry ``command_execution`` items inline. Plain
-text logs do not, so their commands stay unknown. Codex does not report model calls.
+text logs do not, so their commands stay unknown. The --json log has no per-request
+record; model calls come from the thread's session rollout
+``<codex_dir>/YYYY/MM/DD/rollout-<time>-<thread_id>.jsonl`` (one token_usage_record per
+response id; in all 102 local rollouts these sum exactly to the thread total).
+Tool calls and behaviour counts: see _behavior.py.
 """
 from __future__ import annotations
 
@@ -46,8 +50,8 @@ def _tool(word: str) -> str:
     return word.removeprefix("./")
 
 
-def program(words: list[str]) -> str | None:
-    """Tool name of one simple command, or None for shell builtins and control words."""
+def strip(words: list[str]) -> list[str]:
+    """The command without leading assignments, control words and env/timeout/nice/stdbuf."""
     words = list(words)
     while words:
         first = words[0]
@@ -63,6 +67,12 @@ def program(words: list[str]) -> str | None:
                 words.pop(0)
         else:
             break
+    return words
+
+
+def program(words: list[str]) -> str | None:
+    """Tool name of one simple command, or None for shell builtins and control words."""
+    words = strip(words)
     if (not words or words[0] in _BUILTIN or words[0].startswith(("#", "-", "<(", "`")) or "=" in words[0]
             or (words[0].startswith("$") and "/" not in words[0])):
         return None
@@ -106,8 +116,11 @@ def _substitutions(word: str) -> Iterator[str]:
             i += 1
 
 
-def simple_commands(raw: str, functions: set[str] | None = None) -> Iterator[list[str]]:
-    """Words of each simple command in a shell string, without running anything."""
+def simple_commands(raw: str, functions: set[str] | None = None,
+                    ends: list[str] | None = None) -> Iterator[list[str]]:
+    """Words of each simple command in a shell string, without running anything.
+    ends, when given, gets the separator after each top-level command just before it is
+    yielded ("" at the end). Commands inside $(...) add nothing to it."""
     functions = set() if functions is None else functions
     if re.match(r"^(?:/\S*/)?(?:ba|z)?sh -\w*c ", raw):
         try:
@@ -156,6 +169,8 @@ def simple_commands(raw: str, functions: set[str] | None = None) -> Iterator[lis
                     words = []
                 elif words:
                     if words[0] not in functions:
+                        if ends is not None:
+                            ends.append(token)
                         yield words
                     words = []
                 continue
@@ -168,7 +183,38 @@ def simple_commands(raw: str, functions: set[str] | None = None) -> Iterator[lis
     except ValueError:  # unbalanced quotes in a truncated command
         pass
     if words and words[0] not in functions:
+        if ends is not None:
+            ends.append("")
         yield words
+
+
+def pipelines(raw: str, nested: list[bool] | None = None) -> list[list[list[str]]]:
+    """Simple commands grouped into pipelines (joined by | or |&). Commands inside
+    $(...) or backquotes form pipelines of their own; nested, when given, gets True
+    for those and False for top-level pipelines."""
+    ends: list[str] = []
+    out: list[list[list[str]]] = []
+    joined, seen, depth = False, 0, 0
+    for words in simple_commands(raw, ends=ends):
+        if len(ends) == seen:
+            out.append([words])  # quoted "$(...)": ends did not grow
+            if nested is not None:
+                nested.append(True)
+            continue
+        seen = len(ends)
+        if joined and out:
+            out[-1].append(words)
+        else:
+            out.append([words])
+            if nested is not None:
+                nested.append(depth > 0)
+        end = ends[-1]
+        joined = end in {"|", "|&"}
+        if end.startswith("(") and words[-1].endswith("$"):
+            depth += 1  # an unquoted $( ... ) follows
+        elif end.startswith(")") and depth:
+            depth -= 1
+    return out
 
 
 def tools(commands: Iterable[str]) -> list[str]:
@@ -198,43 +244,86 @@ def _jsonl(path: Path, needle: str) -> Iterator[dict[str, Any]]:
                 yield event
 
 
-def _claude(path: Path) -> tuple[list[str], set[str]]:
+def _int(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _claude(path: Path, conv: Any = None) -> tuple[list[str], set[str]]:
+    """Commands and assistant message ids. conv (a _behavior.Conversation) also gets
+    every tool call, model request, wake-up and compact_boundary event."""
     commands, messages = [], set()
-    for event in _jsonl(path, '"assistant"'):
+    last: list[Any] = []  # [message id, made a tool call] of the latest assistant message
+    for event in _jsonl(path, '"type"'):
+        kind = event.get("type")
         message = event.get("message")
-        if event.get("type") != "assistant" or not isinstance(message, dict):
+        if kind == "system" and event.get("subtype") == "compact_boundary" and conv is not None:
+            conv.compaction(None)
+        if kind == "user" and isinstance(message, dict) and conv is not None:
+            content = message.get("content")
+            result = isinstance(content, list) and any(
+                isinstance(b, dict) and b.get("type") == "tool_result" for b in content)
+            if not result and last and not last[1]:
+                conv.empty_yield()  # woken by a task notification or a scheduled wake-up
+            conv.trigger(event.get("timestamp"))
+            last = []
+        if kind != "assistant" or not isinstance(message, dict):
             continue
-        messages.add(str(message.get("id") or event.get("uuid")))
+        mid = str(message.get("id") or event.get("uuid"))
+        if mid not in messages and conv is not None:
+            usage = message.get("usage") if isinstance(message.get("usage"), dict) else {}
+            cached = usage.get("cache_read_input_tokens")
+            conv.request(event.get("timestamp"),
+                         sum(_int(usage.get(k)) for k in ("input_tokens", "cache_creation_input_tokens",
+                                                          "cache_read_input_tokens")) if usage else None,
+                         cached if isinstance(cached, int) else None)
+        if not last or last[0] != mid:
+            last = [mid, False]
+        messages.add(mid)
         for block in message.get("content") or ():
             if not isinstance(block, dict) or block.get("type") != "tool_use":
                 continue
             name = block.get("name") or ""
-            data = block.get("input") or {}
-            if name in {"Bash", "PowerShell"} and isinstance(data.get("command"), str):
-                commands.append(data["command"])
+            data = block.get("input") if isinstance(block.get("input"), dict) else {}
+            last[1] = True
+            command = data.get("command") if name in {"Bash", "PowerShell"} else None
+            if isinstance(command, str):
+                commands.append(command)
             elif name.startswith("mcp__"):
                 commands.append(name)
+            if conv is not None:
+                conv.call(name, command=command if isinstance(command, str) else None,
+                          targeted="offset" in data or "limit" in data)
     return commands, messages
 
 
 def claude_trace(session_id: str, claude_dir: Path) -> dict[str, Any] | None:
+    from ._behavior import Conversation, summarize
+
     if not _UUID.fullmatch(session_id):
         return None
     main = next(iter(sorted(claude_dir.glob(f"*/{session_id}.jsonl"))), None)
     if main is None:
         return None
-    commands, messages = _claude(main)
+    convs = [Conversation()]
+    commands, messages = _claude(main, convs[0])
     for sub in sorted(main.with_suffix("").glob("subagents/*.jsonl")):
-        more, ids = _claude(sub)
+        convs.append(Conversation())
+        more, ids = _claude(sub, convs[-1])
         commands += more
         messages |= ids
-    return dict(scripts_called=tools(commands), model_calls=len(messages))
+    return dict(scripts_called=tools(commands), model_calls=len(messages), **summarize(convs))
 
 
 def agy_trace(conversation_id: str, agy_dir: Path) -> dict[str, Any] | None:
+    from ._behavior import Conversation, summarize
+
     pending, seen = [conversation_id], set()
     commands, calls, found = [], 0, False
     sums = dict(input=0, cached=0, output=0)
+    convs = []
     while pending:
         cid = pending.pop(0)
         if cid in seen or not _UUID.fullmatch(cid):
@@ -244,24 +333,39 @@ def agy_trace(conversation_id: str, agy_dir: Path) -> dict[str, Any] | None:
         if not path.is_file():
             continue
         found = True
+        conv = Conversation()
+        convs.append(conv)
+        idle = False  # the previous step was a planner step without tool calls
         for step in _jsonl(path, '"type"'):
-            if step.get("type") == "PLANNER_RESPONSE":
+            kind = step.get("type")
+            if idle and kind == "SYSTEM_MESSAGE":
+                conv.empty_yield()  # woken by a background task, the swarm board or a monitor tick
+            idle = False
+            if kind == "PLANNER_RESPONSE":
                 calls += 1
                 for key, name in (("input", "input_tokens"), ("cached", "cache_read_tokens"),
                                   ("output", "output_tokens")):
-                    try:
-                        sums[key] += int(step.get(name) or 0)
-                    except (TypeError, ValueError):
-                        pass
+                    sums[key] += _int(step.get(name))
+                conv.request(step.get("created_at"),
+                             _int(step.get("input_tokens")) + _int(step.get("cache_read_tokens")),
+                             _int(step.get("cache_read_tokens")))
+                idle = not step.get("tool_calls")
                 for call in step.get("tool_calls") or ():
                     args = call.get("args") if isinstance(call, dict) else None
                     if not isinstance(args, dict):
                         continue
-                    if call.get("name") == "run_command" and isinstance(args.get("CommandLine"), str):
-                        commands.append(args["CommandLine"])
-                    elif str(call.get("name", "")).startswith("mcp"):
-                        commands.append("mcp__" + call["name"].removeprefix("mcp").strip("_"))
-            elif step.get("type") == "GENERIC" and '"status":"added"' in str(step.get("content")):
+                    name = str(call.get("name", ""))
+                    command = args.get("CommandLine") if name == "run_command" else None
+                    if isinstance(command, str):
+                        commands.append(command)
+                    elif name.startswith("mcp"):
+                        commands.append("mcp__" + name.removeprefix("mcp").strip("_"))
+                    conv.call(name, command=command if isinstance(command, str) else None,
+                              targeted=any(k in args for k in ("StartLine", "EndLine", "ByteOffset")),
+                              wait=name == "manage_task" and str(args.get("Action")).lower() != "kill")
+                continue
+            conv.trigger(step.get("created_at"))
+            if kind == "GENERIC" and '"status":"added"' in str(step.get("content")):
                 # Swarm members run in their own conversations.
                 pending += re.findall(r'"conversation_id":"([0-9a-fA-F-]+)"', step["content"])
     if not found:
@@ -269,12 +373,11 @@ def agy_trace(conversation_id: str, agy_dir: Path) -> dict[str, Any] | None:
     # agy's JSON usage covers the lead conversation only. Input includes cache reads,
     # as in the ledger's tokens.
     sums["input"] += sums["cached"]
-    return dict(scripts_called=tools(commands), model_calls=calls, transcript_tokens=sums)
+    return dict(scripts_called=tools(commands), model_calls=calls, transcript_tokens=sums,
+                **summarize(convs, compaction="none"))
 
 
-def codex_commands(text: str) -> list[str] | None:
-    """Commands from a ``codex exec --json`` log. None for plain text logs."""
-    commands, structured = [], False
+def _codex_events(text: str) -> Iterator[dict[str, Any]]:
     for line in text.splitlines():
         if not line.lstrip().startswith("{"):
             continue
@@ -282,8 +385,14 @@ def codex_commands(text: str) -> list[str] | None:
             event = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(event, dict) or not str(event.get("type", "")).startswith(("thread.", "turn.", "item.")):
-            continue
+        if isinstance(event, dict) and str(event.get("type", "")).startswith(("thread.", "turn.", "item.")):
+            yield event
+
+
+def codex_commands(text: str) -> list[str] | None:
+    """Commands from a ``codex exec --json`` log. None for plain text logs."""
+    commands, structured = [], False
+    for event in _codex_events(text):
         structured = True
         item = event.get("item")
         if (event.get("type") == "item.completed" and isinstance(item, dict)
@@ -295,13 +404,87 @@ def codex_commands(text: str) -> list[str] | None:
     return commands if structured else None
 
 
+CODEX_ITEMS = {"command_execution", "file_change", "mcp_tool_call", "web_search"}
+
+
+def codex_rollouts(thread_id: str, codex_dir: Path) -> list[Path]:
+    """Session rollouts of one thread: <codex_dir>/YYYY/MM/DD/rollout-<time>-<thread>.jsonl."""
+    if not _UUID.fullmatch(thread_id) or not codex_dir.is_dir():
+        return []
+    return sorted(codex_dir.glob(f"*/*/*/rollout-*-{thread_id}.jsonl"))
+
+
+def _codex_rollout(path: Path, conv: Any, responses: set[str]) -> None:
+    """Model requests (token_usage_record), tool results, compactions and write_stdin polls."""
+    previous = None  # input plus output of the request just before, if nothing came between
+    for event in _jsonl(path, '"type"'):
+        kind = event.get("type")
+        payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+        if kind == "token_usage_record":
+            usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
+            rid = str(payload.get("response_id") or event.get("ordinal"))
+            if rid in responses:
+                continue  # the same request in another file of a resumed thread
+            responses.add(rid)
+            conv.request(event.get("timestamp"), _int(usage.get("input_tokens")),
+                         _int(usage.get("cached_input_tokens")))
+            previous = _int(usage.get("input_tokens")) + _int(usage.get("output_tokens"))
+        elif kind == "compacted":
+            conv.compaction(previous)
+            previous = None
+        elif kind == "response_item":
+            previous = None
+            ptype = str(payload.get("type", ""))
+            if ptype.endswith("_output") or payload.get("role") == "user":
+                conv.trigger(event.get("timestamp"))
+            elif ptype == "function_call" and payload.get("name") == "write_stdin":
+                conv.counts["wait_calls"] += 1
+            elif ptype == "custom_tool_call" and isinstance(payload.get("input"), str):
+                conv.counts["wait_calls"] += payload["input"].count("write_stdin(")
+
+
+def codex_trace(text: str, codex_dir: Path) -> dict[str, Any] | None:
+    """--json items give commands and tool calls. The session rollout, when found, gives
+    model requests, cache misses and compactions."""
+    from ._behavior import Conversation, summarize
+
+    commands = codex_commands(text)
+    if commands is None:
+        return None
+    conv, thread = Conversation(), None
+    for event in _codex_events(text):
+        item = event.get("item")
+        if event.get("type") == "thread.started" and isinstance(event.get("thread_id"), str):
+            thread = thread or event["thread_id"]
+        if event.get("type") != "item.completed" or not isinstance(item, dict) or item.get("type") not in CODEX_ITEMS:
+            continue
+        kind = item["type"]
+        if kind == "mcp_tool_call":
+            kind = f"mcp__{item.get('server', '')}__{item.get('tool', '')}"
+        command = item.get("command") if isinstance(item.get("command"), str) else None
+        conv.call(kind, command=command, edit=kind == "file_change")
+    responses: set[str] = set()
+    rollouts = codex_rollouts(thread, codex_dir) if thread else []
+    for path in rollouts:
+        _codex_rollout(path, conv, responses)
+    seen = bool(responses)
+    return dict(scripts_called=tools(commands), model_calls=len(responses) if seen else None,
+                **summarize([conv], requests=seen, compaction="tokens" if seen else "none", yields=False))
+
+
 def _dir(value: Any, env: str, default: str) -> Path:
     return Path(value if value is not None else os.getenv(env) or default).expanduser()
 
 
+CODEX_DIR = "~/.codex/sessions"
+
+
 def trace(provider: str, obj: Any, text: str, *, claude_dir: Any = None,
-          agy_dir: Any = None) -> dict[str, Any]:
-    """scripts_called and model_calls, each None when the transcript is unavailable."""
+          agy_dir: Any = None, codex_dir: Any = None) -> dict[str, Any]:
+    """scripts_called, model_calls, tool_calls, behavior and the cache and compaction
+    fields (see _behavior), each None when the transcript is unavailable."""
+    from ._behavior import EMPTY
+
     found = None
     try:
         if provider == "Claude" and isinstance(obj, dict) and isinstance(obj.get("session_id"), str):
@@ -309,9 +492,7 @@ def trace(provider: str, obj: Any, text: str, *, claude_dir: Any = None,
         elif provider == "agy" and isinstance(obj, dict) and isinstance(obj.get("conversation_id"), str):
             found = agy_trace(obj["conversation_id"], _dir(agy_dir, "BS_AGY_BRAIN", AGY_DIR))
         elif provider == "Codex":
-            commands = codex_commands(text)
-            if commands is not None:
-                found = dict(scripts_called=tools(commands), model_calls=None)
+            found = codex_trace(text, _dir(codex_dir, "BS_CODEX_SESSIONS", CODEX_DIR))
     except OSError:
         found = None  # an unreadable transcript is unknown, not empty
-    return found or dict(scripts_called=None, model_calls=None)
+    return found or dict(scripts_called=None, model_calls=None, **EMPTY)

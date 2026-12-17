@@ -15,7 +15,7 @@ from statistics import median
 from . import log_job, scoreboard
 from ._ranges import bootstrap, median_range, rate_difference, wilson
 from .test_usage import FIXTURES
-from .test_transcript import AGY, CLAUDE
+from .test_transcript import AGY, CLAUDE, CODEX
 from .test_publish import git, init
 
 
@@ -181,7 +181,8 @@ class RolloutTests(unittest.TestCase):
             stamp = (self.day + timedelta(hours=hour)).timestamp()
             os.utime(end, (stamp, stamp))
             result = log_job(job_id=name, agent=agent, model="model", chore_type=kind, files=[path],
-                             target=self.target, log_dir=self.root, claude_dir=CLAUDE, agy_dir=AGY)
+                             target=self.target, log_dir=self.root, claude_dir=CLAUDE, agy_dir=AGY,
+                             codex_dir=CODEX)
             self.assertTrue(result["ok"], result)
         with self.target.open("a") as out:
             out.write((FIXTURES / "ledger-before-ms0.jsonl").read_text())

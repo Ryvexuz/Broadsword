@@ -61,7 +61,7 @@ CLI `python -m scripts.chores.usage usage_scan`
 
 Append a finished job to the usage ledger. ok describes logging, independent of the job verdict.
 
-Appended and skipped rows. Key lines give the ledger path. Input includes cache hits. Codex uses the last cumulative turn.completed input. Claude adds cache creation and reads to input. cached uses Codex cached_input_tokens, Claude cache_read_input_tokens or agy cache_read_tokens. agy adds cache reads to input and maps thinking_tokens to reasoning. Output already includes reasoning. Cache writes use Claude cache_creation_input_tokens or Codex cache_write_input_tokens. Unknown fields are null. Plain Codex totals exclude cache hits unless a matching session is supplied. A Claude result with result_index > 0 (a later result of a resumed session) reports usage for its last segment only, so tokens come from modelUsage, matching total_cost_usd. scripts_called lists the distinct tools the job ran (first word of each shell command, python -m module, scripts/ path, bin wrapper name such as bs-cargo, mcp__server__tool), from the Claude session transcript with its subagents, the agy conversation with its swarm members, or Codex --json command items. null when no transcript is found or the log is plain Codex text. model_calls counts Claude assistant messages or agy planner steps; Codex reports none. turns stays the CLI's own count. agy's JSON usage covers the swarm lead only, so agy rows add transcript_tokens (input with cache reads, cached, output) summed over the lead and the swarm members it added. Agent names are lowercased.
+Appended and skipped rows. Key lines give the ledger path. Input includes cache hits. Codex uses the last cumulative turn.completed input. Claude adds cache creation and reads to input. cached uses Codex cached_input_tokens, Claude cache_read_input_tokens or agy cache_read_tokens. agy adds cache reads to input and maps thinking_tokens to reasoning. Output already includes reasoning. Cache writes use Claude cache_creation_input_tokens or Codex cache_write_input_tokens. Unknown fields are null. Plain Codex totals exclude cache hits unless a matching session is supplied. A Claude result with result_index > 0 (a later result of a resumed session) reports usage for its last segment only, so tokens come from modelUsage, matching total_cost_usd. scripts_called lists the distinct tools the job ran (first word of each shell command, python -m module, scripts/ path, bin wrapper name such as bs-cargo, mcp__server__tool), from the Claude session transcript with its subagents, the agy conversation with its swarm members, or Codex --json command items. null when no transcript is found or the log is plain Codex text. model_calls counts Claude assistant messages, agy planner steps or Codex token_usage_record entries in the thread's session rollout (null without a rollout). tool_calls counts every tool call (Codex: --json command, file change, MCP and web search items). behavior holds wait_calls, empty_wait_yields, reads_whole, reads_targeted, build_test_calls and orientation_calls; cache_miss_full, gap_before_s, compaction_calls and compaction_tokens follow (definitions in scripts/chores/_behavior.py). turns stays the CLI's own count. agy's JSON usage covers the swarm lead only, so agy rows add transcript_tokens (input with cache reads, cached, output) summed over the lead and the swarm members it added. Agent names are lowercased.
 
 CLI `python -m scripts.chores.usage log_job`
 
@@ -86,6 +86,7 @@ CLI `python -m scripts.chores.usage log_job`
 | `claude_dir` | `Location \| None` | `None` | Claude projects directory for session transcripts. Defaults to BS_CLAUDE_PROJECTS or ~/.claude/projects. |
 | `agy_dir` | `Location \| None` | `None` | agy brain directory for conversation transcripts. Defaults to BS_AGY_BRAIN or ~/.gemini/antigravity-cli/brain. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
+| `codex_dir` | `Location \| None` | `None` | Codex sessions directory for rollouts of --json jobs (model_calls, cache misses, compactions). Defaults to BS_CODEX_SESSIONS or ~/.codex/sessions. |
 
 ## backfill
 
@@ -103,6 +104,7 @@ CLI `python -m scripts.chores.usage backfill`
 | `claude_dir` | `Location \| None` | `None` | Claude projects directory for session transcripts. Defaults to BS_CLAUDE_PROJECTS or ~/.claude/projects. |
 | `agy_dir` | `Location \| None` | `None` | agy brain directory for conversation transcripts. Defaults to BS_AGY_BRAIN or ~/.gemini/antigravity-cli/brain. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
+| `codex_dir` | `Location \| None` | `None` | Codex sessions directory for rollouts of --json jobs (model_calls, cache misses, compactions). Defaults to BS_CODEX_SESSIONS or ~/.codex/sessions. |
 
 ## check_suite
 

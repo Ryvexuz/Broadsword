@@ -10,6 +10,16 @@ parsers read (tool names, commands, message and step ids, usage):
 - OCIO2-codex.jsonl: codex exec --json, first four commands, one MCP call, the turn.
 - shell-commands.json: four complete Codex commands from OCIO.log and OCIO2.log.
 - agy-env.txt: ANTIGRAVITY_SOURCE_METADATA as printed by `env` inside an agy run.
+Those excerpts drop tool arguments other than commands, and timestamps, so they only
+check tool_calls. The MS0c fixtures below are whole jobs (2026-12-15/16), projected
+to the fields _behavior reads (tool names, commands, read ranges, usage, timestamps,
+the start of each wake-up message):
+- W5N.json and claude-projects/-wave5-W5N: Claude writer with background builds,
+  four task notifications and two scheduled wake-ups.
+- W5O.json and agy-brain/96ea9c89-...: agy writer with the two full cache misses
+  (requests 22 and 43) and seven empty wait yields named in review/stage-specs.md.
+- UI1-codex.jsonl and codex-sessions/2026/12/15/rollout-...-01a27db3-...: codex exec
+  --json job and its session rollout, with one compaction.
 """
 import json
 import os
@@ -24,6 +34,7 @@ if not __package__:  # `discover -s scripts/chores` without `-t scripts`; see _d
     __import__("_discover").adopt(globals())
 
 from . import log_job, usage_log
+from ._behavior import classify
 from ._transcript import tools
 from .usage import caller
 from .test_publish import git, init
@@ -31,6 +42,7 @@ from .test_usage import FIXTURES
 
 CLAUDE = FIXTURES / "claude-projects"
 AGY = FIXTURES / "agy-brain"
+CODEX = FIXTURES / "codex-sessions"
 AGENT_ENV = ("BS_JOB_ID", "BS_JOB_AGENT", "BS_JOB_MODEL", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID",
              "CODEX_SESSION_ID", "ANTIGRAVITY_SOURCE_METADATA")
 
@@ -43,7 +55,7 @@ class MeasurementTests(unittest.TestCase):
     def log(self, name, **options):
         params = dict(job_id=name, agent="Opus", model="model", chore_type="writer-claude",
                       files=[FIXTURES / name], target=self.target, log_dir=self.root,
-                      claude_dir=CLAUDE, agy_dir=AGY)
+                      claude_dir=CLAUDE, agy_dir=AGY, codex_dir=CODEX)
         params.update(options)
         result = log_job(**params)
         self.assertTrue(result["ok"], result)
@@ -61,6 +73,7 @@ class MeasurementTests(unittest.TestCase):
         self.assertEqual(row["turns"], 2)  # the CLI's own count for the last result
         self.assertEqual(row["scripts_called"], ["ls", "awk", "head", "grep", "git", "wc", "cat"])
         self.assertEqual(row["model_calls"], 4 + 2)  # main session plus one subagent
+        self.assertEqual(row["tool_calls"], 6)  # 3 Bash in the main session, 3 in the subagent
         counts = usage_log(FIXTURES / "GAP-11.json", log_dir=self.root)["counts"]
         self.assertEqual(counts["total_tokens"], 322 + 505545 + 21081722 + 223215)
 
@@ -72,11 +85,15 @@ class MeasurementTests(unittest.TestCase):
         self.assertEqual(row["turns"], 20)
         self.assertEqual(row["scripts_called"], [])
         self.assertEqual(row["model_calls"], 3)
+        self.assertEqual(row["tool_calls"], 4)  # Read, Grep and Glob only
 
     def test_missing_transcript_is_unknown(self):
         row = self.log("GAP-11.json", claude_dir=self.root / "none")
         self.assertIsNone(row["scripts_called"])
         self.assertIsNone(row["model_calls"])
+        for key in ("tool_calls", "behavior", "cache_miss_full", "gap_before_s", "compaction_calls",
+                    "compaction_tokens"):
+            self.assertIsNone(row[key], key)
         self.assertEqual(row["tokens"]["output"], 223215)
 
     def test_agy_swarm_member_commands_and_tokens(self):
@@ -106,12 +123,17 @@ class MeasurementTests(unittest.TestCase):
         self.assertEqual(row["turns"], 1)
         self.assertEqual(row["scripts_called"], ["cat", "git", "grep", "df", "head", "tail", "ls", "rg",
                                                  "mcp__codex_apps__github.get_pr_info"])
-        self.assertIsNone(row["model_calls"])  # Codex reports no per-call count
+        self.assertEqual(row["tool_calls"], 4 + 1)  # four commands and one MCP call
+        # Codex --json has no per-request record; the fixtures hold no rollout for this thread.
+        self.assertIsNone(row["model_calls"])
+        self.assertIsNone(row["cache_miss_full"])
+        self.assertIsNone(row["compaction_calls"])
         self.assertNotIn("transcript_tokens", row)
         plain = self.root / "plain.log"
         plain.write_bytes(b"tokens used\n1\n" + (FIXTURES / "AS-01.txt").read_bytes())
         row = self.log("plain.log", files=[plain])
         self.assertIsNone(row["scripts_called"])
+        self.assertIsNone(row["tool_calls"])
         self.assertIsNone(row["turns"])
 
     def test_real_shell_commands(self):
@@ -129,6 +151,77 @@ class MeasurementTests(unittest.TestCase):
         self.assertEqual(tools(["/bin/bash -lc 'rg x | head'"]), ["rg", "head"])
         # Not a single wrapped string: the chained command must not be dropped.
         self.assertIn("bs-cargo", tools(["bash -lc 'rg x' && scripts/chores/bin/bs-cargo test"]))
+
+
+class BehaviorTests(unittest.TestCase):
+    """tool_calls, Codex model_calls and the per-job behaviour counts (MS0c)."""
+
+    setUp = MeasurementTests.setUp
+    log = MeasurementTests.log
+
+    def test_agy_empty_wait_yields_and_full_cache_misses(self):
+        row = self.log("W5O.json", agent="Neon", chore_type="implementation")
+        self.assertEqual(row["model_calls"], 54)
+        self.assertEqual(row["tool_calls"], 97)
+        # review/stage-specs.md: W5O had 7 zero-tool wait yields, and full misses at
+        # requests 22 (after a wait yield and about half an hour idle) and 43.
+        self.assertEqual(row["behavior"], dict(wait_calls=1, empty_wait_yields=7, reads_whole=22,
+                                               reads_targeted=26, build_test_calls=1, orientation_calls=9))
+        self.assertEqual(row["cache_miss_full"], 2)
+        # Request 21 at 06:59:07Z; the bg_task_done wake-up before request 22 at 07:26:14Z.
+        self.assertEqual(row["gap_before_s"], [1627.0, 901.0])
+        self.assertIsNone(row["compaction_calls"])  # agy logs no compaction marker
+        self.assertIsNone(row["compaction_tokens"])
+
+    def test_claude_wake_ups_and_ranged_reads(self):
+        row = self.log("W5N.json", chore_type="writer-claude")
+        self.assertEqual(row["model_calls"], 62)
+        self.assertEqual(row["tool_calls"], 57)  # 48 Bash, 4 ScheduleWakeup, 3 Write, 2 Edit
+        # Four task-notifications and two scheduled wake-ups each follow a message with
+        # no tool call. The four ScheduleWakeup calls and one `sleep 20; gh run list` are waits.
+        self.assertEqual(row["behavior"], dict(wait_calls=5, empty_wait_yields=6, reads_whole=7,
+                                               reads_targeted=20, build_test_calls=6, orientation_calls=7))
+        self.assertEqual((row["cache_miss_full"], row["gap_before_s"]), (0, []))
+        self.assertEqual(row["compaction_calls"], 0)
+        self.assertIsNone(row["compaction_tokens"])
+
+    def test_codex_rollout_requests_and_compaction(self):
+        row = self.log("UI1-codex.jsonl", agent="Astra", chore_type="implementation")
+        self.assertEqual(row["tool_calls"], 196 + 7)  # command_execution and file_change items
+        self.assertEqual(row["model_calls"], 203)  # distinct response ids in the rollout
+        self.assertEqual(row["behavior"]["empty_wait_yields"], 0)  # codex exec does not yield
+        self.assertEqual(row["compaction_calls"], 1)
+        # The request just before the compacted event: 245,203 in, 5,110 out.
+        self.assertEqual(row["compaction_tokens"], 245203 + 5110)
+        self.assertEqual((row["cache_miss_full"], row["gap_before_s"]), (0, []))
+        without = self.log("UI1-codex.jsonl", codex_dir=self.root / "none")
+        self.assertEqual(without["tool_calls"], 203)
+        self.assertEqual(without["behavior"], row["behavior"] | dict(wait_calls=without["behavior"]["wait_calls"]))
+        self.assertLess(without["behavior"]["wait_calls"], row["behavior"]["wait_calls"])  # write_stdin polls
+        for key in ("model_calls", "cache_miss_full", "gap_before_s", "compaction_calls", "compaction_tokens"):
+            self.assertIsNone(without[key], key)
+
+    def test_real_shell_command_kinds(self):
+        commands = json.loads((FIXTURES / "shell-commands.json").read_text(encoding="utf-8"))
+        flags = {name: classify(entry["command"]) for name, entry in commands.items()}
+        # cat ... | tail -20, three sed -n ranges; ls -lt | head; rg is a search, not a read.
+        self.assertEqual(flags["heredoc"], dict(wait=0, build=0, orient=1, edit=0, whole=0, targeted=4))
+        self.assertEqual(flags["redirect"], dict(wait=0, build=1, orient=0, edit=0, whole=0, targeted=0))
+        # A MemAvailable sleep loop around bs-cargo.
+        self.assertEqual(flags["case"], dict(wait=1, build=1, orient=0, edit=0, whole=0, targeted=0))
+        # git status in a subshell; tail -c 600 of a log.
+        self.assertEqual(flags["substitution"], dict(wait=0, build=0, orient=1, edit=0, whole=0, targeted=1))
+
+    def test_shell_reads(self):
+        self.assertEqual(classify("cat a.md b.md")["whole"], 1)
+        self.assertEqual(classify("nl -ba src/lib.rs | sed -n '10,40p'")["targeted"], 1)
+        self.assertEqual(classify("cat Cargo.toml | grep version"), classify("true"))  # a search
+        self.assertEqual(classify('v="$(cat VERSION)"; echo "$v"')["whole"], 0)  # feeds the shell
+        self.assertEqual(classify("tail -f build.log")["wait"], 1)
+        self.assertEqual(classify("tail -f build.log")["targeted"], 0)
+        self.assertEqual(classify("head -n 50")["targeted"], 0)  # stdin, not a file
+        self.assertEqual(classify("python -m unittest discover -s scripts/chores")["build"], 1)
+        self.assertEqual(classify("git -C repo log --oneline -3")["orient"], 1)
 
 
 class CallerTests(unittest.TestCase):

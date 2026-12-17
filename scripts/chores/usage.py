@@ -14,7 +14,7 @@ from typing import Any
 from ._accounting import record
 from ._common import ChoreResult, Location, LOG_HELP, Run, cli, header
 from ._ledger import ARCHIVE, DEFAULT_TARGET, append_rows, job_row, source_hash
-from ._transcript import AGY_DIR, CLAUDE_DIR
+from ._transcript import AGY_DIR, CLAUDE_DIR, CODEX_DIR
 
 _SESSIONS = "Optional local Codex sessions directory to recover cache and output from plain logs by session ID."
 _TARGET = f"Append-only JSONL destination. Defaults to BS_USAGE_LOG or {DEFAULT_TARGET}. Feed link in feed/."
@@ -30,12 +30,18 @@ _TRACE = ("scripts_called lists the distinct tools the job ran (first word of ea
           "python -m module, scripts/ path, bin wrapper name such as bs-cargo, mcp__server__tool), "
           "from the Claude session transcript with its subagents, the agy conversation with its swarm "
           "members, or Codex --json command items. null when no transcript is found or the log is plain "
-          "Codex text. model_calls counts Claude assistant messages or agy planner steps; Codex reports "
-          "none. turns stays the CLI's own count. agy's JSON usage covers the swarm lead only, so agy "
+          "Codex text. model_calls counts Claude assistant messages, agy planner steps or Codex "
+          "token_usage_record entries in the thread's session rollout (null without a rollout). "
+          "tool_calls counts every tool call (Codex: --json command, file change, MCP and web search "
+          "items). behavior holds wait_calls, empty_wait_yields, reads_whole, reads_targeted, "
+          "build_test_calls and orientation_calls; cache_miss_full, gap_before_s, compaction_calls and "
+          "compaction_tokens follow (definitions in scripts/chores/_behavior.py). turns stays the CLI's own count. agy's JSON usage covers the swarm lead only, so agy "
           "rows add transcript_tokens (input with cache reads, cached, output) summed over the lead and "
           "the swarm members it added. Agent names are lowercased.")
 _CLAUDE = f"Claude projects directory for session transcripts. Defaults to BS_CLAUDE_PROJECTS or {CLAUDE_DIR}."
 _AGY = f"agy brain directory for conversation transcripts. Defaults to BS_AGY_BRAIN or {AGY_DIR}."
+_CODEX = (f"Codex sessions directory for rollouts of --json jobs (model_calls, cache misses, compactions). "
+          f"Defaults to BS_CODEX_SESSIONS or {CODEX_DIR}.")
 
 
 @header("Provider fields, total_tokens, duration_ms and wall_ms when known. Cost in key_lines and JSON log. "
@@ -234,7 +240,7 @@ def append_live(run: Run, target: Location | None, chore_type: str, command: str
         git_sha="Tip revision if known.", commands="Short command descriptions. Defaults to provider command.",
         wait_s="Seconds waiting for a lock.", hold_s="Seconds holding the lock.", peak_rss_mb="Peak RSS in MB.",
         backfilled="Historical job. Skip an existing log_path or matching receipt SHA-256 (log_sha256).",
-        target=_TARGET, sessions=_SESSIONS, claude_dir=_CLAUDE, agy_dir=_AGY,
+        target=_TARGET, sessions=_SESSIONS, claude_dir=_CLAUDE, agy_dir=_AGY, codex_dir=_CODEX,
         log_dir=LOG_HELP)
 def log_job(*, job_id: str, agent: str, model: str, chore_type: str, files: Sequence[Location],
             start_file: Location | None = None, exit_file: Location | None = None,
@@ -242,13 +248,14 @@ def log_job(*, job_id: str, agent: str, model: str, chore_type: str, files: Sequ
             wait_s: float | None = None, hold_s: float | None = None, peak_rss_mb: float | None = None,
             backfilled: bool = False, target: Location | None = None,
             sessions: Location | None = None, claude_dir: Location | None = None,
-            agy_dir: Location | None = None, log_dir: Location | None = None) -> ChoreResult:
+            agy_dir: Location | None = None, log_dir: Location | None = None,
+            codex_dir: Location | None = None) -> ChoreResult:
     """Append a finished job to the usage ledger. ok describes logging, independent of the job verdict."""
     run = Run("log-job", log_dir)
     try:
         start = Path(start_file) if start_file else None
         end = Path(exit_file) if exit_file else None
-        traced = dict(claude_dir=claude_dir, agy_dir=agy_dir)
+        traced = dict(claude_dir=claude_dir, agy_dir=agy_dir, codex_dir=codex_dir)
         for file in files:
             path = Path(file)
             data = record(path, start, end, Path(sessions) if sessions else None, transcripts=traced)
@@ -276,16 +283,18 @@ def log_job(*, job_id: str, agent: str, model: str, chore_type: str, files: Sequ
 @header("Appended and skipped rows. Key lines give the ledger path. Same token and scripts_called "
         "definitions as log_job.",
         review_dir="Archive containing team-wave* and chores-wave1.", target=_TARGET,
-        sessions=_SESSIONS, claude_dir=_CLAUDE, agy_dir=_AGY, log_dir=LOG_HELP)
+        sessions=_SESSIONS, claude_dir=_CLAUDE, agy_dir=_AGY, codex_dir=_CODEX, log_dir=LOG_HELP)
 def backfill(review_dir: Location, *, target: Location | None = None,
              sessions: Location | None = None, claude_dir: Location | None = None,
-             agy_dir: Location | None = None, log_dir: Location | None = None) -> ChoreResult:
+             agy_dir: Location | None = None, log_dir: Location | None = None,
+             codex_dir: Location | None = None) -> ChoreResult:
     """Append team jobs, CH1 and OP-C1 once by log path or SHA-256. Qualify repeated names by wave."""
     run = Run("backfill", log_dir)
     root = Path(review_dir)
     paths = list(root.glob("team-wave*/**/*"))
     paths.extend(root / "chores-wave1" / name for name in ("CH1.log", "OP-C1.json"))
-    records = list(_records(run, root, paths, sessions, dict(claude_dir=claude_dir, agy_dir=agy_dir)))
+    records = list(_records(run, root, paths, sessions, dict(claude_dir=claude_dir, agy_dir=agy_dir,
+                                                                codex_dir=codex_dir)))
     names = Counter(p.stem for p, _ in records)
     rows = []
     try:
