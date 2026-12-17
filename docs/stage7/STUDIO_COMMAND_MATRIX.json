@@ -738,6 +738,13 @@
         "related_script": null,
         "shared_script_lines": []
       },
+      "GeoImportRealDem": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
       "GeoPackageGame": {
         "arguments": "",
         "direct_typed_operation": null,
@@ -787,6 +794,13 @@
         "related_script": null,
         "shared_script_lines": []
       },
+      "ImageCyclePbrChannel": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
       "ImageCycleProcSolid": {
         "arguments": "",
         "direct_typed_operation": null,
@@ -795,6 +809,41 @@
         "shared_script_lines": []
       },
       "ImageExportPng": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "ImageLayerAdd": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "ImageLayerNext": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "ImageLayerPrev": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "ImageLayerSelect": {
+        "arguments": "(usize)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "ImageLayerToggleVisible": {
         "arguments": "",
         "direct_typed_operation": null,
         "named_in_host_lib": true,
@@ -836,6 +885,20 @@
         "related_script": null,
         "shared_script_lines": []
       },
+      "ImageSetPbrChannel": {
+        "arguments": "(crate::studio_shell::ImagePreviewChannel)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "ImageSyncToHabit": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
       "ImageToggleEraser": {
         "arguments": "",
         "direct_typed_operation": null,
@@ -844,6 +907,13 @@
         "shared_script_lines": []
       },
       "ImageToggleGamePreview": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "ImageToggleLayerMode": {
         "arguments": "",
         "direct_typed_operation": null,
         "named_in_host_lib": true,
@@ -1046,6 +1116,13 @@
         "related_script": null,
         "shared_script_lines": []
       },
+      "SimSuite": {
+        "arguments": "(crate::sim_suite_panel::SimSuiteAction)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
       "SimToggleFootprint": {
         "arguments": "",
         "direct_typed_operation": null,
@@ -1113,6 +1190,20 @@
         "related_script": null,
         "shared_script_lines": []
       },
+      "CadOcctBrepExportGcode": {
+        "arguments": "(crate::cad_workspace::OcctBrepPreset)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": false,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "CadOcctBrepExportStep": {
+        "arguments": "(crate::cad_workspace::OcctBrepPreset)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": false,
+        "related_script": null,
+        "shared_script_lines": []
+      },
       "EdaExportGerber": {
         "arguments": "",
         "direct_typed_operation": null,
@@ -1141,6 +1232,13 @@
         "related_script": null,
         "shared_script_lines": []
       },
+      "GeoImportRealPrintMap": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": false,
+        "related_script": null,
+        "shared_script_lines": []
+      },
       "MediaExportEdl": {
         "arguments": "",
         "direct_typed_operation": null,
@@ -1157,6 +1255,20 @@
       },
       "SimRunSolve": {
         "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": false,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "SimRunSuite": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": false,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "SimRunSuiteFault": {
+        "arguments": "(sim_studio::FaultTarget)",
         "direct_typed_operation": null,
         "named_in_host_lib": false,
         "related_script": null,
@@ -1417,8 +1529,8 @@
   "contract_sorted_json_sha256": "72edc03c2ef624915ab012895d77a682d64bfd3e3e7418a99bcba94341d4a63f",
   "counts": {
     "HostEvent": 54,
-    "ModeUiAction": 94,
-    "StudioAction": 11,
+    "ModeUiAction": 105,
+    "StudioAction": 16,
     "capabilities": 19,
     "executed_provider_actions": 24,
     "local_model_actions": 7,
