@@ -30,7 +30,7 @@
         "shared_script_lines": []
       },
       "Click": {
-        "arguments": "{ x: i32, y: i32 }",
+        "arguments": "{ x: i32, y: i32, }",
         "direct_typed_operation": null,
         "named_in_host_lib": true,
         "related_script": null,
@@ -135,7 +135,7 @@
         "shared_script_lines": []
       },
       "OrbitDelta": {
-        "arguments": "{ dyaw: f32, dpitch: f32 }",
+        "arguments": "{ dyaw: f32, dpitch: f32, }",
         "direct_typed_operation": null,
         "named_in_host_lib": true,
         "related_script": null,
@@ -149,7 +149,7 @@
         "shared_script_lines": []
       },
       "PanDelta": {
-        "arguments": "{ dx: f32, dy: f32 }",
+        "arguments": "{ dx: f32, dy: f32, }",
         "direct_typed_operation": null,
         "named_in_host_lib": true,
         "related_script": null,
@@ -170,7 +170,7 @@
         "shared_script_lines": []
       },
       "PlaytestMove": {
-        "arguments": "{ forward: f32, right: f32 }",
+        "arguments": "{ forward: f32, right: f32, }",
         "direct_typed_operation": null,
         "named_in_host_lib": true,
         "related_script": null,
@@ -338,7 +338,7 @@
         "shared_script_lines": []
       },
       "TransformSelected": {
-        "arguments": "{ dpos: [f32; 3], drot: [f32; 3], dscale: [f32; 3] }",
+        "arguments": "{ dpos: [f32; 3], drot: [f32; 3], dscale: [f32; 3], }",
         "direct_typed_operation": null,
         "named_in_host_lib": true,
         "related_script": null,
@@ -542,6 +542,13 @@
         "related_script": null,
         "shared_script_lines": []
       },
+      "DevGoToDefinition": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
       "DevJumpError": {
         "arguments": "",
         "direct_typed_operation": null,
@@ -606,6 +613,13 @@
         "shared_script_lines": []
       },
       "DevRunTest": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "DevSafeRename": {
         "arguments": "",
         "direct_typed_operation": null,
         "named_in_host_lib": true,
@@ -724,6 +738,13 @@
         "related_script": null,
         "shared_script_lines": []
       },
+      "GeoImportRealDem": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
       "GeoPackageGame": {
         "arguments": "",
         "direct_typed_operation": null,
@@ -773,6 +794,13 @@
         "related_script": null,
         "shared_script_lines": []
       },
+      "ImageCyclePbrChannel": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
       "ImageCycleProcSolid": {
         "arguments": "",
         "direct_typed_operation": null,
@@ -781,6 +809,41 @@
         "shared_script_lines": []
       },
       "ImageExportPng": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "ImageLayerAdd": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "ImageLayerNext": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "ImageLayerPrev": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "ImageLayerSelect": {
+        "arguments": "(usize)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "ImageLayerToggleVisible": {
         "arguments": "",
         "direct_typed_operation": null,
         "named_in_host_lib": true,
@@ -822,6 +885,20 @@
         "related_script": null,
         "shared_script_lines": []
       },
+      "ImageSetPbrChannel": {
+        "arguments": "(crate::studio_shell::ImagePreviewChannel)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "ImageSyncToHabit": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
       "ImageToggleEraser": {
         "arguments": "",
         "direct_typed_operation": null,
@@ -830,6 +907,13 @@
         "shared_script_lines": []
       },
       "ImageToggleGamePreview": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "ImageToggleLayerMode": {
         "arguments": "",
         "direct_typed_operation": null,
         "named_in_host_lib": true,
@@ -1032,6 +1116,13 @@
         "related_script": null,
         "shared_script_lines": []
       },
+      "SimSuite": {
+        "arguments": "(crate::sim_suite_panel::SimSuiteAction)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": true,
+        "related_script": null,
+        "shared_script_lines": []
+      },
       "SimToggleFootprint": {
         "arguments": "",
         "direct_typed_operation": null,
@@ -1099,6 +1190,20 @@
         "related_script": null,
         "shared_script_lines": []
       },
+      "CadOcctBrepExportGcode": {
+        "arguments": "(crate::cad_workspace::OcctBrepPreset)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": false,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "CadOcctBrepExportStep": {
+        "arguments": "(crate::cad_workspace::OcctBrepPreset)",
+        "direct_typed_operation": null,
+        "named_in_host_lib": false,
+        "related_script": null,
+        "shared_script_lines": []
+      },
       "EdaExportGerber": {
         "arguments": "",
         "direct_typed_operation": null,
@@ -1127,6 +1232,13 @@
         "related_script": null,
         "shared_script_lines": []
       },
+      "GeoImportRealPrintMap": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": false,
+        "related_script": null,
+        "shared_script_lines": []
+      },
       "MediaExportEdl": {
         "arguments": "",
         "direct_typed_operation": null,
@@ -1143,6 +1255,20 @@
       },
       "SimRunSolve": {
         "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": false,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "SimRunSuite": {
+        "arguments": "",
+        "direct_typed_operation": null,
+        "named_in_host_lib": false,
+        "related_script": null,
+        "shared_script_lines": []
+      },
+      "SimRunSuiteFault": {
+        "arguments": "(sim_studio::FaultTarget)",
         "direct_typed_operation": null,
         "named_in_host_lib": false,
         "related_script": null,
@@ -1356,8 +1482,8 @@
   "contract_sorted_json_sha256": "11cedbc618ef06e01414b83f6dd01c15068365c3d4e94964cec6a54944d29c69",
   "counts": {
     "HostEvent": 54,
-    "ModeUiAction": 92,
-    "StudioAction": 11,
+    "ModeUiAction": 105,
+    "StudioAction": 16,
     "capabilities": 15,
     "executed_provider_actions": 20,
     "local_model_actions": 7,
@@ -1365,7 +1491,7 @@
     "presets": 9,
     "registered_provider_actions": 20,
     "script_commands": 65,
-    "script_queries": 17,
+    "script_queries": 18,
     "ui_fields": 11,
     "ui_pipelines": 4,
     "wire_operations": 9
@@ -2628,6 +2754,12 @@
       "result": "query_text"
     },
     "query eda": {
+      "arguments": "",
+      "direct_typed_operation": null,
+      "host_only": true,
+      "result": "query_text"
+    },
+    "query eda_doc": {
       "arguments": "",
       "direct_typed_operation": null,
       "host_only": true,
