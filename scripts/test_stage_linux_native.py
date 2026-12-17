@@ -7,6 +7,7 @@ sys.dont_write_bytecode = True
 import contextlib
 from dataclasses import replace
 import errno
+import hashlib
 import importlib.util
 import io
 import json
@@ -90,19 +91,20 @@ class Fixture:
         (clap / "include" / "clap" / "clap.h").write_text("/* clap */\n", encoding="utf-8")
         (clap / ".broadsword-native.json").write_text(json.dumps({"id": "clap"}), encoding="utf-8")
 
-    def make_sdk(self, pkg, name, version, files, links, *, elf=(), platform="linux-x86_64"):
+    def make_sdk(self, pkg, name, version, files, links, *, elf=(), platform="linux-x86_64", **metadata):
         prefix = self.sdk / name
         entries = []
         for rel, data in files.items():
             (prefix / rel).parent.mkdir(parents=True, exist_ok=True)
             (prefix / rel).write_bytes(data)
-            entries.append({"path": rel, "kind": "file", "mode": "0644", "size": len(data)})
+            entries.append({"path": rel, "kind": "file", "mode": f"{(prefix / rel).stat().st_mode & 0o777:04o}",
+                            "size": len(data), "sha256": hashlib.sha256(data).hexdigest()})
         for rel, target in links.items():
             (prefix / rel).parent.mkdir(parents=True, exist_ok=True)
             os.symlink(target, prefix / rel)
             entries.append({"path": rel, "kind": "symlink", "target": target})
         receipt = {"package": pkg, "version": version, "platform": platform, "files": entries,
-                   "elf": {rel: {} for rel in elf}}
+                   "elf": {rel: {} for rel in elf}, **metadata}
         (prefix / "build-receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
         return prefix
 
@@ -121,6 +123,115 @@ class Fixture:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = sln.main(argv)
         return code, out.getvalue(), err.getvalue()
+
+
+@unittest.skipUnless(os.name == "posix", "Linux bridge staging uses POSIX flock")
+class OcioStaging(unittest.TestCase):
+    def setUp(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.fx = Fixture(base)
+        forge = self.fx.forge
+        # Use the real Linux package, including all source pins and required paths.
+        self.fx.manifest = forge / "native/manifest.toml"
+        self.fx.manifest.parent.mkdir()
+        shutil.copyfile(ROOT / "native/manifest.toml", self.fx.manifest)
+        shutil.copyfile(ROOT / "broadsword.toml", forge / "forge.toml")
+        self.manifest = sln.native_deps.verify_manifest(forge, target_platform=sln.TARGET)
+        self.sdk = sdk = next(p for p in self.manifest.packages if p.id == "opencolorio")
+        files = {rel: rel.encode() for rel in (*sdk.license_files, *sdk.required_paths)}
+        files.pop("lib/libOpenColorIO.so")
+        files["lib/libOpenColorIO.so.2.6"] = ELF
+        self.prefix = self.fx.make_sdk(
+            sdk.id, sdk.install_prefix, sdk.version, files, {"lib/libOpenColorIO.so": "libOpenColorIO.so.2.6"},
+            elf=["lib/libOpenColorIO.so.2.6"],
+            sources=[{"url": src.url, "sha256": src.sha256} for src in sdk.sources],
+            cmake_args=[f"-DCMAKE_INSTALL_PREFIX=/opt/broadsword-sdk/{sdk.install_prefix}"],
+        )
+        self.dest = forge / sdk.rel_dir
+        self.builder = forge / "platform/color/native/build_bridge.py"
+        self.builder.parent.mkdir(parents=True)
+        self.source = self.builder.with_name("ocio_c_bridge.cpp")
+        self.source.write_text("// fixture\n")
+        self.builder.write_text("""
+import argparse, os
+from pathlib import Path
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--output-dir", required=True)
+forge = Path(__file__).resolve().parents[3]
+out = forge / parser.parse_args().output_dir
+sdk = forge / os.environ["FORGE_OCIO_DIR"]
+if not (sdk / ".broadsword-native.json").is_file():
+    raise RuntimeError("SDK must be staged before building")
+with (forge / "builds").open("a") as log:
+    log.write("built\\n")
+(out / "libocio_c_bridge.so").write_bytes(Path(__file__).with_name("ocio_c_bridge.cpp").read_bytes())
+""")
+        self.cxx = base / "cxx"
+        self.cxx.write_text('#!/bin/sh\ntest "$1" = --version || exit 1\necho version-1\n')
+        self.cxx.chmod(0o755)
+        self.enterContext(mock.patch.dict(os.environ, HOME=str(base), CXX=str(self.cxx),
+                                          BS_CHORES_LOG_DIR=str(base), BS_USAGE_LOG=str(base / "usage.jsonl")))
+
+    def stage_ocio(self):
+        code, out, err = self.fx.run("--package", self.sdk.id)
+        self.assertEqual(code, 0, err)
+        return out
+
+    def test_forge_staging_preserves_build_receipt_and_reuses_verified_sdk(self):
+        original = (self.prefix / sln.BUILD_RECEIPT).read_bytes()
+        self.assertIn(b"/opt/broadsword-sdk/", original)
+        self.assertIn("opencolorio: staged", self.stage_ocio())
+        marker = json.loads((self.dest / sln.STAGE_MARKER).read_bytes())
+        self.assertIn(sln.NATIVE_RECEIPT, marker["files"])
+        self.assertTrue(sln.native_deps._receipt_matches(self.dest, self.sdk))
+        self.assertEqual(sln.native_deps.verify_staged_tree(self.dest, self.sdk), [])
+        self.assertIn("opencolorio: up to date", self.stage_ocio())
+        self.assertEqual((self.dest / sln.BUILD_RECEIPT).read_bytes(), original)
+        self.assertEqual((self.prefix / sln.BUILD_RECEIPT).read_bytes(), original)
+
+        # A matching stage marker alone must not allow a damaged native receipt.
+        (self.dest / sln.NATIVE_RECEIPT).write_bytes(b"{}")
+        self.assertIn("opencolorio: replaced", self.stage_ocio())
+        self.assertTrue(sln.native_deps._receipt_matches(self.dest, self.sdk))
+
+    def test_bridge_reuse_rebuild_and_seal_repair(self):
+        out = self.fx.native / "bridges/opencolorio"
+        library = out / "libocio_c_bridge.so"
+        seal = out / sln.native_deps.BRIDGE_RECEIPT_NAME
+        builds = self.fx.forge / "builds"
+
+        def check_build(count):
+            self.assertIn("opencolorio: built and sealed", self.stage_ocio())
+            self.assertEqual(builds.read_text(), "built\n" * count)
+            self.assertEqual(library.read_bytes(), self.source.read_bytes())
+            self.assertEqual(sln.native_deps.verify_bridge_layer(self.manifest, self.sdk), "staged")
+
+        check_build(1)
+        self.assertIn("sealed bridge up to date", self.stage_ocio())
+        self.assertEqual(builds.read_text(), "built\n")
+        self.builder.write_text(self.builder.read_text() + "# changed\n")
+        check_build(2)
+        self.source.write_text("// changed\n")
+        check_build(3)
+        # Replace the receipt without writing through the staged hardlink.
+        receipt = self.prefix / sln.BUILD_RECEIPT
+        new_receipt = receipt.read_bytes() + b"\n"
+        receipt.unlink()
+        receipt.write_bytes(new_receipt)
+        check_build(4)
+        self.assertEqual((self.dest / sln.BUILD_RECEIPT).read_bytes(), new_receipt)
+        library.write_bytes(b"corrupt")
+        check_build(5)
+        seal.write_bytes(b"{")
+        check_build(6)
+        seal.unlink()
+        check_build(7)
+        other = self.cxx.rename(self.cxx.with_name("other-cxx"))
+        os.environ["CXX"] = str(other)
+        check_build(8)
+        other.write_text(other.read_text().replace("version-1", "version-2"))
+        check_build(9)
 
 
 class StageLinuxNative(unittest.TestCase):
@@ -452,6 +563,7 @@ class StageLinuxNative(unittest.TestCase):
         code, _, err = self.fx.run("--package", "ffmpeg-lgpl")
         self.assertEqual(code, 1)
         self.assertIn("lib/libocio_c_bridge.so", err)
+        self.assertIn("--forge", err)
         self.assertIn("FORGE_OCIO_BRIDGE_DIR", err)
         self.assertIn("--replace", err)
         self.assertEqual(bridge.read_bytes(), ELF)

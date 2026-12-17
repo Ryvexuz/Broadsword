@@ -498,10 +498,9 @@ def stage(plan: Plan, native_root: Path, *, replace: bool, dry_run: bool) -> str
     if extra and not replace:
         raise StageError(
             f"{plan.package.id}: {dest} has extra non-SDK file(s) ({_format_extra(extra)}); "
-            "refusing to replace and delete them. Move them aside "
-            "(build Forge bridges out-of-tree via FORGE_OCIO_BRIDGE_DIR or "
-            f"`python3 -I scripts/native_deps.py bridge-dir {plan.package.id}`) "
-            "or rerun with --replace to discard them"
+            "refusing to delete them. Move them aside or rerun with --replace to discard them. "
+            "Staging opencolorio with --forge <checkout> builds the bridge outside the SDK "
+            "automatically. FORGE_OCIO_BRIDGE_DIR selects a custom bridge directory."
         )
     action = "replace" if exists else "stage"
     extra_note = ""
@@ -552,6 +551,18 @@ def plan_ocio_sdk(plan: Plan, manifest: native_deps.ManifestData) -> Plan:
     return replace(plan, sdk=sdk)
 
 
+def _compiler_identity() -> bytes:
+    # Match build_bridge.py's Unix compiler selection, including upgrades in place.
+    cxx = os.environ.get("CXX") or shutil.which("c++")
+    if not cxx:
+        raise StageError("opencolorio: C++ compiler not found on PATH, set CXX")
+    try:
+        version = subprocess.check_output([cxx, "--version"], stderr=subprocess.STDOUT)
+    except subprocess.CalledProcessError as exc:
+        raise StageError(f"opencolorio: {cxx} --version failed with exit code {exc.returncode}") from exc
+    return os.fsencode(cxx) + b"\0" + version
+
+
 def stage_ocio_bridge(manifest: native_deps.ManifestData, sdk: native_deps.PackageSpec, *, dry_run: bool) -> str:
     forge = manifest.root
     out = native_deps.bridge_output_dir(manifest, sdk.id)
@@ -566,9 +577,10 @@ def stage_ocio_bridge(manifest: native_deps.ManifestData, sdk: native_deps.Packa
                     or not path.is_file() or path.stat().st_nlink > 1):
                 raise StageError(f"opencolorio: move unexpected or linked bridge file aside: {path}")
     builder = forge / "platform/color/native/build_bridge.py"
-    inputs = hashlib.sha256(builder.read_bytes() + builder.with_name("ocio_c_bridge.cpp").read_bytes()).hexdigest()
+    sources = (builder.read_bytes(), builder.with_name("ocio_c_bridge.cpp").read_bytes())
     if dry_run:
         return f"opencolorio: would verify or build and seal {library}"
+    inputs = hashlib.sha256(b"\0".join((*sources, _compiler_identity()))).hexdigest()
     if (library.is_file() and stamp.is_file() and stamp.read_bytes() == inputs.encode()
             and native_deps.verify_bridge_layer(manifest, sdk) == "staged"):
         return f"opencolorio: sealed bridge up to date at {library}"
@@ -582,6 +594,8 @@ def stage_ocio_bridge(manifest: native_deps.ManifestData, sdk: native_deps.Packa
         result = bs_lock("ocio-bridge", command)
         if not result["ok"]:
             raise StageError(f"opencolorio: {result['summary']}; see {result['log_path']}")
+        # If interrupted after replacement, the next run rebuilds unless both the
+        # input stamp and the seal still match the installed library and SDK.
         (Path(tmp) / library.name).replace(library)
     stamp.write_text(inputs, encoding="ascii")
     native_deps.seal_bridge_layer(manifest, sdk)
