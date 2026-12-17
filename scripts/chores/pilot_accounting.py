@@ -52,6 +52,22 @@ def _split_input_tokens(all_input: int | None, cached: int | None) -> tuple[int 
     return all_input - cached, cached
 
 
+def _first_nonempty(*values: Any) -> str | None:
+    for val in values:
+        if val is None or isinstance(val, bool):
+            continue
+        text = str(val).strip()
+        if text:
+            return text
+    return None
+
+
+def _opt_str(value: Any) -> str | None:
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
 def make_pilot_record(
     *,
     task: str,
@@ -66,6 +82,7 @@ def make_pilot_record(
     diagnosis_correct: bool | None = None,
     provider: str | None = None,
     source_path: str | None = None,
+    ts: str | None = None,
 ) -> dict[str, Any]:
     """Build one normalized per-job pilot accounting record. Unavailable fields remain None."""
     if not isinstance(task, str) or not task.strip():
@@ -78,12 +95,16 @@ def make_pilot_record(
     ret = _opt_nonneg_int(retries, "retries")
     if ret is None and att is not None:
         ret = att - 1
-    model_val = model.strip() if isinstance(model, str) and model.strip() else None
+    model_val = _opt_str(model)
+    src_val = _opt_str(source_path)
+    ts_val = _opt_str(ts)
+    attempt_ambiguous = att is None and ts_val is None and src_val is None
     return {
         "schema_version": SCHEMA_VERSION,
         "task": task.strip(),
         "run": run.strip(),
         "attempt": att,
+        "attempt_ambiguous": attempt_ambiguous,
         "model": model_val,
         "uncached_input_tokens": _opt_nonneg_int(uncached_input_tokens, "uncached_input_tokens"),
         "cached_input_tokens": _opt_nonneg_int(cached_input_tokens, "cached_input_tokens"),
@@ -92,7 +113,8 @@ def make_pilot_record(
         "wall_s": _opt_nonneg_float(wall_s, "wall_s"),
         "diagnosis_correct": _opt_bool(diagnosis_correct, "diagnosis_correct"),
         "provider": provider,
-        "source_path": source_path,
+        "source_path": src_val,
+        "ts": ts_val,
     }
 
 
@@ -157,8 +179,12 @@ def pilot_record_from_usage_row(
     diagnosis_correct: bool | None = None,
 ) -> dict[str, Any]:
     """Convert an existing review/usage-log.jsonl row into a pilot accounting record."""
-    resolved_task = task or row.get("task") or row.get("job_id")
-    resolved_run = run or row.get("run") or row.get("git_sha") or row.get("job_id")
+    resolved_task = _first_nonempty(task, row.get("task"), row.get("job_id"))
+    if resolved_task is None:
+        raise ValueError("task must be a non-empty string (missing task and job_id in usage row)")
+    resolved_run = _first_nonempty(run, row.get("run"), row.get("git_sha"), row.get("job_id"))
+    if resolved_run is None:
+        raise ValueError("run must be a non-empty string (missing run, git_sha, and job_id in usage row)")
     resolved_attempt = attempt if attempt is not None else row.get("attempt")
     tokens = row.get("tokens") if isinstance(row.get("tokens"), Mapping) else {}
     all_input = tokens.get("input") if isinstance(tokens.get("input"), int) and not isinstance(tokens.get("input"), bool) else None
@@ -169,8 +195,8 @@ def pilot_record_from_usage_row(
     if isinstance(wall_s, bool) or not isinstance(wall_s, (int, float)):
         wall_s = None
     return make_pilot_record(
-        task=str(resolved_task),
-        run=str(resolved_run),
+        task=resolved_task,
+        run=resolved_run,
         attempt=resolved_attempt,
         model=row.get("model"),
         uncached_input_tokens=uncached,
@@ -181,26 +207,53 @@ def pilot_record_from_usage_row(
         diagnosis_correct=diagnosis_correct if diagnosis_correct is not None else row.get("diagnosis_correct"),
         provider=row.get("agent") or row.get("provider"),
         source_path=row.get("log_path") or row.get("source_path"),
+        ts=row.get("ts") if isinstance(row.get("ts"), str) else None,
     )
 
 
-def dedupe_key(rec: Mapping[str, Any]) -> tuple[str, str, int | None]:
-    """Canonical deduplication key: (task, run, attempt)."""
-    return (str(rec["task"]), str(rec["run"]), rec.get("attempt"))
+def _is_attempt_ambiguous(rec: Mapping[str, Any]) -> bool:
+    if rec.get("attempt") is not None:
+        return False
+    ts = _opt_str(rec.get("ts"))
+    src = _opt_str(rec.get("source_path")) or _opt_str(rec.get("log_path"))
+    return ts is None and src is None
+
+
+def dedupe_key(rec: Mapping[str, Any]) -> tuple[Any, ...] | None:
+    """Canonical deduplication key.
+
+    When `attempt` is present, key by `(task, run, attempt)`.
+    When `attempt` is missing, include `(ts, source_path)` so distinct reruns at
+    the same `(task, run)` are never merged away as duplicates while exact row
+    replays still deduplicate. If `attempt`, `ts`, and `source_path` are all
+    missing, return `None` (ambiguous) so real reruns are never silently dropped.
+    """
+    att = rec.get("attempt")
+    if att is not None:
+        return (str(rec["task"]), str(rec["run"]), att)
+    ts = _opt_str(rec.get("ts"))
+    src = _opt_str(rec.get("source_path")) or _opt_str(rec.get("log_path"))
+    if ts is None and src is None:
+        return None
+    return (str(rec["task"]), str(rec["run"]), None, ts, src)
 
 
 def dedupe_records(records: Iterable[Mapping[str, Any]]) -> tuple[list[dict[str, Any]], int]:
-    """Deduplicate pilot records by (task, run, attempt) so retries/replays never inflate counts."""
-    seen: set[tuple[str, str, int | None]] = set()
+    """Deduplicate pilot records without merging away distinct missing-attempt reruns."""
+    seen: set[tuple[Any, ...]] = set()
     unique: list[dict[str, Any]] = []
     skipped = 0
     for rec in records:
         key = dedupe_key(rec)
-        if key in seen:
-            skipped += 1
-            continue
-        seen.add(key)
-        unique.append(dict(rec))
+        if key is not None:
+            if key in seen:
+                skipped += 1
+                continue
+            seen.add(key)
+        item = dict(rec)
+        if "attempt_ambiguous" not in item:
+            item["attempt_ambiguous"] = _is_attempt_ambiguous(item)
+        unique.append(item)
     return unique, skipped
 
 
@@ -227,11 +280,16 @@ def summarize_pilot_records(records: Iterable[Mapping[str, Any]]) -> dict[str, A
     for (task, run_id), group in grouped.items():
         group_sorted = sorted(
             group,
-            key=lambda r: (r["attempt"] is None, r["attempt"] if r["attempt"] is not None else 0),
+            key=lambda r: (
+                r["attempt"] is None,
+                r["attempt"] if r["attempt"] is not None else 0,
+                r.get("ts") or "",
+                r.get("source_path") or "",
+            ),
         )
         attempts = [r["attempt"] for r in group_sorted if r["attempt"] is not None]
         explicit_retries = [r["retries"] for r in group_sorted if r["retries"] is not None]
-        if attempts or explicit_retries:
+        if attempts or explicit_retries or len(group_sorted) > 1:
             computed = max(0, len(group_sorted) - 1)
             retries: int | None = max([computed, *explicit_retries])
         else:
@@ -244,6 +302,7 @@ def summarize_pilot_records(records: Iterable[Mapping[str, Any]]) -> dict[str, A
             "run": run_id,
             "attempt": latest["attempt"],
             "attempts": attempts,
+            "attempt_ambiguous": any(_is_attempt_ambiguous(r) for r in group_sorted),
             "model": models[-1] if len(models) == 1 else (models if models else None),
             "uncached_input_tokens": _sum_optional_ints([r["uncached_input_tokens"] for r in group_sorted]),
             "cached_input_tokens": _sum_optional_ints([r["cached_input_tokens"] for r in group_sorted]),
@@ -256,12 +315,14 @@ def summarize_pilot_records(records: Iterable[Mapping[str, Any]]) -> dict[str, A
     correct = sum(1 for j in jobs if j["diagnosis_correct"] is True)
     incorrect = sum(1 for j in jobs if j["diagnosis_correct"] is False)
     unknown_diag = sum(1 for j in jobs if j["diagnosis_correct"] is None)
+    ambiguous_records = sum(1 for r in deduped if _is_attempt_ambiguous(r))
 
     return {
         "schema_version": SCHEMA_VERSION,
         "distinct_runs": len(jobs),
         "deduped_attempts": len(deduped),
         "duplicates_skipped": duplicates_skipped,
+        "ambiguous_records": ambiguous_records,
         "total_retries": _sum_optional_ints([j["retries"] for j in jobs]),
         "diagnosis": {
             "correct": correct,
@@ -292,14 +353,16 @@ def append_pilot_records(target: Location, records: Sequence[Mapping[str, Any]])
         else:
             import fcntl
             fcntl.flock(file, fcntl.LOCK_EX)
-        existing: set[tuple[str, str, int | None]] = set()
+        existing: set[tuple[Any, ...]] = set()
         for raw_line in file.read().splitlines():
             try:
                 row = json.loads(raw_line)
             except ValueError:
                 continue
             if isinstance(row, dict) and "task" in row and "run" in row:
-                existing.add(dedupe_key(row))
+                k = dedupe_key(row)
+                if k is not None:
+                    existing.add(k)
         prefix = b""
         if file.seek(0, os.SEEK_END):
             file.seek(-1, os.SEEK_END)
@@ -307,10 +370,11 @@ def append_pilot_records(target: Location, records: Sequence[Mapping[str, Any]])
                 prefix = b"\n"
         for rec in records:
             key = dedupe_key(rec)
-            if key in existing:
-                skipped += 1
-                continue
-            existing.add(key)
+            if key is not None:
+                if key in existing:
+                    skipped += 1
+                    continue
+                existing.add(key)
             payload = prefix + (json.dumps(rec, allow_nan=False) + "\n").encode("utf-8")
             if file.write(payload) != len(payload):
                 raise OSError("short pilot accounting write")

@@ -307,6 +307,103 @@ class PilotAccountingTests(unittest.TestCase):
             self.assertEqual(logged["distinct_runs"], 1)
             self.assertEqual(logged["total_retries"], 1)
 
+    def test_missing_attempt_reruns_same_job_id_and_git_sha_not_merged(self) -> None:
+        # Two real usage-log rows for the same job_id and git_sha with no `attempt` field.
+        row_first = dict(REAL_USAGE_ROWS[0])
+        row_rerun = {
+            **REAL_USAGE_ROWS[0],
+            "ts": "2026-12-14T22:15:04.512-08:00",
+            "wall_s": 312.5,
+            "tokens": {"input": 1500000, "cached": 1400000, "output": 12000, "reasoning": 4000},
+            "log_path": "/review/team-wave1/AS-01-rerun.log",
+        }
+        rec1 = pilot_record_from_usage_row(row_first, diagnosis_correct=False)
+        rec2 = pilot_record_from_usage_row(row_rerun, diagnosis_correct=True)
+        self.assertIsNone(rec1["attempt"])
+        self.assertIsNone(rec2["attempt"])
+        self.assertFalse(rec1["attempt_ambiguous"])
+        self.assertFalse(rec2["attempt_ambiguous"])
+        self.assertEqual(rec1["task"], rec2["task"])
+        self.assertEqual(rec1["run"], rec2["run"])
+
+        # Real reruns must NOT be merged away as duplicates.
+        deduped, skipped = dedupe_records([rec1, rec2])
+        self.assertEqual(len(deduped), 2)
+        self.assertEqual(skipped, 0)
+
+        # Exact replays of those same rows still deduplicate cleanly.
+        deduped_replay, skipped_replay = dedupe_records([rec1, rec1, rec2, rec2])
+        self.assertEqual(len(deduped_replay), 2)
+        self.assertEqual(skipped_replay, 2)
+
+        summary = summarize_pilot_records([rec1, rec1, rec2])
+        self.assertEqual(summary["distinct_runs"], 1)
+        self.assertEqual(summary["deduped_attempts"], 2)
+        self.assertEqual(summary["duplicates_skipped"], 1)
+        self.assertEqual(summary["ambiguous_records"], 0)
+        self.assertEqual(summary["total_retries"], 1)
+        job = summary["jobs"][0]
+        self.assertEqual(job["retries"], 1)
+        self.assertFalse(job["attempt_ambiguous"])
+        self.assertIs(job["diagnosis_correct"], True)
+        self.assertEqual(
+            job["uncached_input_tokens"],
+            (9257746 - 9103227) + (1500000 - 1400000),
+        )
+        self.assertEqual(job["output_tokens"], 32557 + 12000)
+        self.assertAlmostEqual(job["wall_s"], 924.674 + 312.5, places=3)
+
+        # Even if log_path is identical, distinct timestamps still prevent false merging.
+        row_same_log_later = {**row_first, "ts": "2026-12-14T22:40:00.000-08:00"}
+        rec_same_log = pilot_record_from_usage_row(row_same_log_later)
+        d2, s2 = dedupe_records([rec1, rec_same_log])
+        self.assertEqual((len(d2), s2), (2, 0))
+
+        # File-locked JSONL append preserves both reruns and skips exact replays.
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "reruns.jsonl"
+            self.assertEqual(append_pilot_records(ledger, [rec1, rec2]), (2, 0))
+            self.assertEqual(append_pilot_records(ledger, [rec1, rec2]), (0, 2))
+
+    def test_missing_task_never_becomes_string_none_and_ambiguous_attempt_flagged(self) -> None:
+        # Missing task/job_id must raise ValueError instead of str(None) -> "None".
+        with self.assertRaises(ValueError):
+            pilot_record_from_usage_row({"git_sha": "6dc0e9f", "wall_s": 10.0})
+        with self.assertRaises(ValueError):
+            pilot_record_from_usage_row({"task": None, "job_id": "   ", "git_sha": "6dc0e9f"})
+        with self.assertRaises(ValueError):
+            pilot_record_from_usage_row({})
+
+        # When attempt, ts, and source_path are all missing, records are flagged ambiguous
+        # and are NOT silently merged away as duplicates.
+        amb1 = make_pilot_record(
+            task="T-amb",
+            run="6dc0e9f",
+            attempt=None,
+            uncached_input_tokens=100,
+            cached_input_tokens=50,
+            output_tokens=20,
+            wall_s=5.0,
+        )
+        amb2 = make_pilot_record(
+            task="T-amb",
+            run="6dc0e9f",
+            attempt=None,
+            uncached_input_tokens=200,
+            cached_input_tokens=80,
+            output_tokens=40,
+            wall_s=7.0,
+        )
+        self.assertTrue(amb1["attempt_ambiguous"])
+        self.assertTrue(amb2["attempt_ambiguous"])
+        summary = summarize_pilot_records([amb1, amb2])
+        self.assertEqual(summary["deduped_attempts"], 2)
+        self.assertEqual(summary["duplicates_skipped"], 0)
+        self.assertEqual(summary["ambiguous_records"], 2)
+        self.assertTrue(summary["jobs"][0]["attempt_ambiguous"])
+        self.assertEqual(summary["jobs"][0]["uncached_input_tokens"], 300)
+        self.assertEqual(summary["jobs"][0]["retries"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
