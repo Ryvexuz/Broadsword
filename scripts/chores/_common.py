@@ -14,7 +14,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, BinaryIO, NamedTuple, TypedDict, TypeVar
@@ -66,7 +66,19 @@ WAIT_HELP = ("Give up after this many seconds if the lock stays busy, exit 125 n
              "Defaults to BS_LOCK_WAIT_S, else wait forever.")
 
 
+def cli_exit_code(result: Any) -> int:
+    """Return 1 when a chore result mapping explicitly reports ok as falsy, else 0.
+
+    Mappings without an "ok" key and non-mapping results return 0 so auxiliary
+    or partial return values do not fail spuriously.
+    """
+    if isinstance(result, Mapping) and "ok" in result and not result["ok"]:
+        return 1
+    return 0
+
+
 def cli(*functions: Chore) -> None:
+    """Run a chore from CLI arguments, print its JSON result, and exit 1 if ok is false."""
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(required=True) if len(functions) > 1 else None
     for fn in functions:
@@ -91,7 +103,10 @@ def cli(*functions: Chore) -> None:
             p.add_argument(name, **options)
     args = vars(parser.parse_args())
     fn = args.pop("function")
-    print(json.dumps(fn(**args), ensure_ascii=True))
+    result = fn(**args)
+    print(json.dumps(result, ensure_ascii=True))
+    if cli_exit_code(result):
+        sys.exit(1)
 
 
 # A flock belongs to an open file description. Never lend a sibling thread's

@@ -63,7 +63,8 @@ print(pathlib.Path(sys.argv[1]).read_text())
              "--log-dir", str(self.root), "--target", str(self.target), "--claude", sys.executable, "-c",
              "import sys, pathlib; print(pathlib.Path(sys.argv[1]).read_text()); sys.exit(1)",
              str(FIXTURES / "OP-47.json")],
-            cwd=FIXTURES.parents[2], capture_output=True, check=True, text=True)
+            cwd=FIXTURES.parents[2], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
         obj = json.loads(result.stdout)
         self.assertFalse(obj["ok"])
         self.assertIn("claude:", obj["key_lines"][0])

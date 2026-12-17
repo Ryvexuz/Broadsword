@@ -32,7 +32,9 @@ and CI are unchanged.
 Each call returns a `ChoreResult` dictionary with `ok` (bool), `summary` (str),
 `counts` (str to int), `key_lines` (list of str), `wall_s` (seconds elapsed)
 and `log_path` (full output). Locations accept strings and pathlib paths.
-The module CLIs print one JSON result. Append `--help` for arguments.
+The module CLIs print one JSON result and exit 0 on success or 1 when `ok` is false
+(results without an `ok` field exit 0; `bs_cargo` and `bs_lock` preserve nonzero command,
+setup and launch exit codes). Append `--help` for arguments.
 Place `--gh` or `--claude` last. The remaining arguments form the command prefix,
 including flags such as `python -c`. Full logs accumulate in `~/.cache/bs-chores/logs`
 or the selected log directory. The tools do not prune them.

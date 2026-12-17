@@ -19,7 +19,9 @@ and CI are unchanged.
 Each call returns a `ChoreResult` dictionary with `ok` (bool), `summary` (str),
 `counts` (str to int), `key_lines` (list of str), `wall_s` (seconds elapsed)
 and `log_path` (full output). Locations accept strings and pathlib paths.
-The module CLIs print one JSON result. Append `--help` for arguments.
+The module CLIs print one JSON result and exit 0 on success or 1 when `ok` is false
+(results without an `ok` field exit 0; `bs_cargo` and `bs_lock` preserve nonzero command,
+setup and launch exit codes). Append `--help` for arguments.
 Place `--gh` or `--claude` last. The remaining arguments form the command prefix,
 including flags such as `python -c`. Full logs accumulate in `~/.cache/bs-chores/logs`
 or the selected log directory. The tools do not prune them.
@@ -308,7 +310,7 @@ The standalone run phase is unlocked, including rustdoc compiling doctests.
 Only compilation sets a private BROADSWORD_HEAVY_LOCK, so build scripts
 watching that variable may trigger an unlocked rebuild in the run phase.
 
-Phase count and final exit_code. Key lines show timings or the first failure. The ledger records cmd, wait_s, hold_s, peak_rss_mb (largest child RSS) and MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run. Without BS_JOB_ID each log is a separate holder. Setup errors exit 125, launch errors 126 or 127 (command missing). A started command supplies its own exit status.
+Phase count and final exit_code. Key lines show timings or the first failure. The ledger records cmd, wait_s, hold_s, peak_rss_mb (largest child RSS) and MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run. Without BS_JOB_ID each log is a separate holder. Setup errors exit 125, launch errors 126 or 127 (command missing). A started command supplies its own exit status, or 1 if the command exited 0 but chore logging failed.
 
 CLI `python -m scripts.chores.cargo`
 
@@ -348,7 +350,7 @@ and repeats a "still waiting" line every BS_LOCK_REPORT_S seconds (30).
 The default waits forever. --lock-wait-s or BS_LOCK_WAIT_S gives up with
 exit 125 and says how to proceed.
 
-Phase count and final exit_code. Key lines show timings or the first failure. The ledger records cmd, wait_s, hold_s, peak_rss_mb (largest child RSS) and MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run. Without BS_JOB_ID each log is a separate holder. Setup errors exit 125, launch errors 126 or 127 (command missing). A started command supplies its own exit status.
+Phase count and final exit_code. Key lines show timings or the first failure. The ledger records cmd, wait_s, hold_s, peak_rss_mb (largest child RSS) and MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run. Without BS_JOB_ID each log is a separate holder. Setup errors exit 125, launch errors 126 or 127 (command missing). A started command supplies its own exit status, or 1 if the command exited 0 but chore logging failed.
 
 CLI `python -m scripts.chores.locking`
 

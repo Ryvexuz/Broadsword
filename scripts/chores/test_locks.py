@@ -350,6 +350,21 @@ subprocess.run(sys.argv[1:], timeout=30, check=True)
         self.assertLess(text.index("| 1 | 2 | 21.000"), text.index("| 10 | 1 | 10.000"))
         self.assertNotIn("| 0 | 1 |", text)
 
+    @unittest.skipUnless(os.name == "posix", "needs POSIX flock")
+    def test_bs_lock_usage_log_failure_exits_nonzero(self):
+        bad_target = self.root / "not-a-file"
+        bad_target.mkdir()
+        proc = subprocess.run(
+            [*self.wrapper("bs-lock"), "--target", str(bad_target), "--log-dir", str(self.root),
+             "ok-cmd", "--", sys.executable, "-c", "pass"],
+            env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 1)
+        result = json.loads(proc.stdout)
+        self.assertEqual(set(result), {"ok", "summary", "counts", "key_lines", "wall_s", "log_path"})
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["counts"]["exit_code"], 0)
+        self.assertTrue(result["summary"].startswith("usage log failed |"), result["summary"])
+
 
 # Multi-line on purpose: holder messages must stay on one line.
 HOLD = """import fcntl, sys

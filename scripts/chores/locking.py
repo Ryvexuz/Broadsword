@@ -14,8 +14,8 @@ import tempfile
 import time
 
 from ._common import (Chore, ChoreResult, LOCK, LOCK_CONFLICT, LOCK_FD, LOCK_ID, LOG_HELP, Location,
-                      PATH_HELP, WAIT_HELP, Run, acquire, diagnostic, header, inherited_lock, local_lock_file,
-                      lock_id, lock_wait_limit)
+                      PATH_HELP, WAIT_HELP, Run, acquire, cli_exit_code, diagnostic, header, inherited_lock,
+                      local_lock_file, lock_id, lock_wait_limit)
 from .usage import LIVE_TARGET, append_live
 
 OPTIONS = dict(lock_path=PATH_HELP, target=LIVE_TARGET, log_dir=LOG_HELP, lock_wait_s=WAIT_HELP)
@@ -23,7 +23,8 @@ OUTPUT = ("Phase count and final exit_code. Key lines show timings or the first 
           "The ledger records cmd, wait_s, hold_s, peak_rss_mb (largest child RSS) and "
           "MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run. "
           "Without BS_JOB_ID each log is a separate holder. Setup errors exit 125, launch errors 126 "
-          "or 127 (command missing). A started command supplies its own exit status.")
+          "or 127 (command missing). A started command supplies its own exit status, or 1 if the "
+          "command exited 0 but chore logging failed.")
 
 
 def _available() -> float | None:
@@ -160,7 +161,7 @@ def command_cli(fn: Chore) -> None:
         parser.error("expected test, clippy, build or check")
     result = fn(label, command, **args)
     print(json.dumps(result))
-    sys.exit(result["counts"]["exit_code"])
+    sys.exit(result["counts"]["exit_code"] or cli_exit_code(result))
 
 
 if __name__ == "__main__":
