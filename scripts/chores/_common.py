@@ -239,8 +239,8 @@ def _parent(pid: int) -> int:
 
 def _proc_locks_rows(info: os.stat_result) -> list[str]:
     # "1: FLOCK  ADVISORY  WRITE 1234 08:02:5678 0 EOF"; waiters carry "->".
-    # The row stays while any descriptor holds the lock, and keeps the pid of
-    # the acquirer even after it exited and left the lock to a child.
+    # After the acquirer exits, an inherited lock may still show its PID on
+    # the host, while a PID namespace can hide the row entirely.
     wanted = f"{os.major(info.st_dev):02x}:{os.minor(info.st_dev):02x}:{info.st_ino}"
     rows = []
     for line in Path("/proc/locks").read_text().splitlines():

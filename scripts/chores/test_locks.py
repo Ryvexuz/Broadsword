@@ -373,7 +373,7 @@ print('held', flush=True); sys.stdin.read()
 """
 
 # The acquirer takes the lock, starts a child that inherits it, then exits. The
-# /proc/locks row keeps the dead acquirer's pid; only fdinfo finds the child.
+# /proc/locks row can vanish or retain the dead PID. Only fdinfo finds the child.
 ORPHAN = """import fcntl, subprocess, sys
 f = open(sys.argv[1], 'ab'); fcntl.flock(f, fcntl.LOCK_EX)
 child = 'import os, sys; print(os.getpid(), flush=True); sys.stdin.read()'
@@ -420,6 +420,13 @@ class LockWaitTests(unittest.TestCase):
     def assert_names_holder(self, text, holder):
         self.assertIn(f"held by pid {holder.pid} (", text)
         self.assertIn("W5P-holder-marker", text)
+
+    def test_lock_held_uses_fdinfo_when_proc_locks_omits_holder(self):
+        holder = self.hold()
+        with patch.object(_common, "_proc_locks_rows", return_value=[]):
+            self.assertIs(_common._lock_held(self.lock), True)
+            holder.communicate(timeout=5)
+            self.assertIs(_common._lock_held(self.lock), False)
 
     def test_bs_lock_reports_holder_while_waiting_forever(self):
         holder = self.hold()
