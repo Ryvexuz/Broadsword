@@ -384,7 +384,7 @@ class Bootstrap(Base):
         self.assertEqual(rc, 0, out)
         self.assertEqual((clone / "projects" / "crash-sim" / "marker.txt").read_text(), "crash-sim")
 
-    def test_linux_extensionless_bootstrap_steps_and_copy_preserves_exec_mode(self):
+    def _clone_linux_extensionless_repo(self, name="clone-linux"):
         moving_linux = (
             "# Moving\n\n4. Rebuild:\n"
             "   - `cargo build --offline`;\n"
@@ -398,10 +398,14 @@ class Bootstrap(Base):
             "broadsword.toml": TOML,
             "docs/MOVING.md": moving_linux,
         })
-        clone = self.tmp / "clone-linux"
+        clone = self.tmp / name
         subprocess.run(["git", "clone", "-q", str(self.repo), str(clone)], check=True)
-        cfg = fc.clone_config(clone)
-        self.assertTrue(fc.needs_bootstrap(clone, cmd, cfg))
+        return clone, cmd, fc.clone_config(clone)
+
+    def test_linux_extensionless_bootstrap_steps(self):
+        clone, cmd, cfg = self._clone_linux_extensionless_repo()
+        self.assertTrue(fc.needs_bootstrap(clone, cmd, cfg, exe=""))
+        self.assertTrue(fc.needs_bootstrap(clone, "build/bin/broadsword.exe check crash-sim", cfg))
         steps = fc.bootstrap_steps(clone, cfg, exe="")
         self.assertEqual(steps[0][1][1], ["cargo", "build", "--offline"])
         self.assertEqual(steps[1][1][0], "copy")
@@ -410,28 +414,31 @@ class Bootstrap(Base):
         self.assertEqual(pathlib.Path(steps[2][1][1][0]), clone / "scratch" / "bs-boot")
         self.assertEqual(pathlib.Path(steps[3][1][1][0]), clone / "build" / "debug" / "broadsword")
 
-        if os.name != "nt":
-            # Verify default bootstrap_steps picks extensionless Linux form when present.
-            auto_steps = fc.bootstrap_steps(clone, cfg)
-            self.assertEqual(pathlib.Path(auto_steps[2][1][1][0]), clone / "scratch" / "bs-boot")
-            # Verify do_bootstrap copy step preserves executable mode on POSIX.
-            built = clone / "build" / "debug" / "broadsword"
-            built.parent.mkdir(parents=True, exist_ok=True)
-            built.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-            os.chmod(built, 0o755)
-            outfile = self.tmp / "copy-mode.txt"
-            outfile.write_bytes(b"")
-            real = fc.bootstrap_steps
-            fc.bootstrap_steps = lambda c, cf: [
-                ("copy", ("copy", built, c / "scratch" / "bs-boot")),
-            ]
-            try:
-                failed = fc.do_bootstrap(clone, cfg, self.crash, {}, 30, outfile)
-            finally:
-                fc.bootstrap_steps = real
-            self.assertIsNone(failed, outfile.read_text(encoding="utf-8", errors="replace"))
-            copied = clone / "scratch" / "bs-boot"
-            self.assertTrue(bool(copied.stat().st_mode & stat.S_IXUSR))
+    @unittest.skipUnless(os.name == "posix", "POSIX executable mode bits and extensionless host default")
+    def test_posix_default_extensionless_bootstrap_and_copy_preserves_exec_mode(self):
+        clone, cmd, cfg = self._clone_linux_extensionless_repo("clone-posix")
+        self.assertTrue(fc.needs_bootstrap(clone, cmd, cfg))
+        # Verify default bootstrap_steps picks extensionless Linux form when present.
+        auto_steps = fc.bootstrap_steps(clone, cfg)
+        self.assertEqual(pathlib.Path(auto_steps[2][1][1][0]), clone / "scratch" / "bs-boot")
+        # Verify do_bootstrap copy step preserves executable mode on POSIX.
+        built = clone / "build" / "debug" / "broadsword"
+        built.parent.mkdir(parents=True, exist_ok=True)
+        built.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        os.chmod(built, 0o755)
+        outfile = self.tmp / "copy-mode.txt"
+        outfile.write_bytes(b"")
+        real = fc.bootstrap_steps
+        fc.bootstrap_steps = lambda c, cf: [
+            ("copy", ("copy", built, c / "scratch" / "bs-boot")),
+        ]
+        try:
+            failed = fc.do_bootstrap(clone, cfg, self.crash, {}, 30, outfile)
+        finally:
+            fc.bootstrap_steps = real
+        self.assertIsNone(failed, outfile.read_text(encoding="utf-8", errors="replace"))
+        copied = clone / "scratch" / "bs-boot"
+        self.assertTrue(bool(copied.stat().st_mode & stat.S_IXUSR))
 
     def test_two_repo_bootstrap_runs_with_python_alias_and_provisions_forge(self):
         (self.root / "broadsword.toml").write_text(

@@ -133,15 +133,16 @@ def clone_config(clone):
         raise Refused(f"cannot bootstrap: the clone's broadsword.toml is unreadable or lacks build_dir/install_dir/projects_dir ({e!r})")
 
 
-def needs_bootstrap(clone, command, cfg):
+def needs_bootstrap(clone, command, cfg, exe=None):
     """True when the documented command runs the installed broadsword binary of the clone and that file does not exist yet."""
     first = command.split()[0] if command.split() else ""
     if os.path.isabs(first):
         return False
     target = pathlib.Path(clone) / first
+    suffixes = (EXE_SUFFIX, EXE) if exe is None else (exe,)
     candidates = {
         norm(pathlib.Path(clone) / cfg["install_dir"] / ("broadsword" + suffix))
-        for suffix in (EXE_SUFFIX, EXE)
+        for suffix in suffixes
     }
     return norm(target) in candidates and not target.exists()
 

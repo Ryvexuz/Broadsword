@@ -184,7 +184,7 @@ class LightModeTests(unittest.TestCase):
 
     def test_unclassified_paths_select_full_scripts(self):
         expected = [("fmt", ["cargo", "fmt"]), ("scripts", ["scripts"])]
-        for path in ("native/manifest.toml", "native/build/sdk_identity.py", "native/build/sdk_elf.py",
+        for path in ("native/build/sdk_identity.py", "native/build/sdk_elf.py",
                      "native/build/common.sh", "native/build/build-ffmpeg.sh", "native/build/x.patch",
                      "pyproject.toml", "THIRD_PARTY_NOTICES.md", "LICENSE.PENDING_USER_AUTH.md", "README.md",
                      "AGENTS.md", "ROADMAP.md", "STATUS.md", "docs/stage7/CAPABILITY_CONTRACT_SPEC.json",
@@ -196,16 +196,19 @@ class LightModeTests(unittest.TestCase):
                 self.assertEqual(self.names([path]), expected)
 
     def test_tested_config_selects_clients(self):
-        expected = [("fmt", ["cargo", "fmt"]), ("scripts", ["scripts"]), ("clients", ["clients"])]
-        self.assertEqual(self.names(["templates/coder-prompt-codex.md"]), expected)
-        self.assertEqual(self.names(["broadsword.toml"]), expected)
+        self.assertEqual(self.names(["templates/coder-prompt-codex.md"]),
+                         [("fmt", ["cargo", "fmt"]), ("scripts", ["scripts"]), ("clients", ["clients"])])
+        self.assertEqual(self.names(["broadsword.toml"]),
+                         [("fmt", ["cargo", "fmt"]), ("clippy", ["cargo", "clippy"]),
+                          ("build", ["cargo", "build"]), ("rust", ["cargo", "test"]),
+                          ("scripts", ["scripts"]), ("clients", ["clients"])])
 
     def test_rust_manifests_select_scripts(self):
         rust_and_scripts = [("fmt", ["cargo", "fmt"]), ("clippy", ["cargo", "clippy"]),
                             ("build", ["cargo", "build"]), ("rust", ["cargo", "test"]),
                             ("scripts", ["scripts"])]
         for path in ("Cargo.lock", "Cargo.toml", "crates/broadsword/Cargo.toml", "crates/broadsword/build.rs",
-                     ".cargo/config.toml", "rust-toolchain.toml"):
+                     ".cargo/config.toml", "rust-toolchain.toml", "native/manifest.toml"):
             with self.subTest(path=path):
                 self.assertEqual(self.names([path]), rust_and_scripts)
         self.assertEqual(self.names(["crates/broadsword/src/lib.rs", "crates/broadsword/tests/t.rs"]),
@@ -221,12 +224,13 @@ class LightModeTests(unittest.TestCase):
         self.assertEqual(self.names(["scripts/chores/suite.py", "crates/a/src/x.rs"]), [*rust_prefix, *chores])
         self.assertEqual(self.names(["scripts/chores/suite.py", "clients/y.py"]),
                          [*fmt, *chores, ("clients", ["clients"])])
-        for other in ("native/build/sdk_elf.py", "pyproject.toml", "broadsword.toml", "Cargo.lock"):
+        for other in ("native/build/sdk_elf.py", "pyproject.toml", "broadsword.toml", "native/manifest.toml", "Cargo.lock"):
             with self.subTest(other=other):
                 selected = self.names(["scripts/chores/suite.py", other])
                 self.assertIn(whole[0], selected)
                 self.assertNotIn(chores[0], selected)
-                self.assertEqual("clippy" in [n for n, _ in selected], other == "Cargo.lock")
+                self.assertEqual("clippy" in [n for n, _ in selected],
+                                 other in ("broadsword.toml", "native/manifest.toml", "Cargo.lock"))
         # A package without its own test*.py files has its tests elsewhere in scripts/.
         self.assertEqual(self.names(["scripts/other/x.py"]), [*fmt, *whole])
 

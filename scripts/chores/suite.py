@@ -27,7 +27,8 @@ def _steps() -> list[tuple[str, list[str]]]:
 
 
 _RUST_ROOTS = ("crates/", ".cargo/")
-_RUST_FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rust-toolchain")
+_RUST_FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rust-toolchain",
+               "native/manifest.toml", "broadsword.toml")
 # The clients tests read broadsword.toml and the coder prompt template.
 _CLIENTS = ("clients/", "templates/", "broadsword.toml")
 # Markdown that no test reads: prose under these roots, minus the docs the scripts tests check.

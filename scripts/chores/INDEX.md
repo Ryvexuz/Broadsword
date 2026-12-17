@@ -10,11 +10,12 @@ print(result["summary"], result["log_path"])
 ```
 
 For a quick local pass, `check_suite(".", light=True)` (CLI `--light`) runs fmt,
-Clippy and `cargo build`, then only the test suites touched by changes since the
-merge base with origin/main. It fails safe: any changed path other than Rust
-source, clients code or prose under docs/, evidence/ or review/ selects the full
-scripts suite. It is an opt-in convenience, not a gate. The default full suite
-and CI are unchanged.
+Cargo clippy/`cargo build`/Rust tests only when Rust paths changed, and only the
+Python test suites touched by changes since the merge base with origin/main. It
+fails safe: unknown changes select every suite, and any changed path other than
+Rust source, clients code or prose under docs/, evidence/ or review/ selects the
+full scripts suite. It is an opt-in convenience, not a gate. The default full
+suite and CI are unchanged.
 
 Each call returns a `ChoreResult` dictionary with `ok` (bool), `summary` (str),
 `counts` (str to int), `key_lines` (list of str), `wall_s` (seconds elapsed)
