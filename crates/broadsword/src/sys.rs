@@ -363,7 +363,7 @@ mod imp {
                 ProcState::Gone
             }
             Err(_) => {
-                if super::run_kill(&["-0", &pid.to_string()]) {
+                if super::unix_kill::probe_pid(pid) {
                     ProcState::Alive { start: None }
                 } else {
                     ProcState::Gone
@@ -459,11 +459,17 @@ pub fn kill_tree(pid: u32) {
         .status();
     #[cfg(not(windows))]
     {
-        for desc in unix_descendants(pid).into_iter().rev() {
-            let _ = run_kill(&["-9", &desc.to_string()]);
+        let me = std::process::id();
+        if pid <= 1 || pid == me {
+            return;
         }
-        let _ = run_kill(&["-9", &format!("-{pid}")]);
-        let _ = run_kill(&["-9", &pid.to_string()]);
+        for desc in unix_descendants(pid).into_iter().rev() {
+            if desc > 1 && desc != me {
+                let _ = unix_kill::kill_pid(desc);
+            }
+        }
+        let _ = unix_kill::kill_pgid(pid);
+        let _ = unix_kill::kill_pid(pid);
     }
 }
 
@@ -487,15 +493,64 @@ fn unix_descendants(root: u32) -> Vec<u32> {
     posix_parse::descendants_from_table(root, &pairs)
 }
 
+/// Direct POSIX `kill(2)` calls rather than shelling out to `/bin/kill`.
+/// Calling `kill -9 -<pid>` without `--` triggers the `procps` `optopt` negative-PID
+/// parsing bug on Ubuntu 24.04 (`2:4.0.4-4ubuntu3`), where any PID starting with `1`
+/// (e.g. `10000+`) is misparsed as `kill(-1, SIGKILL)` and kills every user process.
 #[cfg(not(windows))]
-fn run_kill(args: &[&str]) -> bool {
-    std::process::Command::new("kill")
-        .env_clear()
-        .args(args)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+mod unix_kill {
+    use core::ffi::c_int;
+
+    const SIGKILL: c_int = 9;
+    const EPERM: i32 = 1;
+
+    extern "C" {
+        fn kill(pid: c_int, sig: c_int) -> c_int;
+        fn getpgrp() -> c_int;
+    }
+
+    pub fn probe_pid(pid: u32) -> bool {
+        let Ok(raw) = c_int::try_from(pid) else {
+            return false;
+        };
+        if raw <= 0 {
+            return false;
+        }
+        // SAFETY: `raw > 0` probes a single positive PID with signal 0 (no signal delivered).
+        let rc = unsafe { kill(raw, 0) };
+        rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(EPERM)
+    }
+
+    pub fn kill_pid(pid: u32) -> bool {
+        let Ok(raw) = c_int::try_from(pid) else {
+            return false;
+        };
+        if raw <= 1 || pid == std::process::id() {
+            return false;
+        }
+        // SAFETY: `raw > 1` targets a single non-init, non-self PID with SIGKILL.
+        unsafe { kill(raw, SIGKILL) == 0 }
+    }
+
+    pub fn kill_pgid(pgid: u32) -> bool {
+        let Ok(raw) = c_int::try_from(pgid) else {
+            return false;
+        };
+        // SAFETY: `getpgrp` has no preconditions and returns the caller's PGID.
+        let own_pgrp = unsafe { getpgrp() };
+        if raw <= 1 || raw == own_pgrp {
+            return false;
+        }
+        // SAFETY: `raw > 1`, so `-raw <= -2`, targeting only process group `pgid`
+        // (never 0, never -1, and never the caller's own process group).
+        unsafe { kill(-raw, SIGKILL) == 0 }
+    }
+
+    #[cfg(test)]
+    pub fn current_pgrp() -> u32 {
+        // SAFETY: `getpgrp` returns a positive PGID on POSIX systems.
+        unsafe { getpgrp() }.try_into().unwrap_or(0)
+    }
 }
 
 /// Process-tree containment via a Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`).
@@ -896,6 +951,24 @@ mod tests {
         assert!(is_alive(me, start_time(me)));
         let d = disk(std::path::Path::new(".")).unwrap();
         assert!(d.total > 0 && d.free <= d.total);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_kill_guards_reject_zero_init_self_and_own_pgrp() {
+        let me = std::process::id();
+        let pgrp = unix_kill::current_pgrp();
+        assert!(unix_kill::probe_pid(me));
+        assert!(!unix_kill::probe_pid(0));
+        assert!(!unix_kill::kill_pid(0));
+        assert!(!unix_kill::kill_pid(1));
+        assert!(!unix_kill::kill_pid(me));
+        assert!(!unix_kill::kill_pgid(0));
+        assert!(!unix_kill::kill_pgid(1));
+        assert!(!unix_kill::kill_pgid(pgrp));
+        kill_tree(0);
+        kill_tree(1);
+        kill_tree(me);
     }
 
     #[test]
