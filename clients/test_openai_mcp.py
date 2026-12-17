@@ -646,9 +646,20 @@ class Units(unittest.TestCase):
             self.assertTrue(in_header or in_tail, f"missing heading: {h}")
             self.assertFalse(in_header and in_tail, f"duplicated heading in header and tail: {h}")
 
-        # Tight --max-tool-chars budget is still strictly enforced.
+        # Tight --max-tool-chars budgets stay within limit and still keep the truncation banner visible.
         tight = oc.truncate_tail_with_headings(full_text, 300, capture_headings=True)
         self.assertLessEqual(len(tight), 300)
+        self.assertIn("[failure headings captured before truncation:", tight)
+        self.assertIn(f"[tool result truncated: only the last 0 of {len(full_text)} characters are shown]", tight)
+
+        very_tight = oc.truncate_tail_with_headings(full_text, 100, capture_headings=True)
+        self.assertLessEqual(len(very_tight), 100)
+        self.assertIn("[tool result truncated: only the last ", very_tight)
+        self.assertIn(f" of {len(full_text)} characters are shown]", very_tight)
+
+        tiny = oc.truncate_tail_with_headings(full_text, 40, capture_headings=True)
+        self.assertLessEqual(len(tiny), 40)
+        self.assertTrue(tiny.startswith("[tool result truncated:"))
 
         # Controlled Rust long panic (>25KB): plain 20k tail drops the FAILED test line; opt-in keeps it within budget.
         long_panic = (repo_root / "scripts" / "chores" / "fixtures" / "ppm" / "rust" / "07_long_panic.log").read_text(encoding="utf-8")

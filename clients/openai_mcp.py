@@ -539,17 +539,34 @@ def truncate_tail_with_headings(
         banner_len = len(_banner(tail_budget))
         next_budget = limit - len(header_block) - banner_len
         if next_budget < 0:
-            # Budget is smaller than the full heading header + banner; trim header lines to fit <= limit.
-            kept_lines: list[str] = [title]
-            used = len(title) + 1
-            for entry in lines[1:]:
-                if used + len(entry) + 1 <= limit:
-                    kept_lines.append(entry)
-                    used += len(entry) + 1
-                else:
-                    break
-            fitted = "\n".join(kept_lines)
-            return fitted[:limit]
+            # Budget is smaller than the full heading header + banner.
+            # Always keep the truncation banner visible so truncation is never silent.
+            banner_line = _banner(0)
+            if len(banner_line) > limit:
+                banner_trimmed = banner_line.rstrip("\n")
+                return banner_trimmed if len(banner_trimmed) <= limit else banner_trimmed[:limit]
+            header_budget = limit - len(banner_line)
+            if len(title) + 1 <= header_budget:
+                kept_entries: list[str] = []
+                used = len(title) + 1
+                for entry in lines[1:]:
+                    if used + len(entry) + 1 <= header_budget:
+                        kept_entries.append(entry)
+                        used += len(entry) + 1
+                    else:
+                        break
+                if kept_entries:
+                    fitted_title = (
+                        f"[failure headings captured before truncation: "
+                        f"{len(kept_entries)} of {total_headings}]"
+                    )
+                    return "\n".join([fitted_title, *kept_entries]) + "\n" + banner_line
+            tail_rem = max(0, limit - len(banner_line))
+            banner_rem = _banner(tail_rem)
+            if len(banner_rem) + tail_rem > limit:
+                tail_rem = max(0, limit - len(banner_rem))
+                banner_rem = _banner(tail_rem)
+            return banner_rem + (text[-tail_rem:] if tail_rem > 0 else "")
         # Recompute with exact banner length for next_budget.
         exact_banner = _banner(next_budget)
         exact_budget = max(0, limit - len(header_block) - len(exact_banner))
