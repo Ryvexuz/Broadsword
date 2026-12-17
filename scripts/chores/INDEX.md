@@ -310,7 +310,7 @@ The standalone run phase is unlocked, including rustdoc compiling doctests.
 Only compilation sets a private BROADSWORD_HEAVY_LOCK, so build scripts
 watching that variable may trigger an unlocked rebuild in the run phase.
 
-Phase count and final exit_code. Key lines show timings or the first failure. The ledger records cmd, wait_s, hold_s, peak_rss_mb (largest child RSS) and MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run. Without BS_JOB_ID each log is a separate holder. Setup errors exit 125, launch errors 126 or 127 (command missing). A started command supplies its own exit status, or 1 if the command exited 0 but chore logging failed.
+Phase count and final exit_code. Key lines show timings or the first failure. The ledger records cmd, wait_s, hold_s, peak_rss_mb (largest child RSS) and MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run. Without BS_JOB_ID each log is a separate holder. Setup errors exit 125, launch errors 126 or 127 (command missing). A started command supplies its own exit status (128 + signal if terminated by a signal), or 1 if the command exited 0 but chore logging failed.
 
 CLI `python -m scripts.chores.cargo`
 
@@ -350,7 +350,7 @@ and repeats a "still waiting" line every BS_LOCK_REPORT_S seconds (30).
 The default waits forever. --lock-wait-s or BS_LOCK_WAIT_S gives up with
 exit 125 and says how to proceed.
 
-Phase count and final exit_code. Key lines show timings or the first failure. The ledger records cmd, wait_s, hold_s, peak_rss_mb (largest child RSS) and MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run. Without BS_JOB_ID each log is a separate holder. Setup errors exit 125, launch errors 126 or 127 (command missing). A started command supplies its own exit status, or 1 if the command exited 0 but chore logging failed.
+Phase count and final exit_code. Key lines show timings or the first failure. The ledger records cmd, wait_s, hold_s, peak_rss_mb (largest child RSS) and MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run. Without BS_JOB_ID each log is a separate holder. Setup errors exit 125, launch errors 126 or 127 (command missing). A started command supplies its own exit status (128 + signal if terminated by a signal), or 1 if the command exited 0 but chore logging failed.
 
 CLI `python -m scripts.chores.locking`
 
@@ -458,7 +458,7 @@ CLI `python -m scripts.chores.failure_summary`
 | `exit_status` | `int \| None` | `None` | Optional process exit status to cross-check against parsed evidence (defaults to receipt exit_code when a bs_cargo receipt is supplied). |
 | `expected_suites` | `Sequence[str]` | `()` | Optional expected suite names (e.g. 'unittests src/lib.rs'). Required for Rust logs to return pass. |
 | `truncated` | `bool` | `False` | Whether transport truncation occurred before parsing. |
-| `cargo_receipt` | `Location \| ChoreResult \| None` | `None` | Optional bs_cargo ChoreResult dict or receipt JSON file to use as phase/exit evidence alongside a raw log. |
+| `cargo_receipt` | `Location \| ChoreResult \| None` | `None` | Optional bs_cargo ChoreResult dict or receipt JSON file to use as phase/exit evidence alongside a raw log. Pairing stdin ('-') with --cargo-receipt always yields unknown (fail-safe, since log_path pairing cannot be verified). |
 | `job` | `str \| None` | `None` | Optional CI job identifier or name. |
 | `lane` | `str \| None` | `None` | Optional lane identifier (e.g. build-test, python-scripts). |
 | `project` | `str \| None` | `None` | Optional project name for provenance metadata. |
