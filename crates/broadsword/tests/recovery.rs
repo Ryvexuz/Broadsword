@@ -2111,3 +2111,325 @@ fn recovery_refuses_retargeted_checkpoint_data_even_with_the_same_subject() {
     assert_eq!(fs::read(p.join("tracked.txt")).unwrap(), b"before");
     assert_eq!(fs::read(p.join("keep.log")).unwrap(), b"private fixture");
 }
+
+/// DELIVERY_PLAN.md J04 (GAP3-03): two run jobs of the SAME project, each in its own task worktree, contend for the build lock
+/// (B waits in the real lock queue while A runs). A is hard-killed mid-run, B then takes the lock and starts (an interrupted run
+/// blocks only its own folder), and B is hard-killed mid-run too. Recovery then:
+/// - refuses B while its record is corrupted, with a diagnostic and no restore at all (no file, ref or record changes in
+///   either worktree or the main checkout): retargeted at A's task (its worktree), at A's checkpoint, truncated, or garbage;
+/// - with B still corrupted, `recover --all` rolls back A, in A's worktree only, and names B as needing attention;
+/// - once B's record is intact again, rolls back B in B's worktree only. Each run's partial work is kept under its own
+///   interrupted ref and holds only its own files; an unrelated edit in the main checkout survives both rollbacks; both
+///   orphaned commands are killed.
+#[cfg(unix)]
+#[test]
+fn contending_runs_interrupted_mid_run_recover_only_their_own_files_and_reject_corrupted_records() {
+    let mut r = Root::new("contend");
+    r.project("", true);
+    let p = r.project_dir();
+    let (ta, tb) = (r.task("a.txt"), r.task("b.txt"));
+    let (wa, wb) = (
+        r.dir.join("worktrees/p").join(&ta),
+        r.dir.join("worktrees/p").join(&tb),
+    );
+    assert!(wa.is_dir() && wb.is_dir(), "{wa:?} {wb:?}");
+    let change = |role: &str| {
+        format!("echo {role}-partial > tracked.txt; echo partial > new-{role}.txt; sleep 30")
+    };
+    let record_of = |r: &Root, task: &str| -> (String, String) {
+        let found: Vec<(String, String)> = r
+            .records()
+            .into_iter()
+            .filter(|(_, rec)| Root::field(rec, "task") == task)
+            .collect();
+        assert_eq!(found.len(), 1, "{found:?}");
+        let rec = found[0].1.clone();
+        (Root::field(&rec, "id"), rec)
+    };
+    let changed = |w: &Path, role: &str| {
+        w.join(format!("new-{role}.txt")).exists()
+            && fs::read_to_string(w.join("tracked.txt"))
+                .is_ok_and(|t| t.trim() == format!("{role}-partial"))
+    };
+
+    // A runs (it holds the build lock) and has changed its worktree
+    let (ca, cb) = (change("a"), change("b"));
+    let a = r.spawn(&["run", "p", "--task", &ta, "--", &ca]);
+    wait_until(
+        "A's run changed its worktree and recorded its child",
+        60,
+        || {
+            changed(&wa, "a")
+                && r.records()
+                    .iter()
+                    .any(|(_, rec)| !Root::field(rec, "child_pid").is_empty())
+        },
+    );
+    // B contends: it is queued on the real build lock, and has not touched its worktree
+    let b = r.spawn(&["run", "p", "--task", &tb, "--", &cb]);
+    wait_until("B is waiting for the build lock", 30, || {
+        r.records().len() == 2
+            && fs::read_dir(r.dir.join("state/build.lock.waiters")).is_ok_and(|entries| {
+                entries.flatten().any(|e| {
+                    fs::File::open(e.path()).is_ok_and(|f| {
+                        matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+                    })
+                })
+            })
+    });
+    assert!(!wb.join("new-b.txt").exists());
+    assert_eq!(
+        fs::read_to_string(wb.join("tracked.txt")).unwrap(),
+        "original\n"
+    );
+    let (ida, _) = record_of(&r, &ta);
+    kill_hard(a);
+    // A's interrupted run blocks only A's folder: B takes the lock, starts, changes its worktree, and is killed too
+    wait_until(
+        "B's run changed its worktree and recorded its child",
+        60,
+        || changed(&wb, "b") && !Root::field(&record_of(&r, &tb).1, "child_pid").is_empty(),
+    );
+    kill_hard(b);
+    let (idb, recb) = record_of(&r, &tb);
+    let reca = r.record(&ida);
+    let (child_a, child_b) = (recorded_child(&reca), recorded_child(&recb));
+    for (rec, w) in [(&reca, &wa), (&recb, &wb)] {
+        assert_eq!(Root::field(rec, "status"), "running", "{rec}");
+        assert_eq!(
+            r.dir.join(Root::field(rec, "source")),
+            *w,
+            "each run records its own worktree: {rec}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(wa.join("tracked.txt")).unwrap().trim(),
+        "a-partial"
+    );
+    assert!(!wa.join("new-b.txt").exists() && !wb.join("new-a.txt").exists());
+    // an unrelated edit in the main checkout, made after the crash
+    fs::write(p.join("tracked.txt"), "main edit\n").unwrap();
+    fs::write(p.join("unrelated.txt"), "unrelated\n").unwrap();
+
+    // the whole on-disk state no rejected recovery may change
+    let files = |w: &Path| -> Vec<(String, Vec<u8>)> {
+        let mut v: Vec<(String, Vec<u8>)> = fs::read_dir(w)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().is_file())
+            .map(|e| {
+                (
+                    e.file_name().to_string_lossy().into_owned(),
+                    fs::read(e.path()).unwrap(),
+                )
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    let state = |r: &Root| {
+        (
+            files(&wa),
+            files(&wb),
+            files(&p),
+            git(&p, &["show-ref"]),
+            r.record(&ida),
+        )
+    };
+    let before = state(&r);
+    assert!(
+        !before.3.contains("refs/broadsword/interrupted/"),
+        "nothing was rolled back yet: {}",
+        before.3
+    );
+    let path_b = r.dir.join("state/jobs").join(format!("{idb}.rec"));
+    let set = |rec: &str, field: &str, value: &str| {
+        let from = format!("{field} = {}\n", Root::field(rec, field));
+        assert!(rec.contains(&from), "{field} in {rec}");
+        rec.replace(&from, &format!("{field} = {value}\n"))
+    };
+    // a record is written with its fields in name order: cut right after the `id` line (status, kind, pid, project, source,
+    // task are lost), and cut in the middle of the `id` line itself
+    let id_line = recb.find(&format!("id = {idb}\n")).unwrap();
+    let after_id = recb.as_bytes()[..id_line + format!("id = {idb}\n").len()].to_vec();
+    let mid_id = recb.as_bytes()[..id_line + 8].to_vec();
+    let corrupted: Vec<(&str, Vec<u8>, &str, i32)> = vec![
+        // retargeted at the other contending job's worktree: the recorded source no longer matches
+        (
+            "task",
+            set(&recb, "task", &ta).into_bytes(),
+            "source does not match",
+            1,
+        ),
+        // retargeted at the other contending job's checkpoint (a real checkpoint, just not B's)
+        (
+            "checkpoint",
+            set(
+                &set(&recb, "checkpoint", &Root::field(&reca, "checkpoint")),
+                "checkpoint_commit",
+                &Root::field(&reca, "checkpoint_commit"),
+            )
+            .into_bytes(),
+            "checkpoint must be",
+            1,
+        ),
+        // cut off mid-write
+        (
+            "truncated after its id",
+            after_id,
+            "only an interrupted `run` job can be rolled back",
+            2,
+        ),
+        (
+            "truncated inside its id",
+            mid_id,
+            "no job record with that exact id",
+            2,
+        ),
+        // not a record at all
+        (
+            "garbage",
+            vec![0xff, 0xfe, 0x00, b'{', 0x80, b'\n'],
+            "no job record with that exact id",
+            2,
+        ),
+    ];
+    for (what, bytes, says, code) in &corrupted {
+        fs::write(&path_b, bytes).unwrap();
+        let out = r.run(&["recover", &idb]);
+        let (so, se) = (text(&out.stdout), text(&out.stderr));
+        println!("{what}:\n{so}{se}");
+        assert_eq!(out.status.code(), Some(*code), "{what}:\n{so}{se}");
+        assert!(
+            se.contains(says) && se.contains(&idb),
+            "{what}: a usable diagnostic:\n{so}{se}"
+        );
+        assert!(!so.contains("rolled back"), "{what}:\n{so}");
+        assert_eq!(
+            state(&r),
+            before,
+            "{what}: nothing was restored, removed or rewritten"
+        );
+        assert_eq!(
+            fs::read(&path_b).unwrap(),
+            *bytes,
+            "{what}: the corrupted record is left as it is"
+        );
+    }
+
+    // B still corrupted (retargeted at A's worktree): recovering everything rolls back A in A's worktree only, refuses B
+    fs::write(&path_b, &corrupted[0].1).unwrap();
+    let out = r.run(&["recover", "--all"]);
+    let (so, se) = (text(&out.stdout), text(&out.stderr));
+    println!("recover --all:\n{so}{se}");
+    assert_eq!(out.status.code(), Some(1), "{so}{se}");
+    assert!(
+        so.contains(&format!("recovering job {ida}")) && so.contains("rolled back"),
+        "{so}"
+    );
+    assert!(
+        se.contains("source does not match") && se.contains("NEEDS ATTENTION") && se.contains(&idb),
+        "{se}"
+    );
+    assert_eq!(Root::field(&r.record(&ida), "status"), "rolled_back");
+    assert_eq!(
+        fs::read_to_string(wa.join("tracked.txt")).unwrap(),
+        "original\n"
+    );
+    assert!(!wa.join("new-a.txt").exists());
+    assert_eq!(files(&wb), before.1, "B's worktree is untouched");
+    assert_eq!(files(&p), before.2, "the main checkout is untouched");
+    assert_eq!(fs::read(&path_b).unwrap(), corrupted[0].1);
+    let int_a = format!("refs/broadsword/interrupted/{ida}/1");
+    assert_eq!(
+        git(&wa, &["show", &format!("{int_a}:tracked.txt")]),
+        "a-partial"
+    );
+    assert_eq!(
+        git(&wa, &["show", &format!("{int_a}:new-a.txt")]),
+        "partial"
+    );
+    assert!(
+        !git(&wa, &["ls-tree", "-r", "--name-only", &int_a]).contains("new-b.txt"),
+        "A's saved partial work holds only A's files"
+    );
+    assert!(!git(&p, &["show-ref"]).contains(&format!("refs/broadsword/interrupted/{idb}")));
+
+    // a sweep over every record never restores anything for a record it cannot read as B's (cut, unreadable or garbage)
+    // (only safety is asserted here: today the sweep skips such a record without a word, `recover: nothing to do`, and a new
+    // run in B's folder is not blocked by it; a usable diagnostic there is open product work, reported with GAP3-03)
+    let refs_now = git(&p, &["show-ref"]);
+    for (what, bytes, _, _) in &corrupted[2..] {
+        fs::write(&path_b, bytes).unwrap();
+        let out = r.run(&["recover", "--all"]);
+        println!(
+            "recover --all, B {what}:\n{}{}",
+            text(&out.stdout),
+            text(&out.stderr)
+        );
+        assert!(
+            !text(&out.stdout).contains("rolled back"),
+            "{what}: {}",
+            text(&out.stdout)
+        );
+        assert_eq!(files(&wb), before.1, "{what}: B's worktree is untouched");
+        assert_eq!(
+            files(&p),
+            before.2,
+            "{what}: the main checkout is untouched"
+        );
+        assert_eq!(git(&p, &["show-ref"]), refs_now, "{what}: no ref changed");
+        assert_eq!(
+            fs::read(&path_b).unwrap(),
+            *bytes,
+            "{what}: the record is left as it is"
+        );
+    }
+
+    // B's record intact again: B rolls back in B's worktree only
+    fs::write(&path_b, &recb).unwrap();
+    let out = r.run(&["recover", &idb]);
+    let (so, se) = (text(&out.stdout), text(&out.stderr));
+    println!("recover B:\n{so}{se}");
+    assert_eq!(out.status.code(), Some(0), "{so}{se}");
+    assert!(so.contains("rolled back"), "{so}");
+    assert_eq!(Root::field(&r.record(&idb), "status"), "rolled_back");
+    assert_eq!(
+        fs::read_to_string(wb.join("tracked.txt")).unwrap(),
+        "original\n"
+    );
+    assert!(!wb.join("new-b.txt").exists());
+    assert_eq!(git(&wb, &["status", "--porcelain"]), "");
+    let int_b = format!("refs/broadsword/interrupted/{idb}/1");
+    assert_eq!(
+        git(&wb, &["show", &format!("{int_b}:tracked.txt")]),
+        "b-partial"
+    );
+    assert!(!git(&wb, &["ls-tree", "-r", "--name-only", &int_b]).contains("new-a.txt"));
+    // A's rollback and the main checkout's unrelated edit both survive B's rollback
+    assert_eq!(
+        fs::read_to_string(wa.join("tracked.txt")).unwrap(),
+        "original\n"
+    );
+    assert!(!wa.join("new-a.txt").exists());
+    assert_eq!(
+        files(&p),
+        before.2,
+        "the main checkout's unrelated edit stays"
+    );
+    assert_eq!(
+        fs::read_to_string(p.join("tracked.txt")).unwrap(),
+        "main edit\n"
+    );
+    wait_until("both orphaned commands are gone", 10, || {
+        !child_a.alive() && !child_b.alive()
+    });
+    let again = r.run(&["recover"]);
+    assert_eq!(again.status.code(), Some(0), "{}", text(&again.stderr));
+    assert!(
+        text(&again.stdout).contains("nothing to do"),
+        "{}",
+        text(&again.stdout)
+    );
+    r.children.clear();
+}

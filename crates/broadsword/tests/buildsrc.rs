@@ -1886,6 +1886,282 @@ fn a_link_planted_at_a_temp_name_beside_a_kept_exe_never_writes_outside() {
     assert!(!tmp.exists(), "no temp name is left");
 }
 
+/// Every entry under `dir`, recursively and WITHOUT following any symlink: (path relative to `dir`, what it is, its bytes or
+/// link target, its modified time, its mode). Two equal snapshots mean nothing under `dir` was created, removed, replaced,
+/// rewritten, retargeted or touched. Unix only (the symlink counterparts of the Windows junction tests below use it).
+#[cfg(unix)]
+fn unix_tree_snapshot(dir: &Path) -> Vec<(String, String, Vec<u8>, std::time::SystemTime, u32)> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut out = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            let m = fs::symlink_metadata(&p).unwrap();
+            let rel = p.strip_prefix(dir).unwrap().to_string_lossy().into_owned();
+            let (kind, bytes) = if m.file_type().is_symlink() {
+                (
+                    "symlink",
+                    fs::read_link(&p)
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned()
+                        .into_bytes(),
+                )
+            } else if m.is_dir() {
+                todo.push(p.clone());
+                ("dir", Vec::new())
+            } else {
+                ("file", fs::read(&p).unwrap())
+            };
+            out.push((
+                rel,
+                kind.to_string(),
+                bytes,
+                m.modified().unwrap(),
+                m.permissions().mode(),
+            ));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Unix counterpart of `a_junction_in_main_bins_makes_the_refresh_refuse_and_writes_nothing_outside` (GAP3-03): a SYMLINK at
+/// build/main.bins/proj/debug pointing OUTSIDE the build folder must never make the refresh delete a `.source` note or replace
+/// an exe there. `guard_kept_files` finds the link on the way to the kept exe (`link_in_path`), so the build job and the test
+/// job each refuse (exit 1, after their summary) and the outside folder is untouched: same entries, bytes, mtimes and modes.
+#[cfg(unix)]
+#[test]
+fn a_symlink_in_main_bins_makes_the_refresh_refuse_and_writes_nothing_outside() {
+    let r = Root::new("keepsymlink", 120);
+    let proj = r.dir.join("projects/proj");
+    r.ok(&["build", "proj"]);
+    let debug = r.dir.join("build/main.bins/proj/debug");
+    assert!(debug.is_dir());
+    // the profile folder becomes a symlink to a folder outside the build folder that holds files of the same names
+    let outside = r.dir.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    let exe_name = format!("markprobe{}", std::env::consts::EXE_SUFFIX);
+    fs::write(outside.join(&exe_name), "not ours").unwrap();
+    fs::write(
+        outside.join(format!("{exe_name}.source")),
+        "projects/proj\n",
+    )
+    .unwrap();
+    fs::remove_dir_all(&debug).unwrap();
+    std::os::unix::fs::symlink(&outside, &debug).unwrap();
+    assert!(fs::symlink_metadata(&debug)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    let before = unix_tree_snapshot(&outside);
+
+    // new main code: the build succeeds, the refresh must refuse; and so must the test step's refresh after its compile
+    set_marker(&proj, "MARK-main2");
+    let o = r.run(&["build", "proj"]);
+    let ot = r.run(&["test", "proj"]);
+    let after = unix_tree_snapshot(&outside);
+    let link_kept = fs::symlink_metadata(&debug).is_ok_and(|m| m.file_type().is_symlink())
+        && fs::read_link(&debug).unwrap() == outside;
+    let _ = fs::remove_file(&debug); // the symlink only, not its target
+    assert_eq!(
+        after, before,
+        "nothing outside the build folder was written, removed, replaced or touched:\n{}\n{}",
+        o.stdout, o.stderr
+    );
+    assert!(link_kept, "the planted link itself was left as it was");
+    assert_eq!(o.code, 1, "the job refuses:\n{}\n{}", o.stdout, o.stderr);
+    assert!(
+        o.stderr.contains("refusing to keep main's binaries")
+            && o.stderr.contains("symlink")
+            && o.stderr.contains(&debug.display().to_string()),
+        "{}",
+        o.stderr
+    );
+    assert!(
+        o.stdout.contains("--- summary ---\nbuild: ok"),
+        "the summary is printed:\n{}",
+        o.stdout
+    );
+    assert_eq!(
+        ot.code, 1,
+        "the test job fails too:\n{}\n{}",
+        ot.stdout, ot.stderr
+    );
+    assert!(
+        ot.stdout.contains("--- summary ---\ntest: ok"),
+        "its tests ran and its summary is printed:\n{}\n{}",
+        ot.stdout,
+        ot.stderr
+    );
+    assert!(
+        ot.stderr.contains("refusing to keep main's binaries") && ot.stderr.contains("symlink"),
+        "{}",
+        ot.stderr
+    );
+}
+
+/// GAP3-03: the same with `build/main.bins` ITSELF a symlink to a folder outside the build folder that holds a kept-looking
+/// `proj/debug/markprobe` and its note. The guard checks every folder on the way, so the refresh refuses and nothing under the
+/// outside folder is created, removed, replaced or touched. Unix only (a symlink; the Windows tests use a junction).
+#[cfg(unix)]
+#[test]
+fn a_symlinked_main_bins_folder_makes_the_refresh_refuse_and_writes_nothing_outside() {
+    let r = Root::new("keepsymlinkroot", 120);
+    let proj = r.dir.join("projects/proj");
+    r.ok(&["build", "proj"]);
+    let bins = r.dir.join("build/main.bins");
+    assert!(bins.join("proj/debug").is_dir());
+    let outside = r.dir.join("outside-bins");
+    let exe_name = format!("markprobe{}", std::env::consts::EXE_SUFFIX);
+    fs::create_dir_all(outside.join("proj/debug")).unwrap();
+    fs::write(outside.join("proj/debug").join(&exe_name), "not ours").unwrap();
+    fs::write(
+        outside
+            .join("proj/debug")
+            .join(format!("{exe_name}.source")),
+        "projects/proj\n",
+    )
+    .unwrap();
+    fs::remove_dir_all(&bins).unwrap();
+    std::os::unix::fs::symlink(&outside, &bins).unwrap();
+    let before = unix_tree_snapshot(&outside);
+
+    set_marker(&proj, "MARK-main2");
+    let o = r.run(&["build", "proj"]);
+    let after = unix_tree_snapshot(&outside);
+    let link_kept = fs::read_link(&bins).is_ok_and(|t| t == outside);
+    let _ = fs::remove_file(&bins); // the symlink only
+    assert_eq!(
+        after, before,
+        "nothing outside the build folder was written, removed, replaced or touched:\n{}\n{}",
+        o.stdout, o.stderr
+    );
+    assert!(link_kept, "the planted link itself was left as it was");
+    assert_eq!(o.code, 1, "the job refuses:\n{}\n{}", o.stdout, o.stderr);
+    assert!(
+        o.stderr.contains("refusing to keep main's binaries")
+            && o.stderr.contains("symlink")
+            && o.stderr.contains(&bins.display().to_string()),
+        "{}",
+        o.stderr
+    );
+    assert!(
+        o.stdout.contains("--- summary ---\nbuild: ok"),
+        "the summary is printed:\n{}",
+        o.stdout
+    );
+}
+
+/// Unix counterpart of `a_link_planted_at_a_temp_name_beside_a_kept_exe_never_writes_outside` (GAP3-03). (a) A symlink at EACH
+/// temp name beside the kept exe (`<exe>.source.tmp` to an outside folder, as the Windows junction; `<exe>.bskeep.tmp` and
+/// `<exe>.stale.tmp` to an outside FILE): every time the job refuses naming that temp name (`guard_kept_files` checks every
+/// temp name), nothing outside changes (entries, bytes, mtimes, modes) and the kept copy is still the old one. (b) A hard link
+/// at `<exe>.source.tmp` to a file outside (no link check can see it): `create_fresh` removes the name and creates a NEW file,
+/// so the outside file keeps its bytes and is no longer linked from the build folder, and the build passes with the kept copy
+/// refreshed.
+#[cfg(unix)]
+#[test]
+fn a_symlink_planted_at_a_temp_name_beside_a_kept_exe_never_writes_outside() {
+    use std::os::unix::fs::MetadataExt;
+    let r = Root::new("keeptmpsym", 120);
+    let proj = r.dir.join("projects/proj");
+    r.ok(&["build", "proj"]);
+    let kept = r
+        .dir
+        .join("build/main.bins/proj/debug")
+        .join(format!("markprobe{}", std::env::consts::EXE_SUFFIX));
+    let named = |suffix: &str| PathBuf::from(format!("{}{suffix}", kept.display()));
+    let prints = |p: &Path| -> String {
+        let o = Command::new(p)
+            .output()
+            .unwrap_or_else(|e| panic!("no binary at {}: {e}", p.display()));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    assert_eq!(prints(&kept), "MARK-main");
+
+    // (a) a symlink at each temp name; outside: a folder with a precious file, and a precious file beside it
+    let outside = r.dir.join("outside");
+    fs::create_dir_all(outside.join("dir")).unwrap();
+    fs::write(outside.join("dir/precious.txt"), "precious").unwrap();
+    fs::write(outside.join("precious-file.txt"), "precious file").unwrap();
+    let before = unix_tree_snapshot(&outside);
+    for (n, (suffix, target)) in [
+        (".source.tmp", outside.join("dir")),
+        (".bskeep.tmp", outside.join("precious-file.txt")),
+        (".stale.tmp", outside.join("precious-file.txt")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let tmp = named(suffix);
+        std::os::unix::fs::symlink(&target, &tmp).unwrap();
+        // new code each time, so the step writes the exe and its refresh must run (round 9: a step refreshes only the exes
+        // it produced)
+        set_marker(&proj, &format!("MARK-main-a{n}"));
+        let o = r.run(&["build", "proj"]);
+        let after = unix_tree_snapshot(&outside);
+        let link_kept = fs::read_link(&tmp).is_ok_and(|t| t == target);
+        let _ = fs::remove_file(&tmp); // the symlink only
+        assert_eq!(
+            after, before,
+            "{suffix}: nothing outside was written, created, removed or touched:\n{}\n{}",
+            o.stdout, o.stderr
+        );
+        assert!(link_kept, "{suffix}: the planted link was left as it was");
+        assert_eq!(
+            o.code, 1,
+            "{suffix}: the job refuses:\n{}\n{}",
+            o.stdout, o.stderr
+        );
+        assert!(
+            o.stderr.contains("refusing to keep main's binaries")
+                && o.stderr.contains("symlink")
+                && o.stderr.contains(&tmp.display().to_string()),
+            "{suffix}: {}",
+            o.stderr
+        );
+        assert_eq!(
+            prints(&kept),
+            "MARK-main",
+            "{suffix}: nothing was kept through it"
+        );
+    }
+
+    // (b) a hard link to an outside file
+    let precious = r.dir.join("outside-file.txt");
+    fs::write(&precious, "precious file").unwrap();
+    let tmp = named(".source.tmp");
+    fs::hard_link(&precious, &tmp).unwrap();
+    assert_eq!(fs::metadata(&precious).unwrap().nlink(), 2);
+    set_marker(&proj, "MARK-main3");
+    let o = r.ok(&["build", "proj"]);
+    assert_eq!(
+        fs::read_to_string(&precious).unwrap(),
+        "precious file",
+        "the outside file keeps its bytes:\n{}",
+        o.stdout
+    );
+    assert_eq!(
+        fs::metadata(&precious).unwrap().nlink(),
+        1,
+        "the build folder no longer links to the outside file"
+    );
+    assert_eq!(
+        prints(&kept),
+        "MARK-main3",
+        "and the kept copy is refreshed through a new temp file:\n{}",
+        o.stdout
+    );
+    assert_eq!(
+        fs::read_to_string(named(".source")).unwrap().trim(),
+        "projects/proj"
+    );
+    assert!(fs::symlink_metadata(&tmp).is_err(), "no temp name is left");
+    assert_eq!(unix_tree_snapshot(&outside), before);
+}
+
 #[test]
 fn a_main_build_that_compiles_nothing_says_main_bins_has_no_kept_copy() {
     let r = Root::new("nokept", 120);
