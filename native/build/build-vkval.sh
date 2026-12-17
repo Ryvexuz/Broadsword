@@ -180,7 +180,6 @@ FINAL_INSTALL_PREFIX="$INSTALL_PREFIX"
 mkdir -p "$(dirname "$FINAL_INSTALL_PREFIX")"
 STAGE_DIR="$(mktemp -d "$(dirname "$FINAL_INSTALL_PREFIX")/root.staging.XXXXXXXX")"
 trap 'rm -rf -- "$STAGE_DIR"' EXIT
-STAGED_ROOT="${STAGE_DIR}${FINAL_INSTALL_PREFIX}"
 
 cd "$BUILD_ROOT"
 
@@ -268,12 +267,12 @@ bs_check_memory
 CPATH="${DEPS_PREFIX}/include${CPATH:+:$CPATH}" \
     cmake --build vvl-build --parallel "$JOBS"
 
-DESTDIR="$STAGE_DIR" cmake --install vvl-build
+cmake --install vvl-build --prefix "${STAGE_DIR}/usr"
 
 # Rewrite library_path to be relative to explicit_layer.d/ so the layer loads
 # cleanly after relocation even without LD_LIBRARY_PATH, while remaining
 # compatible with scripts/chores/nvidia.py.
-python3 -I -B - "${STAGED_ROOT}/usr/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json" <<'PY'
+python3 -I -B - "${STAGE_DIR}/usr/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json" <<'PY'
 import json
 from pathlib import Path
 import sys
@@ -287,17 +286,18 @@ data["layer"]["library_path"] = expected_rel
 manifest_path.write_text(json.dumps(data, indent=4) + "\n", encoding="utf-8")
 PY
 
-mkdir -p "${STAGED_ROOT}/share/licenses"
-cp "Vulkan-ValidationLayers-${VVL_TAG}/LICENSE.txt" "${STAGED_ROOT}/share/licenses/Vulkan-ValidationLayers.txt"
-cp "Vulkan-Headers-${VVL_TAG}/LICENSE.md" "${STAGED_ROOT}/share/licenses/Vulkan-Headers.md"
-cp "Vulkan-Utility-Libraries-${VVL_TAG}/LICENSE.md" "${STAGED_ROOT}/share/licenses/Vulkan-Utility-Libraries.md"
-cp "SPIRV-Headers-${VVL_TAG}/LICENSE" "${STAGED_ROOT}/share/licenses/SPIRV-Headers.txt"
-cp "SPIRV-Tools-${VVL_TAG}/LICENSE" "${STAGED_ROOT}/share/licenses/SPIRV-Tools.txt"
+mkdir -p "${STAGE_DIR}/share/licenses"
+cp "Vulkan-ValidationLayers-${VVL_TAG}/LICENSE.txt" "${STAGE_DIR}/share/licenses/Vulkan-ValidationLayers.txt"
+cp "Vulkan-Headers-${VVL_TAG}/LICENSE.md" "${STAGE_DIR}/share/licenses/Vulkan-Headers.md"
+cp "Vulkan-Utility-Libraries-${VVL_TAG}/LICENSE.md" "${STAGE_DIR}/share/licenses/Vulkan-Utility-Libraries.md"
+cp "SPIRV-Headers-${VVL_TAG}/LICENSE" "${STAGE_DIR}/share/licenses/SPIRV-Headers.txt"
+cp "SPIRV-Tools-${VVL_TAG}/LICENSE" "${STAGE_DIR}/share/licenses/SPIRV-Tools.txt"
 
-INSTALL_PREFIX="$STAGED_ROOT"
+INSTALL_PREFIX="$STAGE_DIR"
 bs_fix_rpaths "$INSTALL_PREFIX"
 bs_write_receipt "$STARTED_AT" "$(bs_utc_now)" "${CONFIGURE_FLAGS[@]}"
 
 rm -rf -- "$FINAL_INSTALL_PREFIX"
-mv -- "$STAGED_ROOT" "$FINAL_INSTALL_PREFIX"
+mv -- "$STAGE_DIR" "$FINAL_INSTALL_PREFIX"
+trap - EXIT
 bs_log "Installed ${PKG_ID} ${PKG_VERSION} to ${FINAL_INSTALL_PREFIX}"

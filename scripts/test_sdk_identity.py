@@ -408,29 +408,52 @@ CONFIGURE_FLAGS=(
     "-DVULKAN_HEADERS_INSTALL_DIR=$BUILD_ROOT/deps"
 )
 if [[ "$MODE" == write ]]; then
-    stage="$BS_TOOLS/vkval/stage"
-    mkdir -p "$stage$INSTALL_PREFIX/usr/lib/x86_64-linux-gnu"
-    printf 'vkval-payload' > "$stage$INSTALL_PREFIX/usr/lib/x86_64-linux-gnu/libVkLayer_khronos_validation.so"
+    stage="$BS_TOOLS/vkval/root.staging"
+    mkdir -p "$stage/usr/lib/x86_64-linux-gnu"
+    printf 'vkval-payload' > "$stage/usr/lib/x86_64-linux-gnu/libVkLayer_khronos_validation.so"
     FINAL="$INSTALL_PREFIX"
-    INSTALL_PREFIX="$stage$FINAL"
+    INSTALL_PREFIX="$stage"
     bs_write_receipt "2026-01-01T00:00:00Z" "2026-01-01T00:01:00Z" "${{CONFIGURE_FLAGS[@]}}"
     rm -rf "$FINAL"
-    mv "$stage$FINAL" "$FINAL"
+    mv "$stage" "$FINAL"
 else
     bs_receipt verify "" "" "${{CONFIGURE_FLAGS[@]}}"
 fi
 """
-        env_a = {**os.environ, "BROADSWORD_SDK_BUILD": str(self.root / "b1"), "BROADSWORD_SDK_PREFIX": str(self.root / "p1"), "MODE": "write"}
+        env_a = {
+            **os.environ,
+            "BROADSWORD_SDK_BUILD": (self.root / "host-a/build").as_posix(),
+            "BROADSWORD_SDK_PREFIX": (self.root / "host-a/sdk").as_posix(),
+            "MODE": "write",
+        }
         res = subprocess.run([bash, "-c", harness], cwd=self.root, env=env_a, capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
-        raw = (self.root / "p1/tools/vkval/root/build-receipt.json").read_text(encoding="utf-8")
-        self.assertNotIn(str(self.root), raw)
+        installed_a = self.root / "host-a/sdk/tools/vkval/root"
+        raw = (installed_a / "build-receipt.json").read_text(encoding="utf-8")
+        for leaked in (str(self.root), self.root.as_posix(), self.root.name, "host-a", "root.staging"):
+            self.assertNotIn(leaked, raw)
         parsed = json.loads(raw)
-        self.assertIn("-DCMAKE_INSTALL_PREFIX=/opt/broadsword-sdk/tools/vkval/root/usr", parsed["configure_flags"])
-        self.assertIn("-DVULKAN_HEADERS_INSTALL_DIR=/opt/broadsword-build/vkval-1.4.341.0/deps", parsed["configure_flags"])
+        self.assertEqual(parsed["configure_flags"], [
+            "CFLAGS=" + " ".join([
+                "-ffile-prefix-map=/opt/broadsword-build=/opt/broadsword-build",
+                "-ffile-prefix-map=/opt/broadsword-sdk=/opt/broadsword-sdk",
+                "-ffile-prefix-map=/opt/broadsword-sdk/tools=/opt/broadsword-sdk/tools",
+                "-ffile-prefix-map=/opt/broadsword-sdk/tools/vkval/root=/opt/broadsword-sdk/tools/vkval/root",
+                "-ffile-prefix-map=/opt/broadsword-build/vkval-1.4.341.0=/opt/broadsword-build/vkval-1.4.341.0",
+            ]),
+            "-DCMAKE_INSTALL_PREFIX=/opt/broadsword-sdk/tools/vkval/root/usr",
+            "-DVULKAN_HEADERS_INSTALL_DIR=/opt/broadsword-build/vkval-1.4.341.0/deps",
+        ])
 
-        # Copy to a second host prefix and verify reuse check matches exactly.
-        shutil.copytree(self.root / "p1/tools/vkval/root", self.root / "p2/tools/vkval/root")
-        env_b = {**os.environ, "BROADSWORD_SDK_BUILD": str(self.root / "b2"), "BROADSWORD_SDK_PREFIX": str(self.root / "p2"), "MODE": "verify"}
+        # Copy to a second host prefix and verify both sdk_identity.py and reuse check match exactly.
+        installed_b = self.root / "host-b/sdk/tools/vkval/root"
+        shutil.copytree(installed_a, installed_b)
+        identity.verify(installed_b, script, "vkval", "1.4.341.0", sources)
+        env_b = {
+            **os.environ,
+            "BROADSWORD_SDK_BUILD": (self.root / "host-b/build").as_posix(),
+            "BROADSWORD_SDK_PREFIX": (self.root / "host-b/sdk").as_posix(),
+            "MODE": "verify",
+        }
         res = subprocess.run([bash, "-c", harness], cwd=self.root, env=env_b, capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
