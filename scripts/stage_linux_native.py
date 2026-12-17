@@ -5,8 +5,9 @@ Forge resolves native packages at `<forge root>/shared/native/<pkg>` (or under
 are built under `~/.local/share/broadsword-sdk/<install-prefix>` by
 `native/build/build-all.sh`. This tool hardlinks (or copies, across
 filesystems) each verified SDK into the Forge package directory.
-When staging into Forge, also build and seal its Linux OCIO bridge.
-An explicit --native-root without a checkout stages SDKs only.
+When staging into Forge, also build and seal its Linux C++ bridges
+(`opencolorio`, `occt`, `openusd-native`). An explicit --native-root without a
+checkout stages SDKs only.
 
 The package mapping comes from `native/manifest.toml`: each package's
 `rel_dir` names the Forge directory and its `[packages.targets.linux-x86_64]`
@@ -64,6 +65,55 @@ class Package:
     @property
     def pkg_dir(self) -> str:
         return PurePosixPath(self.rel_dir).name
+
+
+@dataclass(frozen=True)
+class BridgeSpec:
+    package_id: str
+    builder_rel: str
+    source_names: tuple[str, ...]
+    library_name: str
+    sdk_env_var: str
+    bridge_env_var: str
+    lock_label: str
+    tmp_prefix: str
+
+
+BRIDGES: dict[str, BridgeSpec] = {
+    spec.package_id: spec
+    for spec in (
+        BridgeSpec(
+            package_id="opencolorio",
+            builder_rel="platform/color/native/build_bridge.py",
+            source_names=("ocio_c_bridge.cpp",),
+            library_name="libocio_c_bridge.so",
+            sdk_env_var="FORGE_OCIO_DIR",
+            bridge_env_var="FORGE_OCIO_BRIDGE_DIR",
+            lock_label="ocio-bridge",
+            tmp_prefix=".ocio-",
+        ),
+        BridgeSpec(
+            package_id="occt",
+            builder_rel="domains/cad/brep-kernel/native/build_bridge.py",
+            source_names=("occt_c_bridge.cpp",),
+            library_name="libocct_c_bridge.so",
+            sdk_env_var="FORGE_OCCT_DIR",
+            bridge_env_var="FORGE_OCCT_BRIDGE_DIR",
+            lock_label="occt-bridge",
+            tmp_prefix=".occt-",
+        ),
+        BridgeSpec(
+            package_id="openusd-native",
+            builder_rel="core/scene/native/build_bridge.py",
+            source_names=("pxr_usd_c_bridge.cpp", "bsw_usd_c_abi.h"),
+            library_name="libpxr_usd_c_bridge.so",
+            sdk_env_var="FORGE_OPENUSD_DIR",
+            bridge_env_var="FORGE_OPENUSD_BRIDGE_DIR",
+            lock_label="openusd-bridge",
+            tmp_prefix=".openusd-",
+        ),
+    )
+}
 
 
 @dataclass(frozen=True)
@@ -496,11 +546,13 @@ def stage(plan: Plan, native_root: Path, *, replace: bool, dry_run: bool) -> str
         )
     extra = _extra_files(plan, dest, marker) if exists and marker is not None else []
     if extra and not replace:
+        bridge_ids = ", ".join(BRIDGES)
+        bridge_envs = " / ".join(spec.bridge_env_var for spec in BRIDGES.values())
         raise StageError(
             f"{plan.package.id}: {dest} has extra non-SDK file(s) ({_format_extra(extra)}); "
             "refusing to delete them. Move them aside or rerun with --replace to discard them. "
-            "Staging opencolorio with --forge <checkout> builds the bridge outside the SDK "
-            "automatically. FORGE_OCIO_BRIDGE_DIR selects a custom bridge directory."
+            f"Staging {bridge_ids} with --forge <checkout> builds bridges outside the SDK "
+            f"automatically ({bridge_envs} select custom bridge directories)."
         )
     action = "replace" if exists else "stage"
     extra_note = ""
@@ -538,68 +590,80 @@ def stage(plan: Plan, native_root: Path, *, replace: bool, dry_run: bool) -> str
     )
 
 
-def plan_ocio_sdk(plan: Plan, manifest: native_deps.ManifestData) -> Plan:
+def plan_bridge_sdk(plan: Plan, manifest: native_deps.ManifestData) -> Plan:
     """Verify the installed SDK against the target checkout before issuing a native receipt."""
-    sdk = next((p for p in manifest.packages if p.id == plan.package.id), None)
+    pkg_id = plan.package.id
+    sdk = next((p for p in manifest.packages if p.id == pkg_id), None)
     if not sdk or sdk.rel_dir != plan.package.rel_dir or sdk.version != plan.package.version:
-        raise StageError("opencolorio: sync the Forge and Broadsword Linux native manifests")
+        raise StageError(f"{pkg_id}: sync the Forge and Broadsword Linux native manifests")
     expected = native_deps._verify_source_build_receipt(plan.source, sdk)
     native_deps._scan_tree_integrity(plan.source, *expected, receipt_name=BUILD_RECEIPT)
     missing = native_deps.verify_staged_tree(plan.source, sdk)
     if missing:
-        raise StageError(f"opencolorio: invalid SDK paths {missing}; {_hint(plan.package)}")
+        raise StageError(f"{pkg_id}: invalid SDK paths {missing}; {_hint(plan.package)}")
     return replace(plan, sdk=sdk)
 
 
-def _compiler_identity() -> bytes:
+plan_ocio_sdk = plan_bridge_sdk
+
+
+def _compiler_identity(pkg_id: str = "opencolorio") -> bytes:
     # Match build_bridge.py's Unix compiler selection, including upgrades in place.
     cxx = os.environ.get("CXX") or shutil.which("c++")
     if not cxx:
-        raise StageError("opencolorio: C++ compiler not found on PATH, set CXX")
+        raise StageError(f"{pkg_id}: C++ compiler not found on PATH, set CXX")
     try:
         version = subprocess.check_output([cxx, "--version"], stderr=subprocess.STDOUT)
     except subprocess.CalledProcessError as exc:
-        raise StageError(f"opencolorio: {cxx} --version failed with exit code {exc.returncode}") from exc
+        raise StageError(f"{pkg_id}: {cxx} --version failed with exit code {exc.returncode}") from exc
     return os.fsencode(cxx) + b"\0" + version
 
 
-def stage_ocio_bridge(manifest: native_deps.ManifestData, sdk: native_deps.PackageSpec, *, dry_run: bool) -> str:
+def stage_bridge(manifest: native_deps.ManifestData, sdk: native_deps.PackageSpec, *, dry_run: bool) -> str:
+    spec = BRIDGES.get(sdk.id)
+    if spec is None:
+        raise StageError(f"{sdk.id}: no Linux bridge specification defined")
     forge = manifest.root
     out = native_deps.bridge_output_dir(manifest, sdk.id)
     if out != forge / manifest.native_dir / native_deps.BRIDGES_SUBDIR / sdk.id:
-        raise StageError(f"opencolorio: refusing redirected bridge output {out}")
-    library = out / "libocio_c_bridge.so"
+        raise StageError(f"{sdk.id}: refusing redirected bridge output {out}")
+    if out.is_symlink() or (out.exists() and not out.is_dir()):
+        raise StageError(f"{sdk.id}: invalid bridge output directory {out}")
+    library = out / spec.library_name
     stamp = out / ".inputs.sha256"
     receipt = out / native_deps.BRIDGE_RECEIPT_NAME
     if out.exists():
         for path in out.iterdir():
             if (path not in (library, stamp, receipt) or path.is_symlink()
                     or not path.is_file() or path.stat().st_nlink > 1):
-                raise StageError(f"opencolorio: move unexpected or linked bridge file aside: {path}")
-    builder = forge / "platform/color/native/build_bridge.py"
-    sources = (builder.read_bytes(), builder.with_name("ocio_c_bridge.cpp").read_bytes())
+                raise StageError(f"{sdk.id}: move unexpected or linked bridge file aside: {path}")
+    builder = forge / spec.builder_rel
+    sources = (builder.read_bytes(), *(builder.with_name(name).read_bytes() for name in spec.source_names))
     if dry_run:
-        return f"opencolorio: would verify or build and seal {library}"
-    inputs = hashlib.sha256(b"\0".join((*sources, _compiler_identity()))).hexdigest()
+        return f"{sdk.id}: would verify or build and seal {library}"
+    inputs = hashlib.sha256(b"\0".join((*sources, _compiler_identity(sdk.id)))).hexdigest()
     if (library.is_file() and stamp.is_file() and stamp.read_bytes() == inputs.encode()
             and native_deps.verify_bridge_layer(manifest, sdk) == "staged"):
-        return f"opencolorio: sealed bridge up to date at {library}"
+        return f"{sdk.id}: sealed bridge up to date at {library}"
 
     # Compile beside the destination so a compiler failure leaves the previous bridge intact.
     # Pin both paths even when the caller has overrides for another checkout.
     out.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=out.parent, prefix=".ocio-") as tmp:
-        command = ["env", f"FORGE_OCIO_DIR={sdk.rel_dir}", sys.executable, "-I", "-B", str(builder),
+    with tempfile.TemporaryDirectory(dir=out.parent, prefix=spec.tmp_prefix) as tmp:
+        command = ["env", f"{spec.sdk_env_var}={sdk.rel_dir}", sys.executable, "-I", "-B", str(builder),
                    "--output-dir", str(Path(tmp).relative_to(forge))]
-        result = bs_lock("ocio-bridge", command)
+        result = bs_lock(spec.lock_label, command)
         if not result["ok"]:
-            raise StageError(f"opencolorio: {result['summary']}; see {result['log_path']}")
+            raise StageError(f"{sdk.id}: {result['summary']}; see {result['log_path']}")
         # If interrupted after replacement, the next run rebuilds unless both the
         # input stamp and the seal still match the installed library and SDK.
         (Path(tmp) / library.name).replace(library)
     stamp.write_text(inputs, encoding="ascii")
     native_deps.seal_bridge_layer(manifest, sdk)
-    return f"opencolorio: built and sealed {library}"
+    return f"{sdk.id}: built and sealed {library}"
+
+
+stage_ocio_bridge = stage_bridge
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -653,16 +717,19 @@ def main(argv: list[str] | None = None) -> int:
         packages = [p for p in packages if p.id in args.package]
 
     failures = 0
+    forge_manifest: native_deps.ManifestData | None = None
     for pkg in packages:
         try:
             plan = plan_neutral(pkg, neutral_root) if pkg.neutral else plan_linux(pkg, sdk_root)
             manifest = None
-            if pkg.id == "opencolorio" and forge is not None:
-                manifest = native_deps.verify_manifest(forge, target_platform=TARGET)
-                plan = plan_ocio_sdk(plan, manifest)
+            if pkg.id in BRIDGES and forge is not None:
+                if forge_manifest is None:
+                    forge_manifest = native_deps.verify_manifest(forge, target_platform=TARGET)
+                manifest = forge_manifest
+                plan = plan_bridge_sdk(plan, manifest)
             print(stage(plan, native_root, replace=args.replace, dry_run=args.dry_run))
             if manifest and plan.sdk:
-                print(stage_ocio_bridge(manifest, plan.sdk, dry_run=args.dry_run))
+                print(stage_bridge(manifest, plan.sdk, dry_run=args.dry_run))
         except (StageError, native_deps.NativeDepsError) as exc:
             failures += 1
             print(f"error: {exc}", file=sys.stderr)

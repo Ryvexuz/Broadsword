@@ -234,6 +234,315 @@ with (forge / "builds").open("a") as log:
         check_build(9)
 
 
+@unittest.skipUnless(os.name == "posix", "Linux bridge staging uses POSIX flock")
+class AllBridgesStaging(unittest.TestCase):
+    BRIDGE_IDS = ("opencolorio", "occt", "openusd-native")
+
+    def setUp(self):
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.fx = Fixture(self.base)
+        forge = self.fx.forge
+        self.fx.manifest = forge / "native/manifest.toml"
+        self.fx.manifest.parent.mkdir()
+        shutil.copyfile(ROOT / "native/manifest.toml", self.fx.manifest)
+        shutil.copyfile(ROOT / "broadsword.toml", forge / "forge.toml")
+        self.manifest = sln.native_deps.verify_manifest(forge, target_platform=sln.TARGET)
+        self.sdks = {p.id: p for p in self.manifest.packages if p.id in self.BRIDGE_IDS}
+        self.prefixes = {}
+        self.builders = {}
+        self.sources = {}
+
+        for pkg_id in self.BRIDGE_IDS:
+            sdk = self.sdks[pkg_id]
+            spec = sln.BRIDGES[pkg_id]
+            files = {rel: rel.encode() for rel in (*sdk.license_files, *sdk.required_paths)}
+            links = {}
+            elf = []
+            for rel in list(files):
+                if rel.endswith(".so"):
+                    soname = next((cand for cand in files if cand.startswith(f"{rel}.")), None)
+                    if soname is not None:
+                        files.pop(rel)
+                        links[rel] = Path(soname).name
+                        files[soname] = ELF
+                        elf.append(soname)
+                    else:
+                        files[rel] = ELF
+                        elf.append(rel)
+                elif ".so." in rel:
+                    files[rel] = ELF
+                    elf.append(rel)
+            meta = {"cmake_args": [f"-DCMAKE_INSTALL_PREFIX=/opt/broadsword-sdk/{sdk.install_prefix}"]}
+            if sdk.sources:
+                meta["sources"] = [{"url": src.url, "sha256": src.sha256} for src in sdk.sources]
+            else:
+                meta["source_url"] = sdk.url
+                meta["sha256"] = sdk.sha256
+            self.prefixes[pkg_id] = self.fx.make_sdk(
+                sdk.id, sdk.install_prefix, sdk.version, files, links, elf=sorted(set(elf)), **meta
+            )
+
+            builder = forge / spec.builder_rel
+            builder.parent.mkdir(parents=True, exist_ok=True)
+            src_paths = []
+            for name in spec.source_names:
+                src_path = builder.with_name(name)
+                src_path.write_text(f"// {pkg_id}:{name} v1\n", encoding="utf-8")
+                src_paths.append(src_path)
+            self.sources[pkg_id] = src_paths
+            self.builders[pkg_id] = builder
+            source_list = repr(list(spec.source_names))
+            builder.write_text(
+                f"""
+import argparse, os
+from pathlib import Path
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--output-dir", required=True)
+forge = Path(__file__).resolve().parents[{len(Path(spec.builder_rel).parts) - 1}]
+out = forge / parser.parse_args().output_dir
+sdk = forge / os.environ[{spec.sdk_env_var!r}]
+if not (sdk / ".broadsword-native.json").is_file():
+    raise RuntimeError("SDK must be staged before building")
+with (forge / "builds-{pkg_id}").open("a", encoding="utf-8") as log:
+    log.write("built\\n")
+payload = b"".join(Path(__file__).with_name(n).read_bytes() for n in {source_list})
+(out / {spec.library_name!r}).write_bytes(payload)
+""",
+                encoding="utf-8",
+            )
+
+        self.cxx = self.base / "cxx"
+        self.cxx.write_text('#!/bin/sh\ntest "$1" = --version || exit 1\necho version-1\n', encoding="utf-8")
+        self.cxx.chmod(0o755)
+        self.enterContext(
+            mock.patch.dict(
+                os.environ,
+                HOME=str(self.base),
+                CXX=str(self.cxx),
+                BS_CHORES_LOG_DIR=str(self.base),
+                BS_USAGE_LOG=str(self.base / "usage.jsonl"),
+            )
+        )
+
+    def _snapshot_tree(self, root: Path) -> dict[str, tuple[str, int]]:
+        snap = {}
+        for rel, path in sorted(sln._walk(root).items()):
+            if path.is_symlink():
+                snap[rel] = (f"link:{os.readlink(path)}", path.lstat().st_ino)
+            else:
+                snap[rel] = (hashlib.sha256(path.read_bytes()).hexdigest(), path.stat().st_ino)
+        return snap
+
+    def _run_packages(self, *pkg_ids, extra=()):
+        args = []
+        for pkg_id in pkg_ids:
+            args.extend(["--package", pkg_id])
+        args.extend(extra)
+        return self.fx.run(*args)
+
+    def test_all_three_bridges_dry_run_writes_nothing(self):
+        before = {pid: self._snapshot_tree(self.prefixes[pid]) for pid in self.BRIDGE_IDS}
+        code, out, err = self._run_packages(*self.BRIDGE_IDS, extra=("--dry-run",))
+        self.assertEqual(code, 0, err)
+        for pkg_id in self.BRIDGE_IDS:
+            spec = sln.BRIDGES[pkg_id]
+            self.assertIn(f"{pkg_id}: would stage", out)
+            self.assertIn(f"{pkg_id}: would verify or build and seal", out)
+            self.assertIn(spec.library_name, out)
+            self.assertFalse((self.fx.forge / f"builds-{pkg_id}").exists())
+            self.assertEqual(self._snapshot_tree(self.prefixes[pkg_id]), before[pkg_id])
+        self.assertFalse((self.fx.forge / "shared").exists())
+
+    def test_all_three_bridges_stage_seal_idempotent_without_mutating_sdk(self):
+        before = {pid: self._snapshot_tree(self.prefixes[pid]) for pid in self.BRIDGE_IDS}
+        code, out, err = self._run_packages(*self.BRIDGE_IDS)
+        self.assertEqual(code, 0, err)
+        self.assertIn("3 of 3 package(s) ok", out)
+
+        for pkg_id in self.BRIDGE_IDS:
+            sdk = self.sdks[pkg_id]
+            spec = sln.BRIDGES[pkg_id]
+            dest = self.fx.forge / sdk.rel_dir
+            bridge_dir = self.fx.native / "bridges" / pkg_id
+            library = bridge_dir / spec.library_name
+            self.assertIn(f"{pkg_id}: staged", out)
+            self.assertIn(f"{pkg_id}: built and sealed {library}", out)
+            self.assertTrue(sln.native_deps._receipt_matches(dest, sdk))
+            self.assertEqual(sln.native_deps.verify_staged_tree(dest, sdk), [])
+            self.assertEqual(sln.native_deps.verify_bridge_layer(self.manifest, sdk), "staged")
+            self.assertTrue(library.is_file())
+            self.assertFalse((dest / "lib" / spec.library_name).exists())
+            self.assertEqual((self.fx.forge / f"builds-{pkg_id}").read_text(encoding="utf-8"), "built\n")
+            self.assertEqual(self._snapshot_tree(self.prefixes[pkg_id]), before[pkg_id])
+
+        # Second run is completely idempotent across all 3 bridges.
+        code2, out2, err2 = self._run_packages(*self.BRIDGE_IDS)
+        self.assertEqual(code2, 0, err2)
+        for pkg_id in self.BRIDGE_IDS:
+            self.assertIn(f"{pkg_id}: up to date", out2)
+            self.assertIn(f"{pkg_id}: sealed bridge up to date", out2)
+            self.assertEqual((self.fx.forge / f"builds-{pkg_id}").read_text(encoding="utf-8"), "built\n")
+            self.assertEqual(self._snapshot_tree(self.prefixes[pkg_id]), before[pkg_id])
+
+    def test_package_filtering_stages_only_requested_bridge(self):
+        code, out, err = self._run_packages("occt")
+        self.assertEqual(code, 0, err)
+        self.assertIn("1 of 1 package(s) ok", out)
+        self.assertTrue((self.fx.native / "bridges/occt/libocct_c_bridge.so").is_file())
+        self.assertFalse((self.fx.native / "bridges/opencolorio").exists())
+        self.assertFalse((self.fx.native / "bridges/openusd-native").exists())
+        self.assertFalse((self.fx.forge / self.sdks["opencolorio"].rel_dir).exists())
+        self.assertFalse((self.fx.forge / self.sdks["openusd-native"].rel_dir).exists())
+
+        code2, out2, err2 = self._run_packages("openusd-native")
+        self.assertEqual(code2, 0, err2)
+        self.assertTrue((self.fx.native / "bridges/openusd-native/libpxr_usd_c_bridge.so").is_file())
+        self.assertFalse((self.fx.native / "bridges/opencolorio").exists())
+
+    def test_occt_and_openusd_rebuild_on_sources_compiler_receipt_and_seal(self):
+        for pkg_id in ("occt", "openusd-native"):
+            with self.subTest(pkg_id=pkg_id):
+                sdk = self.sdks[pkg_id]
+                spec = sln.BRIDGES[pkg_id]
+                out_dir = self.fx.native / "bridges" / pkg_id
+                library = out_dir / spec.library_name
+                seal = out_dir / sln.native_deps.BRIDGE_RECEIPT_NAME
+                builds = self.fx.forge / f"builds-{pkg_id}"
+                dest = self.fx.forge / sdk.rel_dir
+                count = 0
+
+                def check_build():
+                    nonlocal count
+                    count += 1
+                    code, out, err = self._run_packages(pkg_id)
+                    self.assertEqual(code, 0, err)
+                    self.assertIn(f"{pkg_id}: built and sealed", out)
+                    self.assertEqual(builds.read_text(encoding="utf-8"), "built\n" * count)
+                    expected_bytes = b"".join(p.read_bytes() for p in self.sources[pkg_id])
+                    self.assertEqual(library.read_bytes(), expected_bytes)
+                    self.assertEqual(sln.native_deps.verify_bridge_layer(self.manifest, sdk), "staged")
+
+                check_build()
+                code, out, err = self._run_packages(pkg_id)
+                self.assertEqual(code, 0, err)
+                self.assertIn(f"{pkg_id}: sealed bridge up to date", out)
+                self.assertEqual(builds.read_text(encoding="utf-8"), "built\n" * count)
+
+                # Builder edit triggers rebuild.
+                builder = self.builders[pkg_id]
+                builder.write_text(builder.read_text(encoding="utf-8") + "# changed\n", encoding="utf-8")
+                check_build()
+
+                # Every declared source/header file edit triggers rebuild (e.g. bsw_usd_c_abi.h).
+                for src_path in self.sources[pkg_id]:
+                    src_path.write_text(src_path.read_text(encoding="utf-8") + "// edited\n", encoding="utf-8")
+                    check_build()
+
+                # Compiler path change and in-place compiler version bump trigger rebuild.
+                alt_cxx = self.base / f"cxx-{pkg_id}"
+                alt_cxx.write_text('#!/bin/sh\ntest "$1" = --version || exit 1\necho version-2\n', encoding="utf-8")
+                alt_cxx.chmod(0o755)
+                with mock.patch.dict(os.environ, CXX=str(alt_cxx)):
+                    check_build()
+                    alt_cxx.write_text(alt_cxx.read_text(encoding="utf-8").replace("version-2", "version-3"),
+                                       encoding="utf-8")
+                    check_build()
+
+                # Corrupt bridge library or seal triggers rebuild & repair.
+                library.write_bytes(b"corrupt")
+                check_build()
+                seal.write_bytes(b"{")
+                check_build()
+                seal.unlink()
+                check_build()
+
+                # Replacing source SDK build-receipt.json (without mutating hardlink) restages & reseals.
+                receipt = self.prefixes[pkg_id] / sln.BUILD_RECEIPT
+                new_receipt = receipt.read_bytes() + b"\n"
+                receipt.unlink()
+                receipt.write_bytes(new_receipt)
+                check_build()
+                self.assertEqual((dest / sln.BUILD_RECEIPT).read_bytes(), new_receipt)
+
+    def test_all_three_bridges_refuse_redirected_unexpected_and_hardlinked_files(self):
+        for pkg_id in self.BRIDGE_IDS:
+            sdk = self.sdks[pkg_id]
+            spec = sln.BRIDGES[pkg_id]
+            with self.subTest(pkg_id=pkg_id, case="redirected_into_sdk"):
+                tmp_forge = self.base / f"redirect-{pkg_id}"
+                tmp_forge.mkdir()
+                mf = replace(self.manifest, root=tmp_forge.resolve())
+                sdk_lib = mf.root / sdk.rel_dir / "lib"
+                sdk_lib.mkdir(parents=True)
+                bridges = mf.root / mf.native_dir / sln.native_deps.BRIDGES_SUBDIR
+                bridges.mkdir(parents=True)
+                (bridges / pkg_id).symlink_to(sdk_lib, target_is_directory=True)
+                with self.assertRaisesRegex(sln.native_deps.NativeDepsError, "escapes"):
+                    sln.stage_bridge(mf, sdk, dry_run=False)
+                self.assertEqual(list(sdk_lib.iterdir()), [])
+
+            with self.subTest(pkg_id=pkg_id, case="unexpected_file"):
+                tmp_forge = self.base / f"unexpected-{pkg_id}"
+                tmp_forge.mkdir()
+                mf = replace(self.manifest, root=tmp_forge.resolve())
+                out_dir = sln.native_deps.bridge_output_dir(mf, pkg_id)
+                out_dir.mkdir(parents=True)
+                (out_dir / "stray.so").write_bytes(ELF)
+                with self.assertRaisesRegex(sln.StageError, "unexpected or linked bridge file"):
+                    sln.stage_bridge(mf, sdk, dry_run=False)
+
+            with self.subTest(pkg_id=pkg_id, case="hardlinked_library"):
+                tmp_forge = self.base / f"hardlink-{pkg_id}"
+                tmp_forge.mkdir()
+                mf = replace(self.manifest, root=tmp_forge.resolve())
+                out_dir = sln.native_deps.bridge_output_dir(mf, pkg_id)
+                out_dir.mkdir(parents=True)
+                sentinel = self.base / f"sentinel-{pkg_id}.bin"
+                sentinel.write_bytes(b"sdk-sentinel")
+                os.link(sentinel, out_dir / spec.library_name)
+                with self.assertRaisesRegex(sln.StageError, "linked bridge file"):
+                    sln.stage_bridge(mf, sdk, dry_run=False)
+                self.assertEqual(sentinel.read_bytes(), b"sdk-sentinel")
+
+    def test_native_root_mode_stages_sdks_without_building_bridges(self):
+        out_root = self.base / "standalone-native"
+        out, err = io.StringIO(), io.StringIO()
+        argv = ["--native-root", str(out_root), "--sdk-root", str(self.fx.sdk),
+                "--neutral-source", str(self.fx.neutral), "--manifest", str(self.fx.manifest),
+                "--package", "occt", "--package", "openusd-native"]
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = sln.main(argv)
+        self.assertEqual(code, 0, err.getvalue())
+        self.assertIn("occt: staged", out.getvalue())
+        self.assertIn("openusd-native: staged", out.getvalue())
+        self.assertFalse((out_root / "bridges").exists())
+        self.assertFalse((self.fx.forge / "builds-occt").exists())
+        self.assertFalse((self.fx.forge / "builds-openusd-native").exists())
+
+    def test_bridge_build_failure_preserves_previous_sealed_bridge(self):
+        for pkg_id in ("occt", "openusd-native"):
+            with self.subTest(pkg_id=pkg_id):
+                sdk = self.sdks[pkg_id]
+                spec = sln.BRIDGES[pkg_id]
+                code, _, err = self._run_packages(pkg_id)
+                self.assertEqual(code, 0, err)
+                bridge_dir = self.fx.native / "bridges" / pkg_id
+                library = bridge_dir / spec.library_name
+                good_bytes = library.read_bytes()
+                self.assertEqual(sln.native_deps.verify_bridge_layer(self.manifest, sdk), "staged")
+
+                # Break the builder script so rebuild is triggered and fails.
+                builder = self.builders[pkg_id]
+                builder.write_text("import sys; sys.exit(1)\n", encoding="utf-8")
+                code2, _, err2 = self._run_packages(pkg_id)
+                self.assertEqual(code2, 1)
+                self.assertIn(pkg_id, err2)
+                # Previous sealed bridge must remain intact and valid.
+                self.assertEqual(library.read_bytes(), good_bytes)
+                self.assertEqual(sln.native_deps.verify_bridge_layer(self.manifest, sdk), "staged")
+
+
 class StageLinuxNative(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
