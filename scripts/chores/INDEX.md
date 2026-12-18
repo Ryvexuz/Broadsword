@@ -617,3 +617,28 @@ Commands covered `tail -f`, `while sleep`, `sleep; cat`, `flock --wait`, `manage
 | `tail` | `int` | `20` | Log lines shown on failure (default 20). |
 | `detach` | `bool` | `False` | Return a handle immediately instead of blocking. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
+
+## bs_code
+
+Use `scripts/chores/bin/bs code` or `bs-code` for Rust, Python, shell and Markdown.
+Try `bs code outline FILE`, `read FILE --symbol NAME`, `read FILE --lines A:B`,
+`find QUERY [--kind def] [--limit N]`, `callers NAME` or `sig NAME`.
+Callers resolves a unique definition and checks lexical references without type inference.
+
+Plain text or --json. Omission counts cover source outside displayed spans, or matching lines beyond --limit. Tokens are estimated at four characters each. No usage ledger or log writes.
+
+CLI `python -m scripts.chores.code`
+
+Executable `scripts/chores/bin/bs-code`
+
+Commands covered `bs code`, `rg --json`
+
+| Argument | Type | Default | Meaning |
+|---|---|---|---|
+| `action` | `str` | `required` | outline, read, find, callers or sig. |
+| `target` | `Location` | `required` | File for outline/read, literal query for find, symbol for sig/callers. |
+| `symbol` | `str \| None` | `None` | Read one name, e.g. Type::method, Class.method or 'impl Type'. |
+| `lines` | `str \| None` | `None` | Read an inclusive 1-based range a:b. |
+| `kind` | `str` | `'any'` | Find any matches or just def lines. Strings and prose are labelled comment. |
+| `limit` | `int \| None` | `None` | Show this many matching lines after sorting definitions first. Unset shows all. |
+| `root` | `Location` | `'.'` | Search directory, including projects/forge when present. File arguments are relative to it. |
