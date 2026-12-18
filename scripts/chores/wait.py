@@ -63,20 +63,27 @@ class _Stop(Exception):
     """SIGTERM/SIGINT while blocking (e.g. a CLI tool timeout): report WAITING, not a traceback."""
 
 
-def parse_duration(value: str | float | int | None) -> float | None:
-    """Seconds from 780, "780", "780s", "13m", "1m30s" or "1h". None stays None."""
+def parse_duration(value: str | float | int | None, *, allow_ms: bool = False) -> float | None:
+    """Seconds from 780, "780", "780s", "13m", "1m30s" or "1h" (and "500ms" when allow_ms=True). None stays None."""
     if value is None:
         return None
+    if isinstance(value, bool):
+        raise BadInput(f"duration {value!r} must be a positive number of seconds")
     if isinstance(value, (int, float)):
         seconds = float(value)
-    else:
+    elif isinstance(value, str):
         text = value.strip().lower()
-        parts = re.findall(r"(\d+(?:\.\d+)?)\s*([hms]?)", text)
-        if not text or re.sub(r"(\d+(?:\.\d+)?)\s*([hms]?)", "", text).strip() or not parts:
-            raise BadInput(f"cannot read duration {value!r}; use seconds or forms like 13m, 90s, 1m30s")
+        pattern = r"(\d+(?:\.\d+)?)\s*(ms|[hms]?)" if allow_ms else r"(\d+(?:\.\d+)?)\s*([hms]?)"
+        parts = re.findall(pattern, text)
+        if not text or re.sub(pattern, "", text).strip() or not parts:
+            examples = "500ms, 8s, 1m30s" if allow_ms else "13m, 90s, 1m30s"
+            raise BadInput(f"cannot read duration {value!r}; use seconds or forms like {examples}")
         if len(parts) > 1 and any(not unit for _, unit in parts):
             raise BadInput(f"cannot read duration {value!r}; give every part a unit, e.g. 1m30s")
-        seconds = sum(float(n) * {"h": 3600, "m": 60, "s": 1, "": 1}[unit] for n, unit in parts)
+        units = {"h": 3600, "m": 60, "s": 1, "ms": 0.001, "": 1}
+        seconds = sum(float(n) * units[unit] for n, unit in parts)
+    else:
+        raise BadInput(f"cannot read duration {value!r}; expected seconds or a duration string")
     if not math.isfinite(seconds) or seconds <= 0:
         raise BadInput(f"duration {value!r} must be a positive number of seconds")
     return seconds

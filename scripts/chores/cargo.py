@@ -3,20 +3,115 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
+import time
+from typing import Any
 
 from ._cargo_target import cargo_env, cargo_target, log_target
-from ._common import ChoreResult, LOCK, Location, Run, done, header
-from ._jobs import DETACH_HELP, launch
+from ._common import ChoreResult, LOCK, Location, Run, cli_exit_code, done, header
+from ._jobs import DETACH_AFTER_HELP, DETACH_HELP, exit_code, job_dir, launch, read_job
 from .locking import OPTIONS, OUTPUT, command_cli, detach_args, phase
+from .wait import _alive, _last_json, _tail, parse_duration
+
+_DETACH_AFTER_POLL_S = 0.025
+_RESULT_KEYS = ("ok", "summary", "counts", "key_lines", "wall_s", "log_path")
 
 
-@header(OUTPUT + " With detach, returns at once: summary \"DETACHED | handle cargo-xxxx | log <path>\".",
+def _is_chore_result(data: dict[str, Any] | None) -> bool:
+    if not isinstance(data, dict) or not all(k in data for k in _RESULT_KEYS):
+        return False
+    counts = data["counts"]
+    return (isinstance(data["ok"], bool)
+            and isinstance(data["summary"], str)
+            and isinstance(counts, dict)
+            and isinstance(counts.get("exit_code"), int)
+            and not isinstance(counts.get("exit_code"), bool)
+            and isinstance(data["key_lines"], list)
+            and isinstance(data["log_path"], str))
+
+
+def _inline_result(action: str, handle: str, out_path: Path, log_path: str, code: int,
+                   start: float) -> ChoreResult:
+    data = _last_json(out_path)
+    if _is_chore_result(data):
+        assert data is not None
+        child_code = data["counts"]["exit_code"]
+        if child_code < 0:
+            child_code = 128 - child_code
+        if (child_code or cli_exit_code(data)) == code:
+            return ChoreResult(ok=data["ok"], summary=data["summary"], counts=data["counts"],
+                               key_lines=data["key_lines"], wall_s=data["wall_s"],
+                               log_path=data["log_path"])
+        counts = dict(data["counts"], exit_code=code)
+        return ChoreResult(ok=False, summary=f"detached failed | cargo-{action} | exit {code}",
+                           counts=counts, key_lines=list(data["key_lines"]),
+                           wall_s=data["wall_s"], log_path=data["log_path"])
+    lines = _tail(out_path, 5)
+    if not lines:
+        lines = [f"job {handle} exited {code} without result JSON"]
+    return ChoreResult(ok=False, summary=f"detached failed | cargo-{action} | exit {code}",
+                       counts={"phases": 0, "exit_code": code}, key_lines=lines,
+                       wall_s=round(time.monotonic() - start, 4), log_path=log_path)
+
+
+def _run_detach_after(action: str, args: Sequence[str], *, lock_path: Location,
+                      target: Location | None, log_dir: Location | None,
+                      lock_wait_s: float | None, limit: float) -> ChoreResult:
+    start = time.monotonic()
+    deadline = start + limit
+    started = launch("cargo", "scripts.chores.cargo",
+                     detach_args(lock_path, target, lock_wait_s, [action, *args]),
+                     logs=log_dir, lock_path=lock_path)
+    if not started["ok"]:
+        return started
+    handle = started["summary"].split(" | ")[1].split()[1]
+    job = read_job(handle)
+    out_path = Path(job["out_path"]) if job and job.get("out_path") else job_dir() / f"{handle}.out"
+    pid = started["counts"].get("pid")
+    lost_since: float | None = None
+    while True:
+        code = exit_code(handle)
+        if code is not None:
+            return _inline_result(action, handle, out_path, started["log_path"], code, start)
+        if pid and not _alive(int(pid)):
+            code = exit_code(handle)
+            if code is not None:
+                return _inline_result(action, handle, out_path, started["log_path"], code, start)
+            now = time.monotonic()
+            if lost_since is None:
+                lost_since = now
+            elif now - lost_since >= 0.2:
+                return ChoreResult(
+                    ok=False,
+                    summary=f"detached failed | cargo-{action} | supervisor pid {pid} gone without an exit file",
+                    counts={"phases": 0, "exit_code": 125},
+                    key_lines=[f"job {handle} | supervisor pid {pid} gone without an exit file"],
+                    wall_s=round(now - start, 4),
+                    log_path=started["log_path"],
+                )
+        else:
+            lost_since = None
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(_DETACH_AFTER_POLL_S, remaining))
+    code = exit_code(handle)
+    if code is not None:
+        return _inline_result(action, handle, out_path, started["log_path"], code, start)
+    return ChoreResult(ok=started["ok"], summary=started["summary"], counts=started["counts"],
+                       key_lines=started["key_lines"], wall_s=round(time.monotonic() - start, 4),
+                       log_path=started["log_path"])
+
+
+@header(OUTPUT + " With detach, returns at once: summary \"DETACHED | handle cargo-xxxx | log <path>\". "
+        "With detach_after, waits up to that duration and returns the foreground result if done, "
+        "or the detached handle otherwise.",
         covers=("cargo test", "cargo build", "cargo check", "cargo clippy"),
         action="Cargo subcommand.", args="Remaining cargo arguments including test filters.", **OPTIONS,
-        detach=DETACH_HELP)
+        detach=DETACH_HELP, detach_after=DETACH_AFTER_HELP)
 def bs_cargo(action: str, args: Sequence[str] = (), *, lock_path: Location = LOCK,
              target: Location | None = None, log_dir: Location | None = None,
-             lock_wait_s: float | None = None, detach: bool = False) -> ChoreResult:
+             lock_wait_s: float | None = None, detach: bool = False,
+             detach_after: str | float | int | None = None) -> ChoreResult:
     """bs-cargo takes the flock itself for check, build, clippy and test --no-run.
     Invoke directly. An outer bs-lock or flock holds through both test phases.
     Nested chores reuse BS_HEAVY_LOCK_FD. See bs_lock for Python pass_fds,
@@ -30,9 +125,16 @@ def bs_cargo(action: str, args: Sequence[str] = (), *, lock_path: Location = LOC
     The standalone run phase is unlocked, including rustdoc compiling doctests.
     Only compilation sets a private BROADSWORD_HEAVY_LOCK, so build scripts
     watching that variable may trigger an unlocked rebuild in the run phase."""
+    if detach and detach_after is not None:
+        raise ValueError("cannot combine detach and detach_after")
     if detach:
         return launch("cargo", "scripts.chores.cargo", detach_args(lock_path, target, lock_wait_s, [action, *args]),
                       logs=log_dir, lock_path=lock_path)
+    if detach_after is not None:
+        limit = parse_duration(detach_after, allow_ms=True)
+        assert limit is not None
+        return _run_detach_after(action, args, lock_path=lock_path, target=target, log_dir=log_dir,
+                                 lock_wait_s=lock_wait_s, limit=limit)
     run = Run("bs-cargo", log_dir)
     argv = ["cargo", action, *args]
     label = "cargo-" + action

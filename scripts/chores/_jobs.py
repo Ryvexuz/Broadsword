@@ -36,6 +36,10 @@ ROOT = Path(__file__).resolve().parents[2]
 DETACH_HELP = ("Start the run in its own session and return at once with "
                "\"DETACHED | handle <id> | log <path>\". Wait on it with wait_for(job=<id>). "
                "The run survives the caller exiting; nothing restarts it.")
+DETACH_AFTER_HELP = ("Start the run detached and wait up to DUR (seconds or forms like 500ms, 8s, 15s, 1m, 1m30s). "
+                     "If it finishes in time, print the same result and exit code as a foreground run; otherwise "
+                     "return \"DETACHED | handle <id> | log <path>\" (exit 0) while the run keeps going in its own "
+                     "session. Cannot be combined with --detach.")
 # Pin the detached code to this checkout: put ROOT ahead of the caller's cwd on sys.path.
 _RUNNER = ("import runpy, sys; sys.path.insert(0, sys.argv[1]); module = sys.argv[2]; "
            "sys.argv = [module, *sys.argv[3:]]; runpy.run_module(module, run_name='__main__', alter_sys=True)")
