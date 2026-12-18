@@ -375,7 +375,7 @@ The standalone run phase is unlocked, including rustdoc compiling doctests.
 Only compilation sets a private BROADSWORD_HEAVY_LOCK, so build scripts
 watching that variable may trigger an unlocked rebuild in the run phase.
 
-Phase count and final exit_code. Key lines show timings or the first failure. The ledger records cmd, wait_s, hold_s, peak_rss_mb (largest child RSS) and MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run. Without them job_id falls back to the calling agent's session (agy ANTIGRAVITY_SOURCE_METADATA rootConversationId, CODEX_THREAD_ID or CODEX_SESSION_ID, CLAUDE_CODE_SESSION_ID), then the git branch of the working directory, and agent to the branch's linux/<agent>/ segment, then the session's CLI (lowercased). job_source and branch record which was used. With none of these each log is a separate holder. Setup errors exit 125, launch errors 126 or 127 (command missing). A started command supplies its own exit status (128 + signal if terminated by a signal), or 1 if the command exited 0 but chore logging failed. With detach, returns at once: summary "DETACHED | handle cargo-xxxx | log <path>".
+Phase count and final exit_code. Key lines show timings or the first failure. The ledger records cmd, wait_s, hold_s, peak_rss_mb (largest child RSS) and MemAvailable_mb at command start. BS_JOB_ID, BS_JOB_AGENT and BS_JOB_MODEL identify the run. Without them job_id falls back to the calling agent's session (agy ANTIGRAVITY_SOURCE_METADATA rootConversationId, CODEX_THREAD_ID or CODEX_SESSION_ID, CLAUDE_CODE_SESSION_ID), then the git branch of the working directory, and agent to the branch's linux/<agent>/ segment, then the session's CLI (lowercased). job_source and branch record which was used. With none of these each log is a separate holder. Setup errors exit 125, launch errors 126 or 127 (command missing). A started command supplies its own exit status (128 + signal if terminated by a signal), or 1 if the command exited 0 but chore logging failed. With detach, returns at once: summary "DETACHED | handle cargo-xxxx | log <path>". With detach_after, waits up to that duration and returns the foreground result if done, or the detached handle otherwise.
 
 CLI `python -m scripts.chores.cargo`
 
@@ -392,6 +392,7 @@ Commands covered `cargo test`, `cargo build`, `cargo check`, `cargo clippy`
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
 | `lock_wait_s` | `float \| None` | `None` | Give up after this many seconds if the lock stays busy, exit 125 naming the holder. Defaults to BS_LOCK_WAIT_S, else wait forever. |
 | `detach` | `bool` | `False` | Start the run in its own session and return at once with "DETACHED | handle <id> | log <path>". Wait on it with wait_for(job=<id>). The run survives the caller exiting; nothing restarts it. |
+| `detach_after` | `str \| float \| int \| None` | `None` | Start the run detached and wait up to DUR (seconds or forms like 500ms, 8s, 15s, 1m, 1m30s). If it finishes in time, print the same result and exit code as a foreground run; otherwise return "DETACHED | handle <id> | log <path>" (exit 0) while the run keeps going in its own session. Cannot be combined with --detach. |
 
 ## bs_lock
 

@@ -16,7 +16,7 @@ import time
 from ._common import (Chore, ChoreResult, LOCK, LOCK_CONFLICT, LOCK_FD, LOCK_ID, LOG_HELP, Location,
                       PATH_HELP, WAIT_HELP, LockTimeout, Run, acquire, cli_exit_code, diagnostic, header,
                       done, inherited_lock, local_lock_file, lock_id, lock_wait_limit, resume_hint)
-from ._jobs import DETACH_HELP, launch
+from ._jobs import DETACH_AFTER_HELP, DETACH_HELP, launch
 from .usage import LIVE_TARGET, append_live
 
 OPTIONS = dict(lock_path=PATH_HELP, target=LIVE_TARGET, log_dir=LOG_HELP, lock_wait_s=WAIT_HELP)
@@ -174,9 +174,20 @@ def command_cli(fn: Chore) -> None:
         parser.add_argument("--" + key.replace("_", "-"), default=LOCK if key == "lock_path" else None,
                             type=float if key == "lock_wait_s" else None, help=help_text)
     parser.add_argument("--detach", action="store_true", help=DETACH_HELP)
+    if fn is not bs_lock:
+        parser.add_argument("--detach-after", metavar="DUR", help=DETACH_AFTER_HELP)
     # Parse the entire tail together so cargo test -- FILTER retains its separator.
     parser.add_argument("tail", nargs=argparse.REMAINDER, metavar="LABEL -- COMMAND" if fn is bs_lock else "ACTION ARGS")
     args = vars(parser.parse_args())
+    if fn is not bs_lock:
+        if args["detach"] and args["detach_after"] is not None:
+            parser.error("--detach and --detach-after cannot be used together")
+        if args["detach_after"] is not None:
+            from .wait import BadInput, parse_duration
+            try:
+                parse_duration(args["detach_after"], allow_ms=True)
+            except BadInput as exc:
+                parser.error(str(exc))
     tail = args.pop("tail")
     if not tail:
         parser.error("expected a label or Cargo subcommand")
@@ -189,7 +200,7 @@ def command_cli(fn: Chore) -> None:
     elif label not in ("test", "clippy", "build", "check"):
         parser.error("expected test, clippy, build or check")
     result = fn(label, command, **args)
-    if args["detach"]:
+    if args["detach"] or (args.get("detach_after") is not None and "exit_code" not in result["counts"]):
         print("\n".join(result["key_lines"] or [result["summary"]]))
         sys.exit(0 if result["ok"] else 125)
     print(json.dumps(result))
