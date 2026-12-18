@@ -69,8 +69,8 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     (
         "sys.rs",
         "Command::new(\"cmd\")",
-        1,
-        "test-only (#[cfg(test)]): a child that exits at once",
+        2,
+        "test-only (#[cfg(test)]): a child that exits at once, and a shell with a grandchild to prove kill_tree waits for the tree to die",
     ),
     (
         "sys.rs",

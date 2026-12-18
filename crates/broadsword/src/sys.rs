@@ -108,8 +108,34 @@ mod imp {
             user: *mut u64,
         ) -> i32;
         fn GetLastError() -> u32;
+        fn GetSystemTimeAsFileTime(time: *mut u64);
+        fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> isize;
+        fn Process32FirstW(snapshot: isize, entry: *mut ProcessEntry) -> i32;
+        fn Process32NextW(snapshot: isize, entry: *mut ProcessEntry) -> i32;
+        fn WaitForSingleObject(h: isize, ms: u32) -> u32;
+        fn TerminateProcess(h: isize, exit_code: u32) -> i32;
     }
 
+    /// `PROCESSENTRY32W`.
+    #[repr(C)]
+    struct ProcessEntry {
+        size: u32,
+        usage: u32,
+        pid: u32,
+        default_heap_id: usize,
+        module_id: u32,
+        threads: u32,
+        parent_pid: u32,
+        pri_class_base: i32,
+        flags: u32,
+        exe_file: [u16; 260],
+    }
+
+    const PROCESS_TERMINATE: u32 = 0x0001;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const INVALID_HANDLE_VALUE: isize = -1;
+    const WAIT_OBJECT_0: u32 = 0;
     const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
     const STILL_ACTIVE: u32 = 259;
     const ERROR_ACCESS_DENIED: u32 = 5;
@@ -201,6 +227,137 @@ mod imp {
             avail: s.avail_page_file.min(s.total_page_file),
             total: s.total_page_file,
         })
+    }
+
+    /// A process held open by handle (synchronize, terminate, query): while open, its pid cannot be reused.
+    pub struct Pinned {
+        handle: isize,
+        pub pid: u32,
+        pub start: u64,
+    }
+
+    impl Drop for Pinned {
+        fn drop(&mut self) {
+            // SAFETY: `handle` was returned by OpenProcess and is closed only here.
+            unsafe {
+                CloseHandle(self.handle);
+            }
+        }
+    }
+
+    /// Open `pid` for synchronize, terminate and query and read its creation time. None if it is gone, cannot be
+    /// opened (then it cannot be killed either) or its creation time is unreadable.
+    fn pin(pid: u32) -> Option<Pinned> {
+        // SAFETY: plain handle calls; on failure the handle is closed before returning, on success `Pinned` owns it.
+        unsafe {
+            let h = OpenProcess(
+                SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                pid,
+            );
+            if h == 0 {
+                return None;
+            }
+            let (mut c, mut e, mut k, mut u) = (0u64, 0u64, 0u64, 0u64);
+            if GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u) == 0 {
+                CloseHandle(h);
+                return None;
+            }
+            Some(Pinned {
+                handle: h,
+                pid,
+                start: c,
+            })
+        }
+    }
+
+    /// (pid, parent pid, executable name) of every process, from a Toolhelp snapshot.
+    pub fn process_table() -> Vec<(u32, u32, String)> {
+        let mut out = Vec::new();
+        // SAFETY: the snapshot handle is closed before return; `entry` is initialised with its size.
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap == INVALID_HANDLE_VALUE {
+                return out;
+            }
+            let mut entry: ProcessEntry = std::mem::zeroed();
+            entry.size = std::mem::size_of::<ProcessEntry>() as u32;
+            let mut more = Process32FirstW(snap, &mut entry) != 0;
+            while more {
+                let len = entry
+                    .exe_file
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.exe_file.len());
+                out.push((
+                    entry.pid,
+                    entry.parent_pid,
+                    String::from_utf16_lossy(&entry.exe_file[..len]),
+                ));
+                entry.size = std::mem::size_of::<ProcessEntry>() as u32;
+                more = Process32NextW(snap, &mut entry) != 0;
+            }
+            CloseHandle(snap);
+        }
+        out
+    }
+
+    /// Pin `root` and every live descendant of it (parents before children), excluding this process. Windows
+    /// keeps a parent pid after the parent exits, and that pid can be reused, so a process counts as a child only
+    /// if it was created no earlier than its pinned parent; and as the process the snapshot listed only if it was
+    /// created before the snapshot was taken (else its pid was reused between snapshot and open).
+    pub fn pin_tree(root: u32) -> Vec<Pinned> {
+        let me = std::process::id();
+        if root == me {
+            return Vec::new();
+        }
+        let Some(root) = pin(root) else {
+            return Vec::new();
+        };
+        let mut taken = 0u64;
+        // SAFETY: `taken` is a valid FILETIME-sized out u64.
+        unsafe { GetSystemTimeAsFileTime(&mut taken) };
+        let table = process_table();
+        let mut pinned = vec![root];
+        let mut next = 0;
+        while next < pinned.len() {
+            let (parent, parent_start) = (pinned[next].pid, pinned[next].start);
+            next += 1;
+            for &(pid, ppid, _) in &table {
+                if ppid != parent
+                    || pid == parent
+                    || pid == me
+                    || pinned.iter().any(|p| p.pid == pid)
+                {
+                    continue;
+                }
+                if let Some(child) = pin(pid) {
+                    if child.start >= parent_start && child.start <= taken {
+                        pinned.push(child);
+                    }
+                }
+            }
+        }
+        pinned
+    }
+
+    /// Terminate any pinned process still running (one `taskkill` could not reach), then wait until every
+    /// pinned process has exited or `settle` has passed.
+    pub fn finish_tree(tree: &[Pinned], settle: std::time::Duration) {
+        let deadline = std::time::Instant::now() + settle;
+        // SAFETY: every handle is open for SYNCHRONIZE and PROCESS_TERMINATE and owned by `tree`.
+        unsafe {
+            for p in tree {
+                if WaitForSingleObject(p.handle, 0) != WAIT_OBJECT_0 {
+                    TerminateProcess(p.handle, 1);
+                }
+            }
+            for p in tree {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                let ms = u32::try_from(left.as_millis()).unwrap_or(u32::MAX - 1);
+                WaitForSingleObject(p.handle, ms);
+            }
+        }
     }
 
     /// (idle, busy) cumulative 100ns ticks. Kernel time includes idle time.
@@ -446,24 +603,32 @@ pub fn start_time(pid: u32) -> Option<u64> {
     }
 }
 
-/// How long `kill_tree` waits for SIGKILLed processes to finish dying. SIGKILL cannot be caught, so only a
-/// process stuck in uninterruptible sleep (`D`, e.g. hung I/O) takes this long; the wait is bounded so such a
-/// process cannot hang its caller forever.
-#[cfg(not(windows))]
+/// How long `kill_tree` waits for killed processes to finish dying. SIGKILL cannot be caught, so on Unix only a
+/// process stuck in uninterruptible sleep (`D`, e.g. hung I/O) takes this long; on Windows `TerminateProcess` is
+/// likewise asynchronous and only a process blocked in a driver lingers. The wait is bounded so such a process
+/// cannot hang its caller forever.
 const KILL_SETTLE: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Kill a process and everything it started. On Unix this returns only once every killed process is dead
-/// (a zombie or gone), not merely signalled, bounded by `KILL_SETTLE`.
+/// Kill a process and everything it started. This returns only once every killed process is dead (on Unix a
+/// zombie or gone; on Windows its process object signalled), not merely signalled, bounded by `KILL_SETTLE`.
 pub fn kill_tree(pid: u32) {
     if pid == 0 {
         return;
     }
     #[cfg(windows)]
-    let _ = std::process::Command::new("taskkill")
-        .args(["/T", "/F", "/PID", &pid.to_string()])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
+    {
+        // Pin the root and its descendants with open handles before killing: a pinned pid cannot be reused, so
+        // the wait below never mistakes a new process for a survivor.
+        let tree = imp::pin_tree(pid);
+        let _ = std::process::Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        // `TerminateProcess` (what `taskkill /F` calls) only starts termination. The caller waits only for its
+        // direct child, so wait here for the rest of the tree to be dead.
+        imp::finish_tree(&tree, KILL_SETTLE);
+    }
     #[cfg(not(windows))]
     {
         let me = std::process::id();
@@ -967,6 +1132,55 @@ mod tests {
         let pid = c.id();
         c.wait().unwrap();
         assert!(!is_alive(pid, None));
+    }
+
+    // `TerminateProcess` is asynchronous: `taskkill /F` returns while the target may still be exiting. A
+    // grandchild is not ours to wait for, so `kill_tree` must itself wait until the whole tree is dead.
+    #[cfg(windows)]
+    #[test]
+    fn kill_tree_returns_only_after_grandchildren_are_dead() {
+        for _ in 0..20 {
+            let mut root = std::process::Command::new("cmd")
+                .args(["/C", "ping -n 30 127.0.0.1"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            let tree: Vec<(u32, u64)> = loop {
+                let tree: Vec<(u32, u64)> = imp::pin_tree(root.id())
+                    .iter()
+                    .filter(|p| p.pid != root.id())
+                    .map(|p| (p.pid, p.start))
+                    .collect();
+                let table = imp::process_table();
+                let has_ping = tree.iter().any(|&(pid, _)| {
+                    table
+                        .iter()
+                        .any(|(p, _, exe)| *p == pid && exe.eq_ignore_ascii_case("ping.exe"))
+                });
+                if has_ping {
+                    break tree;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "cmd {} never started ping",
+                    root.id()
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            };
+            kill_tree(root.id());
+            let alive: Vec<u32> = tree
+                .iter()
+                .filter(|&&(pid, start)| is_alive(pid, Some(start)))
+                .map(|&(pid, _)| pid)
+                .collect();
+            let _ = root.wait();
+            assert!(
+                alive.is_empty(),
+                "descendants {alive:?} still alive after kill_tree"
+            );
+        }
     }
 
     #[cfg(windows)]
