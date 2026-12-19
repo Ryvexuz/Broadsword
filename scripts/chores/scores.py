@@ -15,6 +15,7 @@ from typing import Any, NamedTuple
 from ._common import ChoreResult, LOG_HELP, Location, Run, cli, header
 from ._ledger import source_hash
 from . import _rates
+from . import _adoption as _transcript_adoption
 from ._ranges import RESAMPLES, SMALL, Range, bootstrap, median_range, rate_difference, wilson
 from .usage import LIVE_TARGET
 from ._reports import REVIEW, Folded, fold, ledger, report
@@ -190,7 +191,7 @@ def _weight_note(jobs: list[dict[str, Any]]) -> str:
             + ("; ".join(_rates.label(e) for e in used.values()) or "none") + ".")
     if missing:
         text += (f" {missing} job(s) have no cost-weighted value (no matching rate, no valid input and cached "
-                 "counts, or a Dec 15-16 row whose input does not include cached input); rates and defaults are in scripts/chores/_rates.py and the rates option overrides "
+                 "counts, an unpriced rate such as Helium's, or a Dec 15-16 row whose input does not include cached input); rates and defaults are in scripts/chores/_rates.py and the rates option overrides "
                  "them.")
     partial = sum(1 for r in jobs if r.get(_WEIGHTED) is not None and r.get(_WEIGHTED_OUT) is None)
     if partial:
@@ -559,8 +560,35 @@ def _within(row: dict[str, Any], start: datetime | None, end: datetime | None) -
     return (start is None or stamp >= start) and (end is None or stamp < end)
 
 
+# Strata labels merged in every rendered grouping (V1b close-out); the ledger keeps what was logged.
+# Opus launchers log agent opus for the same Claude Opus runs that newer launchers log as claude, and
+# writer jobs are implementation jobs under an older chore_type.
+AGENT_STRATA = {"opus": "claude"}
+CHORE_STRATA = {"writer": "implementation"}
+_STRATA_NOTE = ("Strata labels are normalized for grouping: agent opus counts as claude and chore type writer "
+                "as implementation (the usage log is not changed).")
+
+
+def _agent_key(value: Any) -> str:
+    """Folded agent grouping key with AGENT_STRATA applied."""
+    agent = fold(value)
+    return AGENT_STRATA.get(agent, agent)
+
+
+def _chore_key(value: Any) -> str:
+    """Folded chore type grouping key with CHORE_STRATA applied."""
+    kind = fold(value)
+    return CHORE_STRATA.get(kind, kind)
+
+
+def _chore_name(row: dict[str, Any]) -> str:
+    """Display name of the row's chore type: the normalized label when CHORE_STRATA renames it."""
+    kind = fold(row.get("chore_type"))
+    return CHORE_STRATA[kind] if kind in CHORE_STRATA else (row.get("chore_type") or "unknown")
+
+
 def _stratum(row: dict[str, Any]) -> tuple[str, str]:
-    return fold(row.get("chore_type")) or "unknown", fold(row.get("agent")) or "—"
+    return _chore_key(row.get("chore_type")) or "unknown", _agent_key(row.get("agent")) or "—"
 
 
 _MEDIAN_HEADS = ("Median tokens | Median uncached | Median cached | Median output | Median turns "
@@ -603,7 +631,7 @@ def _window(rows: list[dict[str, Any]], start: datetime | None, end: datetime | 
     names: dict[str, str] = {}
     for row in jobs:
         kind, agent = _stratum(row)
-        names.setdefault(kind, row.get("chore_type") or "unknown")
+        names.setdefault(kind, _chore_name(row))
         groups[(kind, agent)].append(row)
         groups[(kind, "all")].append(row)
         if kind.startswith("writer"):
@@ -617,7 +645,7 @@ def _window(rows: list[dict[str, Any]], start: datetime | None, end: datetime | 
              "Chore types and agents group without regard to case. Tokens are input plus output; uncached "
              "is input minus cached; output already includes reasoning. Tokens per success is the sum of "
              "tokens over jobs with both tokens and a known outcome, divided by those jobs' successes. "
-             "Rows that pool agents or chore types mix CLIs whose turns differ in meaning.", "",
+             "Rows that pool agents or chore types mix CLIs whose turns differ in meaning. " + _STRATA_NOTE, "",
              _MEASURE_NOTE + " " + _LOCK_NOTE, "",
              _SOURCE_NOTE, "",
              _LEGACY_NOTE + f" This window has {legacy} legacy logger row(s).", "",
@@ -635,9 +663,9 @@ def _window(rows: list[dict[str, Any]], start: datetime | None, end: datetime | 
         kind, agent = key
         return (kind == "all", "~" if kind == "writer-*" else kind, agent == "all", agent)
     for (kind, agent), members in sorted(groups.items(), key=lambda item: order(item[0])):
-        if agent == "all" and kind != "all" and len({fold(r.get("agent")) for r in members}) < 2:
+        if agent == "all" and kind != "all" and len({_agent_key(r.get("agent")) for r in members}) < 2:
             continue  # the single agent row already shows it
-        if kind == "writer-*" and len({fold(r.get("chore_type")) for r in members}) < 2:
+        if kind == "writer-*" and len({_chore_key(r.get("chore_type")) for r in members}) < 2:
             continue  # the single writer type row already shows it
         scored = [r for r in members if not _legacy(r)]
         lines.append(f"| {names[kind]} | {agent} | {len(members)} | " + " | ".join(_cells(_summary(scored)))
@@ -722,7 +750,7 @@ def _staged(run: Run, repo: Location, stages: Any, rows: list[dict[str, Any]],
     jobs = [r for r in rows if _agent_job(r) and _within(r, start, end)]
     names: dict[str, str] = {}
     for row in jobs:
-        names.setdefault(_stratum(row)[0], row.get("chore_type") or "unknown")
+        names.setdefault(_stratum(row)[0], _chore_name(row))
     order = "; ".join(f"{s['stage']}" + (f" {s['name']}" if s.get("name") else "")
                       for s in sorted(plan, key=lambda s: s["position"]))
     lines = ["", "## Staged rollout", "",
@@ -742,7 +770,7 @@ def _staged(run: Run, repo: Location, stages: Any, rows: list[dict[str, Any]],
              "many jobs have scripts_called at all. Read is inconclusive when an arm has under "
              f"{SMALL} jobs, when the arms' tokens-per-success ranges overlap by at least "
              f"{HEAVY_OVERLAP:.0%} of the narrower range, or when the delta's range includes 0. Read uses raw "
-             "tokens per success; the cost-weighted columns and deltas sit beside it.", "",
+             "tokens per success; the cost-weighted columns and deltas sit beside it. " + _STRATA_NOTE, "",
              _MEASURE_NOTE + " " + _LOCK_NOTE, "",
              _SOURCE_NOTE, "",
              _LEGACY_NOTE, "",
@@ -834,9 +862,97 @@ def _staged(run: Run, repo: Location, stages: Any, rows: list[dict[str, Any]],
     return lines + behaviour + sensitivity
 
 
+_ARMS = ("yes", "no", "unknown")
+
+
+def _v1b_bounds(plan: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, datetime | None]:
+    """The V1b stage (stage V1b, or the stage whose marks name detach-after) and the next later landing."""
+    for i, stage in enumerate(plan):
+        if fold(stage["stage"]) == "v1b" or any("detach-after" in fold(m).replace("_", "-") for m in stage["marks"]):
+            later = (next((s["start"] for s in plan[i + 1:] if s["start"] and s["start"] > stage["start"]), None)
+                     if stage["start"] else None)
+            return stage, later
+    return None, None
+
+
+def _detach_adoption(run: Run, plan: list[dict[str, Any]], rows: list[dict[str, Any]],
+                     start: datetime | None, end: datetime | None) -> tuple[list[str], dict[str, Any] | None]:
+    """The V1b --detach-after adoption section and its per-job payload (None without a V1b stage)."""
+    stage, later = _v1b_bounds(plan)
+    if stage is None:
+        return [], None
+    rule = ("V1b jobs are the agent jobs (rows with token counts or scripts_called) logged from the V1b stage's "
+            "landing in the stages plan until the next stage lands (end exclusive), inside any window. A job "
+            "used --detach-after when a shell command it executed (from its transcript, not prompt text) "
+            "invokes bs-cargo with --detach-after; not used means its transcript was read and no bs-cargo "
+            "command had the flag (split by whether it ran bs-cargo at all); unknown means no readable "
+            "transcript. bs-cargo calls are cargo runs (test, clippy, build or check), including through a "
+            "shell variable assigned to bs-cargo in the same command; --help and wait-for are counted "
+            "apart. Transcripts come from source_files (absolute, runs/<JOB>/..., or bare names under "
+            "the wave-logs root or its runs/; a directory means its agent-output.json), then log_path; a CLI "
+            "result file leads to its session transcript (see scripts/chores/_adoption.py). Agents and chore "
+            "types are normalized as elsewhere. Legacy logger rows are included: adoption needs only the "
+            "transcript.")
+    lines = ["", "## V1b --detach-after adoption (from transcripts)", "", rule, ""]
+    payload: dict[str, Any] = dict(stage=str(stage["stage"]), rule=rule, landed_at=stage["landed_at"],
+                                   until=later.isoformat() if later else None, jobs=[])
+    if stage["start"] is None:
+        lines.append("The V1b stage has no landing yet (pending), so there are no V1b jobs.")
+        return lines, payload
+    jobs = [r for r in rows if _agent_job(r) and _within(r, stage["start"], later) and _within(r, start, end)]
+    results = []
+    for row in sorted(jobs, key=lambda r: str(r.get("ts"))):
+        found = _transcript_adoption.job(row)
+        kind, agent = _stratum(row)
+        results.append(dict(job=row.get("job_id"), ts=row.get("ts"), agent=agent, chore_type=_chore_name(row),
+                            raw_agent=row.get("agent"), raw_chore_type=row.get("chore_type"),
+                            transcript=found["transcripts"][0] if len(found["transcripts"]) == 1
+                            else (found["transcripts"] or None),
+                            source=found["sources"][0] if len(found["sources"]) == 1 else (found["sources"] or None),
+                            bs_cargo_calls=found["bs_cargo_calls"], detach_after_calls=found["detach_after_calls"],
+                            bs_cargo_other_calls=found["bs_cargo_other_calls"], adopted=found["adopted"]))
+    payload["jobs"] = results
+    tally = {arm: sum(1 for r in results if r["adopted"] == arm) for arm in _ARMS}
+    payload["totals"] = dict(jobs=len(results), used=tally["yes"], not_used=tally["no"], unknown=tally["unknown"],
+                             bs_cargo_calls=sum(r["bs_cargo_calls"] or 0 for r in results),
+                             detach_after_calls=sum(r["detach_after_calls"] or 0 for r in results),
+                             bs_cargo_other_calls=sum(r["bs_cargo_other_calls"] or 0 for r in results))
+    run.counts.update(v1b_jobs=len(results), v1b_detach_used=tally["yes"], v1b_detach_not_used=tally["no"],
+                      v1b_detach_unknown=tally["unknown"])
+    span = f"{stage['landed_at']} to {later.isoformat() if later else 'now'}"
+    lines += [f"V1b window: {span}. Jobs: {len(results)}; used: {tally['yes']}; not used: {tally['no']}; "
+              f"unknown (no transcript): {tally['unknown']}. bs-cargo calls: {payload['totals']['bs_cargo_calls']}, "
+              f"of which with --detach-after: {payload['totals']['detach_after_calls']}. Other bs-cargo "
+              f"invocations (--help, wait-for; not cargo runs): {payload['totals']['bs_cargo_other_calls']}.", ""]
+
+    def table(title: str, key: Callable[[dict[str, Any]], str]) -> list[str]:
+        groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for result in results:
+            groups[key(result)].append(result)
+        out = [f"### V1b --detach-after adoption by {title}", "",
+               f"| {title.capitalize()} | Jobs | Used | Not used (ran bs-cargo) | Not used (no bs-cargo) | Unknown "
+               "| Adoption of known | bs-cargo calls | with --detach-after | without |",
+               "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
+        for name, group in sorted(groups.items()) + [("all", results)]:
+            used = sum(1 for r in group if r["adopted"] == "yes")
+            plain = sum(1 for r in group if r["adopted"] == "no" and r["bs_cargo_calls"])
+            none = sum(1 for r in group if r["adopted"] == "no" and not r["bs_cargo_calls"])
+            unknown = sum(1 for r in group if r["adopted"] == "unknown")
+            calls = sum(r["bs_cargo_calls"] or 0 for r in group)
+            detach = sum(r["detach_after_calls"] or 0 for r in group)
+            out.append(f"| {name} | {len(group)} | {used} | {plain} | {none} | {unknown} | "
+                       f"{_adoption(used, used + plain + none)} | {calls} | {detach} | {calls - detach} |")
+        return out + [""]
+
+    lines += (table("agent", lambda r: r["agent"]) + table("chore type", lambda r: r["chore_type"])
+              + table("agent and chore type", lambda r: f"{r['agent']} / {r['chore_type']}"))
+    return lines[:-1], payload
+
+
 @header("Counts included runs, chore types, known landing dates and archived duplicates, plus window_jobs, "
         "window_legacy_logger (legacy logger rows among window_jobs) and staged_jobs when those sections are "
-        "requested. Key lines give the report.",
+        "requested, and v1b_jobs, v1b_detach_used, v1b_detach_not_used and v1b_detach_unknown when stages has a "
+        "V1b stage. Key lines give the report.",
         target="Read " + LIVE_TARGET, repo="Broadsword checkout for git log.",
         landed="Override chore types with ISO dates or timestamps in a JSON object or JSON file.",
         output="Markdown destination.",
@@ -854,12 +970,18 @@ def _staged(run: Run, repo: Location, stages: Any, rows: list[dict[str, Any]],
         "input, such as 0.05), optional cache_write and output weights, and source. output is the output/input "
         "price ratio used only by the incl.-output figures. They take precedence over the defaults in "
         "scripts/chores/_rates.py.",
+        detach_adoption_json="V1b close-out: write the per-job bs-cargo --detach-after adoption (job, agent, "
+        "chore_type, transcript, bs_cargo_calls (cargo runs), detach_after_calls, bs_cargo_other_calls "
+        "(--help, wait-for), adopted yes/no/unknown) to this JSON file. "
+        "Needs stages with a V1b stage (stage V1b, or marks naming detach-after); the scoreboard then also renders "
+        "a V1b --detach-after adoption section from the jobs' transcripts.",
         log_dir=LOG_HELP)
 def scoreboard(*, target: Location | None = None, repo: Location = ".",
                landed: dict[str, str] | Location | None = None, output: Location = REVIEW + "/feed/scoreboard.md",
                since: str | None = None, until: str | None = None, window: str | None = None,
                stages: list[Any] | dict[str, Any] | Location | None = None,
                rates: list[Any] | dict[str, Any] | Location | None = None,
+               detach_adoption_json: Location | None = None,
                log_dir: Location | None = None) -> ChoreResult:
     """Report runs, median seconds and tokens, and success rates before and after each module landed.
     Optional sections summarize agent jobs over a time window and per rollout stage."""
@@ -877,7 +999,7 @@ def scoreboard(*, target: Location | None = None, repo: Location = ".",
         rows = _runs(receipts)
         folded = Folded()
         for row in rows:
-            folded.add(row.get("chore_type") or "unknown", row)
+            folded.add(_chore_name(row), row)
         groups = folded.shown()
         duplicates = len(raw) - len(receipts)
         run.counts.update(runs=len(rows), types=len(groups), landed=0, duplicates=duplicates)
@@ -886,7 +1008,7 @@ def scoreboard(*, target: Location | None = None, repo: Location = ".",
                  "Unsplit means no known landing date. Cargo test phases sharing a log count once with combined wall time.",
                  "Tokens are input plus output. Medians omit missing measurements. Success counts pass, success or ok "
                  "with no failing exit. CHANGES and BLOCKED count as unsuccessful. Unknown outcomes are omitted.",
-                 f"Excluded {duplicates} backfill copies by path or SHA-256. The ledger is unchanged.", "",
+                 f"Excluded {duplicates} backfill copies by path or SHA-256. The ledger is unchanged. " + _STRATA_NOTE, "",
                  "| Chore | Landed | Period | Runs | Median wall (s) | Median tokens | Success |",
                  "|---|---|---|---:|---:|---:|---:|"]
         overrides = {fold(k): v for k, v in (landed or {}).items()}
@@ -910,8 +1032,19 @@ def scoreboard(*, target: Location | None = None, repo: Location = ".",
             run.counts["window_jobs"] = sum(1 for r in rows if _agent_job(r) and _within(r, start, end))
             run.counts["window_legacy_logger"] = sum(1 for r in rows if _agent_job(r) and _within(r, start, end)
                                                      and _legacy(r))
+        adoption = None
         if stages is not None:
             lines += _staged(run, repo, stages, rows, start, end)
+            section, adoption = _detach_adoption(run, _stage_list(run, repo, stages), rows, start, end)
+            lines += section
+        if detach_adoption_json is not None:
+            if adoption is None:
+                raise ValueError("detach_adoption_json needs stages with a V1b stage (stage V1b, or marks "
+                                 "naming detach-after)")
+            path = Path(detach_adoption_json).expanduser()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(adoption, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            run.write(f"V1b --detach-after adoption: {path}")
         report(run, output, lines)
     except (OSError, KeyError, TypeError, ValueError) as exc:
         run.fail("scoreboard", str(exc))

@@ -499,7 +499,7 @@ Executable `scripts/chores/bin/find-repeats`
 Report runs, median seconds and tokens, and success rates before and after each module landed.
 Optional sections summarize agent jobs over a time window and per rollout stage.
 
-Counts included runs, chore types, known landing dates and archived duplicates, plus window_jobs, window_legacy_logger (legacy logger rows among window_jobs) and staged_jobs when those sections are requested. Key lines give the report.
+Counts included runs, chore types, known landing dates and archived duplicates, plus window_jobs, window_legacy_logger (legacy logger rows among window_jobs) and staged_jobs when those sections are requested, and v1b_jobs, v1b_detach_used, v1b_detach_not_used and v1b_detach_unknown when stages has a V1b stage. Key lines give the report.
 
 CLI `python -m scripts.chores.scores`
 
@@ -516,6 +516,7 @@ Executable `scripts/chores/bin/scoreboard`
 | `window` | `str \| None` | `None` | Window length such as 4h, 90m or 1d. Counts back from until (default now), or forward from since. |
 | `stages` | `list[Any] \| dict[str, Any] \| Location \| None` | `None` | Staged rollout plan: a JSON list, or an object with a stages list, inline or in a file. Each stage has stage, commit, landed_at (defaults to the commit date in repo) and marks: scripts_called names (such as find-repeats or python -m scripts.chores.ci) that show a job used it. No marks makes a baseline row. Rows are per chore type and agent, with 95% ranges, tokens per success and a plain reading; an unresolvable commit shows as pending. |
 | `rates` | `list[Any] \| dict[str, Any] \| Location \| None` | `None` | Cost-weighted token rates (Window and Staged rollout): a JSON list, or an object with a rates list, inline or in a file. Each rate has model (prefix) and/or agent, cached (weight of cached input, such as 0.05), optional cache_write and output weights, and source. output is the output/input price ratio used only by the incl.-output figures. They take precedence over the defaults in scripts/chores/_rates.py. |
+| `detach_adoption_json` | `Location \| None` | `None` | V1b close-out: write the per-job bs-cargo --detach-after adoption (job, agent, chore_type, transcript, bs_cargo_calls (cargo runs), detach_after_calls, bs_cargo_other_calls (--help, wait-for), adopted yes/no/unknown) to this JSON file. Needs stages with a V1b stage (stage V1b, or marks naming detach-after); the scoreboard then also renders a V1b --detach-after adoption section from the jobs' transcripts. |
 | `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
 
 ## swarm_breakdown

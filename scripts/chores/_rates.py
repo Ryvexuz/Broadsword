@@ -38,6 +38,13 @@ default. Example:
 
 A wrapper must be a list or {"rates": [...]}; anything else ({"rate": ...}, {"rates": null},
 {}, "", 0, false) is a ValueError, as are weights that are negative, NaN or infinite.
+
+Unpriced defaults (V1b close-out): Helium (agent helium, model gemini-helium-high) has no documented
+per-token price in this repository, review/token-savings or the stage specs; it runs on a subscription
+or quota. Its default entries carry no cached weight, so a Helium row matches a named, sourced rate
+but gets no cost-weighted value (None, shown as —), is not re-rated in the sensitivity tables and is
+counted with the jobs that have no cost-weighted value. No price is assumed. A rates override with
+cached gives Helium rows one. Overrides themselves must still give cached.
 """
 
 from __future__ import annotations
@@ -69,6 +76,10 @@ _CODEX = ("OpenAI API pricing (https://platform.openai.com/docs/pricing), verifi
           "tokens, so cached x0.05 (output x5). Replaces the unverified MS0d default of x0.10. The gpt prefix "
           "also covers other GPT models, whose prices were not checked")
 
+_HELIUM = ("No documented per-token rate: Helium (gemini-helium-high) runs on a subscription/quota plan and "
+           "no per-token price for it is recorded in this repository, review/token-savings or the stage specs "
+           "(checked 2026-12-19), so it has no cached, cache-write or output weight and no cost-weighted value")
+
 # Cached weights the scoreboard's cost-sensitivity tables re-rate Codex and Gemini rows at (MS0f;
 # 0.05, the verified Codex and Gemini 4 default, added in MS0g so the labels compare all three).
 SENSITIVITY = (0.05, 0.10, 0.25)
@@ -84,10 +95,12 @@ DEFAULT_RATES: list[dict[str, Any]] = [
     dict(model="claude-opus", cached=0.05, cache_write=2.0, output=5.0, source=_OPUS),
     dict(model="opus", cached=0.05, cache_write=2.0, output=5.0, source=_OPUS),
     dict(model="claude", cached=0.1, cache_write=2.0, source=_CLAUDE),
+    dict(model="gemini-helium-high", source=_HELIUM),
     dict(model="gemini-4", cached=0.05, output=5.0, source=_GEMINI),
     dict(model="gemini-3", cached=0.1, source=_GEMINI3),
     dict(model="gpt", cached=0.05, output=5.0, source=_CODEX),
     dict(agent="neon", cached=0.05, output=5.0, source=_GEMINI + " (agent neon runs gemini-4-neon)"),
+    dict(agent="helium", source=_HELIUM + " (agent helium runs gemini-helium-high)"),
     dict(agent="opus", cached=0.05, cache_write=2.0, output=5.0, source=_OPUS),
     dict(agent="astra", cached=0.05, output=5.0, source=_CODEX),
 ]
@@ -148,10 +161,15 @@ def match(row: dict[str, Any], table: list[dict[str, Any]]) -> dict[str, Any] | 
     return None
 
 
+def priced(entry: dict[str, Any] | None) -> bool:
+    """A rate with a cached weight. Unpriced defaults (Helium) have none and give no cost-weighted value."""
+    return entry is not None and entry.get("cached") is not None
+
+
 def resensitive(entry: dict[str, Any] | None) -> bool:
-    """A Codex or Gemini rate (model gpt*/gemini*, or agent astra/neon), which the cost-sensitivity
-    tables re-rate at each SENSITIVITY cached weight. Claude rates are left alone."""
-    if entry is None:
+    """A priced Codex or Gemini rate (model gpt*/gemini*, or agent astra/neon), which the cost-sensitivity
+    tables re-rate at each SENSITIVITY cached weight. Claude and unpriced (Helium) rates are left alone."""
+    if not priced(entry):
         return False
     model, agent = fold(entry.get("model")), fold(entry.get("agent"))
     return model.startswith(("gpt", "gemini")) or (not model and agent in ("astra", "neon"))
@@ -159,6 +177,8 @@ def resensitive(entry: dict[str, Any] | None) -> bool:
 
 def label(entry: dict[str, Any]) -> str:
     who = " and ".join(f"{k} {entry[k]}" for k in ("model", "agent") if entry.get(k))
+    if not priced(entry):
+        return f"{who}: no per-token price, no cost-weighted value ({entry['source']})"
     parts = [f"cached x{entry['cached']:g}"]
     if entry.get("cache_write") is not None:
         parts.append(f"cache writes x{entry['cache_write']:g}")
@@ -168,12 +188,12 @@ def label(entry: dict[str, Any]) -> str:
 
 
 def weighted(row: dict[str, Any], entry: dict[str, Any] | None, output: bool = False) -> float | None:
-    """Cost-weighted tokens of one row; None without a rate, without valid input and cached counts,
+    """Cost-weighted tokens of one row; None without a priced rate, without valid input and cached counts,
     or on a legacy row whose input is less than cached plus cache writes. With output=True, adds
     output x the rate's output weight, and is None when the rate has none or output is invalid."""
     usage = row.get("tokens") or {}
     total, cached = usage.get("input"), usage.get("cached")
-    if entry is None or not _count(total) or not _count(cached):
+    if not priced(entry) or not _count(total) or not _count(cached):
         return None
     writes = row.get("tok_cache_write")
     if entry.get("cache_write") is None or writes is None:

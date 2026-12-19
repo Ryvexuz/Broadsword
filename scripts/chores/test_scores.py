@@ -223,8 +223,8 @@ class RolloutTests(unittest.TestCase):
                           ["implementation", "astra", "used", "1"], ["implementation", "astra", "not used", "0"],
                           ["implementation", "neon", "used", "1"], ["implementation", "neon", "not used", "0"],
                           ["implementation", "neon", "unknown", "1"],
-                          ["review", "opus", "used", "0"], ["review", "opus", "not used", "1"],
-                          ["writer-claude", "opus", "used", "0"], ["writer-claude", "opus", "not used", "1"]])
+                          ["review", "claude", "used", "0"], ["review", "claude", "not used", "1"],
+                          ["writer-claude", "claude", "used", "0"], ["writer-claude", "claude", "not used", "1"]])
         self.assertEqual(rows[0][:3], ["| 0", self.sha[:12], "2026-12-17T05:00:00Z"])
         # GAP-10-pre (agy) is scored on transcript_tokens, lead plus swarm member: 1,034,325 input +
         # 20,634 output = 1,054,959 tokens, 1,034,325 - 822,472 cached = 211,853 uncached. Its lead-only
@@ -292,17 +292,17 @@ class RolloutTests(unittest.TestCase):
         self.assertEqual(table[("| implementation", "astra", "1")][19], "0 |")
         self.assertIn(("| implementation", "astra", "1"), table)
         self.assertIn(("| implementation", "all", "3"), table)
-        self.assertIn(("| review", "opus", "1"), table)
-        self.assertEqual(table[("| writer-claude", "opus", "1")][7:9], ["2.0 [n<6]", "—"])  # turns; no wall
+        self.assertIn(("| review", "claude", "1"), table)
+        self.assertEqual(table[("| writer-claude", "claude", "1")][7:9], ["2.0 [n<6]", "—"])  # turns; no wall
         # GAP-11: 6 model requests and 6 tool calls in the excerpt; no locking tool, so 0 lock wait.
-        self.assertEqual(table[("| writer-claude", "opus", "1")][9:12], ["6.0 [n<6]", "6.0 [n<6]", "0.0 [n<6]"])
-        self.assertIn("| writer-claude | opus | 1 | 0.0 [n<6] |", text)  # the behaviour table
+        self.assertEqual(table[("| writer-claude", "claude", "1")][9:12], ["6.0 [n<6]", "6.0 [n<6]", "0.0 [n<6]"])
+        self.assertIn("| writer-claude | claude | 1 | 0.0 [n<6] |", text)  # the behaviour table
         self.assertIn(("| all agent jobs", "all", "5"), table)
         # Cost-weighted: GAP-10 252,976.6 (agent neon; GAP-06b is legacy). GAP-11 (agent opus, Opus 5.5
         # defaults): 322 uncached + 505,545 cache
         # writes x 2.0 + 21,081,722 cached x 0.05 = 2,065,498.1. OCIO2 (astra): 85,991 + 0.05 x 4,475,065.
         self.assertEqual(neon[14], "252,977 [n<6]")
-        claude = table[("| writer-claude", "opus", "1")]
+        claude = table[("| writer-claude", "claude", "1")]
         self.assertEqual(claude[14:16], ["2,065,498 [n<6]", "2,065,498 [n<6]"])
         self.assertEqual(claude[16], "3,181,573 [n<6]")  # + 5 x 223,215 output (Opus 5.5 output x5)
         self.assertEqual(table[("| implementation", "astra", "1")][14], "309,744 [n<6]")
@@ -327,7 +327,7 @@ class RolloutTests(unittest.TestCase):
             self.assertIn("1 job(s) have no cost-weighted incl. output value", alt)
         _, alt = self.score(since="2026-12-17T06:00:00Z", window="3h", rates=json.dumps(
             [dict(agent="opus", cached=0.05, cache_write=1.25, output=5)]))
-        claude = next(line.split(" | ") for line in alt.splitlines() if line.startswith("| writer-claude | opus |"))
+        claude = next(line.split(" | ") for line in alt.splitlines() if line.startswith("| writer-claude | claude |"))
         # The main figure stays input only: 632,253.25 + 0.05 x 21,081,722; incl. output adds 5 x 223,215.
         self.assertEqual(claude[14], "1,686,339 [n<6]")
         self.assertEqual(claude[16], "2,802,414 [n<6]")
@@ -352,7 +352,7 @@ class RolloutTests(unittest.TestCase):
         # Jobs and Re-rated leave out GAP-06b, a legacy logger row.
         self.assertEqual(sens[("| implementation", "neon")][:6],
                          ["1", "1", "252,977", "252,977", "294,100", "417,471"])
-        self.assertEqual(sens[("| writer-claude", "opus")][:6],
+        self.assertEqual(sens[("| writer-claude", "claude")][:6],
                          ["1", "0", "2,065,498", "2,065,498", "2,065,498", "2,065,498"])
         self.assertEqual(sens[("| all agent jobs", "all")][:2], ["4", "2"])
         self.assertNotIn("writer-* (all writer types)", text)  # only one writer type
@@ -431,7 +431,7 @@ class LegacyLoggerTests(unittest.TestCase):
         self.assertEqual(neon[18].split(" [")[0], "679,428")
         # Scoring legacy GAP-12b (12,253,818 lead tokens) too would have made that lead-only median 907,413
         # (the middle of 451,444, 907,413 and 12,253,818).
-        opus = table[("| review", "opus")]
+        opus = table[("| review", "claude")]
         self.assertEqual(opus[2:4] + opus[12:13] + opus[-1:], ["1", "—", "—", "1 |"])
         self.assertEqual(table[("| all agent jobs", "all")][-1], "2 |")
         # Default report: the legacy rows still count as runs.
@@ -774,10 +774,10 @@ class LockWaitTests(unittest.TestCase):
         main = out.read_text(encoding="utf-8").split("### Window: behaviour per job")[0]
         table = {tuple(line.split(" | ")[:2]): line.split(" | ") for line in main.splitlines()
                  if line.startswith("| ") and " | " in line}
-        self.assertEqual(table[("| writer-claude", "opus")][2], "2")
-        self.assertEqual(table[("| writer-claude", "opus")][11], "12.5 [n<6]")  # GAP11c is unknown
+        self.assertEqual(table[("| writer-claude", "claude")][2], "2")
+        self.assertEqual(table[("| writer-claude", "claude")][11], "12.5 [n<6]")  # GAP11c is unknown
         self.assertEqual(table[("| implementation", "neon")][11], "15.0 [n<6]")  # median of 30 and 0
-        self.assertEqual(table[("| review", "opus")][11], "2.0 [n<6]")
+        self.assertEqual(table[("| review", "claude")][11], "2.0 [n<6]")
         self.assertEqual(table[("| implementation", "astra")][11], "0.0 [n<6]")
 
     def test_wait_for_rows_are_not_lock_wait(self):
@@ -803,7 +803,7 @@ class LockWaitTests(unittest.TestCase):
         main = out.read_text(encoding="utf-8").split("### Window: behaviour per job")[0]
         table = {tuple(line.split(" | ")[:2]): line.split(" | ") for line in main.splitlines()
                  if line.startswith("| ") and " | " in line}
-        self.assertEqual(table[("| review", "opus")][11], "2.0 [n<6]")
+        self.assertEqual(table[("| review", "claude")][11], "2.0 [n<6]")
         # Directly: the job copy sums only the bs-cargo row.
         receipts = [json.loads(line) for line in self.target.read_text().splitlines()]
         job = next(r for r in receipts if r.get("chore_type") == "review")
