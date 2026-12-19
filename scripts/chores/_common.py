@@ -30,6 +30,10 @@ LOCK_REPORT = "BS_LOCK_REPORT_S"  # Seconds between "still waiting" lines, defau
 # Set only by --detach (see _jobs.py): the first Run in the detached process logs to this exact
 # path, so the DETACHED line can name the log up front. Run pops it so children never inherit it.
 RUN_LOG = "BS_CHORES_RUN_LOG"
+# Opt-in compact results (check_suite light v2 compact, verify) carry their CLI exit code in
+# counts[COMPACT_EXIT]; cli() then prints key_lines as plain text and exits with that code.
+# Results without it keep the JSON output and 0/1 exit.
+COMPACT_EXIT = "exit_code"
 
 
 class ChoreResult(TypedDict):
@@ -106,11 +110,20 @@ def cli(*functions: Chore) -> None:
             p.add_argument(name, **options)
     args = vars(parser.parse_args())
     fn = args.pop("function")
-    result = fn(**args)
+    try:
+        result = fn(**args)
+    except BadOption as exc:
+        print(f"ERROR | {exc}", file=sys.stderr)
+        sys.exit(2)
+    compact = isinstance(result, Mapping) and COMPACT_EXIT in (result.get("counts") or {})
     if args.get("detach"):
         # --detach prints its compact handle lines, not JSON: 0 started, 125 could not start.
+        # Compact runs (light v2) exit 75 once started: the run is still going, wait on the handle.
         print("\n".join(result["key_lines"] or [result["summary"]]))
-        sys.exit(0 if result["ok"] else 125)
+        sys.exit((result["counts"][COMPACT_EXIT] if compact else 0) if result["ok"] else 125)
+    if compact:
+        print("\n".join(result["key_lines"]), flush=True)
+        sys.exit(result["counts"][COMPACT_EXIT])
     print(json.dumps(result, ensure_ascii=True))
     if cli_exit_code(result):
         sys.exit(1)
@@ -363,6 +376,10 @@ class LockTimeout(OSError):
     pass
 
 
+class BadOption(ValueError):
+    """An invalid chore option, reported before any work starts. The CLIs print it and exit 2."""
+
+
 class LockWait:
     """Say who holds a busy lock, then repeat a short line every BS_LOCK_REPORT_S seconds."""
 
@@ -377,6 +394,7 @@ class LockWait:
         self.next = self.start + self.interval
         self.lines: list[str] = []
         self.acquired = False
+        self.waited = 0.0  # Seconds spent waiting for the lock, as far as polling saw.
 
     def emit(self, line: str) -> None:
         print(line, file=sys.stderr, flush=True)
@@ -532,6 +550,9 @@ class Run:
         self.counts: dict[str, int] = {}
         self.lines: list[str] = []
         self.failure = ""
+        self.lock_wait_s = 0.0  # Heavy-lock wait across commands (compact output reports it).
+        self.lock_error = False  # A command gave up on the lock or hit a lock conflict (exit 125).
+        self.step_results: list[tuple[str, int, str]] = []  # (step, exit code, output), filled by suites.
 
     def write(self, text: str) -> None:
         with self.path.open("a", encoding="utf-8", newline="") as f:
@@ -548,6 +569,7 @@ class Run:
                 stdin: str | None = None) -> subprocess.CompletedProcess[str]:
         self.write(f"\n[{step}] $ {shlex.join(argv)}")
         start = time.monotonic()
+        wait: LockWait | None = None
         try:
             # Keep build and test output visible on disk even during a long run.
             # JSON and patch consumers need stdout free of stderr diagnostics.
@@ -584,10 +606,15 @@ class Run:
                 detail = LOCK_CONFLICT
             gave_up = result.returncode == 125 and not detail and wait is not None and wait.timed_out()
             if gave_up:
+                wait.waited = time.monotonic() - wait.start  # Gave up while still waiting: all wait.
                 detail = wait.give_up()
+            if gave_up or detail == LOCK_CONFLICT:
+                self.lock_error = True
             self.fail(step, detail or f"exit {result.returncode}")
             if gave_up:
                 self.lines.append(resume_hint(argv.path))
+        if wait is not None:
+            self.lock_wait_s += wait.waited
         return result
 
     def _communicate(self, proc: subprocess.Popen[bytes], argv: Sequence[str],
@@ -613,8 +640,11 @@ class Run:
             held = _flock_acquired(proc.pid, argv.path)
             if held is not False:  # Acquired, or /proc cannot tell: stop watching.
                 wait.acquired = True
+                if busy:
+                    wait.waited = time.monotonic() - wait.start
                 stdout, stderr = proc.communicate()
                 return stdout or b"", stderr or b"", wait
+            wait.waited = time.monotonic() - wait.start  # Still waiting: a lower bound so far.
             if not busy:
                 busy = True
                 wait.busy()

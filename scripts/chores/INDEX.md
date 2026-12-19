@@ -16,7 +16,12 @@ Python test suites touched by changes since the merge base with origin/main. It
 fails safe: unknown changes select every suite, and any changed path other than
 Rust source, clients code or prose under docs/, evidence/ or review/ selects the
 full scripts suite. It is an opt-in convenience, not a gate. The default full
-suite and CI are unchanged.
+suite and CI are unchanged. Light v2 flags (`scope="changed"`, `compact=True`,
+`max_errors`, `lock_mode="none"`; CLI `--scope changed --compact`) narrow
+fmt/Clippy/`cargo check`/Rust tests to the touched crates and print a short
+PASS/FAIL summary, and `verify(".")` (CLI `python -m scripts.chores.verify`)
+runs that in one call, stopping at the first failing step; both are opt-in
+conveniences, not gates.
 
 Each call returns a `ChoreResult` dictionary with `ok` (bool), `summary` (str),
 `counts` (str to int), `key_lines` (list of str), `wall_s` (seconds elapsed)
@@ -166,11 +171,11 @@ CLI `python -m scripts.chores.usage backfill`
 
 Run fmt, Clippy, offline Rust tests and both isolated Python suites, or a light subset.
 
-Rust passed/failed/ignored, Python ran/failures/errors/skipped (combined and per suite). Key lines show the first failure and both layout probes. The log ends with "[done] <summary>". A lock give-up adds a wait_for resume line. With detach, returns at once: summary "DETACHED | handle chk-xxxx | log <path>" (pre-xxxx for pre_push_report), CLI exit 0. Light mode adds light_changed and a key line naming the selected steps.
+Rust passed/failed/ignored, Python ran/failures/errors/skipped (combined and per suite). Key lines show the first failure and both layout probes. The log ends with "[done] <summary>". A lock give-up adds a wait_for resume line. With detach, returns at once: summary "DETACHED | handle chk-xxxx | log <path>" (pre-xxxx for pre_push_report), CLI exit 0. Light mode adds light_changed and a key line naming the selected steps. Light v2 (opt-in: scope, compact, lock_mode) adds a "light scope" key line; compact replaces key_lines with the compact text and adds counts.exit_code.
 
 CLI `python -m scripts.chores.suite check_suite`
 
-Commands covered `cargo fmt`, `cargo build`, `python -I -B -m unittest discover`, `git diff`
+Commands covered `cargo fmt`, `cargo build`, `cargo check`, `python -I -B -m unittest discover`, `git diff`
 
 | Argument | Type | Default | Meaning |
 |---|---|---|---|
@@ -184,6 +189,10 @@ Commands covered `cargo fmt`, `cargo build`, `python -I -B -m unittest discover`
 | `base` | `str \| None` | `None` | Light mode diff base. Defaults to the merge base with origin/main. |
 | `lock_wait_s` | `float \| None` | `None` | Give up after this many seconds if the lock stays busy, exit 125 naming the holder. Defaults to BS_LOCK_WAIT_S, else wait forever. |
 | `detach` | `bool` | `False` | Start the run in its own session and return at once with "DETACHED | handle <id> | log <path>". Wait on it with wait_for(job=<id>). The run survives the caller exiting; nothing restarts it. |
+| `compact` | `bool` | `False` | Light mode only, opt-in: print a one-line PASS/FAIL summary plus the first max_errors error lines instead of JSON ("LIGHT PASS|FAIL | <passed>/<total> steps | crates: <list|workspace> | <wall>s | lock <mode> wait <s>s", then "file:line: message" or "FAILED <test>" lines, then "log: <path>"). The in-process result keeps the summary and puts these lines in key_lines. CLI exit 0 pass, 1 failed check, 125 lock give-up or lock setup error, 75 when detached. An opt-in convenience, not a gate. |
+| `max_errors` | `int` | `10` | Compact mode: maximum error lines shown (default 10). The full output is always in log_path. |
+| `scope` | `str` | `'workspace'` | Light mode only: 'changed' scopes fmt, Clippy, cargo check (instead of cargo build) and Rust tests to the crates touched since base, plus the crates that depend on them; no touched crate skips Clippy, check and Rust tests. 'workspace' (default) keeps the current commands. Workspace-level changes (root Cargo.toml, Cargo.lock, .cargo/, toolchain files) and unknown changes use workspace scope. |
+| `lock_mode` | `str` | `'heavy'` | Light mode only: 'heavy' (default) as today; 'none' skips the lock, like lock=False. |
 
 ## pre_push_report
 
@@ -644,3 +653,27 @@ Commands covered `bs code`, `rg --json`
 | `kind` | `str` | `'any'` | Find any matches or just def lines. Strings and prose are labelled comment. |
 | `limit` | `int \| None` | `None` | Show this many matching lines after sorting definitions first. Unset shows all. |
 | `root` | `Location` | `'.'` | Search directory, including projects/forge when present. File arguments are relative to it. |
+
+## verify
+
+Run fmt, lint/check and the touched tests in sequence, stopping at the first failing step.
+
+Compact text, not JSON. First line "VERIFY PASS|FAIL | steps <passed>/<total> | crates: <list|workspace|none> | <wall>s | lock wait <s>s"; on failure "failed: <step>", then up to max_errors lines "file:line: message" or "FAILED <test>" ("+N more error lines in log" when cut), then "log: <path>". The in-process result has the first line as summary, all lines in key_lines and counts.exit_code. CLI exit 0 pass, 1 a check failed, 75 detached (still running), 125 lock give-up or lock setup error, 2 invalid option. With detach, returns at once with "DETACHED | handle ver-xxxx | log <path>"; the run's log ends with the compact summary and wait_for(job=...) reports it. Executable `scripts/chores/bin/bs-verify`. An opt-in convenience, not a gate: the full check_suite and CI are unchanged.
+
+CLI `python -m scripts.chores.verify`
+
+Commands covered `cargo fmt`, `cargo clippy`, `cargo check`, `cargo test`, `python -I -B -m unittest discover`, `git diff`
+
+| Argument | Type | Default | Meaning |
+|---|---|---|---|
+| `worktree` | `Location` | `'.'` | Broadsword checkout (default: current directory). |
+| `scope` | `str` | `'changed'` | 'changed' (default) scopes fmt, Clippy, cargo check and Rust tests to the crates touched since base plus their dependents (check_suite light v2); 'workspace' uses light mode's current commands. Workspace-level and unknown changes fall back to workspace scope. |
+| `light` | `bool` | `True` | True (default): check_suite light selection (fmt, Rust steps only when Rust changed, touched Python suites). False: the full check_suite steps; scope is then ignored. |
+| `detach` | `bool` | `False` | Start the run in its own session and return at once with "DETACHED | handle <id> | log <path>" (CLI exit 75). Wait on it with wait_for(job=<id>). |
+| `max_errors` | `int` | `10` | Maximum error lines shown (default 10). The full output is always in the log. |
+| `base` | `str \| None` | `None` | Diff base for changed paths. Defaults to the merge base with origin/main. |
+| `log_dir` | `Location \| None` | `None` | Directory for full logs, defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
+| `target_dir` | `Location \| None` | `None` | Override CARGO_TARGET_DIR. |
+| `lock` | `bool` | `True` | Serialize heavy commands with flock. |
+| `lock_path` | `Location` | `'~/.cache/bs-locks/heavy-build.lock'` | Path to the shared flock file. |
+| `lock_wait_s` | `float \| None` | `None` | Give up after this many seconds if the lock stays busy, exit 125 naming the holder. Defaults to BS_LOCK_WAIT_S, else wait forever. |

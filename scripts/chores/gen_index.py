@@ -29,7 +29,12 @@ Python test suites touched by changes since the merge base with origin/main. It
 fails safe: unknown changes select every suite, and any changed path other than
 Rust source, clients code or prose under docs/, evidence/ or review/ selects the
 full scripts suite. It is an opt-in convenience, not a gate. The default full
-suite and CI are unchanged.
+suite and CI are unchanged. Light v2 flags (`scope="changed"`, `compact=True`,
+`max_errors`, `lock_mode="none"`; CLI `--scope changed --compact`) narrow
+fmt/Clippy/`cargo check`/Rust tests to the touched crates and print a short
+PASS/FAIL summary, and `verify(".")` (CLI `python -m scripts.chores.verify`)
+runs that in one call, stopping at the first failing step; both are opt-in
+conveniences, not gates.
 
 Each call returns a `ChoreResult` dictionary with `ok` (bool), `summary` (str),
 `counts` (str to int), `key_lines` (list of str), `wall_s` (seconds elapsed)

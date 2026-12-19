@@ -179,6 +179,9 @@ def _last_json(path: Path) -> dict[str, Any] | None:
     return None
 
 
+_COMPACT = re.compile(r"^(?:VERIFY|LIGHT) (?:PASS|FAIL) \| ")
+
+
 class Outcome:
     def __init__(self, passed: bool, what: str, *, target_exit: int | None = None, extra: list[str] | None = None,
                  log: Path | None = None, tail_from: Path | None = None, after: str = ""):
@@ -344,6 +347,11 @@ class JobTarget(Target):
         result = _last_json(Path(self.data["out_path"])) if self.data.get("out_path") else None
         if result and isinstance(result.get("summary"), str):
             extra.append(f"summary: {result['summary'][:240]}")
+        elif self.data.get("out_path"):
+            # Compact runs (verify, check_suite --compact) print text, not JSON: report their header line.
+            compact = [line for line in _tail(Path(self.data["out_path"]), 200) if _COMPACT.match(line)]
+            if compact:
+                extra.append(f"summary: {compact[-1][:240]}")
         return Outcome(code == 0, f"job {self.id} | exit {code}", target_exit=code, extra=extra,
                        log=self.log_path, after=self._lock_line())
 

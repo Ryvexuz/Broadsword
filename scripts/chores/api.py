@@ -21,3 +21,4 @@ from .pilot_accounting import ppm_accounting
 from .ppm_benchmark import run_ppm_benchmark
 from .wait import wait_for
 from .code import bs_code
+from .verify import verify
