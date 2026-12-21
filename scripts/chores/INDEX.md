@@ -677,35 +677,3 @@ Commands covered `cargo fmt`, `cargo clippy`, `cargo check`, `cargo test`, `pyth
 | `lock` | `bool` | `True` | Serialize heavy commands with flock. |
 | `lock_path` | `Location` | `'~/.cache/bs-locks/heavy-build.lock'` | Path to the shared flock file. |
 | `lock_wait_s` | `float \| None` | `None` | Give up after this many seconds if the lock stays busy, exit 125 naming the holder. Defaults to BS_LOCK_WAIT_S, else wait forever. |
-
-## orient
-
-Print date, memory, disk, branch, HEAD, dirty count, remote, toolchains, heavy-lock holder and
-AGENTS.md only when it changed since this agent's last orient here. CLI bs-orient or 'bs orient'.
-
-Compact plain text, not JSON. Lines: 'ORIENT <worktree> | <date time zone>', 'mem: ... | disk: ...', 'git: <branch> | HEAD <sha> <subject> | dirty <n> | remote <url> | upstream <ref> <ahead/behind>', 'toolchain: rustc ... | cargo ... | python ...', 'heavy lock: free|held by ...', and 'AGENTS.md: unchanged since last orient ...' or the AGENTS.md text when its hash changed since this agent's last orient in this worktree (first call counts as changed). The in-process result has key_lines with these lines. CLI exit 0 ok, 1 not a directory, 2 invalid option. Executables scripts/chores/bin/bs-orient and 'scripts/chores/bin/bs orient'. An opt-in convenience that can replace free/df/date/git status/pwd style startup commands.
-
-CLI `python -m scripts.chores.orient`
-
-| Argument | Type | Default | Meaning |
-|---|---|---|---|
-| `worktree` | `Location` | `'.'` | Worktree to describe (default: current directory). |
-| `agent` | `str \| None` | `None` | Agent name for the AGENTS.md hash memory (default: $BS_AGENT, else $USER). Each agent and worktree remembers the AGENTS.md hash of its own last orient. |
-
-## packet
-
-Write one starter packet file for a job and print its path plus a 3-5 line summary.
-CLI bs-packet or 'bs packet'.
-
-Prints the packet path on the first line, then 3-5 summary lines (task, orient, files/symbols, commits and notes, size vs budget). The packet file holds: task text, orient block, files and symbols named in the task with signatures (Stage 2 index), recent commits touching those files, relevant STATE/LESSONS/handoff lines, and a list by path of the full documents. The in-process result has the path as summary and the printed lines in key_lines. CLI exit 0 ok, 1 bad task or worktree, 2 invalid option. Executables scripts/chores/bin/bs-packet and 'scripts/chores/bin/bs packet'. Opt-in: useful only if read instead of separate discovery.
-
-CLI `python -m scripts.chores.starter`
-
-| Argument | Type | Default | Meaning |
-|---|---|---|---|
-| `task` | `str` | `required` | Task text, or a path to a file holding it (a prompt file works). |
-| `worktree` | `Location` | `'.'` | Worktree the job runs in (default: current directory). |
-| `repo` | `str` | `'root'` | 'root' (default), 'forge' or 'both': which checkout to search for named files and symbols. |
-| `budget_tokens` | `int` | `4000` | Approximate token budget for the packet file, about 4 characters per token (default 4000, minimum 200). |
-| `out_dir` | `Location \| None` | `None` | Directory for the packet file (default $BS_PACKET_DIR or ~/.cache/bs-chores/packets). |
-| `agent` | `str \| None` | `None` | Agent name for the orient block's AGENTS.md hash memory (default: $BS_AGENT, else $USER). |

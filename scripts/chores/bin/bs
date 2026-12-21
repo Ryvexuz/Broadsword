@@ -3,12 +3,7 @@ from pathlib import Path
 import runpy
 import sys
 
-MODULES = {"code": "bs-code", "orient": "scripts.chores.orient", "packet": "scripts.chores.starter"}
-if sys.argv[1:2] == [] or sys.argv[1] not in MODULES:
-    sys.exit("usage: bs code {outline,read,find,callers,sig} ... | bs orient [worktree] [--agent NAME] | bs packet TASK [worktree] [--repo root|forge|both]")
-sub = sys.argv.pop(1)
-if sub == "code":
-    runpy.run_path(str(Path(__file__).with_name("bs-code")), run_name="__main__")
-else:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-    runpy.run_module(MODULES[sub], run_name="__main__")
+if sys.argv[1:2] != ["code"]:
+    sys.exit("usage: bs code {outline,read,find,callers,sig} ...")
+sys.argv.pop(1)
+runpy.run_path(str(Path(__file__).with_name("bs-code")), run_name="__main__")
