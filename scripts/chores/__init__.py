@@ -9,7 +9,7 @@ NAMES = ("usage_log", "usage_scan", "log_job", "backfill", "check_suite", "pre_p
          "safe_commit_push", "review_run", "ci_status", "merge_main", "nvidia_probe",
          "scratch_clean", "bs_cargo", "bs_lock", "lock_stats", "make_review_packet", "find_repeats",
          "scoreboard", "swarm_breakdown", "test_failure_summary", "ppm_accounting", "run_ppm_benchmark",
-         "wait_for", "bs_code", "verify")
+         "wait_for", "bs_code", "verify", "run")
 __all__ = ["ChoreResult", *NAMES]
 
 

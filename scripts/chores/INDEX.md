@@ -677,3 +677,21 @@ Commands covered `cargo fmt`, `cargo clippy`, `cargo check`, `cargo test`, `pyth
 | `lock` | `bool` | `True` | Serialize heavy commands with flock. |
 | `lock_path` | `Location` | `'~/.cache/bs-locks/heavy-build.lock'` | Path to the shared flock file. |
 | `lock_wait_s` | `float \| None` | `None` | Give up after this many seconds if the lock stays busy, exit 125 naming the holder. Defaults to BS_LOCK_WAIT_S, else wait forever. |
+
+## run
+
+Run a short Python script with the scripts.chores API pre-imported and return only what it prints.
+CLI bs-run or 'bs run'.
+
+Only what the script prints (stdout) is returned; chore results are ChoreResult dicts and print nothing unless the script prints them. On a script error the captured stdout is followed by "RUN ERROR | <type>: <message>" and the last traceback frames inside the script, and the exit code is the script's SystemExit code (1 for an uncaught exception, 128+signal when killed). Output longer than the spill threshold (default 6000 characters) is written to log_path and only its first ~1500 and last ~1500 characters are printed, with "... [spilled N chars; full output: <path>]" between them. A timeout kills the script's process group and prints "RUN TIMEOUT | <S>s" (exit 124). CLI exit 2 for invalid options or an unreadable script. Executables scripts/chores/bin/bs-run and 'scripts/chores/bin/bs run'.
+
+CLI `python -m scripts.chores.run`
+
+| Argument | Type | Default | Meaning |
+|---|---|---|---|
+| `script` | `Location` | `required` | Python script to run, or '-' to read the script from stdin. |
+| `timeout_s` | `float \| None` | `None` | Kill the script (and its child processes) after this many seconds; exit 124. Default: no limit. |
+| `spill_chars` | `int \| None` | `None` | Spill output longer than this many characters to a log file (default 6000, or BS_RUN_SPILL_CHARS). 0 disables spilling. |
+| `log_dir` | `Location \| None` | `None` | Directory for spilled output (a 'run' subfolder); defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
+| `args` | `list[str] \| None` | `None` | Arguments passed to the script as sys.argv[1:]. |
+| `stdin_text` | `str \| None` | `None` | Script source when script is stdin and the caller already read it (CLI use). |
