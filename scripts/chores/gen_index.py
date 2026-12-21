@@ -1,5 +1,6 @@
 """Regenerate INDEX.md and api.pyi, or compare in memory with --check."""
 import argparse
+import inspect
 from pathlib import Path
 import sys
 
@@ -132,7 +133,9 @@ from ._common import ChoreResult as ChoreResult, Location
             suffix = "" if p["required"] else " = " + default
             args.append(f"{p['name']}: {p['type']}{suffix}")
         docs.append("")
-        stub.append(f"def {name}({', '.join(args)}) -> ChoreResult: ...")
+        returns = inspect.signature(fn).return_annotation
+        returns = "ChoreResult" if returns in (inspect.Signature.empty, "ChoreResult") else returns
+        stub.append(f"def {name}({', '.join(args)}) -> {returns}: ...")
     return {"INDEX.md": "\n".join(docs), "api.pyi": "\n".join(stub) + "\n"}
 
 
