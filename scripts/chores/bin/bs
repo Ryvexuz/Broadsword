@@ -3,12 +3,7 @@ from pathlib import Path
 import runpy
 import sys
 
-sub = sys.argv[1:2]
-if sub not in (["code"], ["run"]):
-    sys.exit("usage: bs code {outline,read,find,callers,sig} ... | bs run <script.py | -> [--timeout S]")
+if sys.argv[1:2] != ["code"]:
+    sys.exit("usage: bs code {outline,read,find,callers,sig} ...")
 sys.argv.pop(1)
-if sub == ["run"]:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-    runpy.run_module("scripts.chores.run", run_name="__main__")
-else:
-    runpy.run_path(str(Path(__file__).with_name("bs-code")), run_name="__main__")
+runpy.run_path(str(Path(__file__).with_name("bs-code")), run_name="__main__")

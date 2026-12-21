@@ -728,18 +728,7 @@ def _uses(row: dict[str, Any], marks: list[str]) -> bool | None:
     if not isinstance(called, list):
         return None
     names = {fold(c) for c in called}
-    return any(_mark_hit(fold(m), names) for m in marks)
-
-
-def _mark_hit(mark: str, names: set[str]) -> bool:
-    """Whether scripts_called names (folded) show one mark.
-
-    The bare mark "bs" is the bs dispatcher. Rows logged before subcommands were recorded name it
-    just "bs"; newer rows name "bs code", "bs run", ... The bare mark counts the legacy "bs" and
-    "bs code" (Stage 2), never another subcommand such as "bs run" (Stage 5)."""
-    if mark == "bs":
-        return "bs" in names or "bs code" in names
-    return mark in names or any(n.startswith(mark + " ") for n in names)
+    return any(fold(m) in names or any(n.startswith(fold(m) + " ") for n in names) for m in marks)
 
 
 def _coverage(group: list[dict[str, Any]]) -> str:

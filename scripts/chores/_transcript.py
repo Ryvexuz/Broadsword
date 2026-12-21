@@ -70,9 +70,6 @@ def strip(words: list[str]) -> list[str]:
     return words
 
 
-_BS_SUBCOMMAND = re.compile(r"[a-z][a-z0-9_-]*")
-
-
 def program(words: list[str]) -> str | None:
     """Tool name of one simple command, or None for shell builtins and control words."""
     words = strip(words)
@@ -90,23 +87,10 @@ def program(words: list[str]) -> str | None:
             if arg in {"-c", "-"}:
                 return "python"
             if not arg.startswith("-"):
-                inner = _tool(arg)
-                return _bs_subcommand(inner, args[i + 1:]) if inner == "bs" else inner
+                return _tool(arg)
         return "python"
     if name in {"bash", "sh", "zsh"} and len(words) > 1 and not words[1].startswith("-"):
-        inner = _tool(words[1])
-        rest = words[2:]
-        return _bs_subcommand(inner, rest) if inner == "bs" else inner
-    return _bs_subcommand(name, words[1:]) if name == "bs" else name
-
-
-def _bs_subcommand(name: str, rest: list[str]) -> str:
-    """'bs <subcommand>' for the bs dispatcher, so 'bs code' (Stage 2) and 'bs run' (Stage 5) stay apart.
-
-    scripts_called used to record only the command word 'bs'. A bare 'bs', 'bs --help' or an option
-    before the subcommand is still recorded as 'bs'."""
-    if rest and _BS_SUBCOMMAND.fullmatch(rest[0]):
-        return f"{name} {rest[0]}"
+        return _tool(words[1])
     return name
 
 
