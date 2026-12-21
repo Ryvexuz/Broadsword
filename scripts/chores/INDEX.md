@@ -677,35 +677,3 @@ Commands covered `cargo fmt`, `cargo clippy`, `cargo check`, `cargo test`, `pyth
 | `lock` | `bool` | `True` | Serialize heavy commands with flock. |
 | `lock_path` | `Location` | `'~/.cache/bs-locks/heavy-build.lock'` | Path to the shared flock file. |
 | `lock_wait_s` | `float \| None` | `None` | Give up after this many seconds if the lock stays busy, exit 125 naming the holder. Defaults to BS_LOCK_WAIT_S, else wait forever. |
-
-## handoff_write
-
-Write a compact handoff for a writer job, auto-filling files changed, HEAD SHA and the last verify/check result.
-
-Returns the path of the handoff file as a string. The file is Markdown: a header with job id, worktree, branch and HEAD SHA, then the sections Goal, Done, Files changed (auto-filled git diff --stat), Last verify/check result (auto-filled from the newest verify/check_suite log of this worktree), Decisions, Pending failures, Next step, Open questions. Written to <handoff dir>/<job_id>.md (handoff dir: BS_HANDOFF_DIR or ~/.cache/bs-chores/handoffs). CLI: python -m scripts.chores.handoff write JOB_ID [--notes FILE|TEXT]; executable scripts/chores/bin/bs-handoff. Opt-in, for writer jobs; splitting work is the orchestrator's or agent's choice.
-
-CLI `python -m scripts.chores.handoff`
-
-Commands covered `git diff --stat`, `git rev-parse HEAD`
-
-| Argument | Type | Default | Meaning |
-|---|---|---|---|
-| `job_id` | `str` | `required` | Job id; names the file <job_id>.md. Letters, digits, '.', '_' and '-' only. |
-| `notes` | `Location \| None` | `None` | Notes as text, or a path to a notes file. Sections are taken from Markdown headings or 'Label:' lines named goal, done, decisions, pending failures, next step, open questions; text without a known heading is kept under Notes. None keeps the sections of an earlier handoff for this job id, if any. |
-| `worktree` | `Location` | `'.'` | Git worktree whose diff, HEAD and last check are recorded (default: current directory). |
-| `base` | `str \| None` | `None` | Optional revision: also list files committed since the merge base with it (git diff --stat base...HEAD). |
-| `handoff_dir` | `Location \| None` | `None` | Directory for handoff files. Defaults to BS_HANDOFF_DIR or ~/.cache/bs-chores/handoffs. |
-| `log_dir` | `Location \| None` | `None` | Directory of chores logs searched for the last verify/check result. Defaults to BS_CHORES_LOG_DIR or ~/.cache/bs-chores/logs. |
-
-## handoff_read
-
-Read a handoff written by handoff_write, by job id or by path.
-
-Returns the handoff file text (compact Markdown). A job id reads <handoff dir>/<job_id>.md; a path (containing a path separator, ending in .md, or an existing file) is read directly. CLI: python -m scripts.chores.handoff read JOB_ID|PATH; executable scripts/chores/bin/bs-handoff. Raises FileNotFoundError when there is no such handoff.
-
-CLI `python -m scripts.chores.handoff`
-
-| Argument | Type | Default | Meaning |
-|---|---|---|---|
-| `ref` | `str` | `required` | Job id, or a path to a handoff file. |
-| `handoff_dir` | `Location \| None` | `None` | Directory for handoff files. Defaults to BS_HANDOFF_DIR or ~/.cache/bs-chores/handoffs. |
