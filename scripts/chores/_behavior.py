@@ -37,8 +37,8 @@ subagent, agy lead or swarm member, or Codex thread. Job adds them up. Definitio
   conversation to the event that triggered the missed request (its tool result or
   wake-up), or to the request itself when no trigger is logged.
 - compaction_calls / compaction_tokens: Codex `compacted` rollout events, and the input
-  plus output of the request just before each (the compaction call; Codex already
-  counts it in its token totals). Claude compact_boundary system events, tokens unknown.
+  plus output of the request just before each (the compaction call; Codex leaves it out of
+  its thread token totals, so ledger totals do not include it). Claude compact_boundary system events, tokens unknown.
   agy logs no compaction marker, so agy reports null.
 """
 from __future__ import annotations
