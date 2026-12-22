@@ -246,6 +246,8 @@ def append_live(run: Run, target: Location | None, chore_type: str, command: str
         wait_s="Seconds waiting for a lock.", hold_s="Seconds holding the lock.", peak_rss_mb="Peak RSS in MB.",
         backfilled="Historical job. Skip an existing log_path or matching receipt SHA-256 (log_sha256).",
         target=_TARGET, sessions=_SESSIONS, claude_dir=_CLAUDE, agy_dir=_AGY, codex_dir=_CODEX,
+        effort="Stage 12 reasoning effort of the job (low, medium, high, xhigh, max, or provider default). "
+               "Defaults to BS_EFFORT, else the model suffix, else the job transcript; null when unknown.",
         log_dir=LOG_HELP)
 def log_job(*, job_id: str, agent: str, model: str, chore_type: str, files: Sequence[Location],
             start_file: Location | None = None, exit_file: Location | None = None,
@@ -254,8 +256,11 @@ def log_job(*, job_id: str, agent: str, model: str, chore_type: str, files: Sequ
             backfilled: bool = False, target: Location | None = None,
             sessions: Location | None = None, claude_dir: Location | None = None,
             agy_dir: Location | None = None, log_dir: Location | None = None,
-            codex_dir: Location | None = None) -> ChoreResult:
-    """Append a finished job to the usage ledger. ok describes logging, independent of the job verdict."""
+            codex_dir: Location | None = None, effort: str | None = None) -> ChoreResult:
+    """Append a finished job to the usage ledger. ok describes logging, independent of the job verdict.
+    effort (Stage 12) is written on the row with effort_source: the given effort or BS_EFFORT, else the
+    model suffix, else the job's transcript (Claude session effort, Codex turn_context effort, agy model
+    suffix); None when unknown. See scripts/chores/_effort.py."""
     run = Run("log-job", log_dir)
     try:
         start = Path(start_file) if start_file else None
@@ -278,6 +283,9 @@ def log_job(*, job_id: str, agent: str, model: str, chore_type: str, files: Sequ
         row = job_row(path, data, job_id=job_id, agent=agent, model=model, chore_type=chore_type,
                       commands=commands, exit_file=exit_file, result=result, git_sha=git_sha, wait_s=wait_s,
                       hold_s=hold_s, peak_rss_mb=peak_rss_mb, backfilled=backfilled)
+        from ._effort import effort_of
+        row["effort"], row["effort_source"] = effort_of(
+            [path, *files], model, explicit=effort, claude_dir=claude_dir, agy_dir=agy_dir, codex_dir=codex_dir)
         _append(run, target, [row])
         return run.finish(f"{job_id} | {row['result']} | {run.counts['appended']} appended")
     except (OSError, ValueError, TypeError) as exc:

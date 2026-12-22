@@ -5,6 +5,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 import json
+import math
 from pathlib import Path
 import re
 import shlex
@@ -15,6 +16,7 @@ from typing import Any, NamedTuple
 from ._common import ChoreResult, LOG_HELP, Location, Run, cli, header
 from ._ledger import source_hash
 from . import _rates
+from . import _effort
 from . import _adoption as _transcript_adoption
 from ._ranges import RESAMPLES, SMALL, Range, bootstrap, median_range, rate_difference, wilson
 from .usage import LIVE_TARGET
@@ -949,6 +951,64 @@ def _detach_adoption(run: Run, plan: list[dict[str, Any]], rows: list[dict[str, 
     return lines[:-1], payload
 
 
+
+_EFFORT_ORDER = ("none", "low", "medium", "high", "xhigh", "max", "ultra", "persistent", "provider default",
+                 "mixed", "unknown")
+
+
+def _p90(values: list[float]) -> float | None:
+    """Nearest-rank 90th percentile."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    return ordered[max(0, math.ceil(0.9 * len(ordered)) - 1)]
+
+
+def _effort_speed(rows: list[dict[str, Any]], start: datetime | None, end: datetime | None,
+                  windowed: bool) -> list[str]:
+    """Stage 12 section: agent jobs by chore type, agent and effort, with median and P90 wall_s and
+    full cache misses. Effort is the row's logged effort (rows logged since Stage 12), else the effort
+    suffix of its model, else the job transcript, else unknown. Legacy logger rows are left out, as in the other window tables."""
+    jobs = [r for r in rows if _agent_job(r) and not _legacy(r) and (not windowed or _within(r, start, end))]
+    effort_cache: dict[tuple[str, str], str | None] = {}
+    groups: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
+    for row in jobs:
+        kind, agent = _stratum(row)
+        effort = _effort.row_effort(row)
+        if effort == "unknown":
+            effort = _effort.backfill_effort(row, effort_cache) or "unknown"
+        groups[(kind, agent, effort)].append(row)
+        groups[(kind, agent, "all")].append(row)
+    span = (f" from {start.isoformat() if start else 'start of ledger'} to {end.isoformat() if end else 'now'}, end exclusive"
+            if windowed else " over the whole ledger")
+    lines = ["", "## Effort and speed (Stage 12)", "",
+             f"Agent jobs{span}, grouped by chore type, agent and reasoning effort. Effort is the row's logged "
+             "effort field (written by log_job since Stage 12: --effort or BS_EFFORT, else the model suffix, else "
+             "the Claude session, Codex rollout or agy model in the job's transcript), else the effort suffix of "
+             "the row's model (older rows), else the effort recorded in the job's transcript (older rows, found by "
+             "the row's session_id or log_path), else unknown. Median wall (s) and P90 wall (s) (nearest rank) cover "
+             "jobs with wall_s. Full cache misses sums cache_miss_full over jobs that carry it; misses per job "
+             "divides by those jobs; jobs with a miss counts jobs with cache_miss_full above 0.", "",
+             "| Chore | Agent | Effort | Jobs | Median wall (s) | P90 wall (s) | Jobs with cache-miss counts "
+             "| Full cache misses | Misses per job | Jobs with a miss |",
+             "|---|---|---|---:|---:|---:|---:|---:|---:|---:|"]
+    def order(key):
+        kind, agent, effort = key
+        rank = _EFFORT_ORDER.index(effort) if effort in _EFFORT_ORDER else len(_EFFORT_ORDER)
+        return (kind, agent, effort == "all", rank, effort)
+    for (kind, agent, effort), members in sorted(groups.items(), key=lambda item: order(item[0])):
+        wall = [float(r["wall_s"]) for r in members if isinstance(r.get("wall_s"), (int, float))
+                and not isinstance(r.get("wall_s"), bool)]
+        misses = [r["cache_miss_full"] for r in members if isinstance(r.get("cache_miss_full"), (int, float))
+                  and not isinstance(r.get("cache_miss_full"), bool)]
+        lines.append(f"| {kind} | {agent} | {effort} | {len(members)} | "
+                     f"{format(median(wall), ',.1f') if wall else '—'} | "
+                     f"{format(_p90(wall), ',.1f') if wall else '—'} | {len(misses)} | "
+                     f"{format(sum(misses), ',d') if misses else '—'} | "
+                     f"{format(sum(misses) / len(misses), ',.2f') if misses else '—'} | "
+                     f"{sum(1 for m in misses if m > 0) if misses else '—'} |")
+    return lines
+
 @header("Counts included runs, chore types, known landing dates and archived duplicates, plus window_jobs, "
         "window_legacy_logger (legacy logger rows among window_jobs) and staged_jobs when those sections are "
         "requested, and v1b_jobs, v1b_detach_used, v1b_detach_not_used and v1b_detach_unknown when stages has a "
@@ -1037,6 +1097,7 @@ def scoreboard(*, target: Location | None = None, repo: Location = ".",
             lines += _staged(run, repo, stages, rows, start, end)
             section, adoption = _detach_adoption(run, _stage_list(run, repo, stages), rows, start, end)
             lines += section
+        lines += _effort_speed(rows, start, end, bool(since or until or window))
         if detach_adoption_json is not None:
             if adoption is None:
                 raise ValueError("detach_adoption_json needs stages with a V1b stage (stage V1b, or marks "

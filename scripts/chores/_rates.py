@@ -80,6 +80,41 @@ _HELIUM = ("No documented per-token rate: Helium (gemini-helium-high) runs on a 
            "no per-token price for it is recorded in this repository, review/token-savings or the stage specs "
            "(checked 2026-12-19), so it has no cached, cache-write or output weight and no cost-weighted value")
 
+# Stage 12 measurement prerequisites (2026-12-21): candidate models for the model/effort matrix.
+# Claude Opus 5.6 and Sonnet 5.6 rates come from Claude Code's own modelUsage costUSD in its session
+# results (least-squares fit): Opus 5.6 $4.00 per MTok input over 15 single-model sessions, Sonnet 5.6
+# $2.00 per MTok input over 9, both with cache writes x2.0 (1-hour writes), cache reads x0.05 and
+# output x5, max relative error 0.0000. The ledger logs Sonnet 5.6 as "claude-sonnet" and its cost_usd
+# matches the Sonnet 5.6 rates on all 9 rows (the generic "claude" fallback, cached x0.10, does not).
+# Unversioned Opus names stay Opus 5.5 rates, which are the same ratios.
+_S56 = ("Claude Code modelUsage costUSD fits, checked 2026-12-21: {name} input price {price} per MTok, cache "
+        "writes x2.0, cache reads x0.05, output x5 (max relative error 0.0000 over {n} single-model sessions)")
+_OPUS56 = _S56.format(name="Opus 5.6", price="$4.00", n=15)
+_SONNET56 = _S56.format(name="Sonnet 5.6", price="$2.00", n=9)
+_UNCONFIRMED = ("No confirmed per-token rate for Stage 12 candidate {name}: none in this repository, "
+                "review/token-savings, the stage specs{extra} (checked 2026-12-21), so no cost-weighted value")
+_HAIKU = _UNCONFIRMED.format(name="Haiku 5.5", extra="; Claude Code modelUsage costUSD fits were inconsistent "
+                            "(best fit covered 204 of 252 files)")
+_GPTX = _UNCONFIRMED.format(name="{name}", extra="")
+_STAGE12: list[dict[str, Any]] = [
+    dict(model="claude-opus-5-6", cached=0.05, cache_write=2.0, output=5.0, input_usd_per_mtok=4.0,
+         verified=True, billing="api-equivalent", source=_OPUS56),
+    dict(model="claude-sonnet-5-6", cached=0.05, cache_write=2.0, output=5.0, input_usd_per_mtok=2.0,
+         verified=True, billing="api-equivalent", source=_SONNET56),
+    dict(model="claude-sonnet", cached=0.05, cache_write=2.0, output=5.0, input_usd_per_mtok=2.0,
+         verified=True, billing="api-equivalent",
+         source=_SONNET56 + "; the ledger logs Sonnet 5.6 as claude-sonnet, and its cost_usd matches on 9/9 rows"),
+    dict(model="claude-haiku-5-5", verified=False, source=_HAIKU),
+    dict(model="gemini-helium", source=_HELIUM, verified=False),
+] + [dict(model=p + n, verified=False, source=_GPTX.format(name="GPT " + n.title()))
+     for n in ("sol", "luna", "terra") for p in ("gpt-6-", "gpt-6.1-", "gpt-6.2-", "gpt-5.6-")]
+
+# Billing basis of each default rate, used only when its source names one. Claude Code costUSD is an
+# API-equivalent estimate; the subscription plans themselves are flat-rate. Gemini 4 Neon and Codex rows
+# use provider API prices. Unpriced models run on a subscription or quota with no confirmed per-token price.
+_API_PRICE_USD = {"claude-opus-5-5": 4.0, "claude-sonnet-5-5": 2.0, "claude-fable-5-2": 8.0,
+                  "claude-opus": 4.0, "opus": 4.0}
+
 # Cached weights the scoreboard's cost-sensitivity tables re-rate Codex and Gemini rows at (MS0f;
 # 0.05, the verified Codex and Gemini 4 default, added in MS0g so the labels compare all three).
 SENSITIVITY = (0.05, 0.10, 0.25)
@@ -88,7 +123,7 @@ SENSITIVITY = (0.05, 0.10, 0.25)
 # ("gemini", "claude-opus", "opus", "model"). Neon runs gemini-4-neon / gemini-4-neon-high;
 # Astra runs Codex; Opus launchers log "claude-opus" or "opus" for Opus 5.5. The "claude-opus"
 # prefix would also catch a versioned older Opus (none in the ledger); give it a rates override.
-DEFAULT_RATES: list[dict[str, Any]] = [
+_BASE_RATES: list[dict[str, Any]] = [
     dict(model="claude-opus-5-5", cached=0.05, cache_write=2.0, output=5.0, source=_CLAUDE_TABLE + _WRITES),
     dict(model="claude-sonnet-5-5", cached=0.05, cache_write=2.0, output=5.0, source=_CLAUDE_TABLE + _WRITES),
     dict(model="claude-fable-5-2", cached=0.025, cache_write=2.0, source=_CLAUDE_TABLE + _WRITES),
@@ -105,7 +140,25 @@ DEFAULT_RATES: list[dict[str, Any]] = [
     dict(agent="astra", cached=0.05, output=5.0, source=_CODEX),
 ]
 
-_KEYS = {"model", "agent", "cached", "cache_write", "output", "source"}
+DEFAULT_RATES = _STAGE12 + _BASE_RATES
+for _e in DEFAULT_RATES:
+    if "verified" not in _e:
+        _e["verified"] = _e.get("cached") is not None
+    if not _e["verified"]:
+        _e.setdefault("billing", "flat-rate/quota (no confirmed per-token price)")
+    else:
+        _e.setdefault("billing", "api-equivalent" if str(_e.get("model", "")).startswith(("claude", "opus"))
+                      or _e.get("agent") == "opus" else "api price")
+    _price = _e.get("input_usd_per_mtok", _API_PRICE_USD.get(_e.get("model")) if _e.get("model") else (4.0 if _e.get("agent") == "opus" else None))
+    if _price is not None:
+        _e["input_usd_per_mtok"] = _price
+for _e in DEFAULT_RATES:
+    if _e.get("model") == "gpt" or _e.get("agent") == "astra":
+        _e["input_usd_per_mtok"] = 8.0
+    if _e.get("model") == "gemini-4" or _e.get("agent") == "neon":
+        _e["input_usd_per_mtok"] = 3.0
+
+_KEYS = {"billing", "input_usd_per_mtok", "verified", "model", "agent", "cached", "cache_write", "output", "source"}
 
 
 def _weight(entry: dict[str, Any], key: str) -> float | None:
