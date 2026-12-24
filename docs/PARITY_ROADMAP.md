@@ -23,6 +23,9 @@ Phases 1 to 3 come first and run side by side where they do not touch the same f
 people, builds and shared parts. Phase 4 goes before 5 and 7 to 10, so their screens are built once. Finished work that only needs
 connecting may jump ahead.
 
+Each phase's finish line is its headline check. Its nodes must still pass all six steps above, so for the renderer that includes
+Unreal's own strengths: huge detailed scenes, live bounced light and reflections, many shadowed lights and upscaling.
+
 ### Phase 1. Renderer
 
 **Goal:** A real-time renderer that stands beside Unreal's in quality and speed.
