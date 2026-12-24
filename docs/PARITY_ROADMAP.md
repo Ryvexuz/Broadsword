@@ -142,24 +142,24 @@ Only work that has started. Update this list when a job lands or a new one start
 
 | Job | Phase | State on 2026-12-24 |
 | --- | --- | --- |
-| GPU renderer: lighting quality, glTF and the Khronos comparison | 1 | game part merged; [first blind review](nodes/2.5.md#blind-picture-review-2026-12-24) 3.5 to 4.5 of 10 |
-| Khronos references and comparison tool | 1 | ready |
-| Playing levels with own assets and Luau game rules | 2 | format and scripting merged; the game that runs them is being built |
-| Animated characters in the game, on the finished animation library | 2 | waits for skinning in the renderer |
-| Physics: Jolt measured against Rapier, then vehicle, character, ragdoll | 2 | being built |
-| Game sound: files, mixer, 3D sound | 2 | first part passes on Linux; speed and Windows output being built |
-| 3D level view in Studio, on the merged handles, picking and undoable level editing | 3 | camera, selection and dragging merged; the Studio screen waits for the shared interface |
-| Terrain brushes: raise, smooth, flatten, bumps, erosion, ramps | 3 | being tested |
+| GPU renderer: lighting quality, glTF and the Khronos comparison | 1 | game part merged; [first blind review](nodes/2.5.md#blind-picture-review-2026-12-24) 3.5 to 4.5 of 10; better lighting, glTF and textures being built |
+| Newer graphics library (wgpu 24 to 30), for ray tracing, mesh shaders and egui | 1, 4 | done on the renderer's branch, not merged yet |
+| A game from levels, own models, sounds and Luau scripts, with menus, saves and packages | 2 | works on Linux ([limits](nodes/4.1.md#version-2-levels-2026-12-24)), being merged |
+| Multiplayer: server, prediction, replication, scripts | 2 | being built |
+| Animated characters in the game | 2 | clips play; blending rules in levels and skinning on the GPU still open |
+| Physics: Jolt measured against Rapier, then vehicle, character, ragdoll | 2 | being built, with fixes for a walking stutter and moving platforms |
+| Game sound: files, mixer, 3D sound | 2 | files, mixer, virtual voices and named buses done; headphone sound and room echo being built |
+| Level editing: handles, prefabs, terrain brushes, ground painting, exact picking, saving and play in place | 3 | works without a screen, being merged; the Studio screen waits for the shared interface and the renderer |
+| Project catalogue: search, where-used, labels, safe moves | 3 | merged, [measured on 100,000 files](nodes/5.1.md); its Studio screen waits for the shared interface |
 | Interface toolkit: egui chosen after [measuring it](nodes/1.5.md#toolkit-for-parity-egui-measured-2026-12-24) | 4 | shared look, fonts and controls being built |
-| Newer graphics library (wgpu 24 to 30), for ray tracing, mesh shaders and egui | 1, 4 | being built |
 | Safe renaming across a project | 10 | rerun with rust-analyzer |
-| Printable maps | 10 | map content right; proper fonts and 300 dpi export being built |
-| Linked media in portable projects | 3 | works on Linux, being merged |
-| Reliable file identity on Windows | 3 | Linux tests pass, Windows not yet run |
+| Printable maps | 10 | proper fonts and 300 dpi export built, waiting for a look at the pictures |
+| Linked media in portable projects | 3 | works on Linux, being merged; projects below a linked folder being built |
+| Reliable file identity on Windows | 3 | Linux tests pass, Windows run in progress |
 
 Landed on the candidate branch on 2026-12-24: exported Linux games carry SDL3 and open for play; MATLAB-style notebooks with a
 published spectral analysis; published measurements for the flow, beam and stroke solvers; animation state machines, blend spaces, layers,
-root motion and basic retargeting, as a library.
+root motion and basic retargeting, as a library; the game sound engine; terrain brushes; the project catalogue.
 
 ## Every node
 
