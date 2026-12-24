@@ -369,7 +369,7 @@ def render_status_md(root, roadmap, counts):
         "",
         "Generated deterministically by `python -I scripts/roadmap_status.py --write-status` from `ROADMAP.md` and `docs/nodes/*.md`. Hand-edits are rejected by `python -I scripts/roadmap_status.py --check-status`.",
         "",
-        "`done` records a historical milestone. The checker confirms that cited paths and tags exist and cited commits are reachable. It does not rerun acceptance tests or certify current readiness. Plan counts describe documented checks.",
+        "`done` means finished and on equal terms with the product listed for the node under \"Parity targets\" in `ROADMAP.md`. The checker cannot judge that. It confirms that cited paths and tags exist and cited commits are reachable. It does not rerun acceptance tests or certify current readiness. Plan counts describe documented checks.",
         "",
         "## Summary",
         "",

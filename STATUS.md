@@ -3,15 +3,15 @@
 
 Generated deterministically by `python -I scripts/roadmap_status.py --write-status` from `ROADMAP.md` and `docs/nodes/*.md`. Hand-edits are rejected by `python -I scripts/roadmap_status.py --check-status`.
 
-`done` records a historical milestone. The checker confirms that cited paths and tags exist and cited commits are reachable. It does not rerun acceptance tests or certify current readiness. Plan counts describe documented checks.
+`done` means finished and on equal terms with the product listed for the node under "Parity targets" in `ROADMAP.md`. The checker cannot judge that. It confirms that cited paths and tags exist and cited commits are reachable. It does not rerun acceptance tests or certify current readiness. Plan counts describe documented checks.
 
 ## Summary
 
 | Metric | Value |
 | --- | --- |
 | Total Capability Nodes | 71 |
-| Marked `done` | 34 |
-| Marked `in progress` | 37 |
+| Marked `done` | 0 |
+| Marked `in progress` | 71 |
 | Marked `not started` | 0 |
 | Nodes with `docs/nodes/<n>.md` | 71 / 71 |
 
@@ -19,10 +19,10 @@ Generated deterministically by `python -I scripts/roadmap_status.py --write-stat
 
 | Tier | Total | `done` | `in progress` | `not started` |
 | --- | ---: | ---: | ---: | ---: |
-| Tier 0: Bedrock | 9 | 9 | 0 | 0 |
-| Tier 1: Platform | 11 | 8 | 3 | 0 |
-| Tier 2: Core Engines | 10 | 8 | 2 | 0 |
-| Tier 3: Domain Engines | 26 | 9 | 17 | 0 |
+| Tier 0: Bedrock | 9 | 0 | 9 | 0 |
+| Tier 1: Platform | 11 | 0 | 11 | 0 |
+| Tier 2: Core Engines | 10 | 0 | 10 | 0 |
+| Tier 3: Domain Engines | 26 | 0 | 26 | 0 |
 | Tier 4: Products / Studios | 11 | 0 | 11 | 0 |
 | Tier 5: Integration | 4 | 0 | 4 | 0 |
 
@@ -30,45 +30,45 @@ Generated deterministically by `python -I scripts/roadmap_status.py --write-stat
 
 | Node | Name | Stage | Roadmap Status | Evidence Items | Node Notes / Plan |
 | --- | --- | --- | --- | ---: | --- |
-| 0.1 | Build and repo discipline | 1 | done | 8 | `docs/nodes/0.1.md` |
-| 0.2 | Math library | 1 | done | 13 | `docs/nodes/0.2.md` |
-| 0.3 | Data structures and memory | 1 | done | 9 | `docs/nodes/0.3.md` |
-| 0.4 | Job system | 1 | done | 7 | `docs/nodes/0.4.md` |
-| 0.5 | Serialization and asset format | 1 | done | 4 | `docs/nodes/0.5.md` |
-| 0.6 | Command and undo system | 1 | done | 4 | `docs/nodes/0.6.md` |
-| 0.7 | Plugin/module system | 1 | done | 4 | `docs/nodes/0.7.md` |
-| 0.8 | Scripting and automation API | 1, 2 | done | 7 | `docs/nodes/0.8.md` |
-| 0.9 | Logging, tracing, test harness | 1, 3 | done | 11 | `docs/nodes/0.9.md` |
+| 0.1 | Build and repo discipline | 1 | in progress | 8 | `docs/nodes/0.1.md` |
+| 0.2 | Math library | 1 | in progress | 13 | `docs/nodes/0.2.md` |
+| 0.3 | Data structures and memory | 1 | in progress | 9 | `docs/nodes/0.3.md` |
+| 0.4 | Job system | 1 | in progress | 7 | `docs/nodes/0.4.md` |
+| 0.5 | Serialization and asset format | 1 | in progress | 4 | `docs/nodes/0.5.md` |
+| 0.6 | Command and undo system | 1 | in progress | 4 | `docs/nodes/0.6.md` |
+| 0.7 | Plugin/module system | 1 | in progress | 4 | `docs/nodes/0.7.md` |
+| 0.8 | Scripting and automation API | 1, 2 | in progress | 7 | `docs/nodes/0.8.md` |
+| 0.9 | Logging, tracing, test harness | 1, 3 | in progress | 11 | `docs/nodes/0.9.md` |
 | 1.1 | Window and input | 1 | in progress | 4 | `docs/nodes/1.1.md` (18 checks, 8/8 sec) |
-| 1.2 | GPU abstraction | 4 | done | 5 | `docs/nodes/1.2.md` (10 checks, 8/8 sec) |
-| 1.3 | 2D vector renderer | 4 | done | 7 | `docs/nodes/1.3.md` (17 checks, 8/8 sec) |
-| 1.4 | Text and fonts | 4 | done | 7 | `docs/nodes/1.4.md` (15 checks, 8/8 sec) |
-| 1.5 | UI framework and editor shell | 1 | done | 6 | `docs/nodes/1.5.md` (27 checks, 8/8 sec) |
-| 1.6 | Reflection and properties | 1 | done | 4 | `docs/nodes/1.6.md` (14 checks, 8/8 sec) |
-| 1.7 | Node graph framework | none | done | 4 | `docs/nodes/1.7.md` (23 checks, 8/8 sec) |
-| 1.8 | Timeline framework | 9 | done | 5 | `docs/nodes/1.8.md` (29 checks, 8/8 sec) |
-| 1.9 | Media I/O | 9 | done | 5 | `docs/nodes/1.9.md` (23 checks, 8/8 sec) |
+| 1.2 | GPU abstraction | 4 | in progress | 5 | `docs/nodes/1.2.md` (10 checks, 8/8 sec) |
+| 1.3 | 2D vector renderer | 4 | in progress | 7 | `docs/nodes/1.3.md` (17 checks, 8/8 sec) |
+| 1.4 | Text and fonts | 4 | in progress | 7 | `docs/nodes/1.4.md` (15 checks, 8/8 sec) |
+| 1.5 | UI framework and editor shell | 1 | in progress | 6 | `docs/nodes/1.5.md` (27 checks, 8/8 sec) |
+| 1.6 | Reflection and properties | 1 | in progress | 4 | `docs/nodes/1.6.md` (14 checks, 8/8 sec) |
+| 1.7 | Node graph framework | none | in progress | 4 | `docs/nodes/1.7.md` (23 checks, 8/8 sec) |
+| 1.8 | Timeline framework | 9 | in progress | 5 | `docs/nodes/1.8.md` (29 checks, 8/8 sec) |
+| 1.9 | Media I/O | 9 | in progress | 5 | `docs/nodes/1.9.md` (23 checks, 8/8 sec) |
 | 1.10 | Audio device layer | 9 | in progress | 4 | `docs/nodes/1.10.md` (9 checks, 8/8 sec) |
 | 1.11 | Color management | 4 | in progress | 4 | `docs/nodes/1.11.md` (8 checks, 8/8 sec) |
-| 2.1 | Raster image engine | 4 | done | 8 | `docs/nodes/2.1.md` (14 checks, 8/8 sec) |
+| 2.1 | Raster image engine | 4 | in progress | 8 | `docs/nodes/2.1.md` (14 checks, 8/8 sec) |
 | 2.2 | Brush engine | 4 | in progress | 3 | `docs/nodes/2.2.md` (13 checks, 8/8 sec) |
-| 2.3 | Mesh kernel | 5 | done | 5 | `docs/nodes/2.3.md` (16 checks, 8/8 sec) |
-| 2.4 | Scene system | 5 | done | 6 | `docs/nodes/2.4.md` (16 checks, 8/8 sec) |
-| 2.5 | Real-time renderer | 4 | done | 10 | `docs/nodes/2.5.md` (19 checks, 8/8 sec) |
-| 2.6 | Animation core | 5 | done | 5 | `docs/nodes/2.6.md` (16 checks, 8/8 sec) |
+| 2.3 | Mesh kernel | 5 | in progress | 5 | `docs/nodes/2.3.md` (16 checks, 8/8 sec) |
+| 2.4 | Scene system | 5 | in progress | 6 | `docs/nodes/2.4.md` (16 checks, 8/8 sec) |
+| 2.5 | Real-time renderer | 4 | in progress | 10 | `docs/nodes/2.5.md` (19 checks, 8/8 sec) |
+| 2.6 | Animation core | 5 | in progress | 5 | `docs/nodes/2.6.md` (16 checks, 8/8 sec) |
 | 2.7 | Audio DSP engine | 9 | in progress | 6 | `docs/nodes/2.7.md` (21 checks, 8/8 sec) |
-| 2.8 | Numerics core | 10 | done | 9 | `docs/nodes/2.8.md` (21 checks, 8/8 sec) |
-| 2.9 | 2D constraint solver and sketcher | 8 | done | 5 | `docs/nodes/2.9.md` (16 checks, 8/8 sec) |
-| 2.10 | Code editor core | 3 | done | 6 | `docs/nodes/2.10.md` (9 checks, 8/8 sec) |
-| 3.1 | Rigid-body physics | 6 | done | 6 | `docs/nodes/3.1.md` (12 checks, 8/8 sec) |
-| 3.2 | Soft body and deformables | 6 | done | 7 | `docs/nodes/3.2.md` (10 checks, 8/8 sec) |
-| 3.3 | Fluids and smoke | 6 | done | 6 | `docs/nodes/3.3.md` (10 checks, 8/8 sec) |
-| 3.4 | Destruction | 6 | done | 5 | `docs/nodes/3.4.md` (8 checks, 8/8 sec) |
-| 3.5 | Path tracer | 5 | done | 7 | `docs/nodes/3.5.md` (7 checks, 8/8 sec) |
-| 3.6 | Procedural geometry | 5 | done | 5 | `docs/nodes/3.6.md` (4 checks, 8/8 sec) |
-| 3.7 | Sculpting | 5 | done | 7 | `docs/nodes/3.7.md` (6 checks, 8/8 sec) |
-| 3.8 | Texture painting and material authoring | 5 | done | 5 | `docs/nodes/3.8.md` (8 checks, 8/8 sec) |
-| 3.9 | Rigging tools | 5 | done | 6 | `docs/nodes/3.9.md` (7 checks, 8/8 sec) |
+| 2.8 | Numerics core | 10 | in progress | 9 | `docs/nodes/2.8.md` (21 checks, 8/8 sec) |
+| 2.9 | 2D constraint solver and sketcher | 8 | in progress | 5 | `docs/nodes/2.9.md` (16 checks, 8/8 sec) |
+| 2.10 | Code editor core | 3 | in progress | 6 | `docs/nodes/2.10.md` (9 checks, 8/8 sec) |
+| 3.1 | Rigid-body physics | 6 | in progress | 6 | `docs/nodes/3.1.md` (12 checks, 8/8 sec) |
+| 3.2 | Soft body and deformables | 6 | in progress | 7 | `docs/nodes/3.2.md` (10 checks, 8/8 sec) |
+| 3.3 | Fluids and smoke | 6 | in progress | 6 | `docs/nodes/3.3.md` (10 checks, 8/8 sec) |
+| 3.4 | Destruction | 6 | in progress | 5 | `docs/nodes/3.4.md` (8 checks, 8/8 sec) |
+| 3.5 | Path tracer | 5 | in progress | 7 | `docs/nodes/3.5.md` (7 checks, 8/8 sec) |
+| 3.6 | Procedural geometry | 5 | in progress | 5 | `docs/nodes/3.6.md` (4 checks, 8/8 sec) |
+| 3.7 | Sculpting | 5 | in progress | 7 | `docs/nodes/3.7.md` (6 checks, 8/8 sec) |
+| 3.8 | Texture painting and material authoring | 5 | in progress | 5 | `docs/nodes/3.8.md` (8 checks, 8/8 sec) |
+| 3.9 | Rigging tools | 5 | in progress | 6 | `docs/nodes/3.9.md` (7 checks, 8/8 sec) |
 | 3.10 | B-rep CAD kernel | 8 | in progress | 5 | `docs/nodes/3.10.md` (8 checks, 8/8 sec) |
 | 3.11 | Parametric feature tree | 8 | in progress | 5 | `docs/nodes/3.11.md` (6 checks, 8/8 sec) |
 | 3.12 | Assemblies and drawings | 8 | in progress | 4 | `docs/nodes/3.12.md` |

@@ -316,7 +316,7 @@ class T(unittest.TestCase):
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 1)
 
-    def test_done_is_historical_even_when_cited_file_changes(self):
+    def test_done_stays_valid_when_cited_file_changes(self):
         (self.root / "CAPABILITY_ROADMAP.md").unlink()
         rows = self.with_row("0.1", status="done", ev="`file:real.txt`; `tag:stage-x-done`")
         code, out = self.run_script(rows=rows, use_capability=False, extra_args=("--write-status",))
@@ -325,7 +325,7 @@ class T(unittest.TestCase):
         code, out = self.run_script(rows=rows, use_capability=False, extra_args=("--check-status",))
         self.assertEqual(code, 0, out)
         status = (self.root / "STATUS.md").read_text(encoding="utf-8")
-        self.assertIn("`done` records a historical milestone", status)
+        self.assertIn("`done` means finished and on equal terms with", status)
         self.assertIn("does not rerun acceptance tests or certify current readiness", status)
         self.assertNotIn("Verified `done`", status)
 
