@@ -88,7 +88,7 @@ Stage is the Broadsword stage(s) assigned to each node (`none` means not mapped 
 
 ## Parity targets
 
-The product each node is compared with. A first list, open to change by Lazlo.
+The product each node is compared with. A first list, open to change by Lazlo. The order of work, and what proves each node, is in [docs/PARITY_ROADMAP.md](docs/PARITY_ROADMAP.md).
 
 | Node | Name | Compare with |
 | --- | --- | --- |

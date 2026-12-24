@@ -1,0 +1,247 @@
+# Roadmap to parity
+
+How Broadsword reaches equal terms with the best existing products. [ROADMAP.md](../ROADMAP.md) holds the status of each node and
+the product it is compared with; this file says in what order the gaps close and what proves it. Based on the audits of
+2026-12-24: **71 nodes, 0 at parity, 17 close, 54 far.**
+
+## How a node gets finished
+
+1. **List** what professionals rely on in the reference product, from its own documentation.
+2. **Build** the missing parts, or adopt a proven library. Rust is not required where something else performs better.
+   No GPL code is linked. Comparing against a GPL program from outside is fine.
+3. **Connect** it. It counts only when a person can use it in the product, on Linux and on Windows.
+4. **Measure** quality, speed and size limits against the reference. Use a free program or published data we can run here.
+   Paid products are compared through their documentation, published results and public exercises.
+5. **Review** by someone who did not build it, given the evidence and not the conclusion.
+6. **Mark it done** only when no gap from step 1 is left and the proof is stored. Otherwise it stays in progress.
+
+An impressive demo is not parity. A result from an old or shared build does not count.
+
+## Order
+
+Phases 1 to 3 come first and run side by side where they do not touch the same files. Later phases start as the earlier ones free
+people, builds and shared parts. Phase 4 goes before 5 and 7 to 10, so their screens are built once. Finished work that only needs
+connecting may jump ahead.
+
+### Phase 1. Renderer
+
+**Goal:** A real-time renderer that stands beside Unreal's in quality and speed.
+
+**Steps:** New GPU renderer in the game → glTF models and HDR light → Khronos comparison → reflections and many lights → huge scenes and upscaling → Studio's 3D view on the same renderer.
+
+**Finished when:** At or below the typical published real-time renderer's error on the Khronos scenes. Blind review prefers or ties it. Steady 60 frames a second at 1080p on this PC, with timings recorded.
+
+**Nodes:** 2.5
+
+### Phase 2. Game engine core
+
+**Goal:** Someone can make their own game without touching the engine.
+
+**Steps:** Levels with own models and sounds → Luau game rules → animated characters → physics → game sound → menus and saves → streaming worlds → networking.
+
+**Finished when:** A second, different game made from files and scripts only, packaged and played on Linux and Windows.
+
+**Nodes:** 1.2, 2.6, 3.1, 4.1
+
+### Phase 3. Level editor and assets
+
+**Goal:** Build levels in 3D in Studio.
+
+**Steps:** Move, rotate and scale tools → prefabs → terrain → asset browser → play in place → AI agent that can see its work.
+
+**Finished when:** A full level made from nothing in Studio by a person, and one by the agent, both reviewed.
+
+**Nodes:** 0.8, 4.2, 5.1, 5.3
+
+### Phase 4. Interface
+
+**Goal:** Every studio looks sharp and works the same way.
+
+**Steps:** Decide the toolkit by measuring it → real fonts → shared controls → move each studio over → several windows and screen readers.
+
+**Finished when:** No pixel font and no home-made controls left. Correct at 100%, 150% and 200% scale.
+
+**Nodes:** 1.1, 1.3, 1.4, 1.5, 1.6, 5.4
+
+### Phase 5. Image, texture and sculpting
+
+**Goal:** Put the fast engine code that exists into people's hands.
+
+**Steps:** GPU layers in Studio → full-size canvas → brushes → painting on 3D models → GPU sculpting.
+
+**Finished when:** A hero asset finished in Studio, with quality against Krita and Blender.
+
+**Nodes:** 0.6, 1.7, 2.1, 2.2, 3.7, 3.8, 4.4
+
+### Phase 6. Simulation for games and film
+
+**Goal:** 3D fluids, destruction, a detailed crash car, film-quality stills.
+
+**Steps:** Break any mesh → 3D GPU fluids → detailed car → path tracer volumes and motion blur.
+
+**Finished when:** Published measurements matched, and Cycles compared at equal time.
+
+**Nodes:** 3.2, 3.3, 3.4, 3.5
+
+### Phase 7. Video, colour and motion
+
+**Goal:** Finish a film in Studio.
+
+**Steps:** One export path → colour everywhere → hardware encoding and HDR → GPU compositing → timeline tools → motion graphics.
+
+**Finished when:** A ten-minute 4K film with grade, titles and sound, nothing dropped.
+
+**Nodes:** 1.8, 1.9, 1.11, 3.15, 3.16, 3.17, 4.6
+
+### Phase 8. Audio production
+
+**Goal:** Record and mix a song live.
+
+**Steps:** Low-delay device layer → live mixer → outside plugins → recording and takes → edit and mix windows.
+
+**Finished when:** A song recorded and mixed in Studio, with measured delay under 10 ms.
+
+**Nodes:** 1.10, 2.7, 3.18, 4.7
+
+### Phase 9. Modelling and characters
+
+**Goal:** Make a character from nothing.
+
+**Steps:** Polygon editing → UVs → USD editing → rigging → procedural graphs → live link.
+
+**Finished when:** A character modelled, rigged, animated and used in the game.
+
+**Nodes:** 2.3, 2.4, 3.6, 3.9, 4.3, 5.2
+
+### Phase 10. Engineering, science, code and maps
+
+**Goal:** Bring your own problem, not a preset.
+
+**Steps:** Show what exists (debugger, maps, code tools) → CAD sketching and picking → simulation set-up → deeper solvers → circuit boards and machining.
+
+**Finished when:** Each area repeats a public tutorial of its reference product from start to finish.
+
+**Nodes:** 2.8, 2.9, 2.10, 3.10, 3.11, 3.12, 3.13, 3.14, 3.19, 3.20, 3.21, 3.22, 3.23, 3.24, 3.25, 3.26, 4.5, 4.8, 4.9, 4.10, 4.11
+
+### Phase 11. Foundations
+
+**Goal:** Fast, proven building blocks.
+
+**Steps:** Only where a phase above needs it, or where a measurement shows we are slow.
+
+**Finished when:** A recorded speed or feature comparison for each one.
+
+**Nodes:** 0.1, 0.2, 0.3, 0.4, 0.5, 0.7, 0.9
+
+## Now
+
+Only work that has started. Update this list when a job lands or a new one starts.
+
+| Job | Phase | State on 2026-12-24 |
+| --- | --- | --- |
+| GPU renderer in the game, then glTF and the Khronos comparison | 1 | first part written, tests queued |
+| Khronos references and comparison tool | 1 | ready |
+| Levels with own assets, Luau game rules | 2 | being built |
+| Animation state machine, blend spaces, root motion | 2 | written, being tested |
+| Physics: Jolt measured against Rapier, then vehicle, character, ragdoll | 2 | being built |
+| Game sound: files, mixer, 3D sound | 2 | being built |
+| Exported Linux games carry SDL3 and open for play | 2 | last tests |
+| Safe renaming across a project | 10 | tests queued |
+| Printable maps | 10 | tests queued |
+| Linked media in portable projects; reliable file identity on Windows | 3 | tests queued |
+
+## Every node
+
+Size of the remaining gap is the audit's rating. "First work" is what to do next, not everything that is left.
+
+| Node | Name | Reach | Now | Phase | First work | Proof |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0.1 | Build and repo discipline | Bazel with GitHub Actions | close | 11 | Test the current Forge commit in CI; cache builds; remove the pinned old commit | A fresh clone builds and tests on Linux and Windows from one command, on every push |
+| 0.2 | Math library | Eigen | close | 11 | SIMD vectors and matrices where profiling shows a need | Speed table against Eigen and glam on the same operations |
+| 0.3 | Data structures and memory | Abseil containers | close | 11 | Use what exists or remove it; adopt a proven hash map and small vector | Speed table against Abseil on real workloads |
+| 0.4 | Job system | oneTBB | close | 11 | Work stealing, priorities, parallel sort and scan | Speed table against oneTBB, including uneven work |
+| 0.5 | Serialization and asset format | FlatBuffers | far | 11 | Read assets without copying; versioned schemas | Gigabytes per second against FlatBuffers; old files still load |
+| 0.6 | Command and undo system | Photoshop history | close | 5 | Memory budget, named snapshots, branches | A long editing session stays inside its budget and any state can be restored |
+| 0.7 | Plugin/module system | Unreal Engine Live Coding | far | 11 | Use it for real tools; several modules with versions | Change a tool's code while Studio runs, on Linux and Windows |
+| 0.8 | Scripting and automation API | Blender Python API | far | 3 | The Luau scripting layer, then the same API over all of Studio | A script recreates a full project; every command a button can do is in the API |
+| 0.9 | Logging, tracing, test harness | Tracy | far | 11 | Live view of CPU, GPU, locks and memory | Overhead and detail compared with Tracy on the same run |
+| 1.1 | Window and input | SDL3 | close | 4 | Text entry for all languages, touch, vibration, drag and drop, Windows controllers | SDL3's own test list; tablet curve and delay measured on real hardware |
+| 1.2 | GPU abstraction | Unreal Engine RHI | far | 2 | Shared frame scheduling for all GPU work | One frame graph runs renderer, images and simulation; memory use measured |
+| 1.3 | 2D vector renderer | Skia | close | 4 | Filters, missing SVG parts, GPU text | Pictures and speed against Skia on a public SVG set |
+| 1.4 | Text and fonts | HarfBuzz and DirectWrite | close | 4 | Add Inter and a wide-coverage fallback font; colour emoji; variable fonts | Same shaping as HarfBuzz on its public test text |
+| 1.5 | UI framework and editor shell | Qt | far | 4 | Shared controls: tree, table, text entry, menus, dialogs, floating windows, screen readers | Every studio uses them; sharp at 1080p and 4K; usable by keyboard and screen reader |
+| 1.6 | Reflection and properties | Unreal Engine property system | close | 4 | Use it for every inspector panel and for scripting | No hand-written property panels left |
+| 1.7 | Node graph framework | Houdini networks | close | 5 | Inline expressions, reusable versioned assets | 5,000-node graph timed against Houdini's published behaviour and Blender |
+| 1.8 | Timeline framework | Premiere Pro and After Effects timelines | far | 7 | Nested sequences, ripple, roll, slip, slide, time remapping, curve editor | A published edit exercise done with only the timeline tools |
+| 1.9 | Media I/O | FFmpeg | far | 7 | Hardware encoding, 10-bit and HDR, ProRes and DNxHR, subtitles, timecode | Files open correctly in other players; quality and speed against the ffmpeg command line |
+| 1.10 | Audio device layer | JUCE with ASIO | far | 8 | Low-delay sound on Linux and Windows, MIDI | Under 10 ms round trip and an hour without a dropout, measured on hardware |
+| 1.11 | Color management | OpenColorIO as used in Nuke | close | 7 | Same colour pipeline on the GPU and in every view | Every view matches OpenColorIO's own output within one step of 255 |
+| 2.1 | Raster image engine | Photoshop | far | 5 | GPU compositing in Studio, large files on disk, groups, adjustments, filters, 16 and 32 bit | Results against Krita and published blend formulas; 16k by 16k with 50 layers stays smooth |
+| 2.2 | Brush engine | Photoshop and Krita brushes | far | 5 | Pressure curves, image tips, texture, scatter, smoothing, presets | Stroke delay against Krita on the same tablet |
+| 2.3 | Mesh kernel | Maya and Blender modelling | far | 9 | Edit polygons of any size: extrude, bevel, inset, loop cut, bridge; UV unwrapping; live modifiers | Same operations against Blender, run headless |
+| 2.4 | Scene system | OpenUSD with Omniverse | far | 9 | Edit USD layers, variants and references; export | Pixar's usdchecker passes; round trips keep everything |
+| 2.5 | Real-time renderer | Unreal Engine 5 | far | 1 | glTF models, all materials, HDR lighting, reflections, many shadowed lights, huge scenes, upscaling | 44 Khronos scenes at or below the typical real-time renderer's error; steady 60 frames a second at 1080p |
+| 2.6 | Animation core | Unreal Engine 5 animation | far | 2 | State machine, blend spaces, root motion, layers, retargeting; skinning on the GPU | Joint positions against Blender; feet do not slide |
+| 2.7 | Audio DSP engine | REAPER | far | 8 | Load outside CLAP and VST3 plugins safely; side-chains; no allocation while playing | Ten free plugins run for an hour; output matches a second host |
+| 2.8 | Numerics core | MATLAB and SciPy | close | 10 | N-dimensional FFT, stiff equations with events, constrained optimisation, sparse solvers | SciPy's own test problems: accuracy and speed |
+| 2.9 | 2D constraint solver and sketcher | SolidWorks sketcher | far | 10 | Arcs, splines, slots, 15 or more constraint types, drag to edit | A published sketch set solves; dragging stays above 60 updates a second |
+| 2.10 | Code editor core | Visual Studio Code | close | 10 | Hover help, live errors, quick fixes, search across files, terminal | The same editing tasks timed in VS Code |
+| 3.1 | Rigid-body physics | Havok and Jolt | close | 2 | Jolt or a faster Rapier; vehicle, character, ragdoll | Same scenes as Jolt's own speed test; motion against worked-out physics |
+| 3.2 | Soft body and deformables | Houdini Vellum; BeamNG.drive for the crash simulator | far | 6 | Cars with hundreds of nodes, tyres, drivetrain, damage; better cloth | Crash energy and crush distance against published tests; still real time |
+| 3.3 | Fluids and smoke | Houdini FLIP and Pyro | far | 6 | 3D liquids and smoke on the GPU, sparse grids | Published 3D dam-break measurements; speed against Blender's fluid solver |
+| 3.4 | Destruction | Unreal Engine Chaos and Houdini RBD | far | 6 | Break any mesh, with support, clusters and dust | 10,000 pieces in real time; mass is conserved |
+| 3.5 | Path tracer | Arnold and Cycles | far | 6 | Volumes, motion blur, displacement, noise-based stopping | Same scenes and time budget as Cycles, error against a converged image |
+| 3.6 | Procedural geometry | Houdini | far | 9 | General building blocks, small programs per point, volumes, reusable assets in a graph view | Three public Houdini exercises rebuilt |
+| 3.7 | Sculpting | ZBrush | far | 5 | GPU sculpting in Studio, symmetry, masks, layers, remeshing | 5 million polygons at 60 frames a second inside Studio |
+| 3.8 | Texture painting and material authoring | Substance 3D Painter | far | 5 | Paint on the 3D model, all channels, smart masks, tiled UV sets | Bakes against Blender; a public texturing exercise finished |
+| 3.9 | Rigging tools | Maya | far | 9 | Skeleton and weight tools, automatic binding, face shapes, controls | A character rigged from nothing, checked against Blender's deformation |
+| 3.10 | B-rep CAD kernel | Parasolid | far | 10 | Loft, sweep, shell, draft, repair, direct edits | Public STEP files import, edit and reopen in FreeCAD |
+| 3.11 | Parametric feature tree | SolidWorks | close | 10 | Patterns, mirror, shell, loft, configurations | A 100-feature part rebuilds; volumes against FreeCAD |
+| 3.12 | Assemblies and drawings | SolidWorks | far | 10 | Sub-assemblies, mechanical mates, section and detail views, tolerances, PDF | A public assembly exercise drawn and dimensioned |
+| 3.13 | CAM | Mastercam | far | 10 | Rest machining, 3D roughing, more tools, 4 and 5 axis, turning | Outside simulator shows no gouges; a real part is cut |
+| 3.14 | EDA | Altium Designer | far | 10 | Many layers, matched pairs, standard footprints, better routing, 3D view | KiCad's rule check passes on the same board; factory check passes |
+| 3.15 | Compositor and color grading | Nuke and DaVinci Resolve | far | 7 | Node graph on the GPU, curves, windows, roto, 3D camera tracking | 4K in real time; public tracking footage with known camera |
+| 3.16 | Nonlinear video editing | Premiere Pro and DaVinci Resolve | far | 7 | Everything reachable in Studio, multicam, speed changes, project exchange | Ten-minute 4K export with every frame accounted for; opens in another editor |
+| 3.17 | Motion graphics | After Effects | far | 7 | 3D layers and cameras, nested comps, mattes, expressions | A full title sequence rebuilt and compared frame by frame |
+| 3.18 | DAW features | Pro Tools and Ableton Live | far | 8 | Live mixing, delay compensation, time stretching, takes, instruments | A multitrack song recorded and mixed live, start to finish |
+| 3.19 | FEM solver | Ansys Mechanical | far | 10 | Contact, shells, beams, plasticity, buckling, vibration, meshing of CAD parts | The public NAFEMS problems, and CalculiX on the same models |
+| 3.20 | CFD | Ansys Fluent | far | 10 | 3D flow on real shapes, turbulence, moving parts, two fluids | Published wind tunnel cases, and OpenFOAM on the same meshes |
+| 3.21 | Multiphysics | COMSOL Multiphysics | far | 10 | General equations and coupling between any of them | Ten published COMSOL examples within their stated accuracy |
+| 3.22 | Block-diagram simulation | Simulink | far | 10 | Drawn diagrams, nested blocks, stiff solvers, event detection, code export | Published Simulink examples, same curves |
+| 3.23 | Matrix language and notebook | MATLAB | far | 10 | Loops, functions, tables, toolboxes, larger data | A set of public MATLAB examples run unchanged; checks against GNU Octave |
+| 3.24 | GIS core | ArcGIS Pro | far | 10 | Overlay analysis, watersheds, laser scans, web layers, very large files | Same operations against QGIS and GDAL |
+| 3.25 | Debugger and profiler | Visual Studio debugger | far | 10 | Show what exists: conditions, watches, threads, charts; attach; live sampling | Debugging tasks timed against VS Code with LLDB |
+| 3.26 | Semantic code index | JetBrains RustRover | far | 10 | Extract, inline, change signature, live warnings | Each refactoring compiles and passes tests on public Rust projects |
+| 4.1 | Game runtime | Unreal Engine 5 | far | 2 | Own models, sounds and rules; animated characters; menus; saves; streaming worlds; networking | A second, different game made without engine edits, packaged and played on another PC |
+| 4.2 | Game editor | Unreal Editor | far | 3 | 3D editing with move, rotate, scale; prefabs; terrain tools; play in place | A level built from nothing in Studio, and the same level timed in Unreal or Godot |
+| 4.3 | DCC Studio | Maya and Blender | far | 9 | Bring modelling, UV, rigging and animation together | A character made from nothing and used in the game |
+| 4.4 | Image and Texture Studio | Photoshop and Substance 3D Painter | far | 5 | Full-size painting view in 2D and 3D | A hero asset finished without leaving Studio |
+| 4.5 | CAD Studio | SolidWorks | far | 10 | Sketch, click faces and edges, add features | A public CAD exercise finished by hand; the part printed |
+| 4.6 | Media Studio | DaVinci Resolve Studio | far | 7 | One export path; colour, titles, effects and scopes pages | A finished short film delivered with nothing dropped |
+| 4.7 | Audio Studio | Pro Tools | far | 8 | Edit and mix windows, piano roll | A finished song mixed only in Studio |
+| 4.8 | Sim and Analysis Studio | Ansys Workbench and MATLAB | far | 10 | Bring your own shape, materials and loads; live progress; 3D results | A public Ansys tutorial repeated from start to finish |
+| 4.9 | Dev Studio | Visual Studio Code and JetBrains IDEs | far | 10 | File tree, tabs, search, Git, several projects | Broadsword is developed in Broadsword for a week |
+| 4.10 | EDA Studio | Altium Designer | far | 10 | Draw schematics and boards by hand | A board designed, made and working |
+| 4.11 | Geo Studio | ArcGIS Pro | far | 10 | Layers, styles, page layouts | A map designed and printed; terrain used in the game |
+| 5.1 | Unified asset database | Unreal Engine asset registry | far | 3 | Asset browser with previews, where-used, history | 100,000 assets searched instantly; change shows live everywhere |
+| 5.2 | Live link and round-trip | NVIDIA Omniverse | far | 9 | Live link between running programs | Edit in Blender, see it in Studio in under a second |
+| 5.3 | AI agent layer | Unity AI | close | 3 | Let the agent see, test and fix what it builds | A level from a sentence, checked by a separate reviewer |
+| 5.4 | Studio UI shell | DaVinci Resolve pages | close | 4 | Sharp interface, several screens, saved workspaces | Every page reaches its own studio's target |
+
+## Needs a person or hardware
+
+These cannot be proven by an agent on this PC: tablet pressure and delay (1.1, 2.2), sound delay through a cable (1.10), a second PC
+(4.1), a cut or printed part (3.13, 4.5), a manufactured board (3.14, 4.10), a printed map (4.11), Windows with a real graphics card
+and screen (all studios).
+
+## Decisions for Lazlo
+
+- Whether the products in the "Reach" column are the right ones.
+- Whether the new renderer replaces the two older real-time ones, with one kept only for checking.
+- Outbound licence, and any library whose licence is not clearly fine.
+
+## Risks
+
+- **Size.** Large teams have worked on these products for decades. Many far nodes will stay in progress for a long time.
+- **Builds are the bottleneck**, not writing code: one build at a time keeps this PC usable.
+- **Breadth.** Eleven phases at once would finish nothing. Keep a few jobs open and close them.
