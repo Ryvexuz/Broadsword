@@ -142,19 +142,19 @@ Only work that has started. Update this list when a job lands or a new one start
 
 | Job | Phase | State on 2026-12-24 |
 | --- | --- | --- |
-| GPU renderer in the game, then glTF and the Khronos comparison | 1 | first part written, tests queued |
+| GPU renderer: lighting quality, glTF and the Khronos comparison | 1 | game part merged; [first blind review](nodes/2.5.md#blind-picture-review-2026-12-24) 3.5 to 4.5 of 10 |
 | Khronos references and comparison tool | 1 | ready |
-| Levels with own assets, Luau game rules | 2 | being built |
-| Animated characters in the game, on the finished animation library | 2 | starts when the renderer lands |
+| Playing levels with own assets and Luau game rules | 2 | format and scripting merged; the game that runs them is being built |
+| Animated characters in the game, on the finished animation library | 2 | waits for skinning in the renderer |
 | Physics: Jolt measured against Rapier, then vehicle, character, ragdoll | 2 | being built |
 | Game sound: files, mixer, 3D sound | 2 | being built |
-| 3D handles, picking, and undoable level editing with prefabs | 3 | written, being tested |
-| Interface toolkit: egui chosen after [measuring it](nodes/1.5.md#toolkit-for-parity-egui-measured-2026-12-24) | 4 | shared look, fonts and controls next |
-| Newer graphics library (wgpu 24 to 30), for ray tracing, mesh shaders and egui | 1, 4 | starts when the renderer lands |
+| 3D level view in Studio, on the merged handles, picking and undoable level editing | 3 | camera and mouse control being built |
+| Interface toolkit: egui chosen after [measuring it](nodes/1.5.md#toolkit-for-parity-egui-measured-2026-12-24) | 4 | shared look, fonts and controls being built |
+| Newer graphics library (wgpu 24 to 30), for ray tracing, mesh shaders and egui | 1, 4 | being built |
 | Safe renaming across a project | 10 | rerun with rust-analyzer |
 | Printable maps | 10 | sent back for map fixes |
 | Linked media in portable projects | 3 | being tested |
-| Reliable file identity on Windows | 3 | last Linux tests, then Windows |
+| Reliable file identity on Windows | 3 | Linux tests pass, Windows not yet run |
 
 Landed on the candidate branch on 2026-12-24: exported Linux games carry SDL3 and open for play; MATLAB-style notebooks with a
 published spectral analysis; published measurements for the flow, beam and stroke solvers; animation state machines, blend spaces, layers,
