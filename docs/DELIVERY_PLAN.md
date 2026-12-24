@@ -599,7 +599,7 @@ Snapshot of [ROADMAP.md](../ROADMAP.md) at the source revision. Read the histori
 | [3.22 Block-diagram simulation](nodes/3.22.md) | in progress | A PID controller holds a motor model on target, shown on a scope | [F05](#f05) |
 | [3.23 Matrix language and notebook](nodes/3.23.md) | in progress | A MATLAB signal-processing tutorial reproduces end to end | [F06](#f06) |
 | [3.24 GIS core](nodes/3.24.md) | in progress | Load OSM data and a DEM, reproject, and measure distances correctly | [Y01](#y01) |
-| [3.25 Debugger and profiler](nodes/3.25.md) | in progress | Debug both a Rust program and an LL program from the editor | [DVE02](#dve02), [X11](#x11) |
+| [3.25 Debugger and profiler](nodes/3.25.md) | in progress | Debug a Rust program from the editor | [DVE02](#dve02), [X11](#x11) |
 | [3.26 Semantic code index](nodes/3.26.md) | in progress | A project-wide rename is safe; dead-code inspection is correct | [DVE03](#dve03) |
 | [4.1 Game runtime](nodes/4.1.md) | in progress | A small playable build runs on another PC | [G01](#g01), [G02](#g02), [G04](#g04), [G05](#g05), [H04](#h04), [X06](#x06) |
 | [4.2 Game editor](nodes/4.2.md) | in progress | A level of EVOLUTION or Habit is built entirely inside Broadsword | [G03](#g03), [G04](#g04), [H05](#h05) |
