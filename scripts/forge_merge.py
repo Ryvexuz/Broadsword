@@ -560,6 +560,7 @@ MATH_WRAPPER_ALLOWLIST = frozenset({
     "core/mesh-kernel/src/broadphase.rs",
     "core/scene/src/math.rs",
     "domains/model/animation-core/src/math.rs",
+    "platform/animation-core/src/math.rs",  # its path once the candidate branch reaches Forge main
     "domains/physics/rigid-body/src/lib.rs",
     "domains/render/path-tracer/src/math.rs",
 })

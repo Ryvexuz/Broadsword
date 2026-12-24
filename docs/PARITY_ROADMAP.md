@@ -145,7 +145,7 @@ Only work that has started. Update this list when a job lands or a new one start
 | GPU renderer in the game, then glTF and the Khronos comparison | 1 | first part written, tests queued |
 | Khronos references and comparison tool | 1 | ready |
 | Levels with own assets, Luau game rules | 2 | being built |
-| Animation state machine, blend spaces, root motion | 2 | written, being tested |
+| Animated characters in the game, on the finished animation library | 2 | starts when the renderer lands |
 | Physics: Jolt measured against Rapier, then vehicle, character, ragdoll | 2 | being built |
 | Game sound: files, mixer, 3D sound | 2 | being built |
 | 3D handles to move, rotate and scale, and clicking to select | 3 | written, tests queued |
@@ -157,7 +157,8 @@ Only work that has started. Update this list when a job lands or a new one start
 | Reliable file identity on Windows | 3 | last Linux tests, then Windows |
 
 Landed on the candidate branch on 2026-12-24: exported Linux games carry SDL3 and open for play; MATLAB-style notebooks with a
-published spectral analysis; published measurements for the flow, beam and stroke solvers.
+published spectral analysis; published measurements for the flow, beam and stroke solvers; animation state machines, blend spaces, layers,
+root motion and basic retargeting, as a library.
 
 ## Every node
 
