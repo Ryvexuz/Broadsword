@@ -32,6 +32,7 @@ import glob
 import json
 import os
 from pathlib import Path
+import posixpath
 import re
 import shlex
 import statistics
@@ -101,9 +102,13 @@ def _norm_path(path: str, cwd: str | None) -> str:
     path = str(path).strip("'\"")
     if path.startswith("~"):
         path = os.path.expanduser(path)
-    if not path.startswith("/") and cwd:
-        path = os.path.join(cwd, path)
-    return os.path.normpath(path)
+    path = path.replace("\\", "/")
+    if cwd:
+        cwd = str(cwd).strip("'\"").replace("\\", "/")
+    is_abs = path.startswith("/") or bool(re.match(r"^[A-Za-z]:/", path))
+    if not is_abs and cwd:
+        path = posixpath.join(cwd, path)
+    return posixpath.normpath(path)
 
 
 def _is_file_arg(w: str) -> bool:

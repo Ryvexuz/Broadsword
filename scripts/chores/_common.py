@@ -534,6 +534,20 @@ def done(run: Run, summary: str) -> ChoreResult:
     return result
 
 
+def _win_command(argv: Sequence[str], env: Mapping[str, str] | None) -> Sequence[str]:
+    """Resolve bare command names via PATHEXT/env PATH on Windows so .cmd/.bat shims work without shell=True."""
+    if os.name != "nt" or not argv or os.path.dirname(argv[0]):
+        return argv
+    path = None
+    if env is not None:
+        for key, value in env.items():
+            if key.upper() == "PATH":
+                path = value
+                break
+    resolved = shutil.which(argv[0], path=path)
+    return [resolved, *argv[1:]] if resolved else argv
+
+
 class Run:
     def __init__(self, name: str, log_dir: Location | None):
         self.start = time.monotonic()
@@ -576,7 +590,7 @@ class Run:
             with self.path.open("a+b") as log:
                 start_pos = log.tell()
                 with subprocess.Popen(
-                    argv, cwd=cwd, env=env, stdin=subprocess.PIPE,
+                    _win_command(argv, env), cwd=cwd, env=env, stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE if separate else log,
                     stderr=subprocess.PIPE if separate else subprocess.STDOUT,
                 ) as proc:
