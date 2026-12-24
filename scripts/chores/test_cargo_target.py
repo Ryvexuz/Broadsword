@@ -1,4 +1,5 @@
 """Exercise real linked checkouts, Cargo, the shared lock and both test phases."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -11,7 +12,7 @@ from unittest.mock import patch
 if not __package__:
     __import__("_discover").adopt(globals())
 
-from ._cargo_target import cache_name, cargo_target
+from ._cargo_target import OWNER_FILE, cache_name, cargo_target, claim_target
 from ._common import Run
 from .suite import _suite
 from .test_publish import git, init
@@ -145,7 +146,8 @@ fn checkout() {
                     fcntl.flock(lock, fcntl.LOCK_EX)
                     busy = subprocess.run(argv, cwd=wt, capture_output=True, timeout=10)
                     self.assertEqual(busy.returncode, 125, busy)
-                    self.assertFalse(target.exists())
+                    # The folder is claimed at once, but nothing was built in it.
+                    self.assertEqual([p.name for p in target.iterdir()], [OWNER_FILE])
                 proc = subprocess.run(argv, cwd=wt, capture_output=True, timeout=60)
                 result = json.loads(proc.stdout)
                 rows = [json.loads(line) for line in self.ledger.read_text().splitlines()][-2:]
@@ -164,6 +166,60 @@ fn checkout() {
             self.assertTrue((target / "debug").is_dir())
             self.assertFalse((wt / "target").exists())
         self.assertNotIn("CARGO_TARGET_DIR", os.environ)
+
+    def test_one_folder_serves_one_checkout(self):
+        shared = self.root / "shared"
+        self.assertIsNone(claim_target(self.a / "src", str(shared)))
+        self.assertIsNone(claim_target(self.a, str(shared)))
+        self.assertIsNone(claim_target(self.root, str(shared), ["--manifest-path=a/same name/Cargo.toml"]))
+        for wt, args in ((self.b, []), (self.repo, []), (self.a, ["--manifest-path", str(self.b / "Cargo.toml")])):
+            refusal = claim_target(wt, str(shared), args)
+            self.assertIn(f"holds builds of {self.a}, not ", refusal)
+        self.assertEqual([p.name for p in shared.iterdir()], [OWNER_FILE])
+        # Without a checkout or an explicit folder there is nothing to compare.
+        self.assertIsNone(claim_target(self.root, str(shared)))
+        self.assertIsNone(claim_target(self.repo, None))
+        (shared / OWNER_FILE).write_text(f"{self.b}\n")
+        self.assertIsNone(claim_target(self.b, str(shared)))
+
+    def test_simultaneous_claims_have_one_winner(self):
+        for attempt in range(20):
+            shared = str(self.root / f"race {attempt}")
+            with ThreadPoolExecutor(8) as pool:
+                results = list(pool.map(lambda i: claim_target((self.a, self.b)[i % 2], shared), range(8)))
+            self.assertEqual(sum(r is None for r in results), 4, results)
+
+    def test_a_shared_folder_is_refused_before_cargo_can_pass_the_wrong_code(self):
+        (self.b / "src/lib.rs").write_text("#[test]\nfn checkout() { panic!(\"b is broken\"); }\n")
+        # Unlike the shared fixture, a's code does not mention its own path, which
+        # would make Cargo notice the move.
+        (self.a / "src/lib.rs").write_text("#[test]\nfn checkout() {}\n")
+        # Make b's source older than a's build, as in any long-lived worktree.
+        os.utime(self.b / "src/lib.rs", (1, 1))
+        os.environ["CARGO_TARGET_DIR"] = str(self.root / "shared")
+        args = ["test", "--offline", "-j1", "--lib"]
+
+        def run(wt):
+            return _suite(Run("suite", self.root), wt, [("rust", ["cargo", *args])], None, True, False, self.lock)
+
+        self.assertTrue(run(self.a)["ok"])
+        # Cargo alone runs a's test here and reports success for b.
+        self.assertEqual(subprocess.run(["cargo", *args], cwd=self.b, capture_output=True, timeout=60).returncode, 0)
+        result = run(self.b)
+        self.assertFalse(result["ok"])
+        self.assertIn("target folder failed", result["summary"])
+        self.assertNotIn("test result", Path(result["log_path"]).read_text())
+        if os.name == "posix":
+            wrapper = Path(__file__).parent / "bin/bs-cargo"
+            proc = subprocess.run([sys.executable, "-B", str(wrapper), "--lock-path", str(self.lock), *args],
+                                  cwd=self.b, capture_output=True, text=True, timeout=60)
+            self.assertNotEqual(proc.returncode, 0, proc)
+            self.assertIn("Unset CARGO_TARGET_DIR", proc.stdout)
+        # In its own folder b fails, as it should.
+        os.environ.pop("CARGO_TARGET_DIR")
+        result = run(self.b)
+        self.assertFalse(result["ok"])
+        self.assertIn("b is broken", Path(result["log_path"]).read_text())
 
     def test_overrides_reach_the_real_build_from_another_checkout(self):
         inherited = self.root / "from env"

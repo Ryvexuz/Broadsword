@@ -76,6 +76,12 @@ tree changes the key. Existing worktree `build/` folders stay in place.
   nonempty `CARGO_TARGET_DIR`, then automatic selection. Both wrapper
   test phases use the same target. The wrapper's own `--target` selects
   the usage ledger.
+- A target folder belongs to the first checkout that builds into it through
+  a chore. The folder's `.worktree` file records the path. Another checkout
+  is refused before Cargo runs, because Cargo would reuse the first one's
+  binaries and report their results. To hand a folder over, run `touch` on
+  every source file in the new checkout, then write its path to `.worktree`.
+  Raw Cargo and Cargo's configured default folder are not checked.
 - **Before merging K05, unset any shared launcher export** such as
   `CARGO_TARGET_DIR=~/.cache/bs-target-OCIO` and restart affected agents.
   That absolute path sends every inheriting wrapper, suite and raw Cargo

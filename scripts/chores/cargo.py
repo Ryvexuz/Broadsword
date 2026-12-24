@@ -6,7 +6,7 @@ from pathlib import Path
 import time
 from typing import Any
 
-from ._cargo_target import cargo_env, cargo_target, log_target
+from ._cargo_target import cargo_env, cargo_target, claim_target, log_target
 from ._common import ChoreResult, LOCK, Location, Run, cli_exit_code, done, header
 from ._jobs import DETACH_AFTER_HELP, DETACH_HELP, exit_code, job_dir, launch, read_job
 from .locking import OPTIONS, OUTPUT, command_cli, detach_args, phase
@@ -142,6 +142,9 @@ def bs_cargo(action: str, args: Sequence[str] = (), *, lock_path: Location = LOC
     cwd = Path.cwd()
     output = cargo_target(cwd, options)
     log_target(run, cwd, output)
+    if refusal := claim_target(cwd, output, options):
+        run.fail("target folder", refusal)
+        return done(run, f"{label} | not run")
     env = cargo_env(output)
     if action == "test" and "--no-run" not in options:
         code = phase(run, label, ["cargo", "test", "--no-run", *args], lock_path, target, "compile", lock_wait_s,

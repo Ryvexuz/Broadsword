@@ -6,8 +6,12 @@ import hashlib
 import os
 from pathlib import Path, PurePath, PureWindowsPath
 import re
+import tempfile
 
 from ._common import Location, Run
+
+# Inside a target folder, the checkout whose builds it holds.
+OWNER_FILE = ".worktree"
 
 
 def cache_name(root: PurePath) -> str:
@@ -58,6 +62,46 @@ def cargo_target(worktree: Location, args: Sequence[str] = (), override: Locatio
         if git.is_dir():
             break
     return None
+
+
+def _checkout(start: Path) -> Path | None:
+    """The nearest Git checkout, whether a main one or a linked worktree."""
+    start = start.resolve()
+    return next((root for root in (start, *start.parents) if (root / ".git").exists()), None)
+
+
+def claim_target(worktree: Location, target: str | None, args: Sequence[str] = ()) -> str | None:
+    """Record the checkout that builds into target. Return why it must not be
+    used if another checkout already does.
+
+    Cargo names outputs by workspace-relative path and judges freshness by
+    file time, so two worktrees sharing a folder run each other's binaries."""
+    start = Path(worktree)
+    manifest = _option(args, "--manifest-path")
+    root = _checkout((start / manifest).parent if manifest else start)
+    if target is None or root is None:
+        return None
+    folder = start / target
+    record = folder / OWNER_FILE
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        # Write under a private name first, so a reader never sees half a path.
+        with tempfile.NamedTemporaryFile("w", dir=folder, prefix=OWNER_FILE + "-", encoding="utf-8",
+                                         delete=False) as f:
+            f.write(f"{root}\n")
+        try:
+            os.link(f.name, record)
+            return None
+        except FileExistsError:
+            owner = record.read_text(encoding="utf-8").strip()
+        finally:
+            os.unlink(f.name)
+    except OSError as exc:
+        return f"cannot record which checkout uses {folder}: {exc}"
+    if owner and Path(owner) == root:
+        return None
+    return (f"{folder} holds builds of {owner or 'an unknown checkout'}, not {root}. Cargo could run the wrong "
+            "binary and report a pass. Unset CARGO_TARGET_DIR and drop --target-dir to use this checkout's own folder.")
 
 
 def cargo_env(target: str | None) -> dict[str, str]:

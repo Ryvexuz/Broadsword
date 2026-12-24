@@ -8,7 +8,7 @@ import subprocess
 import sys
 from typing import Any
 
-from ._cargo_target import cargo_env, cargo_target, log_target
+from ._cargo_target import cargo_env, cargo_target, claim_target, log_target
 from ._common import (COMPACT_EXIT, BadOption, ChoreResult, Location, LOCK, LOG_HELP, LOCK_HELP, PATH_HELP,
                       WAIT_HELP, Run, cli, diagnostic, done, header, locked, lock_wait_limit)
 from ._jobs import DETACH_HELP, launch
@@ -356,6 +356,9 @@ def _suite(run: Run, worktree: Location, steps: list[tuple[str, list[str]]],
         return done(run, "0/0 checks run")
     output = cargo_target(worktree, override=target_dir)
     log_target(run, worktree, output)
+    if any(args[0] == "cargo" for _, args in steps) and (refusal := claim_target(worktree, output)):
+        run.fail("target folder", refusal)
+        return done(run, "0/0 checks run")
     env = cargo_env(output)
     passed = total = 0
     for name, args in steps:
