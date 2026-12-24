@@ -213,7 +213,7 @@ fn checkout() {
             wrapper = Path(__file__).parent / "bin/bs-cargo"
             proc = subprocess.run([sys.executable, "-B", str(wrapper), "--lock-path", str(self.lock), *args],
                                   cwd=self.b, capture_output=True, text=True, timeout=60)
-            self.assertNotEqual(proc.returncode, 0, proc)
+            self.assertEqual((proc.returncode, proc.stderr), (125, ""), proc)
             self.assertIn("Unset CARGO_TARGET_DIR", proc.stdout)
         # In its own folder b fails, as it should.
         os.environ.pop("CARGO_TARGET_DIR")

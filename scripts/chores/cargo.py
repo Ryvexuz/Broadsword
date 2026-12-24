@@ -144,6 +144,7 @@ def bs_cargo(action: str, args: Sequence[str] = (), *, lock_path: Location = LOC
     log_target(run, cwd, output)
     if refusal := claim_target(cwd, output, options):
         run.fail("target folder", refusal)
+        run.counts.update(phases=0, exit_code=125)  # Cargo never started, as for a lock error.
         return done(run, f"{label} | not run")
     env = cargo_env(output)
     if action == "test" and "--no-run" not in options:
