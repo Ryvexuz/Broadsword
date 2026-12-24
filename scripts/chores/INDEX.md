@@ -361,7 +361,7 @@ Commands covered `du -sb`, `git check-ignore`
 
 ## bs_cargo
 
-bs-cargo takes the flock itself for check, build, clippy and test --no-run.
+bs-cargo takes the flock itself for check, build, clippy, test --doc and test --no-run.
 Invoke directly. An outer bs-lock or flock holds through both test phases.
 Nested chores reuse BS_HEAVY_LOCK_FD. See bs_lock for Python pass_fds,
 Linux ancestor verification and stale markers. Plain flock nesting needs

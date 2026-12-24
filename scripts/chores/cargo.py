@@ -112,7 +112,7 @@ def bs_cargo(action: str, args: Sequence[str] = (), *, lock_path: Location = LOC
              target: Location | None = None, log_dir: Location | None = None,
              lock_wait_s: float | None = None, detach: bool = False,
              detach_after: str | float | int | None = None) -> ChoreResult:
-    """bs-cargo takes the flock itself for check, build, clippy and test --no-run.
+    """bs-cargo takes the flock itself for check, build, clippy, test --doc and test --no-run.
     Invoke directly. An outer bs-lock or flock holds through both test phases.
     Nested chores reuse BS_HEAVY_LOCK_FD. See bs_lock for Python pass_fds,
     Linux ancestor verification and stale markers. Plain flock nesting needs
@@ -143,7 +143,8 @@ def bs_cargo(action: str, args: Sequence[str] = (), *, lock_path: Location = LOC
     output = cargo_target(cwd, options)
     log_target(run, cwd, output)
     env = cargo_env(output)
-    if action == "test" and "--no-run" not in options:
+    # Cargo cannot separate rustdoc compilation from execution.
+    if action == "test" and "--no-run" not in options and "--doc" not in options:
         code = phase(run, label, ["cargo", "test", "--no-run", *args], lock_path, target, "compile", lock_wait_s,
                      cargo_environment=env)
         if not code:

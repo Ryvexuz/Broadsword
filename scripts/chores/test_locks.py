@@ -150,6 +150,21 @@ with open(os.environ['OUTER']) as f:
             self.assertIn("1 passed", Path(result["log_path"]).read_text())
 
     @unittest.skipUnless(os.name == "posix" and shutil.which("cargo"), "needs Cargo and POSIX flock")
+    def test_doc_only_runs_rustdoc_once_under_lock(self):
+        crate = self.root / "doctests"
+        (crate / "src").mkdir(parents=True)
+        (crate / "Cargo.toml").write_text('[package]\nname="docs_probe"\nversion="0.1.0"\nedition="2021"\n')
+        (crate / "src/lib.rs").write_text("/// ```\n/// assert_eq!(docs_probe::answer(), 42);\n/// ```\npub fn answer() -> i32 { 42 }\n")
+        proc = subprocess.run([*self.wrapper("bs-cargo"), "test", "--offline", "--doc"],
+                              cwd=crate, env=self.env, capture_output=True, text=True, timeout=60)
+        log = Path(json.loads(proc.stdout)["log_path"]).read_text()
+        self.assertEqual(proc.returncode, 0, log)
+        self.assertIn("1 passed", log)
+        row, = self.rows()
+        self.assertEqual(row["cmd"], "cargo test --offline --doc")
+        self.assertGreater(row["hold_s"], 0)
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("cargo"), "needs Cargo and POSIX flock")
     def test_compile_error_stops_before_unlocked_phase(self):
         crate = self.root / "broken"
         crate.mkdir()
