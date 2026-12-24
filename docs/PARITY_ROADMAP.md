@@ -148,8 +148,8 @@ Only work that has started. Update this list when a job lands or a new one start
 | Animated characters in the game, on the finished animation library | 2 | starts when the renderer lands |
 | Physics: Jolt measured against Rapier, then vehicle, character, ragdoll | 2 | being built |
 | Game sound: files, mixer, 3D sound | 2 | being built |
-| 3D handles to move, rotate and scale, and clicking to select | 3 | written, tests queued |
-| Interface toolkit: egui measured on a Studio-like screen | 4 | test program queued |
+| 3D handles, picking, and undoable level editing with prefabs | 3 | written, being tested |
+| Interface toolkit: egui chosen after [measuring it](nodes/1.5.md#toolkit-for-parity-egui-measured-2026-12-24) | 4 | shared look, fonts and controls next |
 | Newer graphics library (wgpu 24 to 30), for ray tracing, mesh shaders and egui | 1, 4 | starts when the renderer lands |
 | Safe renaming across a project | 10 | rerun with rust-analyzer |
 | Printable maps | 10 | sent back for map fixes |
