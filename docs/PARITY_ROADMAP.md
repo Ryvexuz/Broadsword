@@ -148,10 +148,16 @@ Only work that has started. Update this list when a job lands or a new one start
 | Animation state machine, blend spaces, root motion | 2 | written, being tested |
 | Physics: Jolt measured against Rapier, then vehicle, character, ragdoll | 2 | being built |
 | Game sound: files, mixer, 3D sound | 2 | being built |
-| Exported Linux games carry SDL3 and open for play | 2 | last tests |
-| Safe renaming across a project | 10 | tests queued |
-| Printable maps | 10 | tests queued |
-| Linked media in portable projects; reliable file identity on Windows | 3 | tests queued |
+| 3D handles to move, rotate and scale, and clicking to select | 3 | written, tests queued |
+| Interface toolkit: egui measured on a Studio-like screen | 4 | test program queued |
+| Newer graphics library (wgpu 24 to 30), for ray tracing, mesh shaders and egui | 1, 4 | starts when the renderer lands |
+| Safe renaming across a project | 10 | rerun with rust-analyzer |
+| Printable maps | 10 | sent back for map fixes |
+| Linked media in portable projects | 3 | being tested |
+| Reliable file identity on Windows | 3 | last Linux tests, then Windows |
+
+Landed on the candidate branch on 2026-12-24: exported Linux games carry SDL3 and open for play; MATLAB-style notebooks with a
+published spectral analysis; published measurements for the flow, beam and stroke solvers.
 
 ## Every node
 
