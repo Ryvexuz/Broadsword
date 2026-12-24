@@ -15,8 +15,8 @@ from unittest.mock import patch
 if not __package__:  # `discover -s scripts/chores` without `-t scripts`; see _discover.py
     __import__("_discover").adopt(globals())
 
-from . import NAMES, api, suite
-from ._common import COMPACT_EXIT, BadOption, ChoreResult, Run
+from . import NAMES, _common, api, suite
+from ._common import COMPACT_EXIT, BadOption, ChoreResult, Run, _win_command
 from ._jobs import read_job
 from .suite import _changed_crates, _light_steps, _scoped_steps, check_suite, compact_report, error_lines
 from .test_publish import git, init
@@ -25,12 +25,15 @@ from .wait import wait_for
 
 ROOT = Path(__file__).resolve().parents[2]
 
-# Records each invocation, then fails the subcommand named by FAKE_CARGO_FAIL with FAKE_CARGO_OUT.
-FAKE_CARGO = """import json, os, sys
+# Records each invocation, then fails the subcommand named by FAKE_CARGO_FAIL with FAKE_CARGO_OUT[_FILE].
+FAKE_CARGO = """import json, os, pathlib, sys
 with open(os.environ["FAKE_CARGO_LOG"], "a", encoding="utf-8") as log:
     log.write(json.dumps(sys.argv[1:]) + "\\n")
 if sys.argv[1:2] == [os.environ.get("FAKE_CARGO_FAIL", "")]:
-    sys.stdout.write(os.environ.get("FAKE_CARGO_OUT", ""))
+    out_file = os.environ.get("FAKE_CARGO_OUT_FILE", "")
+    text = (pathlib.Path(out_file).read_text(encoding="utf-8")
+            if out_file and os.path.isfile(out_file) else os.environ.get("FAKE_CARGO_OUT", ""))
+    sys.stdout.write(text)
     sys.exit(101)
 """
 
@@ -127,14 +130,22 @@ class Base(unittest.TestCase):
         git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
-        cargo = bin_dir / "cargo"
-        cargo.write_text(f"#!{sys.executable}\n{FAKE_CARGO}")
-        cargo.chmod(0o755)
+        if os.name == "nt":
+            cargo_py = bin_dir / "fake_cargo.py"
+            cargo_py.write_text(FAKE_CARGO, encoding="utf-8")
+            cargo = bin_dir / "cargo.cmd"
+            cargo.write_text(f'@echo off\r\n"{sys.executable}" -I -B "{cargo_py}" %*\r\nexit /b %ERRORLEVEL%\r\n',
+                             encoding="utf-8")
+        else:
+            cargo = bin_dir / "cargo"
+            cargo.write_text(f"#!{sys.executable}\n{FAKE_CARGO}", encoding="utf-8")
+            cargo.chmod(0o755)
         self.calls = self.root / "cargo-calls.jsonl"
+        self.fake_out = self.root / "fake-cargo-out.txt"
         self.logs = self.root / "logs"
         env = {k: v for k, v in os.environ.items()
                if k not in ("BS_HEAVY_LOCK_FD", "BS_HEAVY_LOCK_ID", "BS_LOCK_WAIT_S", "FAKE_CARGO_FAIL",
-                            "FAKE_CARGO_OUT", "CARGO_TARGET_DIR")}
+                            "FAKE_CARGO_OUT", "FAKE_CARGO_OUT_FILE", "CARGO_TARGET_DIR")}
         env.update(PATH=str(bin_dir) + os.pathsep + env.get("PATH", ""), FAKE_CARGO_LOG=str(self.calls),
                    BS_CHORES_JOB_DIR=str(self.root / "jobs"), BS_CHORES_LOG_DIR=str(self.logs),
                    BS_USAGE_LOG=str(self.root / "usage.jsonl"))
@@ -153,7 +164,8 @@ class Base(unittest.TestCase):
         return [json.loads(line) for line in self.calls.read_text().splitlines()]
 
     def cargo_fails(self, subcommand, output=""):
-        os.environ.update(FAKE_CARGO_FAIL=subcommand, FAKE_CARGO_OUT=output)
+        self.fake_out.write_text(output, encoding="utf-8")
+        os.environ.update(FAKE_CARGO_FAIL=subcommand, FAKE_CARGO_OUT_FILE=str(self.fake_out))
 
     def cli(self, module, *args):
         return subprocess.run([sys.executable, "-B", "-m", module, *args], cwd=ROOT, capture_output=True,
@@ -336,9 +348,13 @@ class CompactTests(Base):
                                   stdout=subprocess.PIPE, text=True)
 
         def stop():
+            # Not communicate(): before 3.13 it flushes stdin and raises ValueError when a test has
+            # already closed it to release the lock (CI runs 3.12). Closing twice is a no-op.
             if holder.poll() is None:
                 holder.kill()
-            holder.communicate()
+            holder.wait()
+            holder.stdin.close()
+            holder.stdout.close()
         self.addCleanup(stop)
         self.assertEqual(holder.stdout.readline().strip(), "held")
         self.touch("crates/broadsword-ui/src/lib.rs")
@@ -361,14 +377,22 @@ class CompactTests(Base):
                                   stdout=subprocess.PIPE, text=True)
 
         def stop():
+            # Not communicate(): before 3.13 it flushes stdin and raises ValueError when a test has
+            # already closed it to release the lock (CI runs 3.12). Closing twice is a no-op.
             if holder.poll() is None:
                 holder.kill()
-            holder.communicate()
+            holder.wait()
+            holder.stdin.close()
+            holder.stdout.close()
         self.addCleanup(stop)
         self.assertEqual(holder.stdout.readline().strip(), "held")
         release = threading.Timer(1.6, holder.stdin.close)  # EOF on stdin: the holder exits, releasing the lock.
-        self.addCleanup(release.cancel)
         release.start()
+
+        def cancel_release():
+            release.cancel()
+            release.join()
+        self.addCleanup(cancel_release)
         self.touch("crates/broadsword-ui/src/lib.rs")
         with redirect_stderr(io.StringIO()):
             result = check_suite(self.repo, light=True, scope="changed", compact=True, lock_path=self.lock,
@@ -500,8 +524,9 @@ class VerifyTests(Base):
         failed = self.cli("scripts.chores.verify", *args)
         self.assertEqual(failed.returncode, 1, failed.stderr)
         self.assertEqual(failed.stdout.splitlines()[1], "failed: fmt")
-        wrapper = subprocess.run([str(ROOT / "scripts" / "chores" / "bin" / "bs-verify"), *args],
-                                 capture_output=True, text=True, timeout=120)
+        bin_verify = str(ROOT / "scripts" / "chores" / "bin" / "bs-verify")
+        wrapper_cmd = [sys.executable, "-B", bin_verify, *args] if os.name == "nt" else [bin_verify, *args]
+        wrapper = subprocess.run(wrapper_cmd, capture_output=True, text=True, timeout=120)
         self.assertEqual(wrapper.returncode, 1)
         self.assertEqual(wrapper.stdout.splitlines()[1], "failed: fmt")
         os.environ["BS_LOCK_WAIT_S"] = "-1"
@@ -537,6 +562,28 @@ class VerifyTests(Base):
         self.assertEqual(tail[1:], ["failed: check",
                                     "crates/broadsword/src/lib.rs:3: error[E0425]: cannot find value `y` in this scope",
                                     f"log: {log}"])
+
+    def test_win_command_resolves_bare_name_from_env_path(self):
+        calls = []
+
+        def fake_which(cmd, path=None):
+            calls.append((cmd, path))
+            return r"C:\tmp\bin\cargo.cmd" if cmd == "cargo" else None
+
+        with patch.object(_common.os, "name", "nt"), \
+                patch.object(_common.shutil, "which", side_effect=fake_which):
+            self.assertEqual(
+                _win_command(["cargo", "fmt", "--check"], {"Path": r"C:\tmp\bin"}),
+                [r"C:\tmp\bin\cargo.cmd", "fmt", "--check"],
+            )
+            self.assertEqual(calls, [("cargo", r"C:\tmp\bin")])
+            # Commands that already carry a directory component are left untouched.
+            rel = ["sub/cargo", "fmt"]
+            self.assertEqual(_win_command(rel, {"PATH": r"C:\tmp\bin"}), rel)
+            self.assertEqual(len(calls), 1)
+            # Missing commands fall through unchanged so Popen reports FileNotFoundError as usual.
+            self.assertEqual(_win_command(["nope", "--version"], None), ["nope", "--version"])
+            self.assertEqual(calls[-1], ("nope", None))
 
 
 if __name__ == "__main__":

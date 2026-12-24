@@ -114,6 +114,22 @@ class ShellParsingTests(unittest.TestCase):
         i = stale.analyze_shell("python3 - <<'EOF'\np='src/c.rs'\ns=open(p).read()\nopen(p,'w').write(s)\nEOF")
         self.assertIn("src/c.rs", i.writes)
 
+    def test_norm_path_is_posix_under_windows_path_semantics(self):
+        import ntpath
+        from unittest.mock import patch
+
+        with patch.object(stale.os, "path", ntpath):
+            i = stale.analyze_shell("cd /w && sed -n 10,40p src/a.rs; cat src/b.rs | head -5")
+            self.assertIn(("/w/src/a.rs", (10, 40)), i.reads)
+            self.assertIn(("/w/src/b.rs", stale.WHOLE), i.reads)
+            w = stale.analyze_shell("sed -i 's/a/b/' src/a.rs")
+            self.assertEqual(w.writes, ["src/a.rs"])
+            self.assertEqual(stale._norm_path(r"src\a.rs", r"C:\repo"), "C:/repo/src/a.rs")
+            self.assertEqual(stale._norm_path(r"C:\repo\src\a.rs", "/w"), "C:/repo/src/a.rs")
+            # Background task/tool-result detection keeps matching with forward slashes.
+            bg = stale.analyze_shell("cat /tmp/tasks/abc.output")
+            self.assertEqual(bg.log_reads, ["/tmp/tasks/abc.output"])
+
 
 class ClaudeTests(Fixture):
     def test_reread_overlapping_and_disjoint(self):
