@@ -69,6 +69,9 @@ this ADR decides how, and extends the same treatment to the other wrap-first lib
 tooling scripts, not a place to hide a runtime dependency of a Broadsword binary. Any other language still needs a
 one-line reason in `LAB_LOG.md`.
 
+**Changed by Lazlo on 2026-12-24:** "for areas where rust is not the best performing for it we don't have to use rust."
+Another language is allowed there. The licence, platform and layer rules are unchanged.
+
 ## Options
 
 Three kinds of dependency, each with its own options. "Option 1" is always std only.
