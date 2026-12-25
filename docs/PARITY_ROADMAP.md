@@ -142,24 +142,23 @@ Only work that has started. Update this list when a job lands or a new one start
 
 | Job | Phase | State on 2026-12-24 |
 | --- | --- | --- |
-| GPU renderer: lighting quality, glTF and the Khronos comparison | 1 | game part merged; [first blind review](nodes/2.5.md#blind-picture-review-2026-12-24) 3.5 to 4.5 of 10; better lighting, glTF and textures being built |
-| Newer graphics library (wgpu 24 to 30), for ray tracing, mesh shaders and egui | 1, 4 | done on the renderer's branch, not merged yet |
-| A game from levels, own models, sounds and Luau scripts, with menus, saves and packages | 2 | works on Linux ([limits](nodes/4.1.md#version-2-levels-2026-12-24)), being merged |
-| Multiplayer: server, prediction, replication, scripts | 2 | being built |
-| Animated characters in the game | 2 | clips play; blending rules in levels and skinning on the GPU still open |
-| Physics: Jolt measured against Rapier, then vehicle, character, ragdoll | 2 | being built, with fixes for a walking stutter and moving platforms |
-| Game sound: files, mixer, 3D sound | 2 | files, mixer, virtual voices and named buses done; headphone sound and room echo being built |
-| Level editing: handles, prefabs, terrain brushes, ground painting, exact picking, saving and play in place | 3 | works without a screen, being merged; the Studio screen waits for the shared interface and the renderer |
-| Project catalogue: search, where-used, labels, safe moves | 3 | merged, [measured on 100,000 files](nodes/5.1.md); its Studio screen waits for the shared interface |
-| Interface toolkit: egui chosen after [measuring it](nodes/1.5.md#toolkit-for-parity-egui-measured-2026-12-24) | 4 | shared look, fonts and controls being built |
-| Safe renaming across a project | 10 | rerun with rust-analyzer |
-| Printable maps | 10 | proper fonts and 300 dpi export built, waiting for a look at the pictures |
-| Linked media in portable projects | 3 | works on Linux, being merged; projects below a linked folder being built |
-| Reliable file identity on Windows | 3 | Linux tests pass, Windows run in progress |
+| GPU renderer: lighting quality, glTF and the Khronos comparison | 1 | game part merged; [first blind review](nodes/2.5.md#blind-picture-review-2026-12-24) 3.5 to 4.5 of 10; lamp shadows and soft shadows built, comparison pictures next |
+| A game from levels, own models, sounds and Luau scripts, with menus, saves and packages | 2 | merged, works on Linux ([limits](nodes/4.1.md#version-2-levels-2026-12-24)) |
+| Multiplayer: server, prediction, replication, scripts | 2 | built, being finished and reviewed |
+| Animated characters in the game | 2 | clips play; connecting the state machines and blend spaces to levels and scripts |
+| Physics: walking, moving platforms, breakable objects | 2 | walking and platforms merged; breakable objects being built |
+| Finding the way: navigation for game characters | 2 | being built |
+| Game sound: events, interactive music, headphone sound | 2 | merged as a library; levels and scripts cannot use events and music yet |
+| Level editor with the real picture, and the game running inside it | 3 | works as `forge-studio`, tested on Linux without a look at the window by a person |
+| Project catalogue: search, where-used, labels, safe moves | 3 | merged, [measured on 100,000 files](nodes/5.1.md); its Studio screen is still to be built |
+| Interface toolkit: egui chosen after [measuring it](nodes/1.5.md#toolkit-for-parity-egui-measured-2026-12-24) | 4 | look, fonts and controls merged; recovery after a graphics card reset and movable windows being built |
+| Linked media in portable projects | 3 | works on Linux; projects below a linked folder being built |
+| Windows: what the last full run found | all | six causes, being fixed |
 
 Landed on the candidate branch on 2026-12-24: exported Linux games carry SDL3 and open for play; MATLAB-style notebooks with a
 published spectral analysis; published measurements for the flow, beam and stroke solvers; animation state machines, blend spaces, layers,
-root motion and basic retargeting, as a library; the game sound engine; terrain brushes; the project catalogue.
+root motion and basic retargeting, as a library; the game sound engine; terrain brushes; the project catalogue; wgpu 30; safe renaming
+across a Rust project; printable maps.
 
 ## Every node
 
