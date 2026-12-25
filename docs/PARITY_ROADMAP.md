@@ -144,7 +144,7 @@ Only work that has started. Update this list when a job lands or a new one start
 | --- | --- | --- |
 | GPU renderer: lighting quality, glTF and the Khronos comparison | 1 | game part merged; [first blind review](nodes/2.5.md#blind-picture-review-2026-12-24) 3.5 to 4.5 of 10; lamp shadows and soft shadows built, comparison pictures next |
 | A game from levels, own models, sounds and Luau scripts, with menus, saves and packages | 2 | merged, works on Linux ([limits](nodes/4.1.md#version-2-levels-2026-12-24)) |
-| Second, different game from files and scripts only, by a helper who did not build the engine | 2 | starting; games can now be played and checked without a window (`--rehearse`) |
+| Second, different game from files and scripts only, by a helper who did not build the engine | 2 | started; for it, games are now played and checked without a window (`--rehearse`), also with several players and menus, and say what they cost by engine part and script (`--stats`) |
 | Multiplayer: server, prediction, replication, scripts | 2 | built, being finished and reviewed |
 | Animated characters in the game | 2 | state machines and blend spaces run in levels and scripts, with clips from other files, shapes that scripts or clips change, and feet that stand on steps and slopes; Studio edits the graphs with a live figure beside the level |
 | Physics: walking, moving platforms, breakable objects | 2 | walking and platforms merged; walls, crates and panes break in levels, scripts, saved games and multiplayer, and are set up in the level editor with a view of the cuts; a pile of 10,000 pieces is still too slow, and chipping a large wall still costs frames |
