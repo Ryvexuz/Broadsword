@@ -66,31 +66,73 @@ pub const EXIT_DISK_DROPPED: u8 = 4;
 /// Test-only hook, see `hooked_free_source`. The long name is deliberate: it cannot be set by accident.
 pub const TEST_FREE_HOOK_ENV: &str = "BROADSWORD_INTERNAL_TEST_FREE_BYTES_FILE";
 
-/// Test-only hook, see `panic_hook_active`: makes a job panic right after its child has started.
+/// Test-only hook, see `panic_hook_active`: makes a job panic after its child has started.
 pub const TEST_PANIC_HOOK_ENV: &str = "BROADSWORD_INTERNAL_TEST_PANIC_IN_JOB";
 
-/// TEST ONLY: the env var `BROADSWORD_INTERNAL_TEST_PANIC_IN_JOB` names a gate file; when that file exists inside this
-/// root's scratch folder, the job panics after its child has started (to test the panic guard). Without the file, or
-/// with a file outside scratch, it does nothing. Use is announced on stderr. It can only make a job fail, never pass.
-fn panic_hook_active(cfg: &Config) -> bool {
-    let Ok(v) = std::env::var(TEST_PANIC_HOOK_ENV) else {
+/// How `TEST_PANIC_HOOK_ENV` triggers a panic once a job's child has started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PanicHook {
+    Off,
+    /// Empty gate file: panic immediately in `on_live`.
+    Immediate,
+    /// Gate file names a signal file inside `cfg.scratch_dir`: wait (bounded) for that file
+    /// to exist before panicking, so tests can synchronize child side effects before the kill.
+    WaitFile(PathBuf),
+}
+
+fn path_inside_scratch(cfg: &Config, path: &Path) -> bool {
+    if path.file_name().is_none() {
         return false;
-    };
-    let gate = PathBuf::from(&v);
-    let inside = match (
-        gate.parent().and_then(|p| p.canonicalize().ok()),
+    }
+    match (
+        path.parent().and_then(|p| p.canonicalize().ok()),
         cfg.scratch_dir.canonicalize(),
     ) {
         (Some(p), Ok(s)) => p.starts_with(s),
         _ => false,
+    }
+}
+
+/// TEST ONLY: the env var `BROADSWORD_INTERNAL_TEST_PANIC_IN_JOB` names a gate file; when that file exists inside this
+/// root's scratch folder, the job panics after its child has started (to test the panic guard). If the gate file is
+/// non-empty, its trimmed content names a signal file inside the same scratch folder (relative to `scratch_dir` or
+/// absolute) to wait for before panicking. Without the file, or with a path outside scratch, it does nothing. Use is
+/// announced on stderr. It can only make a job fail, never pass.
+fn panic_hook_active(cfg: &Config) -> PanicHook {
+    let v = std::env::var(TEST_PANIC_HOOK_ENV).ok();
+    panic_hook_from(cfg, v.as_deref())
+}
+
+fn panic_hook_from(cfg: &Config, gate_var: Option<&str>) -> PanicHook {
+    let Some(v) = gate_var else {
+        return PanicHook::Off;
     };
-    if !inside || !gate.is_file() {
-        return false;
+    let gate = PathBuf::from(v);
+    if !path_inside_scratch(cfg, &gate) || !gate.is_file() {
+        return PanicHook::Off;
+    }
+    let text = std::fs::read_to_string(&gate).unwrap_or_default();
+    let wait = text.trim();
+    if wait.is_empty() {
+        eprintln!(
+            "broadsword: TEST HOOK ACTIVE: the job panics after its child started (gate file {v})"
+        );
+        return PanicHook::Immediate;
+    }
+    let p = Path::new(wait);
+    let ready = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        cfg.scratch_dir.join(p)
+    };
+    if !path_inside_scratch(cfg, &ready) {
+        return PanicHook::Off;
     }
     eprintln!(
-        "broadsword: TEST HOOK ACTIVE: the job panics after its child started (gate file {v})"
+        "broadsword: TEST HOOK ACTIVE: the job panics after its child started and created {} (gate file {v})",
+        ready.display()
     );
-    true
+    PanicHook::WaitFile(ready)
 }
 
 mod projects;
@@ -570,5 +612,62 @@ mod tests {
                 "terminal={terminal:?}, internal={internal:?}, task={task:?}"
             );
         }
+    }
+
+    #[test]
+    fn panic_hook_parses_empty_and_scratch_wait_files_and_rejects_escapes() {
+        let root = tmp("panic-hook");
+        let scratch = root.join("scratch");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let cfg = Config::from_text(include_str!("../../../broadsword.toml"), &root).unwrap();
+
+        assert_eq!(panic_hook_from(&cfg, None), PanicHook::Off);
+
+        let missing = scratch.join("missing.gate");
+        assert_eq!(
+            panic_hook_from(&cfg, Some(&missing.to_string_lossy())),
+            PanicHook::Off
+        );
+
+        let outside = root.join("outside.gate");
+        std::fs::write(&outside, "").unwrap();
+        assert_eq!(
+            panic_hook_from(&cfg, Some(&outside.to_string_lossy())),
+            PanicHook::Off
+        );
+
+        let gate = scratch.join("panic.gate");
+        std::fs::write(&gate, "").unwrap();
+        assert_eq!(
+            panic_hook_from(&cfg, Some(&gate.to_string_lossy())),
+            PanicHook::Immediate
+        );
+
+        std::fs::write(&gate, "panic-1.ready\n").unwrap();
+        assert_eq!(
+            panic_hook_from(&cfg, Some(&gate.to_string_lossy())),
+            PanicHook::WaitFile(scratch.join("panic-1.ready"))
+        );
+
+        let abs_ready = scratch.join("abs.ready");
+        std::fs::write(&gate, abs_ready.to_string_lossy().as_bytes()).unwrap();
+        assert_eq!(
+            panic_hook_from(&cfg, Some(&gate.to_string_lossy())),
+            PanicHook::WaitFile(abs_ready)
+        );
+
+        std::fs::write(&gate, "../escape.ready").unwrap();
+        assert_eq!(
+            panic_hook_from(&cfg, Some(&gate.to_string_lossy())),
+            PanicHook::Off
+        );
+
+        std::fs::write(&gate, "..").unwrap();
+        assert_eq!(
+            panic_hook_from(&cfg, Some(&gate.to_string_lossy())),
+            PanicHook::Off
+        );
+
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

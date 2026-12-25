@@ -1656,20 +1656,27 @@ fn abandoning_the_interrupted_run_of_one_worktree_lets_its_jobs_run_again() {
 fn a_run_job_that_panics_stays_running_and_blocks_only_its_own_folder() {
     let r = Root::new("panicrun");
     let (a, b) = (r.started("a"), r.started("b"));
+    let ready_name = format!("panic-{}.ready", COUNTER.fetch_add(1, Ordering::SeqCst));
+    let ready = r.dir.join("scratch").join(&ready_name);
+    let _ = fs::remove_file(&ready);
     let gate = r.dir.join("scratch/panic.gate");
-    fs::write(&gate, "").unwrap();
+    fs::write(&gate, &ready_name).unwrap();
     let line = if cfg!(windows) {
-        "echo changed> a.txt & ping -n 30 127.0.0.1 >nul"
+        format!(
+            r"echo changed> a.txt && echo ok> ..\..\..\scratch\{ready_name} && ping -n 30 127.0.0.1 >nul"
+        )
     } else {
-        "echo changed > a.txt; sleep 30"
+        format!("echo changed > a.txt && echo ok > ../../../scratch/{ready_name} && sleep 30")
     };
     let o = Command::new(bin())
-        .args(["run", "p", "--task", &a, "--", line])
+        .args(["run", "p", "--task", &a, "--", &line])
         .env("BROADSWORD_INTERNAL_TEST_PANIC_IN_JOB", &gate)
         .current_dir(&r.dir)
         .stdin(Stdio::null())
         .output()
         .unwrap();
+    let _ = fs::remove_file(&gate);
+    let _ = fs::remove_file(&ready);
     let (so, se) = (
         String::from_utf8_lossy(&o.stdout).into_owned(),
         String::from_utf8_lossy(&o.stderr).into_owned(),
@@ -1740,27 +1747,27 @@ impl Root {
     /// (a real checkpoint, a real change, a dead broadsword). Returns its job id.
     fn panicked_run(&self, task: &str) -> String {
         let before: Vec<String> = self.job_ids();
+        let ready_name = format!("panic-{}.ready", COUNTER.fetch_add(1, Ordering::SeqCst));
+        let ready = self.dir.join("scratch").join(&ready_name);
+        let _ = fs::remove_file(&ready);
         let gate = self.dir.join("scratch/panic.gate");
-        fs::write(&gate, "").unwrap();
+        fs::write(&gate, &ready_name).unwrap();
+        let line = if cfg!(windows) {
+            format!(
+                r"echo changed> a.txt && echo ok> ..\..\..\scratch\{ready_name} && ping -n 30 127.0.0.1 >nul"
+            )
+        } else {
+            format!("echo changed > a.txt && echo ok > ../../../scratch/{ready_name} && sleep 30")
+        };
         let o = Command::new(bin())
-            .args([
-                "run",
-                "p",
-                "--task",
-                task,
-                "--",
-                if cfg!(windows) {
-                    "echo changed> a.txt & ping -n 30 127.0.0.1 >nul"
-                } else {
-                    "echo changed > a.txt; sleep 30"
-                },
-            ])
+            .args(["run", "p", "--task", task, "--", &line])
             .env("BROADSWORD_INTERNAL_TEST_PANIC_IN_JOB", &gate)
             .current_dir(&self.dir)
             .stdin(Stdio::null())
             .output()
             .unwrap();
         let _ = fs::remove_file(&gate);
+        let _ = fs::remove_file(&ready);
         assert_eq!(
             o.status.code(),
             Some(1),
@@ -1900,6 +1907,10 @@ fn recover_all_rolls_back_every_interrupted_run() {
     let r = Root::new("recall");
     let (a, b) = (r.started("a"), r.started("b"));
     let (id_a, id_b) = (r.panicked_run(&a), r.panicked_run(&b));
+    assert_eq!(
+        (r.a_txt(&a).as_str(), r.a_txt(&b).as_str()),
+        ("changed", "changed")
+    );
     let o = r.run(&["recover", "--all"]);
     assert_eq!(o.code, 0, "{}{}", o.stdout, o.stderr);
     assert_eq!((r.a_txt(&a).as_str(), r.a_txt(&b).as_str()), ("one", "one"));

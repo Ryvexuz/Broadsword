@@ -606,8 +606,26 @@ pub(super) fn run_job_recorded(
                 if let Err(e) = save_record(&rec) {
                     spawn_err = Some(e);
                 }
-                if panic_hook && !pids.is_empty() {
-                    panic!("test hook: panic in job after its child started");
+                if !pids.is_empty() {
+                    match &panic_hook {
+                        PanicHook::Off => {}
+                        PanicHook::Immediate => {
+                            panic!("test hook: panic in job after its child started");
+                        }
+                        PanicHook::WaitFile(ready) => {
+                            let deadline = Instant::now() + Duration::from_secs(30);
+                            while !ready.is_file() && Instant::now() < deadline {
+                                if pids
+                                    .iter()
+                                    .all(|&p| matches!(sys::process_state(p), sys::ProcState::Gone))
+                                {
+                                    break;
+                                }
+                                std::thread::sleep(Duration::from_millis(5));
+                            }
+                            panic!("test hook: panic in job after its child started");
+                        }
+                    }
                 }
             };
             let mut py: Option<PyTests> = None;
