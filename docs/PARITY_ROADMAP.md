@@ -145,13 +145,13 @@ Only work that has started. Update this list when a job lands or a new one start
 | GPU renderer: lighting quality, glTF and the Khronos comparison | 1 | game part merged; [first blind review](nodes/2.5.md#blind-picture-review-2026-12-24) 3.5 to 4.5 of 10; lamp shadows and soft shadows built, comparison pictures next |
 | A game from levels, own models, sounds and Luau scripts, with menus, saves and packages | 2 | merged, works on Linux ([limits](nodes/4.1.md#version-2-levels-2026-12-24)) |
 | Multiplayer: server, prediction, replication, scripts | 2 | built, being finished and reviewed |
-| Animated characters in the game | 2 | state machines and blend spaces run in levels and scripts, with clips from other files; shape keys and foot placement next |
+| Animated characters in the game | 2 | state machines and blend spaces run in levels and scripts, with clips from other files, shapes that scripts or clips change, and feet that stand on steps and slopes; an editor for the graphs with a live figure is being tested |
 | Physics: walking, moving platforms, breakable objects | 2 | walking and platforms merged; breakable objects done as a library, a pile of 10,000 pieces is still too slow; then levels and scripts |
 | Finding the way: navigation for game characters | 2 | library done, as fast as Recast/Detour on the same map; being connected to levels and scripts |
 | Particle effects from files, in levels, scripts and multiplayer | 2 | simulation done, 100,000 particles in about 3 ms on one core; drawing them being finished in the renderer |
 | Large worlds loaded in parts, with sleep and saves | 2 | built on a branch, being joined with sound and effects |
 | Game sound: events, interactive music, rooms, muffling behind walls | 2 | works in levels, scripts and the editor's settings, on a branch; editor for sound banks missing |
-| Menus and displays inside games | 2 | layouts, controls, own fonts, mouse, keyboard and gamepad, from scripts, on a branch; an editor for them is missing |
+| Menus and displays inside games | 2 | layouts, controls, own fonts, mouse, keyboard and gamepad, from scripts, on a branch; games can hold the mouse for looking around (not tried in a real window on Windows); an editor for them is missing |
 | Level editor with the real picture, and the game running inside it | 3 | works as `forge-studio`, tested on Linux without a look at the window by a person |
 | Project catalogue: search, where-used, labels, safe moves | 3 | merged, [measured on 100,000 files](nodes/5.1.md); its Studio screen is still to be built |
 | Interface toolkit: egui chosen after [measuring it](nodes/1.5.md#toolkit-for-parity-egui-measured-2026-12-24) | 4 | look, fonts, controls and recovery after a graphics card reset done; windows that dock and tear off, big lists and picture grids built, being tested |
