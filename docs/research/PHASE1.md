@@ -32,7 +32,7 @@ that says "async" costs us its full time. BC textures, subgroups and 64-bit atom
 | Hidden parts | None on the GPU | Missing; two-phase is right |
 | Detail of models | LODs, clusters for large models | Right but unfinished |
 | Textures | All uncompressed | **Wrong** |
-| Plants | Rules, LOD, impostors, wind | Right but unfinished: no light through leaves |
+| Plants | Rules, LOD, impostors, wind | Right but unfinished: too dear, light through leaves needs checking |
 | Tone and exposure | Fixed exposure, Khronos Neutral | **Wrong for games** |
 
 ## 1. Bounced light
@@ -219,12 +219,13 @@ glowing things at night as BeamNG does. For local exposure start with
 
 | Rank | Method | Who uses it | Quality | Cost | Fits | Work |
 |---|---|---|---|---|---|---|
-| 1 | **LOD + impostors + rules (ours), with light through leaves and tested alpha** | Most open worlds | Good | Ours 32 ms for the wood; goal 16 | Yes | M |
+| 1 | **LOD + impostors + rules (ours), with light through leaves (exists) and tested alpha** | Most open worlds | Good | Ours 32 ms for the wood; goal 16 | Yes | M |
 | 2 | Grass blades made on the GPU | Ghost of Tsushima, about 83,000 blades in 2.5 ms on PS4, from second-hand accounts ([talk page](https://gdcvault.com/play/1027033/Advanced-Graphics-Summit-Procedural-Grass)) | Best grass | See left | Yes, by compute and indirect draws | M |
 | 3 | Nanite foliage: voxels far away | Unreal, experimental ([docs](https://dev.epicgames.com/documentation/unreal-engine/nanite-foliage)) | Best far woods | High | Not on our card | L |
 
-**Ours is number 1, unfinished.** Order: (1) light through leaves: a wrapped back-light term with a thickness map,
-some shader lines ([Filament's notes](https://google.github.io/filament/Filament.md.html)); (2) draw the depth pass
+**Ours is number 1, unfinished.** *Corrected:* light through leaves is already in the renderer and in the wood's
+models; the fault in the review came from where the light stood. So first look at the wood with the sun behind the
+leaves, beside the path tracer. Order: (1) that test, no new code; (2) draw the depth pass
 front to back and shade only equal depth; (3) kept shadows (section 3) for trees; (4) blades by compute for the
 near ring. Alpha to coverage goes away with four samples, so use hashed alpha with temporal smoothing. **Sure:** high.
 
@@ -269,7 +270,7 @@ Four samples with the Forward+ path are fine up to 4× on AMD ([guide](https://g
 ## Order I would build in
 
 1. BC textures. 2. Exposure and tone. 3. Temporal step at 2 ms. 4. Kept sun shadows. 5. Reflection probes.
-6. Light through leaves, bent normals. 7. Two-phase hiding. 8. Sky, then froxel fog (it needs the sky's light).
+6. Bent normals; a test of leaves against the light. 7. Two-phase hiding. 8. Sky, then froxel fog (it needs the sky's light).
 9. Water. 10. Compute particles and grass.
 
 **What would change my mind overall:** a decision that ray hardware is required; wgpu getting a second queue; or

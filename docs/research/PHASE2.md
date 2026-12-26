@@ -181,8 +181,8 @@ hotspot. **Sure:** high for 1, medium for iroh under game load: measure added de
 
 | Rank | Method | Quality | Cost | Work |
 |---|---|---|---|---|
-| 1 | **Own navigation mesh (ours)** | As Recast by our own measure, crowds faster | – | keep |
-| 2 | [Recast/Detour](https://github.com/recastnavigation/recastnavigation), zlib | The standard, tested for 15 years | Same | Use it as a **test**: same maps, compare paths |
+| 1 | **Recast for the mesh, own code for the rest (ours)**: [`rerecast`](https://docs.rs/crate/rerecast/latest), a Rust port of Recast, builds each tile | As Recast, crowds faster by our own measure | – | keep |
+| 2 | [Recast/Detour](https://github.com/recastnavigation/recastnavigation) itself, C++, zlib | The original | Same | Use it as a **test**: same maps, compare paths |
 | 3 | Flow fields | Hundreds with one goal | One field per goal | M, for crowds later |
 
 For dense crowds: [RVO2](https://github.com/snape/RVO2), Apache-2.0, active. **Trap:** islands that connect
