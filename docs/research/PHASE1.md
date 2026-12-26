@@ -220,7 +220,7 @@ glowing things at night as BeamNG does. For local exposure start with
 | Rank | Method | Who uses it | Quality | Cost | Fits | Work |
 |---|---|---|---|---|---|---|
 | 1 | **LOD + impostors + rules (ours), with light through leaves (exists) and tested alpha** | Most open worlds | Good | Ours 32 ms for the wood; goal 16 | Yes | M |
-| 2 | Grass blades made on the GPU | Ghost of Tsushima, about 83,000 blades in 2.5 ms on PS4, from second-hand accounts ([talk page](https://gdcvault.com/play/1027033/Advanced-Graphics-Summit-Procedural-Grass)) | Best grass | See left | Yes, by compute and indirect draws | M |
+| 2 | Grass blades made on the GPU | Ghost of Tsushima, about 83,000 blades in 2.5 ms on PS4, from second-hand accounts ([talk page](https://gdcvault.com/play/1027214)) | Best grass | See left | Yes, by compute and indirect draws | M |
 | 3 | Nanite foliage: voxels far away | Unreal, experimental ([docs](https://dev.epicgames.com/documentation/unreal-engine/nanite-foliage)) | Best far woods | High | Not on our card | L |
 
 **Ours is number 1, unfinished.** *Corrected:* light through leaves is already in the renderer and in the wood's
