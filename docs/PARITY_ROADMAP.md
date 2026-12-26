@@ -142,7 +142,7 @@ Only work that has started. Update this list when a job lands or a new one start
 
 | Job | Phase | State on 2026-12-25 |
 | --- | --- | --- |
-| GPU renderer: lighting quality, glTF and the Khronos comparison | 1 | game part merged; [first blind review](nodes/2.5.md#blind-picture-review-2026-12-24) 3.5 to 4.5 of 10; lamp shadows and soft shadows built, comparison pictures next |
+| GPU renderer: lighting quality, glTF and the Khronos comparison | 1 | game part merged; [second blind review](nodes/2.5.md#second-blind-picture-review-2026-12-25) 3.5 to 5.5 of 10; shading in corners and under things done on a branch; now: things that glow light what is around them, then glowing air and bright colours |
 | A game from levels, own models, sounds and Luau scripts, with menus, saves and packages | 2 | merged, works on Linux ([limits](nodes/4.1.md#version-2-levels-2026-12-24)) |
 | Second, different game from files and scripts only, by a helper who did not build the engine | 2 | finished: Foundry, played through without a window (`--rehearse`) alone and with several players; nobody has played it by hand yet. It listed what the engine lacked; pausing, slow time, playing together from a menu, lights and visibility from scripts and more were added since |
 | Multiplayer: server, prediction, replication, scripts | 2 | built, being finished and reviewed; crates and balls that a player pushes move at once and not after the way to the server and back; cars answer their driver at once, and drivers see each other within 2 to 28 cm of where they are at the server with 100 ms of delay; only tried on one computer |
@@ -162,9 +162,9 @@ Only work that has started. Update this list when a job lands or a new one start
 | Level editor with the real picture, and the game running inside it | 3 | works as `forge-studio`, tested on Linux without a look at the window by a person |
 | Game scripts checked and written in the level editor, with completion and marked mistakes | 3 | done on the candidate: Luau's own type checker finds mistakes before anybody plays (21 scripts in about 0.1 s), in an editor beside the level; stopping a script at a line and looking at its values, and searching all scripts, are done on a branch |
 | Light that bounces from surface to surface, without preparing anything | 1 | done on the candidate: follows lamps, sun and doors as they move; 3.9 of 255 off a path tracer in a room with windows, 121 without it; costs 2.4 to 6.5 ms on a Radeon 740M in 1080p; missing: figures that block it |
-| Mirrors: what stands around in smooth surfaces | 1 | built, being tested: wet floors, polished metal and glass show the lamps and walls that are in the picture, within 1.2 % of an exact mirror; costs 1.4 ms on a Radeon 740M, 5.7 ms with a wet floor over half of the picture; missing: what is outside the picture, softer edges on rougher surfaces |
-| Detail chosen for parts of very large models, and nothing drawn that is hidden | 1 | started |
-| Simpler versions of every model, made while it loads | 1 | done on the candidate: a field of 2,500 machines draws 1.9 instead of 10.7 million triangles, 19.9 instead of 24.2 ms; missing: detail chosen for parts of very large models |
+| Mirrors: what stands around in smooth surfaces | 1 | done on the candidate: wet floors, polished metal and glass show the lamps and walls that are in the picture, within 1.2 % of an exact mirror; costs 1.4 ms on a Radeon 740M, 5.7 ms with a wet floor over half of the picture; missing: what is outside the picture, softer edges on rougher surfaces |
+| Detail chosen for parts of very large models, and nothing drawn that is hidden | 1 | first half done on the candidate: between three cliffs of 2 million triangles each the picture takes 16.0 instead of 26.8 ms on a Radeon 740M; a model of 2 million takes 3 to 4 s to load; missing: leaving out what is hidden, and loading models in parts |
+| Simpler versions of every model, made while it loads | 1 | done on the candidate: a field of 2,500 machines draws 1.9 instead of 10.7 million triangles, 19.9 instead of 24.2 ms |
 | Materials made by joining nodes | 1 | built with an editor, being tested |
 | Fewer pixels drawn and more shown: upscaling over time | 1 | started |
 | Paths for things to follow, then water | 2 | started |
