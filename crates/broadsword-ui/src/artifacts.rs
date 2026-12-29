@@ -107,6 +107,13 @@ fn search(root: &Path) -> Vec<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
+fn process_uid() -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    static UID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *UID.get_or_init(|| fs::metadata("/proc/self").ok().map(|m| m.uid()))
+}
+
+#[cfg(target_os = "linux")]
 fn executable(path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     let Ok(meta) = path.symlink_metadata() else {
@@ -115,7 +122,7 @@ fn executable(path: &Path) -> bool {
     if !meta.is_file()
         || meta.mode() & 0o111 == 0
         || meta.mode() & 0o6002 != 0
-        || !home().metadata().is_ok_and(|m| m.uid() == meta.uid())
+        || process_uid() != Some(meta.uid())
         || !path.canonicalize().is_ok_and(|p| p == path)
     {
         return false;

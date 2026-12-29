@@ -4,7 +4,7 @@ use std::io::{self, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -64,14 +64,24 @@ struct Output {
 fn capture(
     mut reader: impl Read + Send + 'static,
     limit: usize,
+    wake: Arc<(Mutex<(usize, u64)>, Condvar)>,
 ) -> thread::JoinHandle<io::Result<String>> {
     thread::spawn(move || {
         let mut bytes = Vec::new();
-        reader.by_ref().take(limit as u64).read_to_end(&mut bytes)?;
-        if io::copy(&mut reader, &mut io::sink())? > 0 {
-            bytes.extend_from_slice(b"\n[output truncated]");
+        let res = (|| -> io::Result<String> {
+            reader.by_ref().take(limit as u64).read_to_end(&mut bytes)?;
+            if io::copy(&mut reader, &mut io::sink())? > 0 {
+                bytes.extend_from_slice(b"\n[output truncated]");
+            }
+            Ok(String::from_utf8_lossy(&bytes).into_owned())
+        })();
+        {
+            let mut st = wake.0.lock().unwrap_or_else(|e| e.into_inner());
+            st.0 = st.0.saturating_sub(1);
+            st.1 = st.1.wrapping_add(1);
         }
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
+        wake.1.notify_one();
+        res
     })
 }
 
@@ -92,9 +102,13 @@ fn run(cmd: &mut Command, seconds: u64, limit: usize, input: Option<&str>) -> io
             return Err(e);
         }
     }
-    let out = capture(child.stdout.take().unwrap(), limit);
-    let err = capture(child.stderr.take().unwrap(), limit);
+    let wake = Arc::new((Mutex::new((2usize, 0u64)), Condvar::new()));
+    let out = capture(child.stdout.take().unwrap(), limit, Arc::clone(&wake));
+    let err = capture(child.stderr.take().unwrap(), limit, Arc::clone(&wake));
     let start = Instant::now();
+    let timeout = Duration::from_secs(seconds);
+    let mut seen_gen = 0u64;
+    let mut eof_short_polls: u8 = 0;
     loop {
         if let Some(exit) = child.try_wait()? {
             return Ok(Output {
@@ -107,12 +121,31 @@ fn run(cmd: &mut Command, seconds: u64, limit: usize, input: Option<&str>) -> io
                     .map_err(|_| io::Error::other("stderr reader"))??,
             });
         }
-        if start.elapsed() > Duration::from_secs(seconds) {
+        let elapsed = start.elapsed();
+        if elapsed > timeout {
             let _ = child.kill();
             let _ = child.wait();
             return Err(io::Error::new(io::ErrorKind::TimedOut, "command timed out"));
         }
-        thread::sleep(Duration::from_millis(15));
+        let remaining = timeout.saturating_sub(elapsed).max(Duration::from_millis(1));
+        let st = wake.0.lock().unwrap_or_else(|e| e.into_inner());
+        if st.1 != seen_gen {
+            seen_gen = st.1;
+            continue;
+        }
+        let step = if st.0 == 0 && eof_short_polls < 4 {
+            eof_short_polls += 1;
+            Duration::from_millis(1)
+        } else if st.0 == 0 {
+            Duration::from_millis(15)
+        } else {
+            Duration::from_millis(50)
+        };
+        let (guard, _) = wake
+            .1
+            .wait_timeout(st, step.min(remaining))
+            .unwrap_or_else(|e| e.into_inner());
+        seen_gen = guard.1;
     }
 }
 
