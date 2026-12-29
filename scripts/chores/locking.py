@@ -3,21 +3,20 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import json
 import os
 from pathlib import Path
 import shlex
 import subprocess
 import sys
-import tempfile
 import time
 
-from ._common import (Chore, ChoreResult, LOCK, LOCK_CONFLICT, LOCK_FD, LOCK_ID, LOG_HELP, Location,
-                      PATH_HELP, WAIT_HELP, LockTimeout, Run, acquire, cli_exit_code, diagnostic, header,
-                      done, inherited_lock, local_lock_file, lock_id, lock_wait_limit, resume_hint)
-from ._jobs import DETACH_AFTER_HELP, DETACH_HELP, launch
-from .usage import LIVE_TARGET, append_live
+from ._common import (Chore, ChoreResult, DETACH_AFTER_HELP, DETACH_HELP, LOCK, LOCK_CONFLICT, LOCK_FD,
+                      LOCK_ID, LOG_HELP, Location, PATH_HELP, WAIT_HELP, LockTimeout, Run, acquire,
+                      cli_exit_code, diagnostic, header, done, inherited_lock, local_lock_file, lock_id,
+                      lock_wait_limit, resume_hint)
+from ._live import LIVE_TARGET, append_live
 
 OPTIONS = dict(lock_path=PATH_HELP, target=LIVE_TARGET, log_dir=LOG_HELP, lock_wait_s=WAIT_HELP)
 OUTPUT = ("Phase count and final exit_code. Key lines show timings or the first failure. "
@@ -43,6 +42,35 @@ def _available() -> float | None:
     return None
 
 
+@contextmanager
+def _temp_lock_dir():
+    base = Path(os.environ.get("TMPDIR") or os.environ.get("TEMP") or os.environ.get("TMP") or "/tmp")
+    base.mkdir(parents=True, exist_ok=True)
+    while True:
+        path = base / f"bs-lock-{os.getpid()}-{os.urandom(4).hex()}"
+        try:
+            os.mkdir(path, 0o700)
+            break
+        except FileExistsError:
+            continue
+    try:
+        yield str(path)
+    finally:
+        try:
+            for entry in os.scandir(path):
+                if entry.is_dir(follow_symlinks=False):
+                    import shutil
+                    shutil.rmtree(path, ignore_errors=True)
+                    return
+                try:
+                    os.unlink(entry.path)
+                except OSError:
+                    pass
+            os.rmdir(path)
+        except OSError:
+            pass
+
+
 def phase(run: Run, label: str, argv: Sequence[str], lock_path: Location | None,
           target: Location | None, name: str, lock_wait_s: float | None = None, *,
           cargo_environment: dict[str, str] | None = None) -> int:
@@ -63,7 +91,7 @@ def phase(run: Run, label: str, argv: Sequence[str], lock_path: Location | None,
                 path.parent.mkdir(parents=True, exist_ok=True)
                 state = inherited_lock(path)
                 fd = state.fd
-                inner = stack.enter_context(tempfile.TemporaryDirectory())
+                inner = stack.enter_context(_temp_lock_dir())
                 env["BROADSWORD_HEAVY_LOCK"] = str(Path(inner) / "native.lock")
                 if not state.inherited:
                     lock = stack.enter_context(local_lock_file(path))
@@ -160,6 +188,7 @@ def bs_lock(label: str, command: Sequence[str], *, lock_path: Location = LOCK,
     The default waits forever. --lock-wait-s or BS_LOCK_WAIT_S gives up with
     exit 125 and says how to proceed, with a wait_for resume line."""
     if detach:
+        from ._jobs import launch
         return launch("lock", "scripts.chores.locking",
                       detach_args(lock_path, target, lock_wait_s, [label, "--", *command]),
                       logs=log_dir, lock_path=lock_path)

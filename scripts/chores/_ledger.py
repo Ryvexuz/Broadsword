@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -19,6 +18,7 @@ ARCHIVE = {"Claude": ("opus", "opus", "claude -p"),
 
 
 def source_hash(path: Path) -> str:
+    import hashlib
     with path.open("rb") as src:
         return hashlib.file_digest(src, "sha256").hexdigest()
 

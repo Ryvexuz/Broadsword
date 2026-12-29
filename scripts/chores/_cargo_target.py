@@ -6,7 +6,6 @@ import hashlib
 import os
 from pathlib import Path, PurePath, PureWindowsPath
 import re
-import tempfile
 
 from ._common import Location, Run
 
@@ -84,20 +83,28 @@ def claim_target(worktree: Location, target: str | None, args: Sequence[str] = (
     folder = start / target
     record = folder / OWNER_FILE
     try:
-        folder.mkdir(parents=True, exist_ok=True)
-        # Write under a private name first, so a reader never sees half a path.
-        with tempfile.NamedTemporaryFile("w", dir=folder, prefix=OWNER_FILE + "-", encoding="utf-8",
-                                         delete=False) as f:
-            f.write(f"{root}\n")
-        try:
-            os.link(f.name, record)
-            return None
-        except FileExistsError:
-            owner = record.read_text(encoding="utf-8").strip()
-        finally:
-            os.unlink(f.name)
+        owner = record.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        owner = None
     except OSError as exc:
         return f"cannot record which checkout uses {folder}: {exc}"
+    if owner is None:
+        import tempfile
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            # Write under a private name first, so a reader never sees half a path.
+            with tempfile.NamedTemporaryFile("w", dir=folder, prefix=OWNER_FILE + "-", encoding="utf-8",
+                                             delete=False) as f:
+                f.write(f"{root}\n")
+            try:
+                os.link(f.name, record)
+                return None
+            except FileExistsError:
+                owner = record.read_text(encoding="utf-8").strip()
+            finally:
+                os.unlink(f.name)
+        except OSError as exc:
+            return f"cannot record which checkout uses {folder}: {exc}"
     if owner and Path(owner) == root:
         return None
     return (f"{folder} holds builds of {owner or 'an unknown checkout'}, not {root}. Cargo could run the wrong "
