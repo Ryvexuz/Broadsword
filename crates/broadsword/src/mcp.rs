@@ -32,9 +32,9 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Protocol versions this server speaks, oldest first. The last one is the newest. (From the author's
@@ -242,21 +242,28 @@ fn initialize(params: Option<&J>) -> Result<J, String> {
 }
 
 /// `tools/list`: the same registry `broadsword tools --json` prints (one function, `tools::registry_json`),
-/// wrapped as `{"tools": [...]}`. Parsed and re-serialised so it fits on one line. For a protocol version older than
+/// wrapped as `{"tools": [...]}`. Parsed once per protocol shape and cached. For a protocol version older than
 /// `STRUCTURED_FROM` the `outputSchema` member is left out of every tool.
 fn tools_list(structured: bool) -> J {
-    let mut tools =
-        json::parse(&tools::registry_json()).expect("registry_json is always valid JSON (tested)");
-    if !structured {
-        if let J::Arr(items) = &mut tools {
-            for t in items {
-                if let J::Obj(members) = t {
-                    members.retain(|(k, _)| k != "outputSchema");
+    static STRUCTURED: OnceLock<J> = OnceLock::new();
+    static LEGACY: OnceLock<J> = OnceLock::new();
+    let cache = if structured { &STRUCTURED } else { &LEGACY };
+    cache
+        .get_or_init(|| {
+            let mut tools = json::parse(&tools::registry_json())
+                .expect("registry_json is always valid JSON (tested)");
+            if !structured {
+                if let J::Arr(items) = &mut tools {
+                    for t in items {
+                        if let J::Obj(members) = t {
+                            members.retain(|(k, _)| k != "outputSchema");
+                        }
+                    }
                 }
             }
-        }
-    }
-    obj(vec![("tools", tools)])
+            obj(vec![("tools", tools)])
+        })
+        .clone()
 }
 
 // ---- tools/call: checking the request ----------------------------------------------------
@@ -433,7 +440,12 @@ impl Tail {
     }
 }
 
-fn pump(mut src: impl Read, tail: Arc<Mutex<Tail>>) {
+fn pump(
+    mut src: impl Read,
+    tail: Arc<Mutex<Tail>>,
+    open_pipes: Arc<AtomicUsize>,
+    on_eof: Option<Arc<dyn Fn() + Send + Sync>>,
+) {
     let mut chunk = [0u8; 8192];
     loop {
         match src.read(&mut chunk) {
@@ -444,6 +456,10 @@ fn pump(mut src: impl Read, tail: Arc<Mutex<Tail>>) {
                 }
             }
         }
+    }
+    open_pipes.fetch_sub(1, Ordering::AcqRel);
+    if let Some(cb) = on_eof {
+        cb();
     }
 }
 
@@ -689,9 +705,46 @@ fn read_line(r: &mut impl BufRead, buf: &mut Vec<u8>) -> io::Result<Result<Optio
     Ok(Err(()))
 }
 
-/// Read `input` on its own thread, one event per line, through a bounded channel.
-fn spawn_reader(mut input: impl BufRead + Send + 'static) -> Receiver<Event> {
-    let (tx, rx) = mpsc::sync_channel(READER_CAPACITY);
+struct ReaderGate {
+    in_flight: Mutex<usize>,
+    cvar: Condvar,
+}
+
+impl ReaderGate {
+    fn new() -> Self {
+        Self {
+            in_flight: Mutex::new(0),
+            cvar: Condvar::new(),
+        }
+    }
+
+    fn acquire(&self) {
+        let mut n = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        while *n >= READER_CAPACITY {
+            n = self.cvar.wait(n).unwrap_or_else(|e| e.into_inner());
+        }
+        *n += 1;
+    }
+
+    fn release(&self) {
+        let mut n = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        *n = n.saturating_sub(1);
+        self.cvar.notify_one();
+    }
+}
+
+enum ServerMsg {
+    Input(Event),
+    ReadOnly(ReadOnlyDone),
+    ChildWake,
+}
+
+/// Read `input` on its own thread, one event per line, through the unified server channel with `READER_CAPACITY` backpressure.
+fn spawn_reader(
+    mut input: impl BufRead + Send + 'static,
+    tx: Sender<ServerMsg>,
+    gate: Arc<ReaderGate>,
+) {
     std::thread::spawn(move || {
         let mut buf = Vec::new();
         loop {
@@ -702,12 +755,12 @@ fn spawn_reader(mut input: impl BufRead + Send + 'static) -> Receiver<Event> {
                 Err(e) => Event::ReadError(e.to_string()),
             };
             let last = matches!(ev, Event::Eof | Event::ReadError(_));
-            if tx.send(ev).is_err() || last {
+            gate.acquire();
+            if tx.send(ServerMsg::Input(ev)).is_err() || last {
                 break;
             }
         }
     });
-    rx
 }
 
 enum Flow {
@@ -715,11 +768,16 @@ enum Flow {
     Stop,
 }
 
+struct RoWake {
+    cancel: bool,
+    gone: bool,
+    gen: u64,
+}
+
 struct ReadOnlySlot {
     id: J,
     tool_name: &'static str,
-    cancel: Arc<AtomicBool>,
-    gone: Arc<AtomicBool>,
+    wake: Arc<(Mutex<RoWake>, Condvar)>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -736,7 +794,8 @@ fn execute_child(
     p: &Prepared,
     cfg: &Config,
     exe: &std::path::Path,
-    mut step: impl FnMut() -> Side,
+    on_pipe_eof: Option<Arc<dyn Fn() + Send + Sync>>,
+    mut step: impl FnMut(Duration) -> Side,
 ) -> Result<(Ran, Secrets), String> {
     let mut cmd = Command::new(exe);
     cmd.args(&p.args)
@@ -745,37 +804,49 @@ fn execute_child(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     scrub::apply(&mut cmd, cfg); // the tool child gets the scrubbed environment (scrub.rs), never the server's own
+    let secrets = scrub::secrets(cfg);
     #[cfg(windows)]
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     #[cfg(not(windows))]
     const CREATE_NO_WINDOW: u32 = 0;
-    let (mut child, group) = sys::group::spawn_contained(
-        &mut cmd,
-        CREATE_NO_WINDOW,
-        &format!(
-            "cannot start `{} {}`",
-            exe.display(),
-            scrub::secrets(cfg).redact_args(&p.args).join(" ")
-        ),
-    )?;
+    let (mut child, group) = sys::group::spawn_contained(&mut cmd, CREATE_NO_WINDOW, "cannot start tool")
+        .map_err(|e| {
+            if let Some(rest) = e.strip_prefix("cannot start tool") {
+                format!(
+                    "cannot start `{} {}`{rest}",
+                    exe.display(),
+                    secrets.redact_args(&p.args).join(" ")
+                )
+            } else {
+                e
+            }
+        })?;
     let cap = (cfg.mcp_output_max_kb as usize).saturating_mul(1024);
     let (out_tail, err_tail) = (
         Arc::new(Mutex::new(Tail::new(cap))),
         Arc::new(Mutex::new(Tail::new(cap))),
     );
+    let pipe_count = usize::from(child.stdout.is_some()) + usize::from(child.stderr.is_some());
+    let open_pipes = Arc::new(AtomicUsize::new(pipe_count));
     let t_out = child.stdout.take().map(|s| {
         let t = Arc::clone(&out_tail);
-        std::thread::spawn(move || pump(s, t))
+        let pipes = Arc::clone(&open_pipes);
+        let cb = on_pipe_eof.clone();
+        std::thread::spawn(move || pump(s, t, pipes, cb))
     });
     let t_err = child.stderr.take().map(|s| {
         let t = Arc::clone(&err_tail);
-        std::thread::spawn(move || pump(s, t))
+        let pipes = Arc::clone(&open_pipes);
+        let cb = on_pipe_eof;
+        std::thread::spawn(move || pump(s, t, pipes, cb))
     });
     let readers_done = || {
-        t_out.as_ref().is_none_or(|t| t.is_finished())
+        open_pipes.load(Ordering::Acquire) == 0
+            && t_out.as_ref().is_none_or(|t| t.is_finished())
             && t_err.as_ref().is_none_or(|t| t.is_finished())
     };
     let mut exited: Option<(Option<i32>, Instant)> = None;
+    let mut eof_short_polls: u8 = 0;
     let kill = |child: &mut std::process::Child| {
         // The tool starts cargo, rustc and shells: kill via the Windows Job Object first, then tree-kill backstop.
         if let Some(g) = &group {
@@ -785,7 +856,6 @@ fn execute_child(
         let _ = child.kill();
         let _ = child.wait();
     };
-    let secrets = scrub::secrets(cfg);
     loop {
         if exited.is_none() {
             match child.try_wait() {
@@ -802,7 +872,15 @@ fn execute_child(
                 break;
             }
         }
-        match step() {
+        // When both output pipes already hit EOF, the child is almost certainly finishing exit_notify;
+        // use brief 1ms waits a few times before falling back to TICK so fast tools finish without a 20ms stall.
+        let wait = if open_pipes.load(Ordering::Acquire) == 0 && eof_short_polls < 4 {
+            eof_short_polls += 1;
+            Duration::from_millis(1)
+        } else {
+            TICK
+        };
+        match step(wait) {
             Side::Nothing => {}
             Side::Cancel => {
                 kill(&mut child);
@@ -834,10 +912,11 @@ struct Server<'a, W: Write> {
     out: W,
     log: &'a mut Log,
     ctx: &'a Ctx,
-    rx: Receiver<Event>,
+    msg_tx: Sender<ServerMsg>,
+    msg_rx: Receiver<ServerMsg>,
+    reader_gate: Arc<ReaderGate>,
+    unread_inputs: VecDeque<Event>,
     pending: VecDeque<(Option<J>, Event)>,
-    ro_tx: Sender<ReadOnlyDone>,
-    ro_rx: Receiver<ReadOnlyDone>,
     ro_slot: Option<ReadOnlySlot>,
     ro_queue: VecDeque<(J, Prepared)>,
     eof: bool,
@@ -845,16 +924,23 @@ struct Server<'a, W: Write> {
 }
 
 impl<'a, W: Write> Server<'a, W> {
-    fn new(out: W, log: &'a mut Log, ctx: &'a Ctx, rx: Receiver<Event>) -> Self {
-        let (ro_tx, ro_rx) = mpsc::channel();
+    fn new(
+        out: W,
+        log: &'a mut Log,
+        ctx: &'a Ctx,
+        msg_tx: Sender<ServerMsg>,
+        msg_rx: Receiver<ServerMsg>,
+        reader_gate: Arc<ReaderGate>,
+    ) -> Self {
         Self {
             out,
             log,
             ctx,
-            rx,
+            msg_tx,
+            msg_rx,
+            reader_gate,
+            unread_inputs: VecDeque::new(),
             pending: VecDeque::new(),
-            ro_tx,
-            ro_rx,
             ro_slot: None,
             ro_queue: VecDeque::new(),
             eof: false,
@@ -877,7 +963,11 @@ impl<'a, W: Write> Server<'a, W> {
     fn shutdown_ro(&mut self) {
         self.ro_queue.clear();
         if let Some(mut slot) = self.ro_slot.take() {
-            slot.gone.store(true, Ordering::Release);
+            {
+                let mut w = slot.wake.0.lock().unwrap_or_else(|e| e.into_inner());
+                w.gone = true;
+            }
+            slot.wake.1.notify_one();
             if let Some(h) = slot.handle.take() {
                 let _ = h.join();
             }
@@ -891,11 +981,22 @@ impl<'a, W: Write> Server<'a, W> {
             let _ = self.send(&result(&id, tool_error(m)));
             return;
         };
-        let cancel = Arc::new(AtomicBool::new(false));
-        let gone = Arc::new(AtomicBool::new(false));
-        let c_flag = Arc::clone(&cancel);
-        let g_flag = Arc::clone(&gone);
-        let tx = self.ro_tx.clone();
+        let wake = Arc::new((
+            Mutex::new(RoWake {
+                cancel: false,
+                gone: false,
+                gen: 0,
+            }),
+            Condvar::new(),
+        ));
+        let w_step = Arc::clone(&wake);
+        let w_eof = Arc::clone(&wake);
+        let on_eof: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            let mut g = w_eof.0.lock().unwrap_or_else(|e| e.into_inner());
+            g.gen = g.gen.wrapping_add(1);
+            w_eof.1.notify_one();
+        });
+        let tx = self.msg_tx.clone();
         let structured = self.sess.structured();
         let cap_kb = cfg.mcp_output_max_kb;
         let tool_name = p.tool.name;
@@ -904,13 +1005,30 @@ impl<'a, W: Write> Server<'a, W> {
             "tools/call {tool_name} dispatched to concurrent read-only worker"
         ));
         let handle = std::thread::spawn(move || {
-            let res = execute_child(&p, &cfg, &exe, || {
-                if g_flag.load(Ordering::Acquire) {
+            let mut seen_gen = 0u64;
+            let res = execute_child(&p, &cfg, &exe, Some(on_eof), |wait| {
+                let mut g = w_step.0.lock().unwrap_or_else(|e| e.into_inner());
+                if g.gone {
+                    return Side::Gone;
+                }
+                if g.cancel {
+                    return Side::Cancel;
+                }
+                if g.gen != seen_gen {
+                    seen_gen = g.gen;
+                    return Side::Nothing;
+                }
+                let (guard, _) = w_step
+                    .1
+                    .wait_timeout(g, wait)
+                    .unwrap_or_else(|e| e.into_inner());
+                g = guard;
+                seen_gen = g.gen;
+                if g.gone {
                     Side::Gone
-                } else if c_flag.load(Ordering::Acquire) {
+                } else if g.cancel {
                     Side::Cancel
                 } else {
-                    std::thread::sleep(TICK);
                     Side::Nothing
                 }
             });
@@ -918,20 +1036,19 @@ impl<'a, W: Write> Server<'a, W> {
                 Ok((ran, sec)) => (Some(sec), Ok(ran)),
                 Err(e) => (None, Err(e)),
             };
-            let _ = tx.send(ReadOnlyDone {
+            let _ = tx.send(ServerMsg::ReadOnly(ReadOnlyDone {
                 id,
                 tool_name,
                 structured,
                 cap_kb,
                 secrets,
                 outcome,
-            });
+            }));
         });
         self.ro_slot = Some(ReadOnlySlot {
             id: slot_id,
             tool_name,
-            cancel,
-            gone,
+            wake,
             handle: Some(handle),
         });
     }
@@ -955,7 +1072,8 @@ impl<'a, W: Write> Server<'a, W> {
             }
             // The worker may have finished just before it observed the flag.
             // The connection accepted cancellation before sending the result.
-            if slot.cancel.load(Ordering::Acquire) && !matches!(done.outcome, Ok(Ran::Cancelled)) {
+            let cancelled = slot.wake.0.lock().unwrap_or_else(|e| e.into_inner()).cancel;
+            if cancelled && !matches!(done.outcome, Ok(Ran::Cancelled)) {
                 self.log
                     .line("read-only cancellation accepted before reply: response suppressed");
                 return Flow::Continue;
@@ -997,19 +1115,14 @@ impl<'a, W: Write> Server<'a, W> {
         }
     }
 
-    fn drain_ro(&mut self) -> Flow {
-        while let Ok(done) = self.ro_rx.try_recv() {
-            if matches!(self.finish_ro_done(done), Flow::Stop) {
-                return Flow::Stop;
-            }
-        }
-        Flow::Continue
-    }
-
     fn cancel_ro_or_queued(&mut self, target: &J) -> bool {
         if let Some(slot) = &self.ro_slot {
             if same_id(&slot.id, target) {
-                slot.cancel.store(true, Ordering::Release);
+                {
+                    let mut w = slot.wake.0.lock().unwrap_or_else(|e| e.into_inner());
+                    w.cancel = true;
+                }
+                slot.wake.1.notify_one();
                 self.log.line(&format!(
                     "notifications/cancelled for concurrent read-only tools/call {}",
                     slot.tool_name
@@ -1149,7 +1262,13 @@ impl<'a, W: Write> Server<'a, W> {
         cfg: &Config,
         exe: &std::path::Path,
     ) -> Result<Ran, String> {
-        let (ran, secrets) = execute_child(p, cfg, exe, || self.poll_input(id))?;
+        let tx = self.msg_tx.clone();
+        let on_eof: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            let _ = tx.send(ServerMsg::ChildWake);
+        });
+        let (ran, secrets) = execute_child(p, cfg, exe, Some(on_eof), |wait| {
+            self.poll_input(id, wait)
+        })?;
         self.log.set_secrets(secrets);
         Ok(ran)
     }
@@ -1266,15 +1385,41 @@ impl<'a, W: Write> Server<'a, W> {
         Side::Nothing
     }
 
+    fn drain_ro(&mut self) -> Flow {
+        while let Ok(msg) = self.msg_rx.try_recv() {
+            match msg {
+                ServerMsg::ChildWake => {}
+                ServerMsg::ReadOnly(done) => {
+                    if matches!(self.finish_ro_done(done), Flow::Stop) {
+                        return Flow::Stop;
+                    }
+                }
+                ServerMsg::Input(ev) => self.unread_inputs.push_back(ev),
+            }
+        }
+        Flow::Continue
+    }
+
+    fn pop_unread_input(&mut self) -> Option<Event> {
+        let ev = self.unread_inputs.pop_front()?;
+        self.reader_gate.release();
+        Some(ev)
+    }
+
     /// Inspect at most one reader buffer before handing off queued work. This
     /// lets an already-buffered cancellation win without waiting on future
     /// messages or starving admitted calls under a continuous flood.
     fn handoff(&mut self, running: Option<&J>) -> Side {
+        if matches!(self.drain_ro(), Flow::Stop) {
+            return Side::Gone;
+        }
         if (running.is_none() && !self.pending.is_empty())
             || (self.ro_slot.is_none() && !self.ro_queue.is_empty())
         {
             for _ in 0..READER_CAPACITY {
-                let Ok(ev) = self.rx.try_recv() else { break };
+                let Some(ev) = self.pop_unread_input() else {
+                    break;
+                };
                 match self.admit(ev, running) {
                     Side::Nothing => {}
                     side => return side,
@@ -1289,20 +1434,24 @@ impl<'a, W: Write> Server<'a, W> {
         Side::Nothing
     }
 
-    fn poll_input(&mut self, running: &J) -> Side {
-        if matches!(self.drain_ro(), Flow::Stop) {
-            return Side::Gone;
-        }
+    fn poll_input(&mut self, running: &J, wait: Duration) -> Side {
         match self.handoff(Some(running)) {
             Side::Nothing => {}
             side => return side,
         }
-        if self.eof {
-            std::thread::sleep(TICK);
-            return Side::Nothing;
+        if let Some(ev) = self.pop_unread_input() {
+            return self.admit(ev, Some(running));
         }
-        match self.rx.recv_timeout(TICK) {
-            Ok(ev) => self.admit(ev, Some(running)),
+        match self.msg_rx.recv_timeout(wait) {
+            Ok(ServerMsg::ChildWake) => Side::Nothing,
+            Ok(ServerMsg::ReadOnly(done)) => match self.finish_ro_done(done) {
+                Flow::Continue => Side::Nothing,
+                Flow::Stop => Side::Gone,
+            },
+            Ok(ServerMsg::Input(ev)) => {
+                self.reader_gate.release();
+                self.admit(ev, Some(running))
+            }
             Err(RecvTimeoutError::Timeout) => Side::Nothing,
             Err(RecvTimeoutError::Disconnected) => {
                 self.eof = true;
@@ -1319,50 +1468,53 @@ pub fn serve(
     log: &mut Log,
     ctx: &Ctx,
 ) -> io::Result<()> {
-    let mut s = Server::new(output, log, ctx, spawn_reader(input));
+    let (msg_tx, msg_rx) = mpsc::channel();
+    let reader_gate = Arc::new(ReaderGate::new());
+    spawn_reader(input, msg_tx.clone(), Arc::clone(&reader_gate));
+    let mut s = Server::new(output, log, ctx, msg_tx, msg_rx, reader_gate);
     let res = loop {
-        if matches!(s.drain_ro(), Flow::Stop) {
-            break Ok(());
-        }
         if matches!(s.handoff(None), Side::Gone) {
             break Ok(());
         }
         let ev = match s.pending.pop_front() {
             Some((_, ev)) => ev,
-            None if s.eof => {
-                if s.ro_slot.is_none() && s.ro_queue.is_empty() {
-                    break Ok(());
-                }
-                match s.ro_rx.recv() {
-                    Ok(done) => {
-                        if matches!(s.finish_ro_done(done), Flow::Stop) {
+            None => {
+                if let Some(e) = s.pop_unread_input() {
+                    if s.ro_slot.is_some() {
+                        if matches!(s.admit(e, None), Side::Gone) {
                             break Ok(());
                         }
                         continue;
                     }
-                    Err(_) => break Ok(()),
+                    e
+                } else if s.eof && s.ro_slot.is_none() && s.ro_queue.is_empty() {
+                    break Ok(());
+                } else {
+                    match s.msg_rx.recv() {
+                        Ok(ServerMsg::ChildWake) => continue,
+                        Ok(ServerMsg::ReadOnly(done)) => {
+                            if matches!(s.finish_ro_done(done), Flow::Stop) {
+                                break Ok(());
+                            }
+                            continue;
+                        }
+                        Ok(ServerMsg::Input(e)) => {
+                            s.reader_gate.release();
+                            if s.ro_slot.is_some() {
+                                if matches!(s.admit(e, None), Side::Gone) {
+                                    break Ok(());
+                                }
+                                continue;
+                            }
+                            e
+                        }
+                        Err(_) => {
+                            s.eof = true;
+                            continue;
+                        }
+                    }
                 }
             }
-            None if s.ro_slot.is_some() => match s.rx.recv_timeout(TICK) {
-                Ok(e) => {
-                    if matches!(s.admit(e, None), Side::Gone) {
-                        break Ok(());
-                    }
-                    continue;
-                }
-                Err(RecvTimeoutError::Timeout) => continue,
-                Err(RecvTimeoutError::Disconnected) => {
-                    s.eof = true;
-                    continue;
-                }
-            },
-            None => match s.rx.recv() {
-                Ok(e) => e,
-                Err(_) => {
-                    s.eof = true;
-                    continue;
-                }
-            },
         };
         match s.process(ev) {
             Ok(Flow::Stop) => break Ok(()),
@@ -1998,8 +2150,8 @@ mod tests {
         .unwrap();
         let ctx = Ctx::new(Some(&cfg));
         let mut log = Log::none();
-        let (_tx, rx) = mpsc::channel();
-        let mut s = Server::new(Vec::new(), &mut log, &ctx, rx);
+        let (tx, rx) = mpsc::channel();
+        let mut s = Server::new(Vec::new(), &mut log, &ctx, tx, rx, Arc::new(ReaderGate::new()));
         // Between read-only workers the head is still reserved until handoff.
         s.ro_queue
             .push_back((J::Num("0".into()), prep(r#"{"name":"status"}"#).unwrap()));
@@ -2049,7 +2201,14 @@ mod tests {
     fn buffered_ping_flood_yields_after_one_reader_batch() {
         let (tx, rx) = mpsc::channel();
         let (mut log, ctx) = (Log::none(), Ctx::none());
-        let mut s = Server::new(Vec::new(), &mut log, &ctx, rx);
+        let mut s = Server::new(
+            Vec::new(),
+            &mut log,
+            &ctx,
+            tx.clone(),
+            rx,
+            Arc::new(ReaderGate::new()),
+        );
         let line = br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
         assert!(matches!(
             s.admit(Event::Line(line.to_vec()), None),
@@ -2057,14 +2216,15 @@ mod tests {
         ));
         for id in 2..READER_CAPACITY + 3 {
             let ping = format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"ping"}}"#);
-            tx.send(Event::Line(ping.into_bytes())).unwrap();
+            tx.send(ServerMsg::Input(Event::Line(ping.into_bytes())))
+                .unwrap();
         }
         assert!(matches!(s.handoff(None), Side::Nothing));
         assert_eq!(
             std::str::from_utf8(&s.out).unwrap().lines().count(),
             READER_CAPACITY
         );
-        assert!(matches!(s.rx.try_recv(), Ok(Event::Line(_))));
+        assert!(matches!(s.pop_unread_input(), Some(Event::Line(_))));
         let (_, ev) = s
             .pending
             .pop_front()
