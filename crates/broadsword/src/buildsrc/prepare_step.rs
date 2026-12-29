@@ -427,8 +427,9 @@ fn prepare_packages(
     // authority to clean files or vouch for an installed main binary.
     // Check the real output directory, including pre-existing raw builds.
     if let Some(target) = &cfg.private_target {
+        let scan_cache = provenance::TargetScanCache::new(cfg, dir);
         for (pkg, bins) in &targets {
-            if let Some(hit) = provenance::inspect_package_artifacts(cfg, dir, pkg, bins) {
+            if let Some(hit) = scan_cache.inspect_package(cfg, pkg, bins) {
                 return Err(format!(
                     "artifact provenance mismatch for `{pkg}` in {}: {} `{}`. Private target {} was left intact. Move the conflicting artifacts aside or use a fresh --target-dir with cargo via run",
                     hit.artifact.display(), hit.kind, hit.foreign_path, target.display()
@@ -459,6 +460,7 @@ fn prepare_packages(
             || (!as_run && (marked || n.as_deref().is_some_and(|x| x.starts_with(RUN_NOTE_PREFIX))))
     };
     // the note that decides a package's staleness, or artifact provenance contamination if notes still match `source`
+    let mut scan_cache: Option<provenance::TargetScanCache> = None;
     let stale: Vec<(String, StaleReason)> = packages
         .iter()
         .filter_map(|p| {
@@ -473,7 +475,9 @@ fn prepare_packages(
             {
                 return Some((p.clone(), StaleReason::Note(n)));
             }
-            provenance::inspect_package_artifacts(cfg, dir, p, bins_of_pkg(p))
+            let cache = scan_cache.get_or_insert_with(|| provenance::TargetScanCache::new(cfg, dir));
+            cache
+                .inspect_package(cfg, p, bins_of_pkg(p))
                 .map(|c| (p.clone(), StaleReason::Contaminated(c)))
         })
         .collect();

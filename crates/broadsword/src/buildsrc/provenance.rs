@@ -1,5 +1,6 @@
 use super::*;
-use std::collections::HashSet;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 
 /// Maximum `.pdb` size (in bytes) scanned automatically during artifact provenance checks.
@@ -28,6 +29,8 @@ pub struct Context {
     allowed_shared_dirs: Vec<String>,
     temp_dirs: Vec<String>,
     active_is_root: bool,
+    /// True if any root, worktrees_dir, or temp_dir has only one path segment (e.g. `/tmp`).
+    has_single_seg_target: bool,
 }
 
 fn normalize_slashes_only(raw: &str) -> String {
@@ -164,17 +167,27 @@ impl Context {
         let roots = path_variants(&cfg.root);
         let active_is_root = active_dirs.iter().any(|a| roots.iter().any(|r| a == r));
         let allowed_shared_dirs = path_variants(&cfg.root.join("shared"));
+        let worktrees_dirs = path_variants(&cfg.worktrees_dir);
+        let temp_dirs = path_variants(&std::env::temp_dir());
+        let is_single_seg = |s: &str| {
+            s.strip_prefix('/')
+                .is_some_and(|rest| !rest.is_empty() && !rest.contains('/'))
+        };
+        let has_single_seg_target = roots.iter().any(|s| is_single_seg(s))
+            || worktrees_dirs.iter().any(|s| is_single_seg(s))
+            || temp_dirs.iter().any(|s| is_single_seg(s));
         Self {
             active_dirs,
             roots,
             build_dirs: path_variants(cfg.cargo_target()),
-            worktrees_dirs: path_variants(&cfg.worktrees_dir),
+            worktrees_dirs,
             projects_dirs: path_variants(&cfg.projects_dir),
             state_dirs: path_variants(&cfg.state_dir),
             scratch_dirs: path_variants(&cfg.scratch_dir),
             allowed_shared_dirs,
-            temp_dirs: path_variants(&std::env::temp_dir()),
+            temp_dirs,
             active_is_root,
+            has_single_seg_target,
         }
     }
 
@@ -217,23 +230,37 @@ impl Context {
 
     /// Judge an absolute path string found inside an `.exe` / `.pdb` binary.
     pub fn classify_binary_path(&self, raw: &str) -> Option<&'static str> {
-        let raw_slash = normalize_slashes_only(raw);
-        let pn = normalize_str(raw);
-        if self.is_toolchain_or_allowed(&pn) || self.is_in_active(&raw_slash, &pn) {
+        let needs_norm = cfg!(windows)
+            || raw.as_bytes().contains(&b'\\')
+            || raw.contains("/.")
+            || raw.contains("//")
+            || raw.starts_with(' ')
+            || raw.ends_with([' ', '/']);
+        let (raw_slash, pn): (Cow<'_, str>, Cow<'_, str>) = if needs_norm {
+            (
+                Cow::Owned(normalize_slashes_only(raw)),
+                Cow::Owned(normalize_str(raw)),
+            )
+        } else {
+            (Cow::Borrowed(raw), Cow::Borrowed(raw))
+        };
+        let raw_slash = raw_slash.as_ref();
+        let pn = pn.as_ref();
+        if self.is_toolchain_or_allowed(pn) || self.is_in_active(raw_slash, pn) {
             return None;
         }
-        if is_under_any(&pn, &self.worktrees_dirs) {
+        if is_under_any(pn, &self.worktrees_dirs) {
             return Some("foreign worktree path");
         }
-        if is_under_any(&raw_slash, &self.worktrees_dirs)
+        if is_under_any(raw_slash, &self.worktrees_dirs)
             && !raw_slash.starts_with(self.build_dirs.first().map(String::as_str).unwrap_or("\0"))
         {
             return Some("foreign worktree path");
         }
-        if is_under_any(&pn, &self.state_dirs) || is_under_any(&pn, &self.scratch_dirs) {
+        if is_under_any(pn, &self.state_dirs) || is_under_any(pn, &self.scratch_dirs) {
             return None;
         }
-        if is_under_any(&pn, &self.roots) {
+        if is_under_any(pn, &self.roots) {
             return Some("foreign checkout path inside root");
         }
         if pn.contains("/worktrees/") {
@@ -243,7 +270,7 @@ impl Context {
             .active_dirs
             .iter()
             .any(|a| is_under_any(a, &self.temp_dirs))
-            && is_under_any(&pn, &self.temp_dirs)
+            && is_under_any(pn, &self.temp_dirs)
         {
             return Some("foreign temporary checkout path");
         }
@@ -288,7 +315,10 @@ fn is_win_drive_at(bytes: &[u8], i: usize) -> bool {
 /// Fast pure-`std` scan of binary bytes for embedded Windows (or Unix) absolute path strings.
 /// Stops a candidate immediately before any subsequent `<drive>:\` so packed `.rdata` strings
 /// never merge two back-to-back paths into one token. Invokes `on_path`; returns early if `on_path` returns `Some`.
-fn find_in_binary_bytes<T>(bytes: &[u8], mut on_path: impl FnMut(&str) -> Option<T>) -> Option<T> {
+fn find_in_binary_bytes<T>(
+    bytes: &[u8],
+    mut on_path: impl FnMut(&str, bool) -> Option<T>,
+) -> Option<T> {
     let n = bytes.len();
     let mut i = 0;
     while i + 2 < n {
@@ -321,7 +351,7 @@ fn find_in_binary_bytes<T>(bytes: &[u8], mut on_path: impl FnMut(&str) -> Option
             }
             if end > i + 2 {
                 if let Ok(s) = std::str::from_utf8(&bytes[start..end]) {
-                    if let Some(hit) = on_path(s) {
+                    if let Some(hit) = on_path(s, true) {
                         return Some(hit);
                     }
                 }
@@ -332,12 +362,18 @@ fn find_in_binary_bytes<T>(bytes: &[u8], mut on_path: impl FnMut(&str) -> Option
         #[cfg(unix)]
         if bytes[i] == b'/' && (i == 0 || !is_path_char(bytes[i - 1])) {
             let mut end = i + 1;
+            let mut has_sep = false;
             while end < n && is_path_char(bytes[end]) {
+                let c = bytes[end];
+                if c == b'/' || c == b'\\' {
+                    has_sep = true;
+                }
                 end += 1;
             }
             if end > i + 2 {
+                // `is_path_char` only accepts ASCII bytes, so `bytes[i..end]` is always valid UTF-8.
                 if let Ok(s) = std::str::from_utf8(&bytes[i..end]) {
-                    if let Some(hit) = on_path(s) {
+                    if let Some(hit) = on_path(s, has_sep) {
                         return Some(hit);
                     }
                 }
@@ -355,7 +391,12 @@ fn scan_binary_for_contamination(
     path: &Path,
     bytes: &[u8],
 ) -> Option<Contamination> {
-    find_in_binary_bytes(bytes, |s| {
+    find_in_binary_bytes(bytes, |s, has_sep| {
+        #[cfg(unix)]
+        if !has_sep && !ctx.has_single_seg_target && s.starts_with('/') {
+            return None;
+        }
+        let _ = has_sep;
         ctx.classify_binary_path(s).map(|kind| Contamination {
             artifact: path.to_path_buf(),
             foreign_path: s.to_string(),
@@ -373,16 +414,17 @@ fn scan_binary_file(ctx: &Context, path: &Path) -> Option<Contamination> {
     if len == 0 {
         return None;
     }
-    if len <= 32 * 1024 * 1024 {
+    // Stream binaries in 2 MiB windows with 4 KiB overlap so large binaries never spike RAM
+    // while no embedded path straddling a window boundary is split.
+    const CHUNK: usize = 2 * 1024 * 1024;
+    const OVERLAP: usize = 4096;
+    if len <= CHUNK as u64 {
         let mut buf = Vec::with_capacity(len as usize);
         if f.read_to_end(&mut buf).is_ok() {
             return scan_binary_for_contamination(ctx, path, &buf);
         }
         return None;
     }
-    // Stream large binaries in 4 MiB windows with 4 KiB overlap so no path straddling a boundary is split.
-    const CHUNK: usize = 4 * 1024 * 1024;
-    const OVERLAP: usize = 4096;
     let mut buf = vec![0u8; CHUNK + OVERLAP];
     let mut carry = 0usize;
     while let Ok(n) = f.read(&mut buf[carry..carry + CHUNK]) {
@@ -480,6 +522,137 @@ fn is_compiled_exe_in_out(path: &Path) -> bool {
         });
     }
     ext.is_empty()
+}
+
+/// Pre-indexed legacy `<profile>/deps/` entries grouped by crate ident prefix (`<ident>-*`),
+/// built once per `prepare_packages` pass instead of re-reading `deps/` for every workspace package.
+pub struct TargetScanCache {
+    ctx: Context,
+    target_exists: bool,
+    /// One map per profile in `CLEAN_PROFILES` order: `ident -> sorted paths in <profile>/deps/`.
+    deps_by_profile: Vec<HashMap<String, Vec<PathBuf>>>,
+}
+
+impl TargetScanCache {
+    pub fn new(cfg: &Config, dir: &Path) -> Self {
+        let target_exists = cfg.cargo_target().is_dir();
+        let ctx = Context::new(cfg, dir);
+        let mut deps_by_profile = Vec::with_capacity(CLEAN_PROFILES.len());
+        if target_exists {
+            for profile in CLEAN_PROFILES {
+                let mut by_ident: HashMap<String, Vec<PathBuf>> = HashMap::new();
+                let deps_dir = cfg.cargo_target().join(profile.dir()).join("deps");
+                if let Ok(rd) = std::fs::read_dir(&deps_dir) {
+                    for entry in rd.flatten() {
+                        let name = entry.file_name();
+                        let Some(name_str) = name.to_str() else {
+                            continue;
+                        };
+                        let Some((ident, _)) = name_str.split_once('-') else {
+                            continue;
+                        };
+                        let path = entry.path();
+                        if path.extension().and_then(|e| e.to_str()) == Some("d")
+                            || is_compiled_exe_in_out(&path)
+                        {
+                            by_ident.entry(ident.to_string()).or_default().push(path);
+                        }
+                    }
+                    for paths in by_ident.values_mut() {
+                        paths.sort();
+                    }
+                }
+                deps_by_profile.push(by_ident);
+            }
+        }
+        Self {
+            ctx,
+            target_exists,
+            deps_by_profile,
+        }
+    }
+
+    pub fn inspect_package(
+        &self,
+        cfg: &Config,
+        pkg: &str,
+        bins: &[String],
+    ) -> Option<Contamination> {
+        if !self.target_exists {
+            return None;
+        }
+        let ident = pkg.replace('-', "_");
+        for (p_idx, profile) in CLEAN_PROFILES.iter().enumerate() {
+            let pdir = cfg.cargo_target().join(profile.dir());
+            if !pdir.is_dir() {
+                continue;
+            }
+            // 1. Top-level bin targets and their `.d` files
+            for bin in bins {
+                let dep = pdir.join(format!("{bin}.d"));
+                if let Some(hit) = scan_dep_file(&self.ctx, &dep) {
+                    return Some(hit);
+                }
+                let exe = built_exe(cfg, *profile, bin);
+                if exe.is_file() {
+                    if let Some(hit) = scan_binary_file(&self.ctx, &exe) {
+                        return Some(hit);
+                    }
+                }
+            }
+            // 2. Cargo 1.100 4-level unit output layout: `<profile>/build/<pkg>/<hash>/out/*.{d,exe}`
+            let pkg_build = pdir.join("build").join(pkg);
+            if let Ok(rd) = std::fs::read_dir(&pkg_build) {
+                let mut unit_dirs: Vec<PathBuf> = rd
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_dir())
+                    .collect();
+                unit_dirs.sort();
+                for unit in unit_dirs {
+                    let out_dir = unit.join("out");
+                    let Ok(out_rd) = std::fs::read_dir(&out_dir) else {
+                        continue;
+                    };
+                    let mut files: Vec<PathBuf> = out_rd.flatten().map(|e| e.path()).collect();
+                    files.sort();
+                    for f in &files {
+                        if f.extension().and_then(|e| e.to_str()) == Some("d") {
+                            if let Some(hit) = scan_dep_file(&self.ctx, f) {
+                                return Some(hit);
+                            }
+                        }
+                    }
+                    for f in &files {
+                        if is_compiled_exe_in_out(f) {
+                            if let Some(hit) = scan_binary_file(&self.ctx, f) {
+                                return Some(hit);
+                            }
+                        }
+                    }
+                }
+            }
+            // 3. Legacy `deps/` layout fallback (pre-indexed once per profile)
+            if let Some(files) = self
+                .deps_by_profile
+                .get(p_idx)
+                .and_then(|m| m.get(&ident))
+            {
+                for f in files {
+                    if f.extension().and_then(|e| e.to_str()) == Some("d") {
+                        if let Some(hit) = scan_dep_file(&self.ctx, f) {
+                            return Some(hit);
+                        }
+                    } else if is_compiled_exe_in_out(f) {
+                        if let Some(hit) = scan_binary_file(&self.ctx, f) {
+                            return Some(hit);
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
 }
 
 /// Inspect existing build artifacts for one package `pkg` (and its `bins`) in the active Cargo target
@@ -609,7 +782,7 @@ pub fn package_references_dir(cfg: &Config, pkg: &str, bins: &[String], needle_d
         let Ok(bytes) = std::fs::read(file) else {
             return false;
         };
-        find_in_binary_bytes(&bytes, |s| matches_needle(s).then_some(())).is_some()
+        find_in_binary_bytes(&bytes, |s, _| matches_needle(s).then_some(())).is_some()
     };
     let scan_dep_for_needle = |file: &Path| -> bool {
         let Ok(text) = std::fs::read_to_string(file) else {
