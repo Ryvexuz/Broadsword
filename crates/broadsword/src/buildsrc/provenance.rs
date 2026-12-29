@@ -392,11 +392,9 @@ fn scan_binary_for_contamination(
     bytes: &[u8],
 ) -> Option<Contamination> {
     find_in_binary_bytes(bytes, |s, has_sep| {
-        #[cfg(unix)]
-        if !has_sep && !ctx.has_single_seg_target && s.starts_with('/') {
+        if cfg!(unix) && !has_sep && !ctx.has_single_seg_target && s.starts_with('/') {
             return None;
         }
-        let _ = has_sep;
         ctx.classify_binary_path(s).map(|kind| Contamination {
             artifact: path.to_path_buf(),
             foreign_path: s.to_string(),
