@@ -55,6 +55,42 @@ pub fn snapshot_main_bins(cfg: &Config, dir: &Path, source: &str) -> StepBins {
     StepBins { before }
 }
 
+/// Stream-compare two files by exact byte content without loading whole binaries into RAM.
+/// Checks lengths first so missing or differently-sized binaries short-circuit with zero reads.
+fn files_equal(a: &Path, b: &Path) -> bool {
+    use std::io::Read;
+    let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b)) else {
+        return false;
+    };
+    if ma.len() != mb.len() {
+        return false;
+    }
+    let (Ok(mut fa), Ok(mut fb)) = (std::fs::File::open(a), std::fs::File::open(b)) else {
+        return false;
+    };
+    let mut ba = vec![0u8; 64 * 1024];
+    let mut bb = vec![0u8; 64 * 1024];
+    loop {
+        let Ok(na) = fa.read(&mut ba) else {
+            return false;
+        };
+        if na == 0 {
+            let mut extra = [0u8; 1];
+            return fb.read(&mut extra).ok() == Some(0);
+        }
+        let mut got = 0usize;
+        while got < na {
+            match fb.read(&mut bb[got..na]) {
+                Ok(0) | Err(_) => return false,
+                Ok(n) => got += n,
+            }
+        }
+        if ba[..na] != bb[..na] {
+            return false;
+        }
+    }
+}
+
 /// Copy main's exes of package `pkg` (whose binary targets are `bins`) to their kept place: every exe of those targets whose note
 /// (the bin note, else the package note for builds from before bin notes) names `main` (plain or `run:`), in each profile, with
 /// that note beside it. `when` ends the error message. Called after a successful main step (`refresh_main_bins`) and before a
@@ -105,9 +141,7 @@ pub(super) fn keep_main_bins(
             let old = read_kept_note(cfg, &project, profile, b);
             // sameness is the BYTES only: a copy that is current byte for byte is never replaced because its note text differs
             // (a copy in use must not be refused or marked stale for that); only the note beside it is brought up to date
-            let same = std::fs::read(&from)
-                .ok()
-                .is_some_and(|x| std::fs::read(&to).ok().as_deref() == Some(x.as_slice()));
+            let same = files_equal(&from, &to);
             let fail = |e: &dyn std::fmt::Display| {
                 format!("cannot keep main's `{b}` ({}) at {} {when}: {e}\nIf a program is running the kept copy, stop it and repeat", profile.dir(), to.display())
             };
@@ -253,7 +287,7 @@ pub(super) fn mains_with_packages(cfg: &Config) -> Result<Vec<(String, PackageBi
         if matches!(parsed.get("packages"), Some(json::J::Arr(packages)) if packages.is_empty()) {
             continue;
         }
-        out.push((main, parse_bins(&metadata).map_err(refuse)?));
+        out.push((main, parse_bins_from_json(&parsed).map_err(refuse)?));
     }
     Ok(out)
 }

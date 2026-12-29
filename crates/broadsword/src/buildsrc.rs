@@ -231,7 +231,7 @@ pub use packages::{
     bins_of, cargo, clean_command, metadata_json, note_folder, parse_bins, Profile, CLEAN_PROFILES,
     RUN_NOTE_PREFIX,
 };
-use packages::{guard_build_dir, link_in_path};
+use packages::{guard_build_dir, link_in_path, parse_bins_from_json};
 
 mod kept;
 #[cfg(all(test, windows))]

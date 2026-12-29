@@ -14,18 +14,33 @@ pub fn string(s: &str) -> String {
 
 fn push_string(out: &mut String, s: &str) {
     out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
+    let bytes = s.as_bytes();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b < 0x20 || b == b'"' || b == b'\\' {
+            if start < i {
+                out.push_str(&s[start..i]);
+            }
+            match b {
+                b'"' => out.push_str("\\\""),
+                b'\\' => out.push_str("\\\\"),
+                b'\n' => out.push_str("\\n"),
+                b'\r' => out.push_str("\\r"),
+                b'\t' => out.push_str("\\t"),
+                0x08 => out.push_str("\\b"),
+                0x0c => out.push_str("\\f"),
+                _ => out.push_str(&format!("\\u{:04x}", b as u32)),
+            }
+            i += 1;
+            start = i;
+        } else {
+            i += 1;
         }
+    }
+    if start < bytes.len() {
+        out.push_str(&s[start..]);
     }
     out.push('"');
 }
@@ -101,6 +116,7 @@ impl J {
 /// no leading zeros, no raw control characters in strings, no lone surrogates, nesting at most `MAX_DEPTH`.
 pub fn parse(text: &str) -> Result<J, String> {
     let mut p = P {
+        s: text,
         b: text.as_bytes(),
         i: 0,
     };
@@ -114,6 +130,7 @@ pub fn parse(text: &str) -> Result<J, String> {
 }
 
 struct P<'a> {
+    s: &'a str,
     b: &'a [u8],
     i: usize,
 }
@@ -263,15 +280,39 @@ impl P<'_> {
 
     fn string(&mut self) -> Result<String, String> {
         self.eat(b'"')?;
-        let mut out: Vec<u8> = Vec::new();
+        let start = self.i;
+        // Fast path: scan unescaped strings directly out of `self.s` (already valid UTF-8).
+        while let Some(&c) = self.b.get(self.i) {
+            if c == b'"' {
+                let end = self.i;
+                self.i += 1;
+                return Ok(self.s[start..end].to_string());
+            }
+            if c == b'\\' {
+                break;
+            }
+            if c < 0x20 {
+                return Err(format!("raw control character in string at byte {}", self.i));
+            }
+            self.i += 1;
+        }
+        let mut out = String::with_capacity(self.i.saturating_sub(start) + 16);
+        out.push_str(&self.s[start..self.i]);
         loop {
+            let chunk_start = self.i;
+            while let Some(&c) = self.b.get(self.i) {
+                if c == b'"' || c == b'\\' || c < 0x20 {
+                    break;
+                }
+                self.i += 1;
+            }
+            if chunk_start < self.i {
+                out.push_str(&self.s[chunk_start..self.i]);
+            }
             let c = *self.b.get(self.i).ok_or("unterminated string")?;
             self.i += 1;
             match c {
-                b'"' => {
-                    return String::from_utf8(out)
-                        .map_err(|_| "invalid UTF-8 in string".to_string())
-                }
+                b'"' => return Ok(out),
                 0..=0x1f => {
                     return Err(format!(
                         "raw control character in string at byte {}",
@@ -315,10 +356,9 @@ impl P<'_> {
                         }
                         _ => return Err(format!("bad escape at byte {}", self.i - 1)),
                     };
-                    let mut buf = [0u8; 4];
-                    out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                    out.push(ch);
                 }
-                c => out.push(c),
+                _ => unreachable!(),
             }
         }
     }

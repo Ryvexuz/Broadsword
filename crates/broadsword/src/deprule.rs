@@ -179,11 +179,8 @@ impl Rules {
 /// Workspace crate names and the (from, to) edges between them.
 pub type WorkspaceGraph = (BTreeSet<String>, BTreeSet<(String, String)>);
 
-/// The workspace crates of `cargo metadata` output and their dependency edges (target names that are also workspace
-/// crates), both sorted and de-duplicated.
-pub fn workspace_edges(metadata: &str) -> Result<WorkspaceGraph, DepRuleError> {
+fn workspace_edges_from_json(j: &J) -> Result<WorkspaceGraph, DepRuleError> {
     let bad = |m: &str| DepRuleError::Metadata(m.to_string());
-    let j = json::parse(metadata).map_err(DepRuleError::Metadata)?;
     let J::Arr(pkgs) = j.get("packages").ok_or_else(|| bad("no `packages`"))? else {
         return Err(bad("`packages` is not an array"));
     };
@@ -238,6 +235,13 @@ pub fn workspace_edges(metadata: &str) -> Result<WorkspaceGraph, DepRuleError> {
         }
     }
     Ok((local, edges))
+}
+
+/// The workspace crates of `cargo metadata` output and their dependency edges (target names that are also workspace
+/// crates), both sorted and de-duplicated.
+pub fn workspace_edges(metadata: &str) -> Result<WorkspaceGraph, DepRuleError> {
+    let j = json::parse(metadata).map_err(DepRuleError::Metadata)?;
+    workspace_edges_from_json(&j)
 }
 
 /// Detect directed dependency cycles among workspace crates via deterministic DFS.
@@ -464,7 +468,7 @@ pub fn check_four_layer_metadata(metadata: &str) -> Result<usize, DepRuleError> 
         .map(|(c, g)| (c.as_str(), g.as_str()))
         .collect();
     let rules = Rules::four_layer_dag(&borrowed);
-    let (crates, edges) = workspace_edges(metadata)?;
+    let (crates, edges) = workspace_edges_from_json(&j)?;
     check_edges(&crates, &edges, &rules)?;
     if !foundation_crates.is_empty() {
         let mut violations = Vec::new();

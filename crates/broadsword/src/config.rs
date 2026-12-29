@@ -454,15 +454,21 @@ impl Config {
             DEFAULT_NATIVE_MANIFEST.to_string()
         };
         Self::check_relative_path("native_manifest", &native_manifest_rel, false)?;
-        let manifest_path = root.join(&native_manifest_rel);
-        let mut manifest_defaults = native_defaults_from_manifest(EMBEDDED_NATIVE_MANIFEST);
-        if manifest_path.is_file() {
-            if let Ok(disk_manifest) = std::fs::read_to_string(&manifest_path) {
-                for (k, v) in native_defaults_from_manifest(&disk_manifest) {
-                    manifest_defaults.insert(k, v);
+        let need_manifest_defaults = NATIVE_DIR_KEYS.iter().any(|k| !m.contains_key(*k));
+        let manifest_defaults = if need_manifest_defaults {
+            let manifest_path = root.join(&native_manifest_rel);
+            let mut defaults = native_defaults_from_manifest(EMBEDDED_NATIVE_MANIFEST);
+            if manifest_path.is_file() {
+                if let Ok(disk_manifest) = std::fs::read_to_string(&manifest_path) {
+                    for (k, v) in native_defaults_from_manifest(&disk_manifest) {
+                        defaults.insert(k, v);
+                    }
                 }
             }
-        }
+            defaults
+        } else {
+            HashMap::new()
+        };
         for k in NATIVE_DIR_KEYS {
             let val = if m.contains_key(*k) {
                 get_str(&m, k)?

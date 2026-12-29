@@ -20,9 +20,9 @@ pub fn prepare(cfg: &Config, dir: &Path, source: &str) -> Result<Prepared, Strin
 /// the source note. A package outside the job's checkout must not acquire that checkout's note.
 fn targets_with_manifests(cfg: &Config, dir: &Path) -> Result<(PackageBins, Vec<String>), String> {
     let metadata = metadata_json(cfg, dir)?;
-    let targets = parse_bins(&metadata)?;
     let parsed =
         json::parse(&metadata).map_err(|e| format!("cannot read cargo metadata output: {e}"))?;
+    let targets = parse_bins_from_json(&parsed)?;
     let Some(json::J::Arr(packages)) = parsed.get("packages") else {
         return Err("cargo metadata output: `packages` is not a list".into());
     };

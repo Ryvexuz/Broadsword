@@ -2,9 +2,8 @@ use super::*;
 
 // ---- package names ----------------------------------------------------------------------
 
-/// The package names in `cargo metadata` output (`--no-deps`: the workspace's own packages only).
-pub fn parse_packages(metadata: &str) -> Result<Vec<String>, String> {
-    let j = json::parse(metadata).map_err(|e| format!("cannot read cargo metadata output: {e}"))?;
+/// The package names in already-parsed `cargo metadata` JSON (`--no-deps`: the workspace's own packages only).
+pub(super) fn parse_packages_from_json(j: &json::J) -> Result<Vec<String>, String> {
     let json::J::Arr(pkgs) = j
         .get("packages")
         .ok_or("cargo metadata output has no `packages`")?
@@ -30,12 +29,16 @@ pub fn parse_packages(metadata: &str) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
-/// The binary targets (kind `bin`) of each package in `cargo metadata` output: (package, its bin names), in package order. A
-/// bin name is held to the same plain-name rule as a package name (it becomes a note file name). The package list itself is
-/// checked by `parse_packages` first (plain names, at least one), so both readers agree on which packages there are.
-pub fn parse_bins(metadata: &str) -> Result<Vec<(String, Vec<String>)>, String> {
-    let names = parse_packages(metadata)?;
+/// The package names in `cargo metadata` output (`--no-deps`: the workspace's own packages only).
+#[cfg(test)]
+pub fn parse_packages(metadata: &str) -> Result<Vec<String>, String> {
     let j = json::parse(metadata).map_err(|e| format!("cannot read cargo metadata output: {e}"))?;
+    parse_packages_from_json(&j)
+}
+
+/// The binary targets (kind `bin`) of each package from already-parsed `cargo metadata` JSON.
+pub(super) fn parse_bins_from_json(j: &json::J) -> Result<Vec<(String, Vec<String>)>, String> {
+    let names = parse_packages_from_json(j)?;
     let Some(json::J::Arr(pkgs)) = j.get("packages") else {
         return Err("cargo metadata output: `packages` is not a list".into());
     };
@@ -80,6 +83,14 @@ pub fn parse_bins(metadata: &str) -> Result<Vec<(String, Vec<String>)>, String> 
         }
     }
     Ok(out)
+}
+
+/// The binary targets (kind `bin`) of each package in `cargo metadata` output: (package, its bin names), in package order. A
+/// bin name is held to the same plain-name rule as a package name (it becomes a note file name). The package list itself is
+/// checked by `parse_packages` first (plain names, at least one), so both readers agree on which packages there are.
+pub fn parse_bins(metadata: &str) -> Result<Vec<(String, Vec<String>)>, String> {
+    let j = json::parse(metadata).map_err(|e| format!("cannot read cargo metadata output: {e}"))?;
+    parse_bins_from_json(&j)
 }
 
 /// THE one place this module (and job.rs's test step) starts a cargo child, so every such child gets the scrubbed environment

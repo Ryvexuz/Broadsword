@@ -160,6 +160,18 @@ fn normalise_record(cfg: &Config, r: &mut Record) {
     }
 }
 
+fn normalise_record_with(
+    index: &std::collections::HashMap<String, String>,
+    r: &mut Record,
+) {
+    let proj = r.get("project");
+    let key =
+        job::canonical_project_with(index, proj).unwrap_or_else(|_| proj.to_lowercase());
+    if key != proj {
+        r.set("project", key);
+    }
+}
+
 /// Every task. A record that cannot be read is an error (never silently skipped: `start` decides on this list);
 /// an empty file, which only exists for an instant while `add` creates a task, is skipped.
 pub fn load_tasks(cfg: &Config) -> Result<Vec<Record>, String> {
@@ -171,6 +183,7 @@ pub fn load_tasks(cfg: &Config) -> Result<Vec<Record>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(v),
         Err(e) => return Err(format!("cannot read {}: {e}", dir.display())),
     };
+    let mut index: Option<std::collections::HashMap<String, String>> = None;
     for e in rd {
         let e = e.map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
         let p = e.path();
@@ -193,7 +206,8 @@ pub fn load_tasks(cfg: &Config) -> Result<Vec<Record>, String> {
         }
         match rec {
             Some(mut r) if !r.id().is_empty() => {
-                normalise_record(cfg, &mut r);
+                let idx = index.get_or_insert_with(|| job::project_index(&cfg.projects_dir));
+                normalise_record_with(idx, &mut r);
                 v.push(r)
             }
             Some(_) => {}

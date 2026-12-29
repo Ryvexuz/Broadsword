@@ -63,7 +63,7 @@ pub(super) fn run_job_recorded(
             return code;
         }
     };
-    let source = match job_source(cfg, &spec.name, spec.task.as_deref()) {
+    let source = match buildsrc::rel_source(cfg, &project_dir) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("broadsword: {e}");
