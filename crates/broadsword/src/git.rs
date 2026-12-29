@@ -249,6 +249,7 @@ fn long_name(p: &Path) -> Option<String> {
 }
 
 #[cfg(not(windows))]
+#[allow(dead_code)]
 fn long_name(p: &Path) -> Option<String> {
     std::fs::symlink_metadata(p)
         .ok()
@@ -304,6 +305,7 @@ fn is_aws_credentials(base: &Path, path: &str) -> bool {
     {
         return true;
     }
+    #[cfg(windows)]
     if parts.len() >= 2 && !base.as_os_str().is_empty() {
         let file = parts[parts.len() - 1].split(':').next().unwrap_or("");
         if !file.is_empty() {
@@ -319,6 +321,8 @@ fn is_aws_credentials(base: &Path, path: &str) -> bool {
             }
         }
     }
+    #[cfg(not(windows))]
+    let _ = base;
     false
 }
 
@@ -336,6 +340,24 @@ fn secret_check(base: &Path, path: &str, missing: Missing) -> bool {
     let file = name.split(':').next().unwrap_or("");
     if file.is_empty() {
         return false;
+    }
+    #[cfg(not(windows))]
+    {
+        // On non-Windows filesystems there are no NTFS 8.3 aliases: `long_name(&on_disk)` would
+        // return `Some(file)` (already checked by `is_secret_name(name)` above) whenever `file` is
+        // an ordinary component and exists on disk. Only `.`/`..` or missing 8.3-shaped names under
+        // `Missing::Strict` need a `symlink_metadata` check.
+        if file != "." && file != ".." {
+            if missing == Missing::Strict && name.split(':').any(looks_like_short_name) {
+                let on_disk = if parent.is_empty() {
+                    base.join(file)
+                } else {
+                    base.join(parent).join(file)
+                };
+                return std::fs::symlink_metadata(&on_disk).is_err();
+            }
+            return false;
+        }
     }
     let on_disk = if parent.is_empty() {
         base.join(file)
@@ -1595,6 +1617,7 @@ fn capture_inner(
     // are copied from their verified single-link handle into `stage_main` so git never reopens
     // paths in `dir`.
     let mut secret_skipped: Vec<String> = Vec::new();
+    let mut secret_seen: HashSet<String> = HashSet::new();
     let mut refused: Vec<String> = Vec::new();
     let mut staged_main: Vec<(String, &'static str)> = Vec::new();
     for p in files {
@@ -1603,7 +1626,9 @@ fn capture_inner(
             continue;
         }
         if is_secret_in(dir, &p) {
-            secret_skipped.push(p);
+            if secret_seen.insert(p.clone()) {
+                secret_skipped.push(p);
+            }
             continue;
         }
         match stage_validated_file(
@@ -1624,35 +1649,67 @@ fn capture_inner(
         hook();
     }
     let staged_main_paths: Vec<String> = staged_main.iter().map(|(p, _)| p.clone()).collect();
-    let raw_tree = tree_of(dir, &git_dir, &stage_main, state, tag, &staged_main, &modes)?;
-    let tree = staged_tree_of(
-        dir,
-        &git_dir,
-        &stage_main,
-        state,
-        &format!("{tag}-add"),
-        &staged_main_paths,
-        &tracked,
-    )?;
+    let add_tag = format!("{tag}-add");
+    let (raw_tree, tree) = std::thread::scope(|s| {
+        let t_raw = s.spawn(|| tree_of(dir, &git_dir, &stage_main, state, tag, &staged_main, &modes));
+        let t_staged = s.spawn(|| {
+            staged_tree_of(
+                dir,
+                &git_dir,
+                &stage_main,
+                state,
+                &add_tag,
+                &staged_main_paths,
+                &tracked,
+            )
+        });
+        (
+            t_raw
+                .join()
+                .unwrap_or_else(|_| Err(Error::Protocol("raw tree thread panicked".into()))),
+            t_staged
+                .join()
+                .unwrap_or_else(|_| Err(Error::Protocol("staged tree thread panicked".into()))),
+        )
+    });
+    let raw_tree = raw_tree?;
+    let tree = tree?;
 
     let mut staged_ign: Vec<(String, &'static str)> = Vec::new();
     let mut skipped = Vec::new();
     let mut used = 0u64;
-    for p in list_files(dir, &["ls-files", "-z", "-o", "-i", "--exclude-standard"])? {
+    // Prune `target/` and `opts.excludes` (build/, scratch/, state/) inside git ls-files itself
+    // so checkpointing never enumerates thousands of build/scratch artifacts.
+    let mut ign_specs: Vec<String> = vec![
+        ":(literal,exclude)target".to_string(),
+        ":(glob,exclude)**/target".to_string(),
+        ":(glob,exclude)**/target/**".to_string(),
+    ];
+    for ex in &opts.excludes {
+        let rel = ex.to_string_lossy().replace('\\', "/");
+        let rel = rel.trim_matches('/');
+        if !rel.is_empty() {
+            ign_specs.push(format!(":(literal,exclude){rel}"));
+        }
+    }
+    let mut ign_args: Vec<&str> = vec!["ls-files", "-z", "-o", "-i", "--exclude-standard", "--", "."];
+    ign_args.extend(ign_specs.iter().map(String::as_str));
+    for p in list_files(dir, &ign_args)? {
         if excluded(&p, opts) {
+            continue;
+        }
+        let is_secret = is_secret_in(dir, &p);
+        if !is_secret && (!opts.capture_ignored || !allowlist_matches(&p, &opts.ignored_allowlist)) {
             continue;
         }
         let full = dir.join(&p);
         if regular_meta(&full).is_none() {
             continue;
         }
-        if is_secret_in(dir, &p) {
-            if !secret_skipped.contains(&p) {
+        if is_secret {
+            if secret_seen.insert(p.clone()) {
                 secret_skipped.push(p);
             }
-            continue;
-        }
-        if !opts.capture_ignored || !allowlist_matches(&p, &opts.ignored_allowlist) {
             continue;
         }
         let remaining = opts.ignored_max_bytes.saturating_sub(used);
