@@ -903,12 +903,15 @@ impl TestStep<'_> {
                 .take()
                 .unwrap_or_default()
         }
+        type PoolWake = Arc<(Mutex<u64>, std::sync::Condvar)>;
         struct Live {
             idx: usize,
             child: std::process::Child,
             group: Option<Arc<sys::group::Group>>,
             out: Buf,
             err: Buf,
+            open_pipes: Arc<std::sync::atomic::AtomicUsize>,
+            eof_short_polls: u8,
             readers: Vec<std::thread::JoinHandle<Result<(), &'static str>>>,
             from: f64,
         }
@@ -918,6 +921,7 @@ impl TestStep<'_> {
             group: Option<Arc<sys::group::Group>>,
             out: Buf,
             err: Buf,
+            open_pipes: Arc<std::sync::atomic::AtomicUsize>,
             readers: Vec<std::thread::JoinHandle<Result<(), &'static str>>>,
             exited: Instant,
         }
@@ -926,13 +930,22 @@ impl TestStep<'_> {
             into: Buf,
             secrets: Arc<Secrets>,
             budget: Arc<Mutex<usize>>,
+            open_pipes: Arc<std::sync::atomic::AtomicUsize>,
+            pool_wake: PoolWake,
         ) -> std::thread::JoinHandle<Result<(), &'static str>> {
             std::thread::spawn(move || {
-                super::child::stream(src, &secrets, &budget, |chunk| {
+                let res = super::child::stream(src, &secrets, &budget, |chunk| {
                     if let Some(output) = into.lock().expect("test output lock").as_mut() {
                         output.push_str(chunk);
                     }
-                })
+                });
+                open_pipes.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                {
+                    let mut g = pool_wake.0.lock().unwrap_or_else(|e| e.into_inner());
+                    *g = g.wrapping_add(1);
+                }
+                pool_wake.1.notify_one();
+                res
             })
         }
         /// Kill every running child and close every buffer (running and draining), so readers left to end on their own (never
@@ -980,6 +993,8 @@ impl TestStep<'_> {
         let mut outputs: Vec<Option<(String, String)>> = (0..n).map(|_| None).collect();
         let (mut next, mut printed, mut failed) = (0usize, 0usize, false);
         let mut next_poll = Instant::now() + self.poll;
+        let pool_wake: PoolWake = Arc::new((Mutex::new(0u64), std::sync::Condvar::new()));
+        let mut seen_gen = 0u64;
         loop {
             // start what the width allows; after a failure nothing new starts
             let mut changed = false;
@@ -1021,18 +1036,23 @@ impl TestStep<'_> {
                     Arc::new(Mutex::new(Some(String::new()))),
                 );
                 let budget = Arc::new(Mutex::new(limit));
+                let open_pipes = Arc::new(std::sync::atomic::AtomicUsize::new(2));
                 let readers = vec![
                     reader(
                         child.stdout.take().expect("piped"),
                         Arc::clone(&out),
                         Arc::clone(self.secrets),
                         Arc::clone(&budget),
+                        Arc::clone(&open_pipes),
+                        Arc::clone(&pool_wake),
                     ),
                     reader(
                         child.stderr.take().expect("piped"),
                         Arc::clone(&err),
                         Arc::clone(self.secrets),
                         budget,
+                        Arc::clone(&open_pipes),
+                        Arc::clone(&pool_wake),
                     ),
                 ];
                 live.push(Live {
@@ -1041,6 +1061,8 @@ impl TestStep<'_> {
                     group,
                     out,
                     err,
+                    open_pipes,
+                    eof_short_polls: 0,
                     readers,
                     from: start.elapsed().as_secs_f64(),
                 });
@@ -1076,6 +1098,7 @@ impl TestStep<'_> {
                     group: l.group,
                     out: l.out,
                     err: l.err,
+                    open_pipes: l.open_pipes,
                     readers: l.readers,
                     exited: Instant::now(),
                 });
@@ -1139,6 +1162,13 @@ impl TestStep<'_> {
             if live.is_empty() && draining.is_empty() && (failed || next >= n) {
                 break;
             }
+            if !failed
+                && next < n
+                && live.len() < width
+                && next - printed < width.saturating_mul(2)
+            {
+                continue;
+            }
             if Instant::now() >= next_poll {
                 let f = (self.free)();
                 if pause::below_floor(f, self.cfg.floor_bytes()) {
@@ -1148,7 +1178,43 @@ impl TestStep<'_> {
                 }
                 next_poll = Instant::now() + self.poll;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            if draining
+                .iter()
+                .any(|d| d.open_pipes.load(std::sync::atomic::Ordering::Acquire) == 0)
+            {
+                std::thread::yield_now();
+                continue;
+            }
+            let mut step = next_poll
+                .saturating_duration_since(Instant::now())
+                .max(Duration::from_millis(1))
+                .min(Duration::from_millis(100));
+            for d in &draining {
+                step = step.min(
+                    wait.saturating_sub(d.exited.elapsed())
+                        .max(Duration::from_millis(1)),
+                );
+            }
+            for l in &mut live {
+                if l.open_pipes.load(std::sync::atomic::Ordering::Acquire) == 0 {
+                    if l.eof_short_polls < 4 {
+                        l.eof_short_polls += 1;
+                        step = step.min(Duration::from_millis(1));
+                    } else {
+                        step = step.min(Duration::from_millis(50));
+                    }
+                }
+            }
+            let g = pool_wake.0.lock().unwrap_or_else(|e| e.into_inner());
+            if *g != seen_gen {
+                seen_gen = *g;
+                continue;
+            }
+            let (guard, _) = pool_wake
+                .1
+                .wait_timeout(g, step)
+                .unwrap_or_else(|e| e.into_inner());
+            seen_gen = *guard;
         }
         // after a failure: what finished behind a child that never started is printed now, in order
         for idx in printed..n {

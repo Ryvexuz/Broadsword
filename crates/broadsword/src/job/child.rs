@@ -168,10 +168,28 @@ pub(super) fn run_child_opts(
     let (out, err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
     let limit = capture_limit(cfg);
     let budget = Arc::new(Mutex::new(limit));
+    let wake = Arc::new((Mutex::new((2usize, 0u64)), std::sync::Condvar::new()));
+    fn notify_eof(w: &Arc<(Mutex<(usize, u64)>, std::sync::Condvar)>) {
+        {
+            let mut st = w.0.lock().unwrap_or_else(|e| e.into_inner());
+            st.0 = st.0.saturating_sub(1);
+            st.1 = st.1.wrapping_add(1);
+        }
+        w.1.notify_one();
+    }
     let t_out = {
         let budget = Arc::clone(&budget);
-        let (l, k, sc) = (Arc::clone(log), Arc::clone(&kept), Arc::clone(secrets));
-        std::thread::spawn(move || tee(out, false, echo_stdout, l, Some(k), sc, budget))
+        let (l, k, sc, w) = (
+            Arc::clone(log),
+            Arc::clone(&kept),
+            Arc::clone(secrets),
+            Arc::clone(&wake),
+        );
+        std::thread::spawn(move || {
+            let res = tee(out, false, echo_stdout, l, Some(k), sc, budget);
+            notify_eof(&w);
+            res
+        })
     };
     let t_err = {
         let budget = if echo_stdout {
@@ -179,10 +197,16 @@ pub(super) fn run_child_opts(
         } else {
             Arc::new(Mutex::new(limit))
         };
-        let (l, sc) = (Arc::clone(log), Arc::clone(secrets));
-        std::thread::spawn(move || tee(err, true, true, l, None, sc, budget))
+        let (l, sc, w) = (Arc::clone(log), Arc::clone(secrets), Arc::clone(&wake));
+        std::thread::spawn(move || {
+            let res = tee(err, true, true, l, None, sc, budget);
+            notify_eof(&w);
+            res
+        })
     };
     let mut next_poll = Instant::now() + poll;
+    let mut seen_gen = 0u64;
+    let mut eof_short_polls: u8 = 0;
     let outcome = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Outcome::Exited(status.code()),
@@ -199,7 +223,8 @@ pub(super) fn run_child_opts(
                 return Err(format!("waiting for the job failed: {e}"));
             }
         }
-        if Instant::now() >= next_poll {
+        let now = Instant::now();
+        if now >= next_poll {
             let f = free();
             if pause::below_floor(f, cfg.floor_bytes()) {
                 if let Some(g) = &group {
@@ -210,13 +235,32 @@ pub(super) fn run_child_opts(
             }
             next_poll = Instant::now() + poll;
         }
-        std::thread::sleep(Duration::from_millis(50));
+        let to_poll = next_poll
+            .saturating_duration_since(Instant::now())
+            .max(Duration::from_millis(1));
+        let st = wake.0.lock().unwrap_or_else(|e| e.into_inner());
+        if st.1 != seen_gen {
+            seen_gen = st.1;
+            continue;
+        }
+        let step = if st.0 == 0 && eof_short_polls < 4 {
+            eof_short_polls += 1;
+            Duration::from_millis(1)
+        } else if st.0 == 0 {
+            Duration::from_millis(50)
+        } else {
+            Duration::from_millis(100)
+        };
+        let (guard, _) = wake
+            .1
+            .wait_timeout(st, step.min(to_poll))
+            .unwrap_or_else(|e| e.into_inner());
+        seen_gen = guard.1;
     };
     let mut issues = Vec::new();
     if matches!(outcome, Outcome::Exited(_)) {
         let start_drain = Instant::now();
         let wait = Duration::from_secs(cfg.test_output_wait_seconds);
-        let poll = Duration::from_millis(50);
         loop {
             if t_out.is_finished() && t_err.is_finished() {
                 for reader in [t_out, t_err] {
@@ -239,7 +283,21 @@ pub(super) fn run_child_opts(
                 eprintln!("\n{note}");
                 break;
             }
-            std::thread::sleep(poll.min(remaining));
+            let st = wake.0.lock().unwrap_or_else(|e| e.into_inner());
+            if st.0 == 0 {
+                drop(st);
+                std::thread::yield_now();
+                continue;
+            }
+            if st.1 != seen_gen {
+                seen_gen = st.1;
+                continue;
+            }
+            let (guard, _) = wake
+                .1
+                .wait_timeout(st, remaining.min(Duration::from_millis(50)))
+                .unwrap_or_else(|e| e.into_inner());
+            seen_gen = guard.1;
         }
     } // on timeout or kill the readers are left to finish on their own
     if let (Some(ka), Some(g)) = (keep_alive, &group) {
