@@ -107,6 +107,12 @@ fn kill_hard(pid: u32) {
     }
     .unwrap();
     assert!(status.success(), "failed to kill {pid}: {status}");
+    // SIGKILL is asynchronous on Unix: wait until the process transitions to Gone/Zombie
+    // so a fast `broadsword recover` call right after never observes it mid-teardown.
+    let end = Instant::now() + Duration::from_secs(10);
+    while !matches!(sys::process_state(pid), sys::ProcState::Gone) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 fn wait_until(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
@@ -115,7 +121,7 @@ fn wait_until(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
         if f() {
             return;
         }
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(10));
     }
     panic!("timed out waiting for {what}");
 }
@@ -223,6 +229,7 @@ impl Drop for Root {
     fn drop(&mut self) {
         for c in &mut self.children {
             // kill the whole tree so no orphan keeps a folder open
+            #[cfg(windows)]
             let _ = Command::new("taskkill")
                 .args(["/T", "/F", "/PID", &c.id().to_string()])
                 .output();
@@ -233,6 +240,7 @@ impl Drop for Root {
         for (_, rec) in self.records() {
             kill_recorded_if_same(&rec);
         }
+        #[cfg(windows)]
         std::thread::sleep(Duration::from_millis(300));
         let _ = fs::remove_dir_all(&self.dir);
     }
