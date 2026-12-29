@@ -295,7 +295,10 @@ impl P<'_> {
                 break;
             }
             if c < 0x20 {
-                return Err(format!("raw control character in string at byte {}", self.i));
+                return Err(format!(
+                    "raw control character in string at byte {}",
+                    self.i
+                ));
             }
             self.i += 1;
         }

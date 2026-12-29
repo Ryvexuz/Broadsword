@@ -243,9 +243,12 @@ fn norm(p: &str) -> String {
 
 /// Normalised absolute `--git-common-dir` of `dir`, for amortising `is_worktree_of` across a repo's worktrees.
 pub fn normalized_common_dir(dir: &Path) -> Option<String> {
-    ok(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .ok()
-        .map(|p| norm(&p))
+    ok(
+        dir,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .ok()
+    .map(|p| norm(&p))
 }
 
 /// `git rev-parse --path-format=absolute --show-toplevel --git-common-dir` in `path`: is `path` really the root of a
@@ -521,10 +524,7 @@ pub fn repo_driver_args(project_dir: &Path) -> Result<RepoDriverArgs> {
 }
 
 /// `status_porcelain`, reusing pre-verified repo-wide driver disable args when `shared` is `Some`.
-pub fn status_porcelain_with_drivers(
-    worktree: &Path,
-    shared: Option<&[String]>,
-) -> Result<String> {
+pub fn status_porcelain_with_drivers(worktree: &Path, shared: Option<&[String]>) -> Result<String> {
     let Some(pre) = shared else {
         return status_porcelain(worktree);
     };
@@ -895,9 +895,7 @@ pub fn rebase_in_progress(worktree: &Path) -> Result<bool> {
             "rebase-apply",
         ],
     )?;
-    Ok(out
-        .lines()
-        .any(|p| !p.is_empty() && Path::new(p).exists()))
+    Ok(out.lines().any(|p| !p.is_empty() && Path::new(p).exists()))
 }
 
 /// `git rebase --abort`: stop a rebase and put the branch back exactly where it was before it began. Why: a conflict (or

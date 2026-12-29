@@ -509,7 +509,8 @@ fn prepare_packages(
             {
                 return Some((p.clone(), StaleReason::Note(n)));
             }
-            let cache = scan_cache.get_or_insert_with(|| provenance::TargetScanCache::new(cfg, dir));
+            let cache =
+                scan_cache.get_or_insert_with(|| provenance::TargetScanCache::new(cfg, dir));
             cache
                 .inspect_package(cfg, p, bins_of_pkg(p))
                 .map(|c| (p.clone(), StaleReason::Contaminated(c)))

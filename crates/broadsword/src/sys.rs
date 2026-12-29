@@ -539,7 +539,11 @@ mod posix_parse {
     }
 
     #[cfg(any(
-        all(not(windows), unix, not(all(target_os = "linux", target_pointer_width = "64"))),
+        all(
+            not(windows),
+            unix,
+            not(all(target_os = "linux", target_pointer_width = "64"))
+        ),
         test
     ))]
     pub(super) fn df_pk(text: &str) -> Result<Disk, String> {

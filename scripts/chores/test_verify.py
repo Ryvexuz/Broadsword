@@ -571,7 +571,7 @@ class VerifyTests(Base):
             return r"C:\tmp\bin\cargo.cmd" if cmd == "cargo" else None
 
         with patch.object(_common.os, "name", "nt"), \
-                patch.object(_common.shutil, "which", side_effect=fake_which):
+                patch.object(shutil, "which", side_effect=fake_which):
             self.assertEqual(
                 _win_command(["cargo", "fmt", "--check"], {"Path": r"C:\tmp\bin"}),
                 [r"C:\tmp\bin\cargo.cmd", "fmt", "--check"],

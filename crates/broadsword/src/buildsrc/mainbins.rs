@@ -344,8 +344,9 @@ pub(super) fn mains_with_packages_with(
             handles
                 .into_iter()
                 .map(|h| {
-                    h.join()
-                        .unwrap_or_else(|_| Err("refusing to clean: metadata worker panicked".into()))
+                    h.join().unwrap_or_else(|_| {
+                        Err("refusing to clean: metadata worker panicked".into())
+                    })
                 })
                 .collect()
         })

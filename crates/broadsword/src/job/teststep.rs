@@ -1176,10 +1176,7 @@ impl TestStep<'_> {
             if live.is_empty() && draining.is_empty() && (failed || next >= n) {
                 break;
             }
-            if !failed
-                && next < n
-                && live.len() < width
-                && next - printed < width.saturating_mul(2)
+            if !failed && next < n && live.len() < width && next - printed < width.saturating_mul(2)
             {
                 continue;
             }

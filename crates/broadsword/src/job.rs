@@ -136,11 +136,11 @@ fn panic_hook_from(cfg: &Config, gate_var: Option<&str>) -> PanicHook {
 }
 
 mod projects;
-pub(crate) use projects::{canonical_project_with, project_index};
 pub use projects::{
     canonical_project, cmd_projects, guard_decision, hooked_free_source, list_projects,
     resolve_project,
 };
+pub(crate) use projects::{canonical_project_with, project_index};
 
 mod child;
 use child::{cargo_command, kill_tree, run_child_opts, Log};

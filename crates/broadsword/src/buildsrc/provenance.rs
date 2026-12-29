@@ -633,11 +633,7 @@ impl TargetScanCache {
                 }
             }
             // 3. Legacy `deps/` layout fallback (pre-indexed once per profile)
-            if let Some(files) = self
-                .deps_by_profile
-                .get(p_idx)
-                .and_then(|m| m.get(&ident))
-            {
+            if let Some(files) = self.deps_by_profile.get(p_idx).and_then(|m| m.get(&ident)) {
                 for f in files {
                     if f.extension().and_then(|e| e.to_str()) == Some("d") {
                         if let Some(hit) = scan_dep_file(&self.ctx, f) {

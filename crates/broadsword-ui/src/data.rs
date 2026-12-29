@@ -74,12 +74,7 @@ fn source_cached_raw(
     object! {"source":s(relative(root,path)), "time":time_val,"value":J::Raw(raw)}
 }
 
-fn source_cached(
-    root: &Path,
-    path: &Path,
-    kind: &'static str,
-    read: impl FnOnce(&str) -> J,
-) -> J {
+fn source_cached(root: &Path, path: &Path, kind: &'static str, read: impl FnOnce(&str) -> J) -> J {
     let key = (path.to_path_buf(), kind);
     let Some(stamp) = file_stamp(path) else {
         source_cache()
@@ -884,29 +879,31 @@ fn review(root: &Path, repos: &mut [artifacts::RepoIndex]) -> J {
             for path in entries(&dir.join("evidence")) {
                 let name = path.file_name().unwrap().to_string_lossy();
                 if name.ends_with("tests.json") || name.ends_with("test.json") {
-                    history.push(source_cached(root, &path, "evidence", |text| match parse(text) {
-                        Ok(v) if field(&v, "schema_version") == "broadsword-evidence-v1" => {
-                            let mut record = pick(
-                                &v,
-                                &[
-                                    "timestamp_utc",
-                                    "exit_code",
-                                    "verdict",
-                                    "counts",
-                                    "claim_or_gate_id",
-                                ],
-                            );
-                            if let J::Obj(fields) = &mut record {
-                                if let Some(revs) = v.get("revisions") {
-                                    fields.push((
-                                        "revisions".into(),
-                                        pick(revs, &["forge", "broadsword_root"]),
-                                    ));
+                    history.push(source_cached(root, &path, "evidence", |text| {
+                        match parse(text) {
+                            Ok(v) if field(&v, "schema_version") == "broadsword-evidence-v1" => {
+                                let mut record = pick(
+                                    &v,
+                                    &[
+                                        "timestamp_utc",
+                                        "exit_code",
+                                        "verdict",
+                                        "counts",
+                                        "claim_or_gate_id",
+                                    ],
+                                );
+                                if let J::Obj(fields) = &mut record {
+                                    if let Some(revs) = v.get("revisions") {
+                                        fields.push((
+                                            "revisions".into(),
+                                            pick(revs, &["forge", "broadsword_root"]),
+                                        ));
+                                    }
                                 }
+                                record
                             }
-                            record
+                            _ => J::Null,
                         }
-                        _ => J::Null,
                     }));
                 }
             }
@@ -1010,7 +1007,12 @@ fn repo_with_index(root: &Path, idx: Option<&artifacts::RepoIndex>) -> J {
         let t1 = sp.spawn(|| {
             git(
                 root,
-                &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
+                &[
+                    "rev-parse",
+                    "--abbrev-ref",
+                    "--symbolic-full-name",
+                    "@{upstream}",
+                ],
             )
         });
         let t2 = sp.spawn(|| {
@@ -1019,12 +1021,7 @@ fn repo_with_index(root: &Path, idx: Option<&artifacts::RepoIndex>) -> J {
                 &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"],
             )
         });
-        let t3 = sp.spawn(|| {
-            git(
-                root,
-                &["log", "-24", "--pretty=%h%x09%ct%x09%p%x09%s"],
-            )
-        });
+        let t3 = sp.spawn(|| git(root, &["log", "-24", "--pretty=%h%x09%ct%x09%p%x09%s"]));
         let t4 = cached_branches.is_none().then(|| {
             sp.spawn(|| {
                 git(
@@ -1099,16 +1096,16 @@ pub fn snapshot(root: &Path) -> J {
             "decisions":source_cached_raw(root,&root.join("ROADMAP.md"),"decisions",|raw|J::Arr(raw.split_once("## Open decisions").map_or("",|(_,t)|t).lines().skip(1).filter(|l|!l.is_empty()).map(s).collect())),
             "progress":source_cached_raw(root,&root.join("PROGRESS.md"),"progress",|raw|J::Arr(raw.split("\n## ").skip(1).take(8).map(|v|s(v.trim())).collect()))
         };
-        let usage_j =
-            source_cached_raw(root, &root.join("review/usage-log.jsonl"), "usage", usage);
-        let chores_j = source_cached_raw(root, &root.join("review/chore-log.md"), "chores", |raw| {
-            J::Arr(
-                raw.rsplit("\n### ")
-                    .take(8)
-                    .map(|v| s(broadsword::scrub::redact_patterns(v.trim())))
-                    .collect(),
-            )
-        });
+        let usage_j = source_cached_raw(root, &root.join("review/usage-log.jsonl"), "usage", usage);
+        let chores_j =
+            source_cached_raw(root, &root.join("review/chore-log.md"), "chores", |raw| {
+                J::Arr(
+                    raw.rsplit("\n### ")
+                        .take(8)
+                        .map(|v| s(broadsword::scrub::redact_patterns(v.trim())))
+                        .collect(),
+                )
+            });
         let native_j = sdk::inventory(root);
         (
             docs,

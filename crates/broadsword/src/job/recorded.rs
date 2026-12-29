@@ -516,8 +516,7 @@ pub(super) fn run_job_recorded(
                 let outcome = if kind == "run" {
                     prepare_run(cfg, &project_dir, &source, spec.command.as_deref(), argv)
                 } else {
-                    buildsrc::prepare(cfg, &project_dir, &source)
-                        .map(|p| (p.lines, p.metadata))
+                    buildsrc::prepare(cfg, &project_dir, &source).map(|p| (p.lines, p.metadata))
                 };
                 match outcome {
                     Ok((lines, meta)) => {

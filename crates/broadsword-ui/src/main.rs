@@ -187,7 +187,9 @@ fn run(cmd: &mut Command, seconds: u64, limit: usize, input: Option<&str>) -> io
             let _ = child.wait();
             return Err(io::Error::new(io::ErrorKind::TimedOut, "command timed out"));
         }
-        let remaining = timeout.saturating_sub(elapsed).max(Duration::from_millis(1));
+        let remaining = timeout
+            .saturating_sub(elapsed)
+            .max(Duration::from_millis(1));
         let st = wake.0.lock().unwrap_or_else(|e| e.into_inner());
         if st.1 != seen_gen {
             seen_gen = st.1;

@@ -810,18 +810,20 @@ fn execute_child(
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     #[cfg(not(windows))]
     const CREATE_NO_WINDOW: u32 = 0;
-    let (mut child, group) = sys::group::spawn_contained(&mut cmd, CREATE_NO_WINDOW, "cannot start tool")
-        .map_err(|e| {
-            if let Some(rest) = e.strip_prefix("cannot start tool") {
-                format!(
-                    "cannot start `{} {}`{rest}",
-                    exe.display(),
-                    secrets.redact_args(&p.args).join(" ")
-                )
-            } else {
-                e
-            }
-        })?;
+    let (mut child, group) =
+        sys::group::spawn_contained(&mut cmd, CREATE_NO_WINDOW, "cannot start tool").map_err(
+            |e| {
+                if let Some(rest) = e.strip_prefix("cannot start tool") {
+                    format!(
+                        "cannot start `{} {}`{rest}",
+                        exe.display(),
+                        secrets.redact_args(&p.args).join(" ")
+                    )
+                } else {
+                    e
+                }
+            },
+        )?;
     let cap = (cfg.mcp_output_max_kb as usize).saturating_mul(1024);
     let (out_tail, err_tail) = (
         Arc::new(Mutex::new(Tail::new(cap))),
@@ -1267,9 +1269,8 @@ impl<'a, W: Write> Server<'a, W> {
         let on_eof: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
             let _ = tx.send(ServerMsg::ChildWake);
         });
-        let (ran, secrets) = execute_child(p, cfg, exe, Some(on_eof), |wait| {
-            self.poll_input(id, wait)
-        })?;
+        let (ran, secrets) =
+            execute_child(p, cfg, exe, Some(on_eof), |wait| self.poll_input(id, wait))?;
         self.log.set_secrets(secrets);
         Ok(ran)
     }
@@ -2152,7 +2153,14 @@ mod tests {
         let ctx = Ctx::new(Some(&cfg));
         let mut log = Log::none();
         let (tx, rx) = mpsc::channel();
-        let mut s = Server::new(Vec::new(), &mut log, &ctx, tx, rx, Arc::new(ReaderGate::new()));
+        let mut s = Server::new(
+            Vec::new(),
+            &mut log,
+            &ctx,
+            tx,
+            rx,
+            Arc::new(ReaderGate::new()),
+        );
         // Between read-only workers the head is still reserved until handoff.
         s.ro_queue
             .push_back((J::Num("0".into()), prep(r#"{"name":"status"}"#).unwrap()));

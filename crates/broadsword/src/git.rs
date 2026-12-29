@@ -1651,7 +1651,8 @@ fn capture_inner(
     let staged_main_paths: Vec<String> = staged_main.iter().map(|(p, _)| p.clone()).collect();
     let add_tag = format!("{tag}-add");
     let (raw_tree, tree) = std::thread::scope(|s| {
-        let t_raw = s.spawn(|| tree_of(dir, &git_dir, &stage_main, state, tag, &staged_main, &modes));
+        let t_raw =
+            s.spawn(|| tree_of(dir, &git_dir, &stage_main, state, tag, &staged_main, &modes));
         let t_staged = s.spawn(|| {
             staged_tree_of(
                 dir,
@@ -1692,14 +1693,23 @@ fn capture_inner(
             ign_specs.push(format!(":(literal,exclude){rel}"));
         }
     }
-    let mut ign_args: Vec<&str> = vec!["ls-files", "-z", "-o", "-i", "--exclude-standard", "--", "."];
+    let mut ign_args: Vec<&str> = vec![
+        "ls-files",
+        "-z",
+        "-o",
+        "-i",
+        "--exclude-standard",
+        "--",
+        ".",
+    ];
     ign_args.extend(ign_specs.iter().map(String::as_str));
     for p in list_files(dir, &ign_args)? {
         if excluded(&p, opts) {
             continue;
         }
         let is_secret = is_secret_in(dir, &p);
-        if !is_secret && (!opts.capture_ignored || !allowlist_matches(&p, &opts.ignored_allowlist)) {
+        if !is_secret && (!opts.capture_ignored || !allowlist_matches(&p, &opts.ignored_allowlist))
+        {
             continue;
         }
         let full = dir.join(&p);

@@ -160,13 +160,9 @@ fn normalise_record(cfg: &Config, r: &mut Record) {
     }
 }
 
-fn normalise_record_with(
-    index: &std::collections::HashMap<String, String>,
-    r: &mut Record,
-) {
+fn normalise_record_with(index: &std::collections::HashMap<String, String>, r: &mut Record) {
     let proj = r.get("project");
-    let key =
-        job::canonical_project_with(index, proj).unwrap_or_else(|_| proj.to_lowercase());
+    let key = job::canonical_project_with(index, proj).unwrap_or_else(|_| proj.to_lowercase());
     if key != proj {
         r.set("project", key);
     }
