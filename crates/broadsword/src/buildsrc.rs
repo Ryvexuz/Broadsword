@@ -247,7 +247,8 @@ pub use kept::{kept_exe, kept_project, main_folder, read_kept_note, stale_marker
 mod mainbins;
 #[cfg(test)]
 use mainbins::keep_main_bins;
-use mainbins::{keep_mains_sharing_exe_paths, mains_with_packages, PackageBins};
+use mainbins::{keep_mains_sharing_exe_paths, mains_with_packages_with, PackageBins};
+pub(crate) use mainbins::{refresh_main_bins_with_targets, snapshot_main_bins_with_targets};
 pub use mainbins::{refresh_main_bins, snapshot_main_bins, StepBins};
 
 mod provenance;
@@ -259,6 +260,7 @@ mod prepare_step;
 use prepare_step::unlisted_dir;
 #[cfg(test)]
 pub use prepare_step::workspace_members_in;
+pub(crate) use prepare_step::{prepare_for_run_with_meta, JobMetadata};
 pub use prepare_step::{
     clean_contaminated_packages, invalidate_worktree, package_name_in, prepare, prepare_for_run,
     prune_stale_worktree_notes, unlisted_markers,

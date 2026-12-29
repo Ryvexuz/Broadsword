@@ -171,6 +171,7 @@ mod tests {
             flaky: &mut None,
             main_bins_failed: &mut main_bins_failed,
             step_bins: None,
+            cached_meta: None,
             job_groups: &job_groups,
         }
         .run_python_pool(&scripts)

@@ -32,14 +32,23 @@ impl StepBins {
 /// after the build folder was prepared and right before the step runs. For a source that is not a main checkout it records
 /// nothing (`refresh_main_bins` refreshes nothing for it anyway).
 pub fn snapshot_main_bins(cfg: &Config, dir: &Path, source: &str) -> StepBins {
+    snapshot_main_bins_with_targets(cfg, dir, source, None)
+}
+
+pub(crate) fn snapshot_main_bins_with_targets(
+    cfg: &Config,
+    dir: &Path,
+    source: &str,
+    cached: Option<&PackageBins>,
+) -> StepBins {
     if cfg.private_target.is_some() || main_folder(cfg, source).as_deref() != Some(source) {
         return StepBins {
             before: Ok(Vec::new()),
         };
     }
-    let before = bins_of(cfg, dir).map(|targets| {
+    let snapshot = |targets: &PackageBins| {
         let mut v = Vec::new();
-        for (_, bins) in &targets {
+        for (_, bins) in targets {
             for b in bins {
                 for profile in CLEAN_PROFILES {
                     v.push((
@@ -51,7 +60,11 @@ pub fn snapshot_main_bins(cfg: &Config, dir: &Path, source: &str) -> StepBins {
             }
         }
         v
-    });
+    };
+    let before = match cached {
+        Some(targets) => Ok(snapshot(targets)),
+        None => bins_of(cfg, dir).map(|targets| snapshot(&targets)),
+    };
     StepBins { before }
 }
 
@@ -229,22 +242,39 @@ pub fn refresh_main_bins(
     source: &str,
     before: &StepBins,
 ) -> Result<Vec<String>, String> {
+    refresh_main_bins_with_targets(cfg, dir, source, before, None)
+}
+
+pub(crate) fn refresh_main_bins_with_targets(
+    cfg: &Config,
+    dir: &Path,
+    source: &str,
+    before: &StepBins,
+    cached: Option<&PackageBins>,
+) -> Result<Vec<String>, String> {
     if cfg.private_target.is_some() || main_folder(cfg, source).as_deref() != Some(source) {
         return Ok(Vec::new());
     }
     if let Err(e) = &before.before {
         return Ok(vec![format!("main's binaries: not kept (the packages could not be listed before this step, so nothing tells which binaries it built: {e})")]);
     }
-    let targets = match bins_of(cfg, dir) {
-        Ok(t) => t,
-        Err(e) => {
-            return Ok(vec![format!(
-                "main's binaries: not kept (the packages cannot be listed: {e})"
-            )])
-        }
+    let owned_targets;
+    let targets: &PackageBins = match cached {
+        Some(t) => t,
+        None => match bins_of(cfg, dir) {
+            Ok(t) => {
+                owned_targets = t;
+                &owned_targets
+            }
+            Err(e) => {
+                return Ok(vec![format!(
+                    "main's binaries: not kept (the packages cannot be listed: {e})"
+                )])
+            }
+        },
     };
     let mut lines = Vec::new();
-    for (p, bins) in &targets {
+    for (p, bins) in targets {
         lines.extend(keep_main_bins(
             cfg,
             source,
@@ -269,25 +299,64 @@ pub(super) type PackageBins = Vec<(String, Vec<String>)>;
 /// An empty workspace is also skipped: it has no bins to protect (2026-11-22 incident).
 /// Err = some project's packages cannot be listed: the caller refuses the clean (fail closed), because nothing then tells whether
 /// that project's main binaries would be deleted.
-pub(super) fn mains_with_packages(cfg: &Config) -> Result<Vec<(String, PackageBins)>, String> {
-    let mut out = Vec::new();
+pub(super) fn mains_with_packages_with(
+    cfg: &Config,
+    current: Option<(&str, &PackageBins)>,
+) -> Result<Vec<(String, PackageBins)>, String> {
+    let refuse = |name: &str, why: String| {
+        format!("refusing to clean: the packages of project `{name}` cannot be listed ({why}), so nothing tells whether this clean or build would remove or overwrite a binary its main checkout built at the same path; nothing was built or cleaned. Fix that project's Cargo.toml (or its folder) and repeat")
+    };
+    let mut entries = Vec::new();
     for name in crate::job::list_projects(cfg) {
-        let refuse = |why: String| {
-            format!("refusing to clean: the packages of project `{name}` cannot be listed ({why}), so nothing tells whether this clean or build would remove or overwrite a binary its main checkout built at the same path; nothing was built or cleaned. Fix that project's Cargo.toml (or its folder) and repeat")
-        };
-        let dir =
-            crate::job::resolve_project(&cfg.root, &cfg.projects_dir, &name).map_err(refuse)?;
+        let dir = crate::job::resolve_project(&cfg.root, &cfg.projects_dir, &name)
+            .map_err(|w| refuse(&name, w))?;
         if !dir.join("Cargo.toml").is_file() {
             continue;
         }
-        let main = rel_source(cfg, &dir).map_err(refuse)?;
-        let metadata = metadata_json(cfg, &dir).map_err(refuse)?;
-        let parsed = json::parse(&metadata)
-            .map_err(|e| refuse(format!("cannot read cargo metadata output: {e}")))?;
-        if matches!(parsed.get("packages"), Some(json::J::Arr(packages)) if packages.is_empty()) {
-            continue;
+        let main = rel_source(cfg, &dir).map_err(|w| refuse(&name, w))?;
+        entries.push((name, dir, main));
+    }
+    let load_one = |(name, dir, main): &(String, PathBuf, String)| -> Result<Option<(String, PackageBins)>, String> {
+        if let Some((cur_src, cur_targets)) = current {
+            if main == cur_src {
+                return Ok(Some((main.clone(), cur_targets.clone())));
+            }
         }
-        out.push((main, parse_bins_from_json(&parsed).map_err(refuse)?));
+        let metadata = metadata_json(cfg, dir).map_err(|w| refuse(name, w))?;
+        let parsed = json::parse(&metadata)
+            .map_err(|e| refuse(name, format!("cannot read cargo metadata output: {e}")))?;
+        if matches!(parsed.get("packages"), Some(json::J::Arr(packages)) if packages.is_empty()) {
+            return Ok(None);
+        }
+        let bins = parse_bins_from_json(&parsed).map_err(|w| refuse(name, w))?;
+        Ok(Some((main.clone(), bins)))
+    };
+    let to_spawn = entries
+        .iter()
+        .filter(|(_, _, main)| current.is_none_or(|(cur_src, _)| main != cur_src))
+        .count();
+    let results: Vec<Result<Option<(String, PackageBins)>, String>> = if to_spawn > 1 {
+        std::thread::scope(|s| {
+            let handles: Vec<_> = entries
+                .iter()
+                .map(|entry| s.spawn(|| load_one(entry)))
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join()
+                        .unwrap_or_else(|_| Err("refusing to clean: metadata worker panicked".into()))
+                })
+                .collect()
+        })
+    } else {
+        entries.iter().map(load_one).collect()
+    };
+    let mut out = Vec::new();
+    for res in results {
+        if let Some(item) = res? {
+            out.push(item);
+        }
     }
     Ok(out)
 }

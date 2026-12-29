@@ -116,8 +116,12 @@ pub(super) type PackageEnvs = Vec<(PathBuf, Vec<(String, String)>)>;
 /// The run-time variables `cargo test` gives a test of each package (`CARGO_MANIFEST_DIR`, `CARGO_MANIFEST_PATH`, `CARGO_PKG_*`),
 /// keyed by the package's Cargo.toml, from `cargo metadata --no-deps` in `dir`.
 pub(super) fn package_envs(cfg: &Config, dir: &Path) -> Result<PackageEnvs, String> {
+    package_envs_from_json(&buildsrc::metadata_json(cfg, dir)?)
+}
+
+pub(super) fn package_envs_from_json(metadata: &str) -> Result<PackageEnvs, String> {
     use crate::json::J;
-    let j = crate::json::parse(&buildsrc::metadata_json(cfg, dir)?)
+    let j = crate::json::parse(metadata)
         .map_err(|e| format!("cannot read cargo metadata output: {e}"))?;
     let Some(J::Arr(pkgs)) = j.get("packages") else {
         return Err("cargo metadata output has no `packages` list".into());
@@ -294,9 +298,11 @@ pub(super) fn refresh_main_bins(
     source: &str,
     log: &Log,
     before: &buildsrc::StepBins,
+    cached_targets: Option<&Vec<(String, Vec<String>)>>,
     failed: &mut Option<String>,
 ) -> bool {
-    match buildsrc::refresh_main_bins(cfg, project_dir, source, before) {
+    match buildsrc::refresh_main_bins_with_targets(cfg, project_dir, source, before, cached_targets)
+    {
         Ok(lines) => {
             for l in lines {
                 println!("{l}");
@@ -338,6 +344,7 @@ pub(super) struct TestStep<'a> {
     /// What cargo's folder held for main's bin exes before this step (taken by `run_job_info` while it holds the build lock;
     /// `None` without the lock): the refresh after the compile keeps only the exes the compile produced.
     pub(super) step_bins: Option<&'a buildsrc::StepBins>,
+    pub(super) cached_meta: Option<&'a buildsrc::JobMetadata>,
     pub(super) job_groups: &'a super::child::GroupKeepAlive,
 }
 
@@ -456,7 +463,10 @@ impl TestStep<'_> {
             o => return Ok((done(o, String::new()), None)),
         }
         let mut arts = parse_artifacts(&compiled.stdout)?;
-        let mut envs = package_envs(self.cfg, self.project_dir)?;
+        let mut envs = match self.cached_meta {
+            Some(meta) => package_envs_from_json(&meta.json)?,
+            None => package_envs(self.cfg, self.project_dir)?,
+        };
         // 1b. Enforce artifact provenance before copying or running any compiled executable.
         let findings = inspect_compiled_artifacts(self.cfg, self.project_dir, &arts);
         if !findings.is_empty() {
@@ -513,7 +523,10 @@ impl TestStep<'_> {
                 o => return Ok((done(o, String::new()), None)),
             }
             arts = parse_artifacts(&rebuilt.stdout)?;
-            envs = package_envs(self.cfg, self.project_dir)?;
+            envs = match self.cached_meta {
+                Some(meta) => package_envs_from_json(&meta.json)?,
+                None => package_envs(self.cfg, self.project_dir)?,
+            };
             let still = inspect_compiled_artifacts(self.cfg, self.project_dir, &arts);
             if !still.is_empty() {
                 let (_, first) = &still[0];
@@ -533,6 +546,7 @@ impl TestStep<'_> {
                 self.source,
                 self.log,
                 before,
+                self.cached_meta.map(|m| &m.targets),
                 self.main_bins_failed,
             );
         }

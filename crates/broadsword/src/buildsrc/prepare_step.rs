@@ -1,8 +1,15 @@
 use super::*;
 
+/// Cached `cargo metadata --no-deps` output and parsed package binary targets for one job.
+pub(crate) struct JobMetadata {
+    pub(crate) json: String,
+    pub(crate) targets: PackageBins,
+}
+
 /// What `prepare` did, one line each, for the job's output and log.
 pub struct Prepared {
     pub lines: Vec<String>,
+    pub(crate) metadata: Option<JobMetadata>,
 }
 
 /// Make the shared build folder safe to build `dir` into: for every package of `dir` whose note names another folder (or is
@@ -10,15 +17,19 @@ pub struct Prepared {
 /// an arbitrary command may have overwritten the exe without changing Cargo's fingerprint. The caller holds the build
 /// lock. Err = nothing may be built (the message says why and what to do).
 pub fn prepare(cfg: &Config, dir: &Path, source: &str) -> Result<Prepared, String> {
-    let (targets, manifests) = targets_with_manifests(cfg, dir)?;
-    let mut prepared = prepare_packages(cfg, dir, source, targets, false)?;
+    let (targets, manifests, json) = targets_with_manifests(cfg, dir)?;
+    let mut prepared = prepare_packages(cfg, dir, source, &targets, false)?;
     prepared.lines.extend(manifests);
+    prepared.metadata = Some(JobMetadata { json, targets });
     Ok(prepared)
 }
 
 /// Read package identities from Cargo, not from a second TOML parser. These lines go into the durable job log along with
 /// the source note. A package outside the job's checkout must not acquire that checkout's note.
-fn targets_with_manifests(cfg: &Config, dir: &Path) -> Result<(PackageBins, Vec<String>), String> {
+fn targets_with_manifests(
+    cfg: &Config,
+    dir: &Path,
+) -> Result<(PackageBins, Vec<String>, String), String> {
     let metadata = metadata_json(cfg, dir)?;
     let parsed =
         json::parse(&metadata).map_err(|e| format!("cannot read cargo metadata output: {e}"))?;
@@ -62,7 +73,7 @@ fn targets_with_manifests(cfg: &Config, dir: &Path) -> Result<(PackageBins, Vec<
             path.display()
         ));
     }
-    Ok((targets, lines))
+    Ok((targets, lines, metadata))
 }
 
 /// Only a literal, single cargo command can prove which manifest a shell's `--manifest-path` names. Do not try to evaluate
@@ -169,11 +180,25 @@ pub fn prepare_for_run(
     source: &str,
     command: &str,
 ) -> Result<Vec<String>, String> {
+    prepare_for_run_with_meta(cfg, dir, source, command).map(|(lines, _)| lines)
+}
+
+pub(crate) fn prepare_for_run_with_meta(
+    cfg: &Config,
+    dir: &Path,
+    source: &str,
+    command: &str,
+) -> Result<(Vec<String>, Option<JobMetadata>), String> {
     guard_run_manifest(dir, command)?;
+    let mut cached_meta = None;
     let mut lines = match targets_with_manifests(cfg, dir) {
-        Ok((packages, manifests)) => {
-            let mut lines = prepare_packages(cfg, dir, source, packages, true)?.lines;
+        Ok((packages, manifests, json)) => {
+            let mut lines = prepare_packages(cfg, dir, source, &packages, true)?.lines;
             lines.extend(manifests);
+            cached_meta = Some(JobMetadata {
+                json,
+                targets: packages,
+            });
             lines
         }
         Err(e) if cfg.private_target.is_some() => vec![format!(
@@ -212,7 +237,7 @@ pub fn prepare_for_run(
     lines.push(
         "build source: install provenance invalidated; an arbitrary run may build packages outside its job checkout".into(),
     );
-    Ok(lines)
+    Ok((lines, cached_meta))
 }
 
 /// Directory (inside the notes folder) of the folder markers a `run` leaves when its packages could not be listed: ONE file
@@ -394,7 +419,15 @@ fn run_selective_package_clean(cfg: &Config, dir: &Path, pkg: &str) -> Result<()
         } else {
             ""
         };
-        let out = clean_command(cfg, dir, pkg, profile)?
+        let mut cmd = clean_command(cfg, dir, pkg, profile)?;
+        // If this profile's directory does not exist at all in build_dir (common on cold builds
+        // or dev-only builds with no release/), cargo clean -p has nothing to remove. Validation
+        // in clean_command above still ran first.
+        match std::fs::symlink_metadata(cfg.build_dir.join(profile.dir())) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            _ => {}
+        }
+        let out = cmd
             .output()
             .map_err(|e| format!("cannot start `cargo clean -p {pkg}{flag}`: {e}"))?;
         if !out.status.success() {
@@ -419,7 +452,7 @@ fn prepare_packages(
     cfg: &Config,
     dir: &Path,
     source: &str,
-    targets: Vec<(String, Vec<String>)>,
+    targets: &PackageBins,
     as_run: bool,
 ) -> Result<Prepared, String> {
     let packages: Vec<String> = targets.iter().map(|(p, _)| p.clone()).collect();
@@ -428,7 +461,7 @@ fn prepare_packages(
     // Check the real output directory, including pre-existing raw builds.
     if let Some(target) = &cfg.private_target {
         let scan_cache = provenance::TargetScanCache::new(cfg, dir);
-        for (pkg, bins) in &targets {
+        for (pkg, bins) in targets {
             if let Some(hit) = scan_cache.inspect_package(cfg, pkg, bins) {
                 return Err(format!(
                     "artifact provenance mismatch for `{pkg}` in {}: {} `{}`. Private target {} was left intact. Move the conflicting artifacts aside or use a fresh --target-dir with cargo via run",
@@ -441,6 +474,7 @@ fn prepare_packages(
                 "build source: {source} (packages: {})",
                 packages.join(", ")
             )],
+            metadata: None,
         });
     }
     let bins_of_pkg = |p: &str| -> &[String] {
@@ -503,7 +537,7 @@ fn prepare_packages(
     let mains = if stale.is_empty() {
         Vec::new()
     } else {
-        mains_with_packages(cfg)?
+        mains_with_packages_with(cfg, Some((source, targets)))?
     };
     for (p, why) in &stale {
         lines.extend(keep_mains_sharing_exe_paths(
@@ -561,7 +595,10 @@ fn prepare_packages(
             }
         }
     }
-    Ok(Prepared { lines })
+    Ok(Prepared {
+        lines,
+        metadata: None,
+    })
 }
 
 /// Selectively clean and re-note contaminated workspace packages `pkgs` (called from `teststep.rs` under the build lock).
@@ -582,7 +619,7 @@ pub fn clean_contaminated_packages(
         ));
     }
     let targets = bins_of(cfg, dir)?;
-    let mains = mains_with_packages(cfg)?;
+    let mains = mains_with_packages_with(cfg, Some((source, &targets)))?;
     let mut lines = Vec::new();
     for p in pkgs {
         let bins = targets

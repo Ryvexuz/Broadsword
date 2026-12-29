@@ -21,7 +21,7 @@ fn prepare_run(
     source: &str,
     line: Option<&str>,
     argv: Option<&[&str]>,
-) -> Result<Vec<String>, String> {
+) -> Result<(Vec<String>, Option<buildsrc::JobMetadata>), String> {
     // The existing manifest guard consumes shell text. Quote each literal
     // token for its scanner only, refusing values it cannot represent.
     let projected;
@@ -45,7 +45,7 @@ fn prepare_run(
         Some(_) => "",
         None => line.ok_or("missing run command")?,
     };
-    buildsrc::prepare_for_run(cfg, dir, source, input)
+    buildsrc::prepare_for_run_with_meta(cfg, dir, source, input)
 }
 
 pub(super) fn run_job_recorded(
@@ -256,6 +256,7 @@ pub(super) fn run_job_recorded(
         let mut main_bins_failed: Option<String> = None;
         let mut exit_code: Option<i32> = None;
         let mut build_hold: Option<BuildHold> = None; // held (when taken) until this function returns
+        let mut job_meta: Option<buildsrc::JobMetadata> = None;
         for (i, step) in steps.iter().enumerate().skip(spec.first_step) {
             let mut free = free_src();
             if let Err(why) = guard_decision(
@@ -515,10 +516,12 @@ pub(super) fn run_job_recorded(
                 let outcome = if kind == "run" {
                     prepare_run(cfg, &project_dir, &source, spec.command.as_deref(), argv)
                 } else {
-                    buildsrc::prepare(cfg, &project_dir, &source).map(|p| p.lines)
+                    buildsrc::prepare(cfg, &project_dir, &source)
+                        .map(|p| (p.lines, p.metadata))
                 };
                 match outcome {
-                    Ok(lines) => {
+                    Ok((lines, meta)) => {
+                        job_meta = meta;
                         for l in &lines {
                             println!("{l}");
                             if let Ok(mut f) = log.lock() {
@@ -544,9 +547,14 @@ pub(super) fn run_job_recorded(
             }
             // THE one record both refreshes of main.bins use (after this step, or after the test step's compile): cargo's bin exes
             // before the step, so only the ones it produces are kept (buildsrc::StepBins). Taken under the build lock.
-            let step_bins = build_hold
-                .is_some()
-                .then(|| buildsrc::snapshot_main_bins(cfg, &project_dir, &source));
+            let step_bins = build_hold.is_some().then(|| {
+                buildsrc::snapshot_main_bins_with_targets(
+                    cfg,
+                    &project_dir,
+                    &source,
+                    job_meta.as_ref().map(|m| &m.targets),
+                )
+            });
             let mut cmd = match (argv, &spec.command, *step) {
                 (Some(args), _, "run") => native_command(cfg, &project_dir, args),
                 (None, Some(line), "run") => shell_command(&project_dir, line),
@@ -648,6 +656,7 @@ pub(super) fn run_job_recorded(
                     flaky: &mut flaky,
                     main_bins_failed: &mut main_bins_failed,
                     step_bins: step_bins.as_ref(),
+                    cached_meta: job_meta.as_ref(),
                     job_groups: &job_groups,
                 };
                 // the project's Python tests (SCALING F9) run once cargo's tests pass (side by side: in the same pool, after the
@@ -733,12 +742,17 @@ pub(super) fn run_job_recorded(
             // a successful step of the main checkout refreshes `build/main.bins`, the stable place of main's binaries (buildsrc.rs),
             // while the build lock still holds (the test step does it itself, before it releases the lock)
             if let (Some(_), Some(before)) = (build_hold.as_ref(), step_bins.as_ref()) {
+                // `run` can modify Cargo.toml, so always re-query metadata after a `run` step.
+                let cached_targets = (kind != "run")
+                    .then(|| job_meta.as_ref().map(|m| &m.targets))
+                    .flatten();
                 if !refresh_main_bins(
                     cfg,
                     &project_dir,
                     &source,
                     &log,
                     before,
+                    cached_targets,
                     &mut main_bins_failed,
                 ) {
                     break; // no further step; the failure is reported after the summary below
