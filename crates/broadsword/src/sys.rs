@@ -437,7 +437,9 @@ mod imp {
 
 #[cfg(any(all(not(windows), unix), test))]
 mod posix_parse {
-    use super::{Commit, Disk, Ram};
+    #[cfg(any(not(all(target_os = "linux", target_pointer_width = "64")), test))]
+    use super::Disk;
+    use super::{Commit, Ram};
 
     pub(super) fn proc_stat(text: &str) -> Option<(char, u64)> {
         let close = text.rfind(')')?;
@@ -536,6 +538,10 @@ mod posix_parse {
         Ok((idle, busy))
     }
 
+    #[cfg(any(
+        all(not(windows), unix, not(all(target_os = "linux", target_pointer_width = "64"))),
+        test
+    ))]
     pub(super) fn df_pk(text: &str) -> Result<Disk, String> {
         let line = text
             .lines()
@@ -565,6 +571,7 @@ mod imp {
     #[cfg(not(target_os = "linux"))]
     use super::{Commit, Ram};
     use std::path::Path;
+    #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
     use std::process::Command;
 
     pub fn process_state(pid: u32) -> ProcState {
@@ -593,6 +600,59 @@ mod imp {
         }
     }
 
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    pub fn disk(path: &Path) -> Result<Disk, String> {
+        use core::ffi::{c_char, c_int, c_uint, c_ulong};
+        use std::os::unix::ffi::OsStrExt;
+
+        #[repr(C)]
+        struct Statvfs {
+            f_bsize: c_ulong,
+            f_frsize: c_ulong,
+            f_blocks: u64,
+            f_bfree: u64,
+            f_bavail: u64,
+            f_files: u64,
+            f_ffree: u64,
+            f_favail: u64,
+            f_fsid: c_ulong,
+            f_flag: c_ulong,
+            f_namemax: c_ulong,
+            f_type: c_uint,
+            __f_spare: [c_int; 5],
+        }
+        const _: () = assert!(std::mem::size_of::<Statvfs>() == 112);
+
+        extern "C" {
+            fn statvfs(path: *const c_char, buf: *mut Statvfs) -> c_int;
+        }
+
+        let cpath = std::ffi::CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| format!("invalid path for statvfs: {}", path.display()))?;
+        let mut st = std::mem::MaybeUninit::<Statvfs>::zeroed();
+        // SAFETY: `cpath` is a valid NUL-terminated path and `st` points to writable storage
+        // matching the 64-bit Linux `struct statvfs` ABI (112 bytes).
+        if unsafe { statvfs(cpath.as_ptr(), st.as_mut_ptr()) } != 0 {
+            return Err(format!(
+                "statvfs failed for {}: {}",
+                path.display(),
+                std::io::Error::last_os_error()
+            ));
+        }
+        // SAFETY: `statvfs` returned 0 and initialized `st`.
+        let st = unsafe { st.assume_init() };
+        let unit = if st.f_frsize != 0 {
+            st.f_frsize
+        } else {
+            st.f_bsize
+        };
+        Ok(Disk {
+            free: st.f_bavail.saturating_mul(unit),
+            total: st.f_blocks.saturating_mul(unit),
+        })
+    }
+
+    #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
     pub fn disk(path: &Path) -> Result<Disk, String> {
         let out = Command::new("df")
             .env_clear()
@@ -1281,6 +1341,9 @@ mod tests {
         assert!(is_alive(me, start_time(me)));
         let d = disk(std::path::Path::new(".")).unwrap();
         assert!(d.total > 0 && d.free <= d.total);
+        let d_file = disk(std::path::Path::new("Cargo.toml")).unwrap();
+        assert_eq!(d.total, d_file.total);
+        assert!(disk(std::path::Path::new("/nonexistent-broadsword-disk-probe")).is_err());
     }
 
     #[cfg(unix)]
