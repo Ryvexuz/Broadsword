@@ -39,6 +39,66 @@ fn mtime(path: &Path) -> J {
         .map(|t| n(epoch(t)))
         .unwrap_or(J::Null)
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FileStamp {
+    len: u64,
+    modified_ns: Option<u128>,
+    modified_secs: Option<u64>,
+    #[cfg(unix)]
+    ctime: (i64, i64),
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    dev: u64,
+}
+
+impl FileStamp {
+    /// True once the file's mtime is safely past the filesystem timestamp granularity (racy-git guard),
+    /// so a same-length edit within the same coarse kernel tick can never hit a stale cache entry.
+    pub(crate) fn is_settled(&self) -> bool {
+        let Some(mtime_ns) = self.modified_ns else {
+            return false;
+        };
+        let now_ns = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        now_ns.saturating_sub(mtime_ns) >= 1_000_000_000
+    }
+}
+
+pub(crate) fn file_stamp_meta(meta: &std::fs::Metadata) -> FileStamp {
+    let modified = meta.modified().ok();
+    let modified_ns = modified
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos());
+    let modified_secs = modified.map(epoch);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        FileStamp {
+            len: meta.len(),
+            modified_ns,
+            modified_secs,
+            ctime: (meta.ctime(), meta.ctime_nsec()),
+            ino: meta.ino(),
+            dev: meta.dev(),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        FileStamp {
+            len: meta.len(),
+            modified_ns,
+            modified_secs,
+        }
+    }
+}
+
+pub(crate) fn file_stamp(path: &Path) -> Option<FileStamp> {
+    std::fs::metadata(path).ok().map(|m| file_stamp_meta(&m))
+}
 fn field<'a>(v: &'a J, key: &str) -> &'a str {
     v.get(key).and_then(J::str).unwrap_or_default()
 }

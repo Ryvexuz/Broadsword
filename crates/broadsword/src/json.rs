@@ -55,6 +55,8 @@ pub enum J {
     Str(String),
     Arr(Vec<J>),
     Obj(Vec<(String, J)>),
+    /// Pre-serialised compact JSON text, written verbatim by `to_json()`.
+    Raw(std::sync::Arc<str>),
 }
 
 impl J {
@@ -108,6 +110,7 @@ impl J {
                 }
                 out.push('}');
             }
+            J::Raw(raw) => out.push_str(raw),
         }
     }
 }

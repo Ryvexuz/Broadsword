@@ -297,6 +297,7 @@ fn kind(v: &J) -> &'static str {
         J::Str(_) => "a string",
         J::Arr(_) => "an array",
         J::Obj(_) => "an object",
+        J::Raw(_) => "a JSON value",
     }
 }
 
