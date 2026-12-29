@@ -35,16 +35,47 @@ impl Report {
 
 /// All regular files under `dir` (symlinks are never followed or returned).
 pub fn walk_files(dir: &Path, out: &mut Vec<(PathBuf, fs::Metadata)>) {
+    walk_files_filtered(dir, out, false);
+}
+
+fn walk_files_filtered(dir: &Path, out: &mut Vec<(PathBuf, fs::Metadata)>, skip_protected: bool) {
     let Ok(rd) = fs::read_dir(dir) else { return };
     for entry in rd.flatten() {
-        let path = entry.path();
-        let Ok(md) = fs::symlink_metadata(&path) else {
+        if skip_protected && is_protected_scratch_component(&entry.file_name().to_string_lossy()) {
             continue;
-        };
-        if md.is_dir() {
-            walk_files(&path, out);
-        } else if md.is_file() {
-            out.push((path, md));
+        }
+        #[cfg(not(windows))]
+        {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                walk_files_filtered(&entry.path(), out, skip_protected);
+                continue;
+            }
+            if ft.is_file() {
+                if let Ok(md) = entry.metadata() {
+                    out.push((entry.path(), md));
+                }
+            }
+        }
+        #[cfg(windows)]
+        {
+            let path = entry.path();
+            let Ok(md) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if reject_link(&md).is_err() {
+                continue;
+            }
+            if md.is_dir() {
+                walk_files_filtered(&path, out, skip_protected);
+            } else if md.is_file() {
+                out.push((path, md));
+            }
         }
     }
 }
@@ -85,10 +116,9 @@ pub fn is_protected_scratch_path(scratch: &Path, path: &Path) -> bool {
 /// Files in `scratch` older than `max_age`; `.gitkeep` and protected reference/evidence/tooling/stage4 entries are never selected.
 pub fn select_expired(scratch: &Path, now: SystemTime, max_age: Duration) -> Vec<(PathBuf, u64)> {
     let mut files = Vec::new();
-    walk_files(scratch, &mut files);
+    walk_files_filtered(scratch, &mut files, true);
     files
         .into_iter()
-        .filter(|(p, _)| !is_protected_scratch_path(scratch, p))
         .filter(|(_, md)| match md.modified() {
             Ok(m) => now.duration_since(m).is_ok_and(|age| age > max_age),
             Err(_) => false,
@@ -193,14 +223,29 @@ fn target_bytes(root: &Path) -> std::io::Result<u64> {
         reject_link(&fs::symlink_metadata(&dir)?)?;
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
-            let md = entry.metadata()?;
-            if reject_link(&md).is_err() {
-                continue;
+            #[cfg(not(windows))]
+            {
+                let ft = entry.file_type()?;
+                if ft.is_symlink() {
+                    continue;
+                }
+                if ft.is_dir() {
+                    pending.push(entry.path());
+                } else if ft.is_file() {
+                    bytes = bytes.saturating_add(entry.metadata()?.len());
+                }
             }
-            if md.is_dir() {
-                pending.push(entry.path());
-            } else if md.is_file() {
-                bytes = bytes.saturating_add(md.len());
+            #[cfg(windows)]
+            {
+                let md = entry.metadata()?;
+                if reject_link(&md).is_err() {
+                    continue;
+                }
+                if md.is_dir() {
+                    pending.push(entry.path());
+                } else if md.is_file() {
+                    bytes = bytes.saturating_add(md.len());
+                }
             }
         }
     }
@@ -401,21 +446,25 @@ pub fn cleanup_pass_in(
     };
 
     let max_age = Duration::from_secs(cfg.scratch_max_age_hours * 3600);
-    for (path, size) in select_expired(&cfg.scratch_dir, now, max_age) {
-        match fs::remove_file(&path) {
-            Ok(()) => r.deleted.push((path, size)),
-            Err(e) => eprintln!("could not delete {}: {e}", path.display()),
+    let max_log_bytes = cfg.log_max_mb * MB;
+    let mut scratch_files = Vec::new();
+    walk_files_filtered(&cfg.scratch_dir, &mut scratch_files, true);
+    for (path, md) in scratch_files {
+        let expired = md
+            .modified()
+            .ok()
+            .is_some_and(|m| now.duration_since(m).is_ok_and(|age| age > max_age));
+        if expired {
+            match fs::remove_file(&path) {
+                Ok(()) => {
+                    r.deleted.push((path, md.len()));
+                    continue;
+                }
+                Err(e) => eprintln!("could not delete {}: {e}", path.display()),
+            }
         }
-    }
-
-    let mut files = Vec::new();
-    walk_files(&cfg.scratch_dir, &mut files);
-    for (path, _) in files {
-        if is_protected_scratch_path(&cfg.scratch_dir, &path) {
-            continue;
-        }
-        if path.extension().is_some_and(|e| e == "log") {
-            match cap_log(&path, cfg.log_max_mb * MB) {
+        if md.len() > max_log_bytes && path.extension().is_some_and(|e| e == "log") {
+            match cap_log(&path, max_log_bytes) {
                 Ok(0) => {}
                 Ok(n) => r.truncated.push((path, n)),
                 Err(e) => eprintln!("could not cap {}: {e}", path.display()),
@@ -462,16 +511,48 @@ pub fn print_report(r: &Report) {
 // must not wait for every file in every private Cargo cache to be counted.
 pub(crate) fn print_report_with_sizes(r: &Report, sizes: bool) {
     println!("{}", r.sweep_note);
-    for path in &r.private_targets {
-        let size = if sizes {
-            match target_bytes(path) {
-                Ok(bytes) => format!(" ({bytes} bytes)"),
-                Err(_) => " (size unavailable)".to_string(),
+    if sizes && r.private_targets.len() > 1 {
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .min(8)
+            .min(r.private_targets.len());
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let results: Vec<std::sync::Mutex<Option<std::io::Result<u64>>>> =
+            (0..r.private_targets.len())
+                .map(|_| std::sync::Mutex::new(None))
+                .collect();
+        std::thread::scope(|s| {
+            for _ in 0..workers {
+                s.spawn(|| loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if i >= r.private_targets.len() {
+                        break;
+                    }
+                    let res = target_bytes(&r.private_targets[i]);
+                    *results[i].lock().unwrap() = Some(res);
+                });
             }
-        } else {
-            String::new()
-        };
-        println!("private Cargo target (list only): {}{size}", path.display());
+        });
+        for (path, slot) in r.private_targets.iter().zip(results) {
+            let size = match slot.into_inner().unwrap() {
+                Some(Ok(bytes)) => format!(" ({bytes} bytes)"),
+                _ => " (size unavailable)".to_string(),
+            };
+            println!("private Cargo target (list only): {}{size}", path.display());
+        }
+    } else {
+        for path in &r.private_targets {
+            let size = if sizes {
+                match target_bytes(path) {
+                    Ok(bytes) => format!(" ({bytes} bytes)"),
+                    Err(_) => " (size unavailable)".to_string(),
+                }
+            } else {
+                String::new()
+            };
+            println!("private Cargo target (list only): {}{size}", path.display());
+        }
     }
     for (p, s) in &r.deleted {
         println!("deleted {} ({} bytes)", p.display(), s);
