@@ -7,10 +7,9 @@ import time
 from typing import Any
 
 from ._cargo_target import cargo_env, cargo_target, claim_target, log_target
-from ._common import ChoreResult, LOCK, Location, Run, cli_exit_code, done, header
-from ._jobs import DETACH_AFTER_HELP, DETACH_HELP, exit_code, job_dir, launch, read_job
+from ._common import (ChoreResult, DETACH_AFTER_HELP, DETACH_HELP, LOCK, Location, Run, cli_exit_code,
+                      done, header)
 from .locking import OPTIONS, OUTPUT, command_cli, detach_args, phase
-from .wait import _alive, _last_json, _tail, parse_duration
 
 _DETACH_AFTER_POLL_S = 0.025
 _RESULT_KEYS = ("ok", "summary", "counts", "key_lines", "wall_s", "log_path")
@@ -31,6 +30,7 @@ def _is_chore_result(data: dict[str, Any] | None) -> bool:
 
 def _inline_result(action: str, handle: str, out_path: Path, log_path: str, code: int,
                    start: float) -> ChoreResult:
+    from .wait import _last_json, _tail
     data = _last_json(out_path)
     if _is_chore_result(data):
         assert data is not None
@@ -56,6 +56,8 @@ def _inline_result(action: str, handle: str, out_path: Path, log_path: str, code
 def _run_detach_after(action: str, args: Sequence[str], *, lock_path: Location,
                       target: Location | None, log_dir: Location | None,
                       lock_wait_s: float | None, limit: float) -> ChoreResult:
+    from ._jobs import exit_code, job_dir, launch, read_job
+    from .wait import _alive
     start = time.monotonic()
     deadline = start + limit
     started = launch("cargo", "scripts.chores.cargo",
@@ -128,9 +130,11 @@ def bs_cargo(action: str, args: Sequence[str] = (), *, lock_path: Location = LOC
     if detach and detach_after is not None:
         raise ValueError("cannot combine detach and detach_after")
     if detach:
+        from ._jobs import launch
         return launch("cargo", "scripts.chores.cargo", detach_args(lock_path, target, lock_wait_s, [action, *args]),
                       logs=log_dir, lock_path=lock_path)
     if detach_after is not None:
+        from .wait import parse_duration
         limit = parse_duration(detach_after, allow_ms=True)
         assert limit is not None
         return _run_detach_after(action, args, lock_path=lock_path, target=target, log_dir=log_dir,

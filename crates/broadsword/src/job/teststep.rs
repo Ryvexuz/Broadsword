@@ -116,8 +116,12 @@ pub(super) type PackageEnvs = Vec<(PathBuf, Vec<(String, String)>)>;
 /// The run-time variables `cargo test` gives a test of each package (`CARGO_MANIFEST_DIR`, `CARGO_MANIFEST_PATH`, `CARGO_PKG_*`),
 /// keyed by the package's Cargo.toml, from `cargo metadata --no-deps` in `dir`.
 pub(super) fn package_envs(cfg: &Config, dir: &Path) -> Result<PackageEnvs, String> {
+    package_envs_from_json(&buildsrc::metadata_json(cfg, dir)?)
+}
+
+pub(super) fn package_envs_from_json(metadata: &str) -> Result<PackageEnvs, String> {
     use crate::json::J;
-    let j = crate::json::parse(&buildsrc::metadata_json(cfg, dir)?)
+    let j = crate::json::parse(metadata)
         .map_err(|e| format!("cannot read cargo metadata output: {e}"))?;
     let Some(J::Arr(pkgs)) = j.get("packages") else {
         return Err("cargo metadata output has no `packages` list".into());
@@ -294,9 +298,11 @@ pub(super) fn refresh_main_bins(
     source: &str,
     log: &Log,
     before: &buildsrc::StepBins,
+    cached_targets: Option<&Vec<(String, Vec<String>)>>,
     failed: &mut Option<String>,
 ) -> bool {
-    match buildsrc::refresh_main_bins(cfg, project_dir, source, before) {
+    match buildsrc::refresh_main_bins_with_targets(cfg, project_dir, source, before, cached_targets)
+    {
         Ok(lines) => {
             for l in lines {
                 println!("{l}");
@@ -338,6 +344,7 @@ pub(super) struct TestStep<'a> {
     /// What cargo's folder held for main's bin exes before this step (taken by `run_job_info` while it holds the build lock;
     /// `None` without the lock): the refresh after the compile keeps only the exes the compile produced.
     pub(super) step_bins: Option<&'a buildsrc::StepBins>,
+    pub(super) cached_meta: Option<&'a buildsrc::JobMetadata>,
     pub(super) job_groups: &'a super::child::GroupKeepAlive,
 }
 
@@ -456,7 +463,10 @@ impl TestStep<'_> {
             o => return Ok((done(o, String::new()), None)),
         }
         let mut arts = parse_artifacts(&compiled.stdout)?;
-        let mut envs = package_envs(self.cfg, self.project_dir)?;
+        let mut envs = match self.cached_meta {
+            Some(meta) => package_envs_from_json(&meta.json)?,
+            None => package_envs(self.cfg, self.project_dir)?,
+        };
         // 1b. Enforce artifact provenance before copying or running any compiled executable.
         let findings = inspect_compiled_artifacts(self.cfg, self.project_dir, &arts);
         if !findings.is_empty() {
@@ -513,7 +523,10 @@ impl TestStep<'_> {
                 o => return Ok((done(o, String::new()), None)),
             }
             arts = parse_artifacts(&rebuilt.stdout)?;
-            envs = package_envs(self.cfg, self.project_dir)?;
+            envs = match self.cached_meta {
+                Some(meta) => package_envs_from_json(&meta.json)?,
+                None => package_envs(self.cfg, self.project_dir)?,
+            };
             let still = inspect_compiled_artifacts(self.cfg, self.project_dir, &arts);
             if !still.is_empty() {
                 let (_, first) = &still[0];
@@ -533,6 +546,7 @@ impl TestStep<'_> {
                 self.source,
                 self.log,
                 before,
+                self.cached_meta.map(|m| &m.targets),
                 self.main_bins_failed,
             );
         }
@@ -903,12 +917,15 @@ impl TestStep<'_> {
                 .take()
                 .unwrap_or_default()
         }
+        type PoolWake = Arc<(Mutex<u64>, std::sync::Condvar)>;
         struct Live {
             idx: usize,
             child: std::process::Child,
             group: Option<Arc<sys::group::Group>>,
             out: Buf,
             err: Buf,
+            open_pipes: Arc<std::sync::atomic::AtomicUsize>,
+            eof_short_polls: u8,
             readers: Vec<std::thread::JoinHandle<Result<(), &'static str>>>,
             from: f64,
         }
@@ -918,6 +935,7 @@ impl TestStep<'_> {
             group: Option<Arc<sys::group::Group>>,
             out: Buf,
             err: Buf,
+            open_pipes: Arc<std::sync::atomic::AtomicUsize>,
             readers: Vec<std::thread::JoinHandle<Result<(), &'static str>>>,
             exited: Instant,
         }
@@ -926,13 +944,22 @@ impl TestStep<'_> {
             into: Buf,
             secrets: Arc<Secrets>,
             budget: Arc<Mutex<usize>>,
+            open_pipes: Arc<std::sync::atomic::AtomicUsize>,
+            pool_wake: PoolWake,
         ) -> std::thread::JoinHandle<Result<(), &'static str>> {
             std::thread::spawn(move || {
-                super::child::stream(src, &secrets, &budget, |chunk| {
+                let res = super::child::stream(src, &secrets, &budget, |chunk| {
                     if let Some(output) = into.lock().expect("test output lock").as_mut() {
                         output.push_str(chunk);
                     }
-                })
+                });
+                open_pipes.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                {
+                    let mut g = pool_wake.0.lock().unwrap_or_else(|e| e.into_inner());
+                    *g = g.wrapping_add(1);
+                }
+                pool_wake.1.notify_one();
+                res
             })
         }
         /// Kill every running child and close every buffer (running and draining), so readers left to end on their own (never
@@ -980,6 +1007,8 @@ impl TestStep<'_> {
         let mut outputs: Vec<Option<(String, String)>> = (0..n).map(|_| None).collect();
         let (mut next, mut printed, mut failed) = (0usize, 0usize, false);
         let mut next_poll = Instant::now() + self.poll;
+        let pool_wake: PoolWake = Arc::new((Mutex::new(0u64), std::sync::Condvar::new()));
+        let mut seen_gen = 0u64;
         loop {
             // start what the width allows; after a failure nothing new starts
             let mut changed = false;
@@ -1021,18 +1050,23 @@ impl TestStep<'_> {
                     Arc::new(Mutex::new(Some(String::new()))),
                 );
                 let budget = Arc::new(Mutex::new(limit));
+                let open_pipes = Arc::new(std::sync::atomic::AtomicUsize::new(2));
                 let readers = vec![
                     reader(
                         child.stdout.take().expect("piped"),
                         Arc::clone(&out),
                         Arc::clone(self.secrets),
                         Arc::clone(&budget),
+                        Arc::clone(&open_pipes),
+                        Arc::clone(&pool_wake),
                     ),
                     reader(
                         child.stderr.take().expect("piped"),
                         Arc::clone(&err),
                         Arc::clone(self.secrets),
                         budget,
+                        Arc::clone(&open_pipes),
+                        Arc::clone(&pool_wake),
                     ),
                 ];
                 live.push(Live {
@@ -1041,6 +1075,8 @@ impl TestStep<'_> {
                     group,
                     out,
                     err,
+                    open_pipes,
+                    eof_short_polls: 0,
                     readers,
                     from: start.elapsed().as_secs_f64(),
                 });
@@ -1076,6 +1112,7 @@ impl TestStep<'_> {
                     group: l.group,
                     out: l.out,
                     err: l.err,
+                    open_pipes: l.open_pipes,
                     readers: l.readers,
                     exited: Instant::now(),
                 });
@@ -1139,6 +1176,10 @@ impl TestStep<'_> {
             if live.is_empty() && draining.is_empty() && (failed || next >= n) {
                 break;
             }
+            if !failed && next < n && live.len() < width && next - printed < width.saturating_mul(2)
+            {
+                continue;
+            }
             if Instant::now() >= next_poll {
                 let f = (self.free)();
                 if pause::below_floor(f, self.cfg.floor_bytes()) {
@@ -1148,7 +1189,43 @@ impl TestStep<'_> {
                 }
                 next_poll = Instant::now() + self.poll;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            if draining
+                .iter()
+                .any(|d| d.open_pipes.load(std::sync::atomic::Ordering::Acquire) == 0)
+            {
+                std::thread::yield_now();
+                continue;
+            }
+            let mut step = next_poll
+                .saturating_duration_since(Instant::now())
+                .max(Duration::from_millis(1))
+                .min(Duration::from_millis(100));
+            for d in &draining {
+                step = step.min(
+                    wait.saturating_sub(d.exited.elapsed())
+                        .max(Duration::from_millis(1)),
+                );
+            }
+            for l in &mut live {
+                if l.open_pipes.load(std::sync::atomic::Ordering::Acquire) == 0 {
+                    if l.eof_short_polls < 4 {
+                        l.eof_short_polls += 1;
+                        step = step.min(Duration::from_millis(1));
+                    } else {
+                        step = step.min(Duration::from_millis(50));
+                    }
+                }
+            }
+            let g = pool_wake.0.lock().unwrap_or_else(|e| e.into_inner());
+            if *g != seen_gen {
+                seen_gen = *g;
+                continue;
+            }
+            let (guard, _) = pool_wake
+                .1
+                .wait_timeout(g, step)
+                .unwrap_or_else(|e| e.into_inner());
+            seen_gen = *guard;
         }
         // after a failure: what finished behind a child that never started is printed now, in order
         for idx in printed..n {

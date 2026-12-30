@@ -42,6 +42,44 @@ struct Session {
     demo: Mutex<()>,
 }
 
+#[cfg(target_os = "linux")]
+fn wait_for_listener(listener: &TcpListener, timeout: Option<Duration>) {
+    use std::ffi::{c_int, c_ulong};
+    use std::os::unix::io::AsRawFd;
+
+    #[repr(C)]
+    struct PollFd {
+        fd: c_int,
+        events: i16,
+        revents: i16,
+    }
+    const POLLIN: i16 = 0x0001;
+    extern "C" {
+        fn poll(fds: *mut PollFd, nfds: c_ulong, timeout: c_int) -> c_int;
+    }
+
+    let timeout_ms: c_int = match timeout {
+        None => -1,
+        Some(d) => d.as_millis().clamp(1, c_int::MAX as u128) as c_int,
+    };
+    let mut pfd = PollFd {
+        fd: listener.as_raw_fd(),
+        events: POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `pfd` is a valid pointer to one `PollFd` matching Linux's `struct pollfd` layout,
+    // `nfds == 1`, and `listener.as_raw_fd()` is an open descriptor owned by `listener`.
+    let _ = unsafe { poll(&mut pfd, 1, timeout_ms) };
+}
+
+#[cfg(not(target_os = "linux"))]
+fn wait_for_listener(_listener: &TcpListener, timeout: Option<Duration>) {
+    let wait = timeout
+        .map(|d| d.min(Duration::from_millis(40)))
+        .unwrap_or(Duration::from_millis(40));
+    thread::sleep(wait);
+}
+
 pub fn serve(
     listener: TcpListener,
     root: PathBuf,
@@ -63,9 +101,15 @@ pub fn serve(
     let workers = Arc::new(AtomicUsize::new(0));
     listener.set_nonblocking(true)?;
     loop {
-        if auto_exit && state.active.lock().unwrap().elapsed() > Duration::from_secs(600) {
-            return Ok(());
-        }
+        let idle_remaining = if auto_exit {
+            let elapsed = state.active.lock().unwrap().elapsed();
+            if elapsed > Duration::from_secs(600) {
+                return Ok(());
+            }
+            Some(Duration::from_secs(600).saturating_sub(elapsed))
+        } else {
+            None
+        };
         match listener.accept() {
             Ok((stream, _)) => {
                 if workers.load(Ordering::Relaxed) >= 12 {
@@ -79,7 +123,7 @@ pub fn serve(
                 });
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(40))
+                wait_for_listener(&listener, idle_remaining);
             }
             Err(e) => return Err(e),
         }

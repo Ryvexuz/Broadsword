@@ -95,6 +95,27 @@ const DB_SCHEMES: &[&str] = &[
     "socks5://",
 ];
 
+fn starts_with_ascii_ci(haystack: &[u8], lower_needle: &[u8]) -> bool {
+    haystack.len() >= lower_needle.len()
+        && haystack[..lower_needle.len()]
+            .iter()
+            .zip(lower_needle)
+            .all(|(&h, &n)| h.to_ascii_lowercase() == n)
+}
+
+fn db_schemes_for_first_byte(first_lower: u8) -> &'static [&'static [u8]] {
+    match first_lower {
+        b'p' => &[b"postgres://", b"postgresql://"],
+        b'm' => &[b"mysql://", b"mongodb+srv://", b"mongodb://", b"mssql://"],
+        b'r' => &[b"redis://", b"rediss://"],
+        b'a' => &[b"amqp://", b"amqps://"],
+        b's' => &[b"sqlserver://", b"socks5://"],
+        b'h' => &[b"http://", b"https://"],
+        b'f' => &[b"ftp://"],
+        _ => &[],
+    }
+}
+
 fn is_token_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'+' | b'/' | b'=')
 }
@@ -108,42 +129,56 @@ fn is_word_boundary_before(bytes: &[u8], idx: usize) -> bool {
 /// Calls `on_span(start, end)` for every byte span that should be replaced with `[REDACTED]`.
 fn find_pattern_spans(text: &str, mut on_span: impl FnMut(usize, usize)) {
     let bytes = text.as_bytes();
-    let lower = text.to_ascii_lowercase();
-    let lbytes = lower.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
+        let b = bytes[i];
+        let bl = b.to_ascii_lowercase();
+        if !matches!(
+            bl,
+            b'a' | b'b' | b'f' | b'g' | b'h' | b'm' | b'p' | b'r' | b's' | b'x'
+        ) {
+            i += 1;
+            continue;
+        }
+
         // 1. DB connection string userinfo: `<scheme>://<user[:pass]>@host`
-        if let Some(scheme) = DB_SCHEMES
-            .iter()
-            .find(|s| lbytes[i..].starts_with(s.as_bytes()))
-        {
-            let auth_start = i + scheme.len();
-            let mut j = auth_start;
-            let mut at_pos = None;
-            while j < bytes.len() {
-                let c = bytes[j];
-                if c.is_ascii_whitespace()
-                    || matches!(c, b'"' | b'\'' | b'<' | b'>' | b'/' | b'?' | b'#')
-                {
-                    break;
+        let schemes = db_schemes_for_first_byte(bl);
+        if !schemes.is_empty() {
+            if let Some(scheme) = schemes
+                .iter()
+                .find(|s| starts_with_ascii_ci(&bytes[i..], s))
+            {
+                let auth_start = i + scheme.len();
+                let mut j = auth_start;
+                let mut at_pos = None;
+                while j < bytes.len() {
+                    let c = bytes[j];
+                    if c.is_ascii_whitespace()
+                        || matches!(c, b'"' | b'\'' | b'<' | b'>' | b'/' | b'?' | b'#')
+                    {
+                        break;
+                    }
+                    if c == b'@' {
+                        at_pos = Some(j);
+                        break;
+                    }
+                    j += 1;
                 }
-                if c == b'@' {
-                    at_pos = Some(j);
-                    break;
+                if let Some(at) = at_pos {
+                    if at > auth_start {
+                        on_span(auth_start, at);
+                    }
+                    i = at + 1;
+                    continue;
                 }
-                j += 1;
-            }
-            if let Some(at) = at_pos {
-                if at > auth_start {
-                    on_span(auth_start, at);
-                }
-                i = at + 1;
-                continue;
             }
         }
 
         // 2. HTTP `Bearer <token>` (case-insensitive keyword, boundary before `Bearer`)
-        if is_word_boundary_before(bytes, i) && lbytes[i..].starts_with(b"bearer ") {
+        if bl == b'b'
+            && is_word_boundary_before(bytes, i)
+            && starts_with_ascii_ci(&bytes[i..], b"bearer ")
+        {
             let mut tok_start = i + 7;
             while tok_start < bytes.len() && bytes[tok_start] == b' ' {
                 tok_start += 1;
@@ -160,19 +195,21 @@ fn find_pattern_spans(text: &str, mut on_span: impl FnMut(usize, usize)) {
         }
 
         // 3. Vendor tokens (`sk-...`, `ghp_...`, `github_pat_...`, `AKIA...`, `ASIA...`, `AIza...`, `xox[baprs]-...`)
-        if is_word_boundary_before(bytes, i) {
-            let token_prefix_len = ["github_pat_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "sk-"]
-                .iter()
-                .find(|p| bytes[i..].starts_with(p.as_bytes()))
-                .map(|p| (p.len(), 12usize))
-                .or_else(|| (bytes[i..].starts_with(b"AIza")).then_some((4, 20)))
-                .or_else(|| {
-                    (bytes.len() >= i + 5
-                        && bytes[i..].starts_with(b"xox")
-                        && matches!(bytes[i + 3], b'b' | b'a' | b'p' | b'r' | b's')
-                        && bytes[i + 4] == b'-')
-                        .then_some((5, 10))
-                });
+        if matches!(b, b'g' | b's' | b'A' | b'x') && is_word_boundary_before(bytes, i) {
+            let token_prefix_len = match b {
+                b'g' => ["github_pat_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_"]
+                    .iter()
+                    .find(|p| bytes[i..].starts_with(p.as_bytes()))
+                    .map(|p| (p.len(), 12usize)),
+                b's' => bytes[i..].starts_with(b"sk-").then_some((3, 12usize)),
+                b'A' => bytes[i..].starts_with(b"AIza").then_some((4, 20usize)),
+                b'x' => (bytes.len() >= i + 5
+                    && bytes[i..].starts_with(b"xox")
+                    && matches!(bytes[i + 3], b'b' | b'a' | b'p' | b'r' | b's')
+                    && bytes[i + 4] == b'-')
+                    .then_some((5, 10usize)),
+                _ => None,
+            };
             if let Some((plen, min_rest)) = token_prefix_len {
                 let mut end = i + plen;
                 while end < bytes.len()
@@ -186,7 +223,8 @@ fn find_pattern_spans(text: &str, mut on_span: impl FnMut(usize, usize)) {
                     continue;
                 }
             }
-            if (bytes[i..].starts_with(b"AKIA") || bytes[i..].starts_with(b"ASIA"))
+            if b == b'A'
+                && (bytes[i..].starts_with(b"AKIA") || bytes[i..].starts_with(b"ASIA"))
                 && bytes.len() >= i + 20
                 && bytes[i + 4..i + 20]
                     .iter()
@@ -392,6 +430,9 @@ impl Secrets {
     /// `text` with every known secret value (including values split across `\n` / `\r\n` line breaks)
     /// and embedded credential pattern replaced by `[REDACTED]`.
     pub fn redact(&self, text: &str) -> String {
+        if self.redact.is_empty() {
+            return redact_patterns(text);
+        }
         let mut out = text.to_string();
         for s in &self.redact {
             out = out.replace(s.as_str(), "[REDACTED]");
@@ -611,6 +652,7 @@ struct CachedEnv {
     toml_stamp: FileStamp,
     redact_min_chars: u64,
     parent_env: Vec<(OsString, OsString)>,
+    secrets: Secrets,
     scrubbed: Vec<(OsString, OsString)>,
 }
 
@@ -621,7 +663,24 @@ fn env_cache() -> &'static Mutex<VecDeque<CachedEnv>> {
 
 /// Every secret this process knows of: the root's `.env` values and the secret-named variables of the current environment.
 pub fn secrets(cfg: &Config) -> Secrets {
-    let env: Vec<(String, String)> = std::env::vars_os()
+    let canon_root = canon_key(&cfg.root);
+    let env_stamp = file_stamp(&cfg.root.join(".env"));
+    let toml_stamp = file_stamp(&cfg.root.join(CONFIG_FILE));
+    let parent_env = sorted_parent_env();
+    {
+        let cache = env_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = cache.iter().find(|e| {
+            e.root == canon_root
+                && e.env_stamp == env_stamp
+                && e.toml_stamp == toml_stamp
+                && e.redact_min_chars == cfg.redact_min_chars
+                && e.parent_env == parent_env
+        }) {
+            return hit.secrets.clone();
+        }
+    }
+    let env: Vec<(String, String)> = parent_env
+        .iter()
         .map(|(k, v)| {
             (
                 k.to_string_lossy().into_owned(),
@@ -689,6 +748,7 @@ fn child_env_checked(cfg: &Config) -> Result<Vec<(OsString, OsString)>> {
         toml_stamp,
         redact_min_chars: cfg.redact_min_chars,
         parent_env,
+        secrets: s,
         scrubbed: scrubbed.clone(),
     });
     Ok(scrubbed)

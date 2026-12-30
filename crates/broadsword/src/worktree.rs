@@ -978,6 +978,29 @@ pub fn cmd_prune(cfg: &Config) -> ExitCode {
     ExitCode::from(if failed { task::EXIT_ERROR } else { 0 })
 }
 
+struct RepoListCache {
+    common_dir: Option<String>,
+    branches: Option<wtgit::RepoBranches>,
+    /// `Some(args)` when repo-wide driver disable flags apply identically to all worktrees; `None` falls back per worktree.
+    shared_drivers: Option<Vec<String>>,
+}
+
+impl RepoListCache {
+    fn load(dir: &Path) -> Self {
+        let common_dir = wtgit::normalized_common_dir(dir);
+        let branches = wtgit::list_branches_merged(dir).ok();
+        let shared_drivers = match wtgit::repo_driver_args(dir) {
+            Ok(wtgit::RepoDriverArgs::Shared(args)) => Some(args),
+            _ => None,
+        };
+        Self {
+            common_dir,
+            branches,
+            shared_drivers,
+        }
+    }
+}
+
 pub fn cmd_list(cfg: &Config) -> ExitCode {
     let all = match task::load_tasks(cfg) {
         Ok(a) => a,
@@ -989,8 +1012,105 @@ pub fn cmd_list(cfg: &Config) -> ExitCode {
         .collect();
     if rows.is_empty() {
         println!("no worktrees");
+        return ExitCode::SUCCESS;
     }
-    for t in rows {
+
+    // Resolve each project once and batch repo-level git queries (common-dir, branches, merged-into-trunk, driver config).
+    let mut proj_dirs: std::collections::HashMap<String, Option<PathBuf>> =
+        std::collections::HashMap::new();
+    let mut repo_cache: std::collections::HashMap<PathBuf, RepoListCache> =
+        std::collections::HashMap::new();
+    let mut items: Vec<Option<(PathBuf, PathBuf, String)>> = Vec::with_capacity(rows.len());
+    for t in &rows {
+        if is_creating(t) {
+            items.push(None);
+            continue;
+        }
+        let proj_name = t.get("project").to_string();
+        let dir = proj_dirs
+            .entry(proj_name)
+            .or_insert_with(|| project_dir(cfg, t).ok())
+            .clone();
+        let path = abs_path(cfg, t.get("worktree")).ok();
+        if let (Some(dir), Some(path)) = (dir, path) {
+            repo_cache
+                .entry(dir.clone())
+                .or_insert_with(|| RepoListCache::load(&dir));
+            items.push(Some((dir, path, branch_of(t))));
+        } else {
+            items.push(None);
+        }
+    }
+
+    let check_state = |item: &Option<(PathBuf, PathBuf, String)>| -> (&'static str, &'static str) {
+        let Some((dir, path, branch)) = item else {
+            return ("unknown", "unknown");
+        };
+        let Some(repo) = repo_cache.get(dir) else {
+            return ("unknown", "unknown");
+        };
+        let clean = if !path.exists() {
+            "missing"
+        } else if !repo
+            .common_dir
+            .as_deref()
+            .is_some_and(|c| wtgit::is_worktree_of_common(c, path))
+        {
+            "stray"
+        } else {
+            match wtgit::status_porcelain_with_drivers(path, repo.shared_drivers.as_deref()) {
+                Ok(s) if s.is_empty() => "clean",
+                Ok(_) => "dirty",
+                Err(_) => "unknown",
+            }
+        };
+        let merged = match &repo.branches {
+            None => "unknown",
+            Some(rb) if !rb.all.contains(branch) => "no-branch",
+            Some(rb) => match &rb.merged_into_trunk {
+                Some(m) if m.contains(branch) => "merged",
+                Some(_) => "unmerged",
+                None => "unknown",
+            },
+        };
+        (clean, merged)
+    };
+
+    let active_count = items.iter().filter(|x| x.is_some()).count();
+    let workers = if active_count <= 1 {
+        1
+    } else {
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .min(8)
+            .min(active_count)
+    };
+    let states: Vec<(&'static str, &'static str)> = if workers <= 1 {
+        items.iter().map(check_state).collect()
+    } else {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let slots: Vec<std::sync::Mutex<(&'static str, &'static str)>> = (0..items.len())
+            .map(|_| std::sync::Mutex::new(("unknown", "unknown")))
+            .collect();
+        std::thread::scope(|s| {
+            for _ in 0..workers {
+                s.spawn(|| loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if i >= items.len() {
+                        break;
+                    }
+                    if items[i].is_some() {
+                        let st = check_state(&items[i]);
+                        *slots[i].lock().unwrap() = st;
+                    }
+                });
+            }
+        });
+        slots.into_iter().map(|m| m.into_inner().unwrap()).collect()
+    };
+
+    for (t, (clean, merged)) in rows.iter().zip(states) {
         if is_creating(t) {
             println!(
                 "{}\t{}\t-\t{}\t{}\tcreating\t-",
@@ -1001,7 +1121,6 @@ pub fn cmd_list(cfg: &Config) -> ExitCode {
             );
             continue;
         }
-        let (clean, merged) = state_of(cfg, t);
         println!(
             "{}\t{}\t{}\t{}\t{}\t{}\t{}",
             t.id(),
@@ -1014,36 +1133,6 @@ pub fn cmd_list(cfg: &Config) -> ExitCode {
         );
     }
     ExitCode::SUCCESS
-}
-
-/// ("clean" | "dirty" | "missing" | "unknown", "merged" | "unmerged" | "no-branch" | "unknown"), read-only. `dirty` includes
-/// ignored files, which also block removal.
-fn state_of(cfg: &Config, t: &Record) -> (&'static str, &'static str) {
-    let (Ok(dir), Ok(path)) = (project_dir(cfg, t), abs_path(cfg, t.get("worktree"))) else {
-        return ("unknown", "unknown");
-    };
-    let clean = if !path.exists() {
-        "missing"
-    } else if !wtgit::is_worktree_of(&dir, &path) {
-        "stray"
-    } else {
-        match wtgit::status_porcelain(&path) {
-            Ok(s) if s.is_empty() => "clean",
-            Ok(_) => "dirty",
-            Err(_) => "unknown",
-        }
-    };
-    let b = branch_of(t);
-    let merged = match wtgit::branch_exists(&dir, &b) {
-        Ok(false) => "no-branch",
-        Ok(true) => match wtgit::is_merged_into_trunk(&dir, &b) {
-            Ok((true, _)) => "merged",
-            Ok((false, _)) => "unmerged",
-            Err(_) => "unknown",
-        },
-        Err(_) => "unknown",
-    };
-    (clean, merged)
 }
 
 pub fn cmd_repair(cfg: &Config) -> ExitCode {

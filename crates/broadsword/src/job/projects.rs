@@ -19,18 +19,54 @@ pub fn list_projects(cfg: &Config) -> Vec<String> {
     names
 }
 
+pub(crate) fn is_plain_project_name(name: &str) -> bool {
+    let mut comps = Path::new(name).components();
+    matches!(
+        (comps.next(), comps.next()),
+        (Some(Component::Normal(_)), None)
+    ) && !name.contains(['/', '\\', ':'])
+        && !name.ends_with(['.', ' '])
+}
+
+/// Precompute lowercase -> canonical project name from one `read_dir(projects_dir)` pass so callers
+/// validating many task records do not re-scan `projects_dir` for every record.
+pub(crate) fn project_index(projects_dir: &Path) -> std::collections::HashMap<String, String> {
+    let mut names: Vec<String> = std::fs::read_dir(projects_dir)
+        .ok()
+        .into_iter()
+        .flat_map(|rd| rd.flatten())
+        .filter(|e| e.path().join("Cargo.toml").is_file())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    names.sort();
+    let mut map = std::collections::HashMap::with_capacity(names.len() + 1);
+    map.insert(SELF_PROJECT.to_string(), SELF_PROJECT.to_string());
+    for n in names {
+        map.entry(n.to_lowercase()).or_insert(n);
+    }
+    map
+}
+
+pub(crate) fn canonical_project_with(
+    index: &std::collections::HashMap<String, String>,
+    name: &str,
+) -> Result<String, String> {
+    if !is_plain_project_name(name) {
+        return Err(format!("invalid project name `{name}`: use a plain folder name, no path, `..`, absolute path, or trailing dot or space"));
+    }
+    let want = name.to_lowercase();
+    index
+        .get(&want)
+        .cloned()
+        .ok_or_else(|| format!("unknown project `{name}`"))
+}
+
 /// The ONE place a project name is accepted: the canonical name (the folder's real name as `list_projects` gives it,
 /// or `broadsword`), matched case-insensitively. A name is one plain folder name; `..`, separators, absolute paths
 /// and names ending in a dot or space (Windows treats `Crash.` as `Crash`) are rejected, so `Crash`, `crash` and
 /// `Crash.` can never be different projects.
 pub fn canonical_project(projects_dir: &Path, name: &str) -> Result<String, String> {
-    let mut comps = Path::new(name).components();
-    let plain = matches!(
-        (comps.next(), comps.next()),
-        (Some(Component::Normal(_)), None)
-    ) && !name.contains(['/', '\\', ':'])
-        && !name.ends_with(['.', ' ']);
-    if !plain {
+    if !is_plain_project_name(name) {
         return Err(format!("invalid project name `{name}`: use a plain folder name, no path, `..`, absolute path, or trailing dot or space"));
     }
     let want = name.to_lowercase();
@@ -64,7 +100,11 @@ pub fn resolve_project(root: &Path, projects_dir: &Path, name: &str) -> Result<P
 
 pub fn cmd_projects(cfg: &Config) -> ExitCode {
     for n in list_projects(cfg) {
-        let dir = resolve_project(&cfg.root, &cfg.projects_dir, &n).unwrap_or_default();
+        let dir = if n == SELF_PROJECT {
+            cfg.root.clone()
+        } else {
+            cfg.projects_dir.join(&n)
+        };
         println!("{n}\t{}", dir.display());
     }
     ExitCode::SUCCESS

@@ -1,17 +1,13 @@
 """Shared process, result, and command-line support."""
 from __future__ import annotations
 
-import argparse
-import inspect
 import json
 import math
 import os
 import re
 import shlex
-import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -50,16 +46,58 @@ _F = TypeVar("_F", bound=Chore)
 CHORE: dict[str, dict[str, Any]] = {}
 
 
+def _cleandoc(doc: str | None) -> str | None:
+    if not doc:
+        return None
+    lines = doc.expandtabs().split("\n")
+    margin = sys.maxsize
+    for line in lines[1:]:
+        content = len(line.lstrip(" "))
+        if content:
+            indent = len(line) - content
+            if indent < margin:
+                margin = indent
+    if lines:
+        lines[0] = lines[0].lstrip(" ")
+    if margin < sys.maxsize:
+        for i in range(1, len(lines)):
+            lines[i] = lines[i][margin:]
+    while lines and not lines[-1]:
+        lines.pop()
+    while lines and not lines[0]:
+        lines.pop(0)
+    return "\n".join(lines)
+
+
+def _function_params(fn: Any, meanings: Mapping[str, str]) -> list[dict[str, Any]]:
+    code = fn.__code__
+    annotations = getattr(fn, "__annotations__", {})
+    pos_count = code.co_argcount
+    kw_count = code.co_kwonlyargcount
+    names = code.co_varnames[:pos_count + kw_count]
+    defaults = fn.__defaults__ or ()
+    first_default = pos_count - len(defaults)
+    kwdefaults = fn.__kwdefaults__ or {}
+    params = []
+    for i, name in enumerate(names):
+        if i < pos_count:
+            keyword_only = False
+            required = i < first_default
+            default = None if required else defaults[i - first_default]
+        else:
+            keyword_only = True
+            required = name not in kwdefaults
+            default = None if required else kwdefaults[name]
+        params.append(dict(name=name, type=annotations.get(name), required=required,
+                           keyword_only=keyword_only, default=default, meaning=meanings[name]))
+    return params
+
+
 def header(output: str, /, *, covers: tuple[str, ...] = (), **meanings: str) -> Callable[[_F], _F]:
     """Keep names, types and defaults in one place, the callable signature."""
     def describe(fn: _F) -> _F:
-        params = []
-        for p in inspect.signature(fn).parameters.values():
-            required = p.default is p.empty
-            params.append(dict(name=p.name, type=p.annotation, required=required,
-                               keyword_only=p.kind is p.KEYWORD_ONLY,
-                               default=None if required else p.default, meaning=meanings[p.name]))
-        CHORE[fn.__name__] = dict(name=fn.__name__, description=inspect.getdoc(fn),
+        params = _function_params(fn, meanings)
+        CHORE[fn.__name__] = dict(name=fn.__name__, description=_cleandoc(fn.__doc__),
                                   parameters=params, output=output, covers=covers)
         setattr(fn, "CHORE", CHORE[fn.__name__])
         return fn
@@ -71,6 +109,13 @@ LOCK_HELP = "Serialize heavy commands with flock."
 PATH_HELP = "Path to the shared flock file."
 WAIT_HELP = ("Give up after this many seconds if the lock stays busy, exit 125 naming the holder. "
              "Defaults to BS_LOCK_WAIT_S, else wait forever.")
+DETACH_HELP = ("Start the run in its own session and return at once with "
+               "\"DETACHED | handle <id> | log <path>\". Wait on it with wait_for(job=<id>). "
+               "The run survives the caller exiting; nothing restarts it.")
+DETACH_AFTER_HELP = ("Start the run detached and wait up to DUR (seconds or forms like 500ms, 8s, 15s, 1m, 1m30s). "
+                     "If it finishes in time, print the same result and exit code as a foreground run; otherwise "
+                     "return \"DETACHED | handle <id> | log <path>\" (exit 0) while the run keeps going in its own "
+                     "session. Cannot be combined with --detach.")
 
 
 def cli_exit_code(result: Any) -> int:
@@ -86,6 +131,8 @@ def cli_exit_code(result: Any) -> int:
 
 def cli(*functions: Chore) -> None:
     """Run a chore from CLI arguments, print its JSON result, and exit 1 if ok is false."""
+    import argparse
+
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(required=True) if len(functions) > 1 else None
     for fn in functions:
@@ -333,13 +380,15 @@ def _holders(path: Location) -> tuple[list[int], str]:
         if pids:
             break
     source = "holder"
-    if not pids and shutil.which("fuser"):
-        # Without /proc lock data fall back to every process with the file open.
-        try:
-            out = subprocess.run(["fuser", str(path)], capture_output=True, text=True, timeout=10).stdout
-            pids, source = [int(p) for p in re.findall(r"\d+", out)], "open by (fuser)"
-        except (OSError, subprocess.SubprocessError):
-            pass
+    if not pids:
+        import shutil
+        if shutil.which("fuser"):
+            # Without /proc lock data fall back to every process with the file open.
+            try:
+                out = subprocess.run(["fuser", str(path)], capture_output=True, text=True, timeout=10).stdout
+                pids, source = [int(p) for p in re.findall(r"\d+", out)], "open by (fuser)"
+            except (OSError, subprocess.SubprocessError):
+                pass
     if not pids:
         return [], "an unidentified process (no /proc/locks entry, fdinfo match or fuser result)"
     shown = [f"pid {pid} ({_cmdline(pid) or 'command line unreadable'})" for pid in pids[:3]]
@@ -463,6 +512,7 @@ def acquire(file: BinaryIO, path: Path, limit: float | None, run: Run | None = N
             done.set()
             thread.join()
         return
+    step = 0.005
     while True:
         try:
             fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -472,7 +522,10 @@ def acquire(file: BinaryIO, path: Path, limit: float | None, run: Run | None = N
         if wait.expired():
             raise LockTimeout(wait.give_up())
         wait.tick()
-        time.sleep(0.1)
+        remaining = wait.start + limit - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(step, remaining))
+        step = min(step * 1.5, 0.05)
 
 
 class LockedArgv(list):
@@ -538,6 +591,7 @@ def _win_command(argv: Sequence[str], env: Mapping[str, str] | None) -> Sequence
     """Resolve bare command names via PATHEXT/env PATH on Windows so .cmd/.bat shims work without shell=True."""
     if os.name != "nt" or not argv or os.path.dirname(argv[0]):
         return argv
+    import shutil
     path = None
     if env is not None:
         for key, value in env.items():
@@ -559,8 +613,15 @@ class Run:
         else:
             directory = Path(log_dir or os.getenv("BS_CHORES_LOG_DIR") or "~/.cache/bs-chores/logs").expanduser()
             directory.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(dir=directory, prefix=name + "-", suffix=".log", delete=False) as f:
-                self.path = Path(f.name).absolute()
+            while True:
+                candidate = directory / f"{name}-{os.urandom(4).hex()}.log"
+                try:
+                    fd = os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                except FileExistsError:
+                    continue
+                os.close(fd)
+                self.path = candidate.absolute()
+                break
         self.counts: dict[str, int] = {}
         self.lines: list[str] = []
         self.failure = ""

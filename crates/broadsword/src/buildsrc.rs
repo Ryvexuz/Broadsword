@@ -231,7 +231,7 @@ pub use packages::{
     bins_of, cargo, clean_command, metadata_json, note_folder, parse_bins, Profile, CLEAN_PROFILES,
     RUN_NOTE_PREFIX,
 };
-use packages::{guard_build_dir, link_in_path};
+use packages::{guard_build_dir, link_in_path, parse_bins_from_json};
 
 mod kept;
 #[cfg(all(test, windows))]
@@ -247,8 +247,9 @@ pub use kept::{kept_exe, kept_project, main_folder, read_kept_note, stale_marker
 mod mainbins;
 #[cfg(test)]
 use mainbins::keep_main_bins;
-use mainbins::{keep_mains_sharing_exe_paths, mains_with_packages, PackageBins};
+use mainbins::{keep_mains_sharing_exe_paths, mains_with_packages_with, PackageBins};
 pub use mainbins::{refresh_main_bins, snapshot_main_bins, StepBins};
+pub(crate) use mainbins::{refresh_main_bins_with_targets, snapshot_main_bins_with_targets};
 
 mod provenance;
 pub use provenance::{
@@ -265,6 +266,7 @@ pub use prepare_step::{
 };
 #[cfg(test)]
 use prepare_step::{guard_run_manifest, marker_file, write_unlisted_marker};
+pub(crate) use prepare_step::{prepare_for_run_with_meta, JobMetadata};
 
 // ---- install ----------------------------------------------------------------------------
 

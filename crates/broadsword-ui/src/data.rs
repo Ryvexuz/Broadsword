@@ -1,6 +1,8 @@
 use super::*;
 use broadsword::json::parse;
+use std::collections::HashMap;
 use std::fs;
+use std::sync::OnceLock;
 
 pub fn entries(dir: &Path) -> Vec<PathBuf> {
     let mut entries: Vec<_> = fs::read_dir(dir)
@@ -19,11 +21,88 @@ pub fn relative(root: &Path, path: &Path) -> String {
         .to_string_lossy()
         .replace('\\', "/")
 }
-fn source(root: &Path, path: &Path, read: impl FnOnce(&str) -> J) -> J {
+type SourceCache = Mutex<HashMap<(PathBuf, &'static str), (FileStamp, J)>>;
+type RawSourceCache = Mutex<HashMap<(PathBuf, &'static str), (FileStamp, Arc<str>)>>;
+
+fn source_cache() -> &'static SourceCache {
+    static CACHE: OnceLock<SourceCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn raw_source_cache() -> &'static RawSourceCache {
+    static CACHE: OnceLock<RawSourceCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Cache parsed-and-serialised compact JSON text for sources whose `"value"` is only emitted
+/// in `/api/snapshot` (e.g. `usage-log.jsonl`). Keeps cache RSS ~20x smaller than a `J` AST
+/// and makes warm hits an O(1) `Arc::clone` with zero re-serialisation.
+fn source_cached_raw(
+    root: &Path,
+    path: &Path,
+    kind: &'static str,
+    read: impl FnOnce(&str) -> J,
+) -> J {
+    let key = (path.to_path_buf(), kind);
+    let Some(stamp) = file_stamp(path) else {
+        raw_source_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key);
+        return object! {"source":s(relative(root,path)), "time":J::Null,"value":J::Null};
+    };
+    let time_val = stamp.modified_secs.map(n).unwrap_or(J::Null);
+    if stamp.is_settled() {
+        let cache = raw_source_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((cached_stamp, cached_json)) = cache.get(&key) {
+            if *cached_stamp == stamp {
+                return object! {"source":s(relative(root,path)), "time":time_val,"value":J::Raw(Arc::clone(cached_json))};
+            }
+        }
+    }
     let value = fs::read_to_string(path)
         .map(|v| read(&v))
         .unwrap_or(J::Null);
-    object! {"source":s(relative(root,path)), "time":mtime(path),"value":value}
+    let raw: Arc<str> = Arc::from(value.to_json());
+    if stamp.is_settled() {
+        let mut cache = raw_source_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= 1024 {
+            cache.clear();
+        }
+        cache.insert(key, (stamp, Arc::clone(&raw)));
+    }
+    object! {"source":s(relative(root,path)), "time":time_val,"value":J::Raw(raw)}
+}
+
+fn source_cached(root: &Path, path: &Path, kind: &'static str, read: impl FnOnce(&str) -> J) -> J {
+    let key = (path.to_path_buf(), kind);
+    let Some(stamp) = file_stamp(path) else {
+        source_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key);
+        return object! {"source":s(relative(root,path)), "time":J::Null,"value":J::Null};
+    };
+    let time_val = stamp.modified_secs.map(n).unwrap_or(J::Null);
+    if stamp.is_settled() {
+        let cache = source_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((cached_stamp, cached_val)) = cache.get(&key) {
+            if *cached_stamp == stamp {
+                return object! {"source":s(relative(root,path)), "time":time_val,"value":cached_val.clone()};
+            }
+        }
+    }
+    let value = fs::read_to_string(path)
+        .map(|v| read(&v))
+        .unwrap_or(J::Null);
+    if stamp.is_settled() {
+        let mut cache = source_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= 1024 {
+            cache.clear();
+        }
+        cache.insert(key, (stamp, value.clone()));
+    }
+    object! {"source":s(relative(root,path)), "time":time_val,"value":value}
 }
 
 fn usage(raw: &str) -> J {
@@ -746,7 +825,7 @@ fn review(root: &Path, repos: &mut [artifacts::RepoIndex]) -> J {
     for dir in entries(&root.join("review")) {
         let state_file = dir.join("STATE.md");
         if state_file.is_file() {
-            waves.push(source(root, &state_file, state));
+            waves.push(source_cached(root, &state_file, "state", state));
         }
         if dir.is_dir() {
             for job in entries(&dir)
@@ -765,7 +844,7 @@ fn review(root: &Path, repos: &mut [artifacts::RepoIndex]) -> J {
                 for path in entries(&job) {
                     let name = path.file_name().unwrap().to_string_lossy();
                     if name.contains("desktop-studio") && name.ends_with(".log") {
-                        let mut record = source(root, &path, test_log);
+                        let mut record = source_cached(root, &path, "test_log", test_log);
                         if let J::Obj(fields) = &mut record {
                             fields.push(("origin".into(), job_origin.clone()));
                         }
@@ -778,7 +857,7 @@ fn review(root: &Path, repos: &mut [artifacts::RepoIndex]) -> J {
                             | "root-clients-suite.log"
                             | "root-scripts-suite.log"
                     ) {
-                        python.push(source(root, &path, python_log));
+                        python.push(source_cached(root, &path, "python_log", python_log));
                     }
                 }
             }
@@ -786,7 +865,7 @@ fn review(root: &Path, repos: &mut [artifacts::RepoIndex]) -> J {
                 for suite in ["scripts-suite.log", "clients-suite.log"] {
                     let path = dir.join(suite);
                     if path.is_file() {
-                        python.push(source(root, &path, python_log));
+                        python.push(source_cached(root, &path, "python_log", python_log));
                     }
                 }
             }
@@ -800,29 +879,31 @@ fn review(root: &Path, repos: &mut [artifacts::RepoIndex]) -> J {
             for path in entries(&dir.join("evidence")) {
                 let name = path.file_name().unwrap().to_string_lossy();
                 if name.ends_with("tests.json") || name.ends_with("test.json") {
-                    history.push(source(root, &path, |text| match parse(text) {
-                        Ok(v) if field(&v, "schema_version") == "broadsword-evidence-v1" => {
-                            let mut record = pick(
-                                &v,
-                                &[
-                                    "timestamp_utc",
-                                    "exit_code",
-                                    "verdict",
-                                    "counts",
-                                    "claim_or_gate_id",
-                                ],
-                            );
-                            if let J::Obj(fields) = &mut record {
-                                if let Some(revs) = v.get("revisions") {
-                                    fields.push((
-                                        "revisions".into(),
-                                        pick(revs, &["forge", "broadsword_root"]),
-                                    ));
+                    history.push(source_cached(root, &path, "evidence", |text| {
+                        match parse(text) {
+                            Ok(v) if field(&v, "schema_version") == "broadsword-evidence-v1" => {
+                                let mut record = pick(
+                                    &v,
+                                    &[
+                                        "timestamp_utc",
+                                        "exit_code",
+                                        "verdict",
+                                        "counts",
+                                        "claim_or_gate_id",
+                                    ],
+                                );
+                                if let J::Obj(fields) = &mut record {
+                                    if let Some(revs) = v.get("revisions") {
+                                        fields.push((
+                                            "revisions".into(),
+                                            pick(revs, &["forge", "broadsword_root"]),
+                                        ));
+                                    }
                                 }
+                                record
                             }
-                            record
+                            _ => J::Null,
                         }
-                        _ => J::Null,
                     }));
                 }
             }
@@ -909,14 +990,75 @@ fn git(root: &Path, args: &[&str]) -> J {
         _ => J::Null,
     }
 }
-fn repo(root: &Path) -> J {
+fn repo_with_index(root: &Path, idx: Option<&artifacts::RepoIndex>) -> J {
+    if !root.join(".git").exists() {
+        return object! {
+            "upstream": J::Null,
+            "distance": J::Null,
+            "commits": J::Null,
+            "branches": J::Null,
+            "trees": J::Null,
+            "time": n(now())
+        };
+    }
+    let cached_branches = idx.and_then(|r| (r.dir() == root).then(|| r.raw_branches()).flatten());
+    let cached_trees = idx.and_then(|r| (r.dir() == root).then(|| r.raw_trees()).flatten());
+    let (upstream, distance, commits, branches, trees) = thread::scope(|sp| {
+        let t1 = sp.spawn(|| {
+            git(
+                root,
+                &[
+                    "rev-parse",
+                    "--abbrev-ref",
+                    "--symbolic-full-name",
+                    "@{upstream}",
+                ],
+            )
+        });
+        let t2 = sp.spawn(|| {
+            git(
+                root,
+                &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"],
+            )
+        });
+        let t3 = sp.spawn(|| git(root, &["log", "-24", "--pretty=%h%x09%ct%x09%p%x09%s"]));
+        let t4 = cached_branches.is_none().then(|| {
+            sp.spawn(|| {
+                git(
+                    root,
+                    &[
+                        "for-each-ref",
+                        "--sort=-committerdate",
+                        "--format=%(refname:short)%09%(objectname:short)%09%(committerdate:unix)",
+                        "refs/heads",
+                    ],
+                )
+            })
+        });
+        let t5 = cached_trees
+            .is_none()
+            .then(|| sp.spawn(|| git(root, &["worktree", "list", "--porcelain", "-z"])));
+        (
+            t1.join().unwrap_or(J::Null),
+            t2.join().unwrap_or(J::Null),
+            t3.join().unwrap_or(J::Null),
+            match cached_branches {
+                Some(v) => s(v),
+                None => t4.and_then(|h| h.join().ok()).unwrap_or(J::Null),
+            },
+            match cached_trees {
+                Some(v) => s(v),
+                None => t5.and_then(|h| h.join().ok()).unwrap_or(J::Null),
+            },
+        )
+    });
     object! {
-        "upstream":git(root,&["rev-parse","--abbrev-ref","--symbolic-full-name","@{upstream}"]),
-        "distance":git(root,&["rev-list","--left-right","--count","HEAD...@{upstream}"]),
-        "commits":git(root,&["log","-24","--pretty=%h%x09%ct%x09%p%x09%s"]),
-        "branches":git(root,&["for-each-ref","--sort=-committerdate","--format=%(refname:short)%09%(objectname:short)%09%(committerdate:unix)","refs/heads"]),
-        "trees":git(root,&["worktree","list","--porcelain","-z"]),
-        "time":n(now())
+        "upstream": upstream,
+        "distance": distance,
+        "commits": commits,
+        "branches": branches,
+        "trees": trees,
+        "time": n(now())
     }
 }
 
@@ -942,26 +1084,54 @@ fn table(raw: &str) -> J {
 }
 
 pub fn snapshot(root: &Path) -> J {
-    let docs = object! {
-        "nodes":source(root,&root.join("STATUS.md"),table),
-        "plan":source(root,&root.join("DEVELOPMENT_PLAN.md"),|raw|object!{
-            "checks":table(raw),
-            "priorities":J::Arr(raw.lines().filter(|l|l.starts_with("- **")).map(s).collect())
-        }),
-        "decisions":source(root,&root.join("ROADMAP.md"),|raw|J::Arr(raw.split_once("## Open decisions").map_or("",|(_,t)|t).lines().skip(1).filter(|l|!l.is_empty()).map(s).collect())),
-        "progress":source(root,&root.join("PROGRESS.md"),|raw|J::Arr(raw.split("\n## ").skip(1).take(8).map(|v|s(v.trim())).collect()))
-    };
-    let mut repo_index = artifacts::load_repos(root);
+    let forge_dir = root.join("projects/forge");
+    let (docs, usage_j, chores_j, native_j, mut repo_index) = thread::scope(|sp| {
+        let t_repos = sp.spawn(|| artifacts::load_repos(root));
+        let docs = object! {
+            "nodes":source_cached_raw(root,&root.join("STATUS.md"),"table",table),
+            "plan":source_cached_raw(root,&root.join("DEVELOPMENT_PLAN.md"),"plan",|raw|object!{
+                "checks":table(raw),
+                "priorities":J::Arr(raw.lines().filter(|l|l.starts_with("- **")).map(s).collect())
+            }),
+            "decisions":source_cached_raw(root,&root.join("ROADMAP.md"),"decisions",|raw|J::Arr(raw.split_once("## Open decisions").map_or("",|(_,t)|t).lines().skip(1).filter(|l|!l.is_empty()).map(s).collect())),
+            "progress":source_cached_raw(root,&root.join("PROGRESS.md"),"progress",|raw|J::Arr(raw.split("\n## ").skip(1).take(8).map(|v|s(v.trim())).collect()))
+        };
+        let usage_j = source_cached_raw(root, &root.join("review/usage-log.jsonl"), "usage", usage);
+        let chores_j =
+            source_cached_raw(root, &root.join("review/chore-log.md"), "chores", |raw| {
+                J::Arr(
+                    raw.rsplit("\n### ")
+                        .take(8)
+                        .map(|v| s(broadsword::scrub::redact_patterns(v.trim())))
+                        .collect(),
+                )
+            });
+        let native_j = sdk::inventory(root);
+        (
+            docs,
+            usage_j,
+            chores_j,
+            native_j,
+            t_repos.join().unwrap_or_default(),
+        )
+    });
     let rev = review(root, &mut repo_index);
     let apps = artifacts::catalog_with_repos(root, &mut repo_index);
     let other = artifacts::other_targets_with_repos(root, &mut repo_index);
+    let bs_idx = repo_index.iter().find(|r| r.dir() == root);
+    let forge_idx = repo_index.iter().find(|r| r.dir() == forge_dir.as_path());
+    let (bs_repo, forge_repo) = thread::scope(|sp| {
+        let t_forge = sp.spawn(|| repo_with_index(&forge_dir, forge_idx));
+        let bs_repo = repo_with_index(root, bs_idx);
+        (bs_repo, t_forge.join().unwrap_or(J::Null))
+    });
     object! {
         "time":n(now()),"root":s(root.display()),"home":s(home().display()),
         "docs":docs,"review":rev,
-        "usage":source(root,&root.join("review/usage-log.jsonl"),usage),
-        "chores":source(root,&root.join("review/chore-log.md"),|raw|J::Arr(raw.rsplit("\n### ").take(8).map(|v|s(broadsword::scrub::redact_patterns(v.trim()))).collect())),
-        "repos":object!{"Broadsword":repo(root),"Forge":repo(&root.join("projects/forge"))},
-        "apps":apps,"other":other,"native":sdk::inventory(root)
+        "usage":usage_j,
+        "chores":chores_j,
+        "repos":object!{"Broadsword":bs_repo,"Forge":forge_repo},
+        "apps":apps,"other":other,"native":native_j
     }
 }
 
@@ -1553,6 +1723,20 @@ mod tests {
         assert_eq!(val.get("failed"), Some(&n(7)));
         assert_eq!(val.get("exit"), Some(&n(101)));
 
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn source_cached_raw_invalidates_immediately_on_edit() {
+        let dir = std::env::temp_dir().join(format!("bs-ui-cache-{}", token().unwrap()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sample.txt");
+        fs::write(&path, "first").unwrap();
+        let a = source_cached_raw(&dir, &path, "test_cache", |raw| s(raw)).to_json();
+        assert!(a.contains("\"value\":\"first\""), "{a}");
+        fs::write(&path, "second_longer").unwrap();
+        let b = source_cached_raw(&dir, &path, "test_cache", |raw| s(raw)).to_json();
+        assert!(b.contains("\"value\":\"second_longer\""), "{b}");
         fs::remove_dir_all(&dir).unwrap();
     }
 }

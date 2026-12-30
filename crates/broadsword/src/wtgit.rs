@@ -6,6 +6,7 @@
 
 use crate::error::{Error, Result};
 use crate::git::GitCmd;
+use std::collections::HashSet;
 use std::path::Path;
 
 pub struct Out {
@@ -89,31 +90,43 @@ pub fn tree_of(dir: &Path, rev: &str) -> Result<String> {
 pub const TRUNK_NAMES: [&str; 2] = ["main", "master"];
 
 /// THE RULE for a project's trunk (the branch tasks start from and are merged into): of the local branches `main` and
-/// `master`, the ONE that exists (`git show-ref --verify --quiet refs/heads/<name>` for each). It never depends on what the
-/// main checkout has checked out, so a feature branch checked out there can neither be a task's base nor make a branch look
-/// merged. Both or neither existing is an error naming both (no guess, no fallback to HEAD). Why: Broadsword's root and
-/// crash-sim use `main`, render uses `master`, and none has both.
+/// `master`, the ONE that exists (`git for-each-ref --format=%(refname) %(objectname) refs/heads/main refs/heads/master`). It
+/// never depends on what the main checkout has checked out, so a feature branch checked out there can neither be a task's base
+/// nor make a branch look merged. Both or neither existing is an error naming both (no guess, no fallback to HEAD). Why:
+/// Broadsword's root and crash-sim use `main`, render uses `master`, and none has both.
 pub fn trunk_branch(dir: &Path) -> Result<String> {
-    let mut found = Vec::new();
-    for name in TRUNK_NAMES {
-        if branch_exists(dir, name)? {
-            found.push(name);
+    trunk_commit(dir).map(|(trunk, _)| trunk)
+}
+
+/// `git for-each-ref --format=%(refname) %(objectname) refs/heads/main refs/heads/master`: the project's trunk
+/// (`main` or `master`, whichever exists) and the commit at its tip, resolved fresh in one git call. Why: it is the base
+/// of a new task branch, so a task never starts from a stale commit or from whatever branch is checked out.
+pub fn trunk_commit(dir: &Path) -> Result<(String, String)> {
+    let out = ok(
+        dir,
+        &[
+            "for-each-ref",
+            "--format=%(refname) %(objectname)",
+            "refs/heads/main",
+            "refs/heads/master",
+        ],
+    )?;
+    let mut found: Vec<(&str, String)> = Vec::new();
+    for line in out.lines() {
+        let Some((refname, oid)) = line.split_once(' ') else {
+            continue;
+        };
+        for name in TRUNK_NAMES {
+            if refname.strip_prefix("refs/heads/") == Some(name) {
+                found.push((name, oid.trim().to_string()));
+            }
         }
     }
     match found.as_slice() {
-        [one] => Ok(one.to_string()),
+        [(one, tip)] => Ok(((*one).to_string(), tip.clone())),
         [] => Err(Error::Refused(format!("the project at {} has neither `main` nor `master`; Broadsword bases tasks on and merges into the one of those two branches that exists, and does not fall back to HEAD. Create or rename the trunk branch (`git branch -m <old name> main`), then retry", dir.display()))),
         _ => Err(Error::Refused(format!("the project at {} has both `main` and `master`, so its trunk cannot be told; Broadsword does not guess. Merge one into the other and delete or rename the one that is not the trunk, then retry", dir.display()))),
     }
-}
-
-/// `git rev-parse --verify refs/heads/<trunk>`: the commit at the tip of the trunk (`trunk_branch`), resolved fresh, with
-/// the trunk's name. Why: it is the base of a new task branch, so a task never starts from a stale commit or from whatever
-/// branch is checked out.
-pub fn trunk_commit(dir: &Path) -> Result<(String, String)> {
-    let trunk = trunk_branch(dir)?;
-    let tip = branch_tip(dir, &trunk)?;
-    Ok((trunk, tip))
 }
 
 /// `git show-ref --verify --quiet refs/heads/<branch>`: does the local branch exist (exit 0) or not (exit 1)? Why: refuse to
@@ -228,21 +241,108 @@ fn norm(p: &str) -> String {
     }
 }
 
-/// `git rev-parse --show-toplevel` and `git rev-parse --path-format=absolute --git-common-dir` in the folder, and in the
+/// Normalised absolute `--git-common-dir` of `dir`, for amortising `is_worktree_of` across a repo's worktrees.
+pub fn normalized_common_dir(dir: &Path) -> Option<String> {
+    ok(
+        dir,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .ok()
+    .map(|p| norm(&p))
+}
+
+/// `git rev-parse --path-format=absolute --show-toplevel --git-common-dir` in `path`: is `path` really the root of a
+/// worktree sharing `project_common_norm`? One git call instead of three when the project's common dir is already known.
+pub fn is_worktree_of_common(project_common_norm: &str, path: &Path) -> bool {
+    let Ok(out) = ok(
+        path,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--git-common-dir",
+        ],
+    ) else {
+        return false;
+    };
+    let mut lines = out.lines();
+    let (Some(top), Some(common), None) = (lines.next(), lines.next(), lines.next()) else {
+        return false;
+    };
+    norm(top) == norm(&path.to_string_lossy()) && norm(common) == project_common_norm
+}
+
+/// `git rev-parse --path-format=absolute --show-toplevel --git-common-dir` in the folder, and `--git-common-dir` in the
 /// project: is `path` really the root of a worktree of THIS project's repo? A plain folder (or one in some other repo)
 /// would otherwise make every later git command run in the enclosing repo. Why: never judge or touch the wrong repo.
 pub fn is_worktree_of(project_dir: &Path, path: &Path) -> bool {
-    let Ok(top) = ok(path, &["rev-parse", "--show-toplevel"]) else {
+    let Ok(out) = ok(
+        path,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--git-common-dir",
+        ],
+    ) else {
         return false;
     };
-    if norm(&top) != norm(&path.to_string_lossy()) {
+    let mut lines = out.lines();
+    let (Some(top), Some(common), None) = (lines.next(), lines.next(), lines.next()) else {
+        return false;
+    };
+    if norm(top) != norm(&path.to_string_lossy()) {
         return false;
     }
-    let common = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
-    match (ok(path, &common), ok(project_dir, &common)) {
-        (Ok(a), Ok(b)) => norm(&a) == norm(&b),
-        _ => false,
+    normalized_common_dir(project_dir).is_some_and(|proj| norm(common) == proj)
+}
+
+/// Local branches of a repo and (when its trunk is unambiguous) the subset merged into that trunk.
+pub struct RepoBranches {
+    pub all: HashSet<String>,
+    pub merged_into_trunk: Option<HashSet<String>>,
+}
+
+/// Read all local branches and which ones are merged into the project's trunk (`main` or `master`, whichever unique one
+/// exists) in at most two `git for-each-ref` calls, so `worktree list` does not spawn per-branch git checks.
+pub fn list_branches_merged(dir: &Path) -> Result<RepoBranches> {
+    let out = ok(dir, &["for-each-ref", "--format=%(refname)", "refs/heads/"])?;
+    let mut all = HashSet::new();
+    for line in out.lines() {
+        if let Some(name) = line.strip_prefix("refs/heads/") {
+            all.insert(name.to_string());
+        }
     }
+    let trunks: Vec<&str> = TRUNK_NAMES
+        .iter()
+        .copied()
+        .filter(|name| all.contains(*name))
+        .collect();
+    let merged_into_trunk = if let [trunk] = trunks.as_slice() {
+        let merged_arg = format!("--merged=refs/heads/{trunk}");
+        ok(
+            dir,
+            &[
+                "for-each-ref",
+                &merged_arg,
+                "--format=%(refname)",
+                "refs/heads/",
+            ],
+        )
+        .ok()
+        .map(|merged_out| {
+            merged_out
+                .lines()
+                .filter_map(|line| line.strip_prefix("refs/heads/").map(str::to_string))
+                .collect()
+        })
+    } else {
+        None
+    };
+    Ok(RepoBranches {
+        all,
+        merged_into_trunk,
+    })
 }
 
 /// `git merge-base --is-ancestor <commit> refs/heads/<trunk>`: is the commit already part of the project's trunk
@@ -313,21 +413,34 @@ pub fn status_porcelain_plain(dir: &Path) -> Result<String> {
     files_ok(dir, &["status", "--porcelain"])
 }
 
-/// No Git call in this module that reads or writes working-tree files runs a filter driver. Which driver a file goes through
-/// is chosen by `.gitattributes` (`filter=<name>`), which comes from the untrusted branch being merged, and the machine's config ties
-/// that name to a program (`filter.<name>.clean`, `.smudge`, `.process`; git-lfs is one). So before every such call this lists every
-/// filter driver configured where the call runs (`git config -z --name-only --get-regexp ^filter\.`: all scopes, includes, and
-/// `-c`/`GIT_CONFIG_*` from the environment, i.e. exactly the config the call will see) and switches each one off with `-c
-/// filter.<name>.smudge= -c filter.<name>.clean= -c filter.<name>.process= -c filter.<name>.required=false`: Git runs no filter whose
-/// command is empty, and `required=false` lets the file pass through unchanged. Disabling by configured name, not by the names a
-/// `.gitattributes` uses, covers every attribute source (any `.gitattributes` in any commit a rebase replays, `info/attributes`,
-/// `core.attributesFile`, macros): a filter that is not configured runs nothing anyway. A name that cannot be written as a `-c` key
-/// (it holds `=` or a line break) is refused, so the call fails closed. Known limitation: in a project that really uses git-lfs, the
-/// rebases and merges leave LFS pointer files, not their content, in the task worktree and the main checkout.
-/// Why: merging a branch must never run a program the branch chose. `review_args` holds the same rule for diffs.
-fn no_filter_args(dir: &Path) -> Result<Vec<String>> {
-    let mut args = Vec::new();
-    for n in configured_driver_names(dir, "filter")? {
+/// Parse `filter.<name>.<key>` and `merge.<name>.<key>` config keys into `-c` arguments that switch every configured
+/// filter and merge driver off. Rejects any driver name containing `=` or a line break (fail closed).
+fn build_driver_disable_args(keys: &[&str], pattern: &str) -> Result<Vec<String>> {
+    let mut filters: Vec<String> = Vec::new();
+    let mut merges: Vec<String> = Vec::new();
+    for &key in keys {
+        let (section, rest, target) = if let Some(rest) = key.strip_prefix("filter.") {
+            ("filter", rest, &mut filters)
+        } else if let Some(rest) = key.strip_prefix("merge.") {
+            ("merge", rest, &mut merges)
+        } else {
+            return Err(Error::Protocol(format!(
+                "git config listed `{key}` for {pattern}; refusing to touch files"
+            )));
+        };
+        let Some(dot) = rest.rfind('.') else {
+            continue; // `<section>.<key>` with no driver name configures no driver
+        };
+        let name = &rest[..dot];
+        if name.contains(['=', '\n', '\r']) {
+            return Err(Error::Refused(format!("{section} driver `{name}` is configured, and its name cannot be switched off with `-c` (it holds `=` or a line break): refusing to touch files")));
+        }
+        if !target.iter().any(|n| n == name) {
+            target.push(name.to_string());
+        }
+    }
+    let mut args = Vec::with_capacity(filters.len() * 8 + merges.len() * 2);
+    for n in filters {
         for (k, v) in [
             ("smudge", ""),
             ("clean", ""),
@@ -338,77 +451,100 @@ fn no_filter_args(dir: &Path) -> Result<Vec<String>> {
             args.push(format!("filter.{n}.{k}={v}"));
         }
     }
-    Ok(args)
-}
-
-/// No Git call in this module runs a configured merge driver. During a rebase Git picks a file's merge driver from its
-/// `merge=<name>` attribute (from the untrusted branch: the `.gitattributes` of the commits already replayed) or from
-/// `merge.default`, and the machine's config ties that name to a program (`merge.<name>.driver`). So before every `files_run` call
-/// this lists every merge driver configured where the call runs (`git config -z --name-only --get-regexp ^merge\.`, the same
-/// scopes as for filters) and passes `-c merge.<name>.driver=` for each one. PROVEN FALLBACK (Git 2.56, the version this was tested
-/// on; tests/wtgit.rs `a_queue_rebase_never_runs_a_tip_chosen_merge_driver`): an empty driver command is not run through a shell
-/// (it holds no shell metacharacter), so Git tries to start a program whose name is empty, which cannot exist; it prints `cannot
-/// spawn`, starts nothing, and treats the file as conflicted. A rebase then reports `Rebase::Conflict` naming the file
-/// and aborts, so the branch is back at its tip; no crash, no silent "ours". A path that two sides changed cleanly therefore also
-/// stops as a conflict: fail closed. A configured name that would shadow a built-in (`merge.union.driver`) is emptied the same
-/// way, because Git looks up configured drivers before built-ins. A name that cannot be written as a `-c` key (it holds `=` or a
-/// line break) is refused, so the call fails closed. NOT disabled, on purpose: the built-in drivers `text`, `binary` and `union`
-/// (and the plain `merge` / `-merge` attributes) when no config defines them, because they are code inside Git and run no
-/// program. Why: merging a branch must never run a program the branch chose.
-fn no_merge_driver_args(dir: &Path) -> Result<Vec<String>> {
-    let mut args = Vec::new();
-    for n in configured_driver_names(dir, "merge")? {
+    for n in merges {
         args.push("-c".to_string());
         args.push(format!("merge.{n}.driver="));
     }
     Ok(args)
 }
 
-/// Every `<name>` that has a `<section>.<name>.<key>` setting in the config a git call in `dir` will see (all scopes, includes,
-/// `-c`/`GIT_CONFIG_*`), via `git config -z --name-only --get-regexp ^<section>\.`. Two-level keys (`merge.ff`) name no driver and
-/// are skipped. A name holding `=` or a line break cannot be switched off with `-c`, so it is an error: the caller fails closed.
-fn configured_driver_names(dir: &Path, section: &str) -> Result<Vec<String>> {
-    let pattern = format!(r"^{section}\.");
+/// No Git call in this module that reads or writes working-tree files runs a filter or merge driver. Lists every
+/// `filter.*` and `merge.*` key visible in `dir` in ONE `git config -z --name-only --get-regexp ^(filter|merge)\.` call
+/// and returns `-c` arguments disabling each configured driver. Fails closed if any driver name cannot be written as `-c`.
+fn no_driver_args(dir: &Path) -> Result<Vec<String>> {
+    let pattern = r"^(filter|merge)\.";
     let o = run(
         dir,
-        &["config", "-z", "--name-only", "--get-regexp", &pattern],
+        &["config", "-z", "--name-only", "--get-regexp", pattern],
     )?;
     match o.code {
         0 => {}
         1 => return Ok(Vec::new()), // nothing configured
         c => {
             return Err(Error::git(
-                &["config", "-z", "--name-only", "--get-regexp", &pattern],
+                &["config", "-z", "--name-only", "--get-regexp", pattern],
                 c,
                 o.stderr,
             ))
         }
     }
-    let mut names: Vec<String> = Vec::new();
-    for key in o.stdout.split('\0').filter(|k| !k.is_empty()) {
-        let rest = key.strip_prefix(&format!("{section}.")).ok_or_else(|| {
-            Error::Protocol(format!(
-                "git config listed `{key}` for {pattern}; refusing to touch files"
-            ))
-        })?;
-        let Some(dot) = rest.rfind('.') else { continue }; // `<section>.<key>` with no driver name configures no driver
-        let name = &rest[..dot];
-        if name.contains(['=', '\n', '\r']) {
-            return Err(Error::Refused(format!("{section} driver `{name}` is configured, and its name cannot be switched off with `-c` (it holds `=` or a line break): refusing to touch files")));
-        }
-        if !names.iter().any(|n| n == name) {
-            names.push(name.to_string());
-        }
-    }
-    Ok(names)
+    let keys: Vec<&str> = o.stdout.split('\0').filter(|k| !k.is_empty()).collect();
+    build_driver_disable_args(&keys, pattern)
 }
 
-/// The ONE runner for Git calls that read or write working-tree files: `git <no_filter_args> <no_merge_driver_args>
-/// <args>`.
+/// Whether a project repo's filter/merge driver disable flags are identical across all of its worktrees.
+/// Only `Shared` when neither `extensions.worktreeConfig` nor any `includeIf.*` block exists in config.
+pub enum RepoDriverArgs {
+    Shared(Vec<String>),
+    PerWorktree,
+}
+
+/// Probe `project_dir` once for `filter.*`, `merge.*`, `extensions.worktreeconfig` and `includeif.*`. If neither
+/// worktree-specific config nor conditional includes are present, every worktree sees the exact same drivers.
+pub fn repo_driver_args(project_dir: &Path) -> Result<RepoDriverArgs> {
+    let pattern = r"^(filter\.|merge\.|extensions\.worktreeconfig$|includeif\.)";
+    let o = run(
+        project_dir,
+        &["config", "-z", "--name-only", "--get-regexp", pattern],
+    )?;
+    match o.code {
+        0 => {}
+        1 => return Ok(RepoDriverArgs::Shared(Vec::new())),
+        c => {
+            return Err(Error::git(
+                &["config", "-z", "--name-only", "--get-regexp", pattern],
+                c,
+                o.stderr,
+            ))
+        }
+    }
+    let mut driver_keys = Vec::new();
+    for key in o.stdout.split('\0').filter(|k| !k.is_empty()) {
+        if key.eq_ignore_ascii_case("extensions.worktreeconfig")
+            || key.len() >= 10 && key[..10].eq_ignore_ascii_case("includeif.")
+        {
+            return Ok(RepoDriverArgs::PerWorktree);
+        }
+        driver_keys.push(key);
+    }
+    Ok(RepoDriverArgs::Shared(build_driver_disable_args(
+        &driver_keys,
+        pattern,
+    )?))
+}
+
+/// `status_porcelain`, reusing pre-verified repo-wide driver disable args when `shared` is `Some`.
+pub fn status_porcelain_with_drivers(worktree: &Path, shared: Option<&[String]>) -> Result<String> {
+    let Some(pre) = shared else {
+        return status_porcelain(worktree);
+    };
+    let args = ["status", "--porcelain", "--ignored"];
+    let mut full: Vec<&str> = Vec::with_capacity(pre.len() + args.len());
+    full.extend(pre.iter().map(String::as_str));
+    full.extend_from_slice(&args);
+    let o = run(worktree, &full)?;
+    if o.code == 0 {
+        Ok(o.stdout)
+    } else {
+        Err(Error::git(&args, o.code, without_force_hints(&o.stderr)))
+    }
+}
+
+/// The ONE runner for Git calls that read or write working-tree files: `git <no_driver_args> <args>`.
 fn files_run(dir: &Path, args: &[&str]) -> Result<Out> {
-    let mut pre = no_filter_args(dir)?;
-    pre.extend(no_merge_driver_args(dir)?);
-    let mut full: Vec<&str> = pre.iter().map(String::as_str).collect();
+    let pre = no_driver_args(dir)?;
+    let mut full: Vec<&str> = Vec::with_capacity(pre.len() + args.len());
+    full.extend(pre.iter().map(String::as_str));
     full.extend_from_slice(args);
     run(dir, &full)
 }
@@ -744,20 +880,22 @@ pub fn diff_since_mode(dir: &Path, base: &str, tip: &str, mode: AttrMode) -> Res
     Ok(format!("{head}{}", text.trim()))
 }
 
-/// `git rev-parse --path-format=absolute --git-path rebase-merge` (and `rebase-apply`), then does that folder exist? Git
-/// keeps the state of a rebase that is stopped or was killed there. An interruption can leave the worktree
+/// `git rev-parse --path-format=absolute --git-path rebase-merge --git-path rebase-apply`, then does either folder exist?
+/// Git keeps the state of a rebase that is stopped or was killed there. An interruption can leave the worktree
 /// in the middle of a rebase, which must be aborted before anything else touches it.
 pub fn rebase_in_progress(worktree: &Path) -> Result<bool> {
-    for name in ["rebase-merge", "rebase-apply"] {
-        let p = ok(
-            worktree,
-            &["rev-parse", "--path-format=absolute", "--git-path", name],
-        )?;
-        if Path::new(&p).exists() {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    let out = ok(
+        worktree,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "rebase-merge",
+            "--git-path",
+            "rebase-apply",
+        ],
+    )?;
+    Ok(out.lines().any(|p| !p.is_empty() && Path::new(p).exists()))
 }
 
 /// `git rebase --abort`: stop a rebase and put the branch back exactly where it was before it began. Why: a conflict (or

@@ -1,6 +1,6 @@
 //! A browser selects a catalog entry. It never supplies a path, program, flags or script.
 use super::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 
 const IDS: [&str; 7] = [
@@ -107,6 +107,13 @@ fn search(root: &Path) -> Vec<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
+fn process_uid() -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    static UID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *UID.get_or_init(|| fs::metadata("/proc/self").ok().map(|m| m.uid()))
+}
+
+#[cfg(target_os = "linux")]
 fn executable(path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     let Ok(meta) = path.symlink_metadata() else {
@@ -115,7 +122,7 @@ fn executable(path: &Path) -> bool {
     if !meta.is_file()
         || meta.mode() & 0o111 == 0
         || meta.mode() & 0o6002 != 0
-        || !home().metadata().is_ok_and(|m| m.uid() == meta.uid())
+        || process_uid() != Some(meta.uid())
         || !path.canonicalize().is_ok_and(|p| p == path)
     {
         return false;
@@ -245,6 +252,10 @@ pub(crate) struct RepoIndex {
     dir: PathBuf,
     worktrees: Vec<WorktreeInfo>,
     branches: Vec<BranchInfo>,
+    raw_trees: Option<String>,
+    raw_branches: Option<String>,
+    all_branch_tips: HashSet<String>,
+    merged_branch_tips: Option<HashSet<String>>,
     ancestor_cache: HashMap<String, Option<bool>>,
 }
 
@@ -319,45 +330,108 @@ fn parse_worktrees(raw: &str) -> Vec<WorktreeInfo> {
     out
 }
 
-fn parse_branches(raw: &str) -> Vec<BranchInfo> {
-    raw.lines()
-        .filter_map(|line| {
-            let (name, head) = line.split_once('\t')?;
-            if name.is_empty() || head.is_empty() {
-                return None;
-            }
-            Some(BranchInfo {
+fn parse_branches_rich(raw: &str) -> (Vec<BranchInfo>, HashSet<String>, String) {
+    let mut branches = Vec::new();
+    let mut tips = HashSet::new();
+    let mut compat = String::with_capacity(raw.len());
+    for line in raw.lines() {
+        let mut parts = line.splitn(4, '\t');
+        let (Some(name), Some(full_head), Some(short_head), Some(ts)) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        if !name.is_empty() && !full_head.is_empty() {
+            branches.push(BranchInfo {
                 name: name.to_owned(),
-                head: head.to_owned(),
-            })
-        })
-        .collect()
+                head: full_head.to_owned(),
+            });
+            tips.insert(full_head.to_owned());
+        }
+        compat.push_str(name);
+        compat.push('\t');
+        compat.push_str(short_head);
+        compat.push('\t');
+        compat.push_str(ts);
+        compat.push('\n');
+    }
+    (branches, tips, compat)
 }
 
 impl RepoIndex {
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub(crate) fn raw_trees(&self) -> Option<&str> {
+        self.raw_trees.as_deref()
+    }
+
+    pub(crate) fn raw_branches(&self) -> Option<&str> {
+        self.raw_branches.as_deref()
+    }
+
     fn load(name: &'static str, dir: PathBuf) -> Option<Self> {
         if !dir.join(".git").exists() {
             return None;
         }
-        let worktrees = git_stdout(&dir, &["worktree", "list", "--porcelain", "-z"])
-            .map(|raw| parse_worktrees(&raw))
+        let (raw_trees, raw_refs_rich, merged_raw) = thread::scope(|s| {
+            let t1 = s.spawn(|| git_stdout(&dir, &["worktree", "list", "--porcelain", "-z"]));
+            let t2 = s.spawn(|| {
+                git_stdout(
+                    &dir,
+                    &[
+                        "for-each-ref",
+                        "--sort=-committerdate",
+                        "--format=%(refname:short)%09%(objectname)%09%(objectname:short)%09%(committerdate:unix)",
+                        "refs/heads",
+                    ],
+                )
+            });
+            let t3 = s.spawn(|| {
+                git_stdout(
+                    &dir,
+                    &[
+                        "for-each-ref",
+                        "--merged=origin/main",
+                        "--format=%(objectname)",
+                        "refs/heads",
+                    ],
+                )
+            });
+            (
+                t1.join().ok().flatten(),
+                t2.join().ok().flatten(),
+                t3.join().ok().flatten(),
+            )
+        });
+        let worktrees = raw_trees
+            .as_deref()
+            .map(parse_worktrees)
             .unwrap_or_default();
-        let branches = git_stdout(
-            &dir,
-            &[
-                "for-each-ref",
-                "--sort=-committerdate",
-                "--format=%(refname:short)%09%(objectname)",
-                "refs/heads",
-            ],
-        )
-        .map(|raw| parse_branches(&raw))
-        .unwrap_or_default();
+        let (branches, all_branch_tips, raw_branches) = match raw_refs_rich {
+            Some(raw) => {
+                let (b, tips, compat) = parse_branches_rich(&raw);
+                (b, tips, Some(compat))
+            }
+            None => (Vec::new(), HashSet::new(), None),
+        };
+        let merged_branch_tips = merged_raw.map(|raw| {
+            raw.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_owned)
+                .collect()
+        });
         Some(Self {
             name,
             dir,
             worktrees,
             branches,
+            raw_trees,
+            raw_branches,
+            all_branch_tips,
+            merged_branch_tips,
             ancestor_cache: HashMap::new(),
         })
     }
@@ -365,6 +439,18 @@ impl RepoIndex {
     fn is_unmerged(&mut self, commit: &str) -> Option<bool> {
         if let Some(&cached) = self.ancestor_cache.get(commit) {
             return cached;
+        }
+        let Some(merged) = &self.merged_branch_tips else {
+            self.ancestor_cache.insert(commit.to_owned(), None);
+            return None;
+        };
+        if merged.contains(commit) {
+            self.ancestor_cache.insert(commit.to_owned(), Some(false));
+            return Some(false);
+        }
+        if self.all_branch_tips.contains(commit) {
+            self.ancestor_cache.insert(commit.to_owned(), Some(true));
+            return Some(true);
         }
         let result = run(
             Command::new("git")
@@ -387,6 +473,22 @@ impl RepoIndex {
 }
 
 pub(crate) fn load_repos(root: &Path) -> Vec<RepoIndex> {
+    let forge_dir = root.join("projects/forge");
+    if forge_dir.join(".git").exists() {
+        let (bs, forge) = thread::scope(|s| {
+            let t1 = s.spawn(|| RepoIndex::load("Broadsword", root.to_owned()));
+            let t2 = s.spawn(|| RepoIndex::load("Forge", forge_dir.clone()));
+            (t1.join().ok().flatten(), t2.join().ok().flatten())
+        });
+        let mut repos = Vec::new();
+        if let Some(b) = bs {
+            repos.push(b);
+        }
+        if let Some(f) = forge {
+            repos.push(f);
+        }
+        return repos;
+    }
     let mut repos = Vec::new();
     let mut forge_fallback = None;
     if let Some(bs) = RepoIndex::load("Broadsword", root.to_owned()) {
@@ -398,13 +500,7 @@ pub(crate) fn load_repos(root: &Path) -> Vec<RepoIndex> {
         }
         repos.push(bs);
     }
-    let forge_dir = root.join("projects/forge");
-    let forge_path = if forge_dir.join(".git").exists() {
-        Some(forge_dir)
-    } else {
-        forge_fallback
-    };
-    if let Some(path) = forge_path {
+    if let Some(path) = forge_fallback {
         if let Some(forge) = RepoIndex::load("Forge", path) {
             repos.push(forge);
         }

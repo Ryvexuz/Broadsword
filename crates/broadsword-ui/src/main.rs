@@ -4,7 +4,7 @@ use std::io::{self, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -39,6 +39,66 @@ fn mtime(path: &Path) -> J {
         .map(|t| n(epoch(t)))
         .unwrap_or(J::Null)
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FileStamp {
+    len: u64,
+    modified_ns: Option<u128>,
+    modified_secs: Option<u64>,
+    #[cfg(unix)]
+    ctime: (i64, i64),
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    dev: u64,
+}
+
+impl FileStamp {
+    /// True once the file's mtime is safely past the filesystem timestamp granularity (racy-git guard),
+    /// so a same-length edit within the same coarse kernel tick can never hit a stale cache entry.
+    pub(crate) fn is_settled(&self) -> bool {
+        let Some(mtime_ns) = self.modified_ns else {
+            return false;
+        };
+        let now_ns = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        now_ns.saturating_sub(mtime_ns) >= 1_000_000_000
+    }
+}
+
+pub(crate) fn file_stamp_meta(meta: &std::fs::Metadata) -> FileStamp {
+    let modified = meta.modified().ok();
+    let modified_ns = modified
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos());
+    let modified_secs = modified.map(epoch);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        FileStamp {
+            len: meta.len(),
+            modified_ns,
+            modified_secs,
+            ctime: (meta.ctime(), meta.ctime_nsec()),
+            ino: meta.ino(),
+            dev: meta.dev(),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        FileStamp {
+            len: meta.len(),
+            modified_ns,
+            modified_secs,
+        }
+    }
+}
+
+pub(crate) fn file_stamp(path: &Path) -> Option<FileStamp> {
+    std::fs::metadata(path).ok().map(|m| file_stamp_meta(&m))
+}
 fn field<'a>(v: &'a J, key: &str) -> &'a str {
     v.get(key).and_then(J::str).unwrap_or_default()
 }
@@ -64,14 +124,24 @@ struct Output {
 fn capture(
     mut reader: impl Read + Send + 'static,
     limit: usize,
+    wake: Arc<(Mutex<(usize, u64)>, Condvar)>,
 ) -> thread::JoinHandle<io::Result<String>> {
     thread::spawn(move || {
         let mut bytes = Vec::new();
-        reader.by_ref().take(limit as u64).read_to_end(&mut bytes)?;
-        if io::copy(&mut reader, &mut io::sink())? > 0 {
-            bytes.extend_from_slice(b"\n[output truncated]");
+        let res = (|| -> io::Result<String> {
+            reader.by_ref().take(limit as u64).read_to_end(&mut bytes)?;
+            if io::copy(&mut reader, &mut io::sink())? > 0 {
+                bytes.extend_from_slice(b"\n[output truncated]");
+            }
+            Ok(String::from_utf8_lossy(&bytes).into_owned())
+        })();
+        {
+            let mut st = wake.0.lock().unwrap_or_else(|e| e.into_inner());
+            st.0 = st.0.saturating_sub(1);
+            st.1 = st.1.wrapping_add(1);
         }
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
+        wake.1.notify_one();
+        res
     })
 }
 
@@ -92,9 +162,13 @@ fn run(cmd: &mut Command, seconds: u64, limit: usize, input: Option<&str>) -> io
             return Err(e);
         }
     }
-    let out = capture(child.stdout.take().unwrap(), limit);
-    let err = capture(child.stderr.take().unwrap(), limit);
+    let wake = Arc::new((Mutex::new((2usize, 0u64)), Condvar::new()));
+    let out = capture(child.stdout.take().unwrap(), limit, Arc::clone(&wake));
+    let err = capture(child.stderr.take().unwrap(), limit, Arc::clone(&wake));
     let start = Instant::now();
+    let timeout = Duration::from_secs(seconds);
+    let mut seen_gen = 0u64;
+    let mut eof_short_polls: u8 = 0;
     loop {
         if let Some(exit) = child.try_wait()? {
             return Ok(Output {
@@ -107,12 +181,33 @@ fn run(cmd: &mut Command, seconds: u64, limit: usize, input: Option<&str>) -> io
                     .map_err(|_| io::Error::other("stderr reader"))??,
             });
         }
-        if start.elapsed() > Duration::from_secs(seconds) {
+        let elapsed = start.elapsed();
+        if elapsed > timeout {
             let _ = child.kill();
             let _ = child.wait();
             return Err(io::Error::new(io::ErrorKind::TimedOut, "command timed out"));
         }
-        thread::sleep(Duration::from_millis(15));
+        let remaining = timeout
+            .saturating_sub(elapsed)
+            .max(Duration::from_millis(1));
+        let st = wake.0.lock().unwrap_or_else(|e| e.into_inner());
+        if st.1 != seen_gen {
+            seen_gen = st.1;
+            continue;
+        }
+        let step = if st.0 == 0 && eof_short_polls < 4 {
+            eof_short_polls += 1;
+            Duration::from_millis(1)
+        } else if st.0 == 0 {
+            Duration::from_millis(15)
+        } else {
+            Duration::from_millis(50)
+        };
+        let (guard, _) = wake
+            .1
+            .wait_timeout(st, step.min(remaining))
+            .unwrap_or_else(|e| e.into_inner());
+        seen_gen = guard.1;
     }
 }
 

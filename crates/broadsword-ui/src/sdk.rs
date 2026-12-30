@@ -1,8 +1,10 @@
 //! Inspect recipes, receipts and disk layout. Do not run build scripts on refresh.
 use super::*;
 use crate::data::{entries, relative};
+use std::collections::HashMap;
 use std::fs;
 use std::path::Component;
+use std::sync::OnceLock;
 
 fn version<'a>(raw: &'a str, id: &str) -> Option<&'a str> {
     raw.lines()
@@ -21,9 +23,41 @@ fn version<'a>(raw: &'a str, id: &str) -> Option<&'a str> {
         })
 }
 
+type ReceiptCache = Mutex<HashMap<PathBuf, (FileStamp, Option<J>)>>;
+type Sha256Cache = Mutex<HashMap<PathBuf, (FileStamp, String)>>;
+
+fn receipt_cache() -> &'static ReceiptCache {
+    static CACHE: OnceLock<ReceiptCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn sha256_cache() -> &'static Sha256Cache {
+    static CACHE: OnceLock<Sha256Cache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 fn receipt(path: &Path) -> Option<J> {
-    let text = fs::read_to_string(path).ok()?;
-    broadsword::json::parse(&text).ok()
+    let stamp = file_stamp(path)?;
+    let key = path.to_path_buf();
+    if stamp.is_settled() {
+        let cache = receipt_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((cached_stamp, cached_val)) = cache.get(&key) {
+            if *cached_stamp == stamp {
+                return cached_val.clone();
+            }
+        }
+    }
+    let parsed = fs::read_to_string(path)
+        .ok()
+        .and_then(|text| broadsword::json::parse(&text).ok());
+    if stamp.is_settled() {
+        let mut cache = receipt_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= 512 {
+            cache.clear();
+        }
+        cache.insert(key, (stamp, parsed.clone()));
+    }
+    parsed
 }
 
 fn check(dir: &Path, id: &str, version: &str, receipt: &J) -> Result<u64, &'static str> {
@@ -130,8 +164,31 @@ fn check_bridge(dir: &Path, seal: &J) -> Result<u64, &'static str> {
         if !meta.is_file() {
             return Err("Sealed path is not a regular file");
         }
-        let bytes = fs::read(&abs).map_err(|_| "Unreadable sealed file")?;
-        if Some(broadsword::task::sha256_hex(&bytes).as_str()) != digest.str() {
+        let stamp = file_stamp_meta(&meta);
+        let cached_hex = if stamp.is_settled() {
+            let cache = sha256_cache().lock().unwrap_or_else(|e| e.into_inner());
+            cache
+                .get(&abs)
+                .and_then(|(s, h)| (*s == stamp).then(|| h.clone()))
+        } else {
+            None
+        };
+        let actual = match cached_hex {
+            Some(hex) => hex,
+            None => {
+                let bytes = fs::read(&abs).map_err(|_| "Unreadable sealed file")?;
+                let hex = broadsword::task::sha256_hex(&bytes);
+                if stamp.is_settled() {
+                    let mut cache = sha256_cache().lock().unwrap_or_else(|e| e.into_inner());
+                    if cache.len() >= 512 {
+                        cache.clear();
+                    }
+                    cache.insert(abs, (stamp, hex.clone()));
+                }
+                hex
+            }
+        };
+        if Some(actual.as_str()) != digest.str() {
             return Err("Sealed file digest differs");
         }
     }

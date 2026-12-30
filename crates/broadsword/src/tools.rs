@@ -676,7 +676,7 @@ mod tests {
             flat(include_str!("recover.rs")),
         );
         let rows: &[(&str, &str, &str, &str)] = &[
-            (&wtgit, "the ONE that exists (`git show-ref --verify --quiet refs/heads/<name>` for each)", "worktree_create", "the one of the local branches `main` and `master` that exists"),
+            (&wtgit, "the ONE that exists (`git for-each-ref --format=%(refname) %(objectname) refs/heads/main refs/heads/master`)", "worktree_create", "the one of the local branches `main` and `master` that exists"),
             (&worktree, "whatever the main checkout has checked out; a trunk that cannot be told is refused", "worktree_create", "whatever the main checkout has checked out"),
             (&wtgit, "has neither `main` nor `master`", "task_start", "the trunk cannot be told (both or neither of `main` and `master`)"),
             (&wtgit, "has both `main` and `master`, so its trunk cannot be told", "worktree_create", "when the trunk cannot be told, because the project has both `main` and `master` or neither"),
