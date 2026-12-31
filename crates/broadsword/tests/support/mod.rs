@@ -133,3 +133,55 @@ pub fn wait_ceiling_factor() -> u64 {
         .filter(|&n| n >= 1)
         .unwrap_or(5)
 }
+
+/// Hard-kill only `pid` (leaving any orphaned child processes for recovery) and wait with a bounded
+/// timeout until the killed process has actually exited (reaping `child` when provided) and is no
+/// longer reported alive by `broadsword::sys::is_alive`.
+#[allow(dead_code)]
+pub fn kill_hard(pid: u32, mut child: Option<&mut std::process::Child>) {
+    let start = broadsword::sys::start_time(pid);
+    // Kill only the job controller to leave a real orphan for recovery.
+    let status = if cfg!(windows) {
+        std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/F"])
+            .status()
+    } else {
+        std::process::Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status()
+    }
+    .unwrap();
+    assert!(status.success(), "failed to kill {pid}: {status}");
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let has_child = child.is_some();
+    let mut reaped = !has_child;
+    loop {
+        if !reaped {
+            if let Some(c) = child.as_deref_mut() {
+                if c.try_wait()
+                    .unwrap_or_else(|e| panic!("failed to wait on killed pid {pid}: {e}"))
+                    .is_some()
+                {
+                    reaped = true;
+                }
+            }
+        }
+        let gone = if start.is_some() {
+            reaped && !broadsword::sys::is_alive(pid, start)
+        } else if has_child {
+            reaped
+        } else {
+            !broadsword::sys::is_alive(pid, None)
+        };
+        if gone {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for killed pid {pid} to exit (reaped={reaped}, state={:?}, start={start:?})",
+            broadsword::sys::process_state(pid)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
