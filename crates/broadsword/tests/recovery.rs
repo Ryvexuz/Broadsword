@@ -94,21 +94,6 @@ fn sleepy_change() -> &'static str {
     }
 }
 
-fn kill_hard(pid: u32) {
-    // Kill only the job controller to leave a real orphan for recovery.
-    let status = if cfg!(windows) {
-        Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/F"])
-            .status()
-    } else {
-        Command::new("kill")
-            .args(["-KILL", &pid.to_string()])
-            .status()
-    }
-    .unwrap();
-    assert!(status.success(), "failed to kill {pid}: {status}");
-}
-
 fn wait_until(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
     let end = Instant::now() + Duration::from_secs(secs);
     while Instant::now() < end {
@@ -183,6 +168,11 @@ impl Root {
         let pid = child.id();
         self.children.push(child);
         pid
+    }
+
+    fn kill_hard(&mut self, pid: u32) {
+        let child = self.children.iter_mut().find(|c| c.id() == pid);
+        support::kill_hard(pid, child);
     }
 
     fn records(&self) -> Vec<(String, String)> {
@@ -333,7 +323,7 @@ fn kill_mid_run_job_then_recover_rolls_back_and_keeps_partial_work() {
     let (id, child) = (Root::field(&rec, "id"), recorded_child(&rec));
     assert_eq!(Root::field(&rec, "pid"), bs_pid.to_string());
 
-    kill_hard(bs_pid);
+    r.kill_hard(bs_pid);
     #[cfg(windows)]
     wait_until(
         "Windows Job Object to kill child tree immediately on crash",
@@ -458,7 +448,7 @@ mod t {
         child.alive(),
         "test child exited before the crash: {child:?}"
     );
-    kill_hard(bs_pid);
+    r.kill_hard(bs_pid);
     #[cfg(windows)]
     wait_until(
         "Windows Job Object to kill cargo test tree immediately on crash",
@@ -639,7 +629,7 @@ fn ignored_checkpoint_messages_match_saved_and_recovered_files() {
                 .iter()
                 .all(|file| fs::read_to_string(p.join(file)).is_ok_and(|s| s.trim() == "changed"))
         });
-        kill_hard(pid);
+        r.kill_hard(pid);
         let rec = r.only_record();
         let id = Root::field(&rec, "id");
         let saved = Root::field(&rec, "checkpoint_ignored");
@@ -712,7 +702,7 @@ fn kill_mid_run_restores_ignored_files_but_never_touches_secret_files() {
         ".env",
         "the record lists the secret file by name: {rec}"
     );
-    kill_hard(bs_pid);
+    r.kill_hard(bs_pid);
     let out = r.run(&["recover", &id]);
     let so = text(&out.stdout);
     println!("{so}");
@@ -858,7 +848,7 @@ fn rollback_keeps_a_deleted_secret_file_deleted() {
             && !p.join(".env").exists()
             && fs::read_to_string(p.join("tracked.txt")).unwrap().trim() == "changed"
     });
-    kill_hard(bs_pid);
+    r.kill_hard(bs_pid);
     let id = Root::field(&r.only_record(), "id");
     let out = r.run(&["recover", &id]);
     let so = text(&out.stdout);
@@ -921,7 +911,7 @@ fn auto_recover_does_not_roll_back_and_refuses_new_jobs_on_that_project() {
             && p.join("new.txt").exists()
     });
     let child = recorded_child(&r.only_record());
-    kill_hard(bs_pid);
+    r.kill_hard(bs_pid);
     let out = r.run(&["run", "p", "--", "echo hi"]);
     let se = text(&out.stderr);
     assert_eq!(out.status.code(), Some(3), "{}{se}", text(&out.stdout));
@@ -1225,7 +1215,7 @@ fn restart_reports_partial_rollback_and_preserves_an_excluded_edit() {
     fs::write(p.join("keep.log"), "original").unwrap();
     let pid = r.spawn(&["run", "p", "--", sleepy_change()]);
     wait_until("run changed project", 60, || p.join("new.txt").exists());
-    kill_hard(pid);
+    r.kill_hard(pid);
     let rec = r.only_record();
     let id = Root::field(&rec, "id");
     let original = format!("refs/broadsword/checkpoints-ignored/{id}");
@@ -1276,7 +1266,7 @@ fn abandon_lifts_the_refusal_without_touching_files() {
     });
     let rec = r.only_record();
     let id = Root::field(&rec, "id");
-    kill_hard(bs_pid);
+    r.kill_hard(bs_pid);
     assert_eq!(
         r.run(&["run", "p", "--", "echo hi"]).status.code(),
         Some(3),
@@ -1870,7 +1860,7 @@ fn adversarial_windows_job_object_kills_detached_grandchildren_on_hard_kill_stre
         );
 
         // Kill ONLY broadsword.exe (NOT /T): Windows Job Object must terminate child + detached grandchild at once.
-        kill_hard(bs_pid);
+        r.kill_hard(bs_pid);
         wait_until(&format!("iter {iter} Job Object kill"), 10, || {
             !child.alive()
         });
@@ -1969,7 +1959,7 @@ fn recovery_uses_the_handoff_state_after_the_first_run_completes() {
     fs::write(r.dir.join("finish-a"), "").unwrap();
     assert!(r.children[0].wait().unwrap().success());
     wait_until("second job started", 30, || r.dir.join("b").exists());
-    kill_hard(b);
+    r.kill_hard(b);
     let (_, second) = r
         .records()
         .into_iter()
@@ -1997,7 +1987,7 @@ fn recovery_uses_the_handoff_state_after_the_first_run_completes() {
 #[test]
 fn waiter_refuses_to_run_over_an_interrupted_predecessor() {
     let (mut r, a, _) = overlapping_runs("lost-owner");
-    kill_hard(a);
+    r.kill_hard(a);
     wait_until("waiter stopped or incorrectly ran", 25, || {
         r.dir.join("b").exists() || r.children[1].try_wait().unwrap().is_some()
     });
@@ -2024,7 +2014,7 @@ fn recovery_checks_ownership_before_any_restore() {
     let pid = r.spawn(&["run", "p", "--", sleepy_change()]);
     let p = r.project_dir();
     wait_until("partial change", 30, || p.join("new.txt").exists());
-    kill_hard(pid);
+    r.kill_hard(pid);
     let rec = r.only_record();
     let id = Root::field(&rec, "id");
     let path = r.dir.join("state/jobs").join(format!("{id}.rec"));
@@ -2101,7 +2091,7 @@ fn recovery_refuses_retargeted_checkpoint_data_even_with_the_same_subject() {
     wait_until("child changed tracked data", 30, || {
         p.join("new.txt").exists()
     });
-    kill_hard(pid);
+    r.kill_hard(pid);
     fs::write(p.join("keep.log"), b"interrupted").unwrap();
     let rec = r.only_record();
     let id = Root::field(&rec, "id");
@@ -2198,14 +2188,14 @@ fn contending_runs_interrupted_mid_run_recover_only_their_own_files_and_reject_c
         "original\n"
     );
     let (ida, _) = record_of(&r, &ta);
-    kill_hard(a);
+    r.kill_hard(a);
     // A's interrupted run blocks only A's folder: B takes the lock, starts, changes its worktree, and is killed too
     wait_until(
         "B's run changed its worktree and recorded its child",
         60,
         || changed(&wb, "b") && !Root::field(&record_of(&r, &tb).1, "child_pid").is_empty(),
     );
-    kill_hard(b);
+    r.kill_hard(b);
     let (idb, recb) = record_of(&r, &tb);
     let reca = r.record(&ida);
     let (child_a, child_b) = (recorded_child(&reca), recorded_child(&recb));

@@ -45,21 +45,6 @@ fn wait_until(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
     panic!("timed out waiting for {what}");
 }
 
-fn kill_hard(pid: u32) {
-    // Kill only the job controller to leave a real orphan for recovery.
-    let status = if cfg!(windows) {
-        Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/F"])
-            .status()
-    } else {
-        Command::new("kill")
-            .args(["-KILL", &pid.to_string()])
-            .status()
-    }
-    .unwrap();
-    assert!(status.success(), "failed to kill {pid}: {status}");
-}
-
 struct Root {
     dir: PathBuf,
     children: Vec<Child>,
@@ -134,6 +119,11 @@ impl Root {
         let pid = child.id();
         self.children.push(child);
         pid
+    }
+
+    fn kill_hard(&mut self, pid: u32) {
+        let child = self.children.iter_mut().find(|c| c.id() == pid);
+        support::kill_hard(pid, child);
     }
 
     fn records(&self) -> Vec<String> {
@@ -284,7 +274,7 @@ fn staged_env_is_never_in_an_index_ref_and_lookalike_names_roll_back() {
     );
     let prod_blob = git(&p, &["rev-parse", ":.env-prod"]);
 
-    kill_hard(bs_pid);
+    r.kill_hard(bs_pid);
     let out = r.run(&["recover", &id]);
     let so = text(&out.stdout);
     println!("{so}{}", text(&out.stderr));
@@ -426,7 +416,7 @@ fn an_8dot3_alias_of_a_secret_file_is_a_secret() {
             "the alias of an ordinary file is kept in {rf}: {paths:?}"
         );
     }
-    kill_hard(bs_pid);
+    r.kill_hard(bs_pid);
     let out = r.run(&["recover", &id]);
     let so = text(&out.stdout);
     println!("{so}{}", text(&out.stderr));
@@ -652,7 +642,7 @@ fn ordinary_files_with_alias_shaped_names_are_restored_by_recover() {
         },
     );
     let id = Root::field(&r.only_record(), "id");
-    kill_hard(bs_pid);
+    r.kill_hard(bs_pid);
     let out = r.run(&["recover", &id]);
     let so = text(&out.stdout);
     println!("{so}{}", text(&out.stderr));
@@ -715,12 +705,12 @@ fn a_path_rollback_skips_as_secret_is_listed_in_the_recover_output() {
         std::thread::sleep(Duration::from_millis(200));
     }
     if !renamed() {
-        kill_hard(bs_pid);
+        r.kill_hard(bs_pid);
         say_skipped(TEST, "`fsutil file setshortname` is not permitted here (it needs admin rights and 8.3 names on the volume)");
         return;
     }
     let id = Root::field(&r.only_record(), "id");
-    kill_hard(bs_pid);
+    r.kill_hard(bs_pid);
     let out = r.run(&["recover", &id]);
     let so = text(&out.stdout);
     println!("{so}{}", text(&out.stderr));
@@ -798,7 +788,7 @@ fn secret_names_with_a_pipe_and_a_newline_round_trip_through_the_record_and_reco
             "{rf}: {paths:?}"
         );
     }
-    kill_hard(bs_pid);
+    r.kill_hard(bs_pid);
     let out = r.run(&["recover", &id]);
     let so = text(&out.stdout);
     println!("{so}{}", text(&out.stderr));
@@ -866,7 +856,7 @@ fn recover_names_secret_files_the_job_created() {
         .map(|f| fs::read(p.join(f)).unwrap())
         .collect();
     let id = Root::field(&r.only_record(), "id");
-    kill_hard(bs_pid);
+    r.kill_hard(bs_pid);
     let out = r.run(&["recover", &id]);
     let so = text(&out.stdout);
     println!("{so}{}", text(&out.stderr));
@@ -992,7 +982,7 @@ fn real_unix_secret_files_named_with_a_pipe_a_newline_and_a_cr_round_trip_throug
             assert_unreachable_from_broadsword_refs(&p, h);
         }
 
-        kill_hard(bs_pid);
+        r.kill_hard(bs_pid);
         let out = r.run(&["recover", &id]);
         let so = text(&out.stdout);
         println!("{so}{}", text(&out.stderr));
@@ -1105,7 +1095,7 @@ fn a_tracked_file_swapped_mid_run_for_a_symlink_to_env_swap_is_never_written_thr
     );
     assert!(!tree_paths(&p, &ckpt).iter().any(|f| f == ".env.swap"));
 
-    kill_hard(bs_pid);
+    r.kill_hard(bs_pid);
     let out = r.run(&["recover", &id]);
     let so = text(&out.stdout);
     println!("{so}{}", text(&out.stderr));
@@ -1194,7 +1184,7 @@ fn a_secret_swapped_mid_run_for_a_symlink_to_a_tracked_file_is_left_and_the_targ
     let rec = r.only_record();
     let id = Root::field(&rec, "id");
     assert_eq!(Root::field(&rec, "secret_skipped"), ".env.swap", "{rec}");
-    kill_hard(bs_pid);
+    r.kill_hard(bs_pid);
     let out = r.run(&["recover", &id]);
     let so = text(&out.stdout);
     println!("{so}{}", text(&out.stderr));
@@ -1276,7 +1266,7 @@ fn a_tracked_file_swapped_mid_run_for_a_hard_link_to_env_swap_is_never_saved_or_
     );
     assert!(!tree_paths(&p, &ckpt).iter().any(|f| f == ".env.swap"));
 
-    kill_hard(bs_pid);
+    r.kill_hard(bs_pid);
     let out = r.run(&["recover", &id]);
     let so = text(&out.stdout);
     let se = text(&out.stderr);
@@ -1408,7 +1398,7 @@ fn a_new_hard_link_to_env_swap_created_mid_run_is_never_saved_and_ordinary_files
     );
     let rec = r.only_record();
     let id = Root::field(&rec, "id");
-    kill_hard(bs_pid);
+    r.kill_hard(bs_pid);
 
     let out = r.run(&["recover", &id]);
     let so = text(&out.stdout);
