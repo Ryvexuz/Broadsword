@@ -29,7 +29,23 @@ Definitions
   at least --idle-gap seconds (default 60); else unknown.
 
 CLI: python3 -m scripts.chores.cache_report [JOB ...] [--stage5-6] [--waves RE] [--recent N] [--since ISO]
-     [--requests] [--idle-gap S] [--long-tool S] [--json] [--markdown]
+     [--requests] [--idle-gap S] [--long-tool S] [--json] [--markdown] [--writes]
+
+--writes (opt-in, read-only): adds a cache read/write section. Cache reads are the cached tokens of each
+request. Cache writes are the logged write counters: Claude cache_creation_input_tokens (split into the
+5-minute and 1-hour tiers when cache_creation is logged) and Codex cache_write_input_tokens. agy logs no
+write counter, so for agy the write is estimated: the growth of cache reads from this request to the next
+one in the same epoch (next cached - this cached, not below 0), capped at this request's uncached input;
+None when there is no next request or the next request is a full miss. Between consecutive requests in a
+session it flags:
+- prefix-change: a logged prefix marker changed (as in the diagnosis above).
+- marker-dropped: the cache read fell well below the previous request's cache read plus its uncached input
+  (below DROP_SHARE of it, and by at least MIN_INPUT tokens) while no logged prefix marker changed. The
+  previous prompt was not read back although nothing logged says the prompt prefix changed, which is what a
+  dropped cache marker or an unlogged prefix change looks like. marker-dropped requests are split by gap:
+  short-gap (below --idle-gap) or after-idle-gap.
+- partial-reread: the cache read fell below the previous cache read by at least MIN_INPUT tokens, but not
+  enough to count as marker-dropped.
 """
 from __future__ import annotations
 
@@ -46,6 +62,7 @@ from .stale import Resolver, select_jobs, _family_from_model
 MIN_INPUT = 4096
 NEAR_MISS_SHARE = 0.05
 GAP_BUCKETS = [0, 30, 60, 90, 120, 150, 180, 240, 300, 600]
+DROP_SHARE = 0.5
 LOCK_RE = re.compile(r"\.lock\b|\bflock\b|waiting (?:for|on) (?:the |a )?(?:heavy[- ]build |build )?lock|lock wait [1-9]",
                      re.IGNORECASE)
 
@@ -157,7 +174,9 @@ def scan_agy(path: Path, *, long_tool: float) -> dict[str, Any]:
             reqs.append({"timestamp": e.get("created_at"), "t": _ts(e.get("created_at")),
                          "input_tokens": _int(e.get("input_tokens")) + _int(e.get("cache_read_tokens")),
                          "cached_tokens": _int(e.get("cache_read_tokens")), "model": m, "_between": between,
-                         "_prev_tools": prev_tools})
+                         "_prev_tools": prev_tools,
+                         "cache_write_tokens": (_int(e["cache_write_tokens"]) if "cache_write_tokens" in e else None),
+                         "cache_write_source": "logged" if "cache_write_tokens" in e else "not logged"})
             prev_tools = bool(e.get("tool_calls"))
             between = []
         elif t == "SYSTEM_MESSAGE":
@@ -218,6 +237,15 @@ def scan_claude(path: Path, *, long_tool: float) -> dict[str, Any]:
             q["input_tokens"] = max(q["input_tokens"], sum(_int(u.get(k)) for k in (
                 "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")))
             q["cached_tokens"] = max(q["cached_tokens"], _int(u.get("cache_read_input_tokens")))
+            if "cache_creation_input_tokens" in u:
+                q["cache_write_tokens"] = max(q.get("cache_write_tokens") or 0, _int(u.get("cache_creation_input_tokens")))
+                q["cache_write_source"] = "logged"
+                cc = u.get("cache_creation")
+                if isinstance(cc, dict):
+                    q["cache_write_5m_tokens"] = max(q.get("cache_write_5m_tokens") or 0,
+                                                    _int(cc.get("ephemeral_5m_input_tokens")))
+                    q["cache_write_1h_tokens"] = max(q.get("cache_write_1h_tokens") or 0,
+                                                    _int(cc.get("ephemeral_1h_input_tokens")))
             content = m.get("content")
             if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "tool_use" for b in content):
                 q["_tools"] = True
@@ -293,7 +321,10 @@ def scan_codex(path: Path, *, long_tool: float) -> dict[str, Any]:
             reqs.append({"timestamp": e.get("timestamp"), "t": _ts(e.get("timestamp")),
                          "input_tokens": _int(u.get("input_tokens")), "cached_tokens": _int(u.get("cached_input_tokens")),
                          "model": model, "comp_hash": comp_hash, "_between": between, "_tools_added": tools_added,
-                         "new_epoch": compacted})
+                         "new_epoch": compacted,
+                         "cache_write_tokens": (_int(u["cache_write_input_tokens"])
+                                                if "cache_write_input_tokens" in u else None),
+                         "cache_write_source": "logged" if "cache_write_input_tokens" in u else "not logged"})
             between, compacted, tools_added = [], False, False
         elif t == "compacted":
             compacted = True
@@ -320,6 +351,57 @@ def scan_codex(path: Path, *, long_tool: float) -> dict[str, Any]:
                                        or (q["comp_hash"] and p["comp_hash"] and q["comp_hash"] != p["comp_hash"]))
         q["prefix_source"] = "model, turn_context comp_hash, additional_tools, compaction"
     return {"provider": "codex", "model": model, "requests_detail": reqs}
+
+
+# ---------------------------------------------------------------- cache reads / writes (opt-in --writes)
+
+def writes_detail(reqs: list[dict[str, Any]], *, idle_gap: float) -> dict[str, Any]:
+    """Per-request cache reads, cache writes and consecutive-call flags. Does not change the diagnosis."""
+    for i, q in enumerate(reqs):
+        q.setdefault("cache_write_tokens", None)
+        q.setdefault("cache_write_source", "not logged")
+        q["cache_read_tokens"] = q["cached_tokens"]
+        if q["cache_write_tokens"] is None:
+            nxt = reqs[i + 1] if i + 1 < len(reqs) else None
+            if nxt is not None and not nxt.get("new_epoch") and not nxt["full_miss"]:
+                grown = max(0, nxt["cached_tokens"] - q["cached_tokens"])
+                q["cache_write_tokens"] = min(grown, q["uncached_tokens"])
+                q["cache_write_source"] = "estimated from next request's cache read"
+            else:
+                q["cache_write_source"] = "not logged, not estimable"
+        q["cache_flag"] = None
+        q["cache_flag_detail"] = None
+        if i == 0 or q.get("new_epoch"):
+            continue
+        prev = reqs[i - 1]
+        if q.get("prefix_changed"):
+            q["cache_flag"] = "prefix-change"
+            continue
+        expected = prev["cached_tokens"] + prev["uncached_tokens"]
+        drop = expected - q["cached_tokens"]
+        if prev["cached_tokens"] > 0 and expected >= MIN_INPUT and drop >= MIN_INPUT \
+                and q["cached_tokens"] < DROP_SHARE * expected:
+            q["cache_flag"] = "marker-dropped"
+            q["cache_flag_detail"] = ("after-idle-gap" if q["gap_s"] is not None and q["gap_s"] >= idle_gap
+                                      else "short-gap")
+        elif prev["cached_tokens"] - q["cached_tokens"] >= MIN_INPUT:
+            q["cache_flag"] = "partial-reread"
+    logged = all(q["cache_write_source"] == "logged" for q in reqs) if reqs else False
+    flags = [q for q in reqs if q["cache_flag"]]
+    return {
+        "cache_read_tokens": sum(q["cache_read_tokens"] for q in reqs),
+        "cache_write_tokens": sum(q["cache_write_tokens"] or 0 for q in reqs),
+        "cache_write_known_requests": sum(1 for q in reqs if q["cache_write_tokens"] is not None),
+        "cache_write_logged": logged,
+        "cache_write_5m_tokens": sum(q.get("cache_write_5m_tokens") or 0 for q in reqs),
+        "cache_write_1h_tokens": sum(q.get("cache_write_1h_tokens") or 0 for q in reqs),
+        "flags": {f: sum(1 for q in flags if q["cache_flag"] == f)
+                  for f in ("prefix-change", "marker-dropped", "partial-reread")},
+        "marker_dropped_by_gap": {g: sum(1 for q in flags if q["cache_flag"] == "marker-dropped"
+                                         and q["cache_flag_detail"] == g)
+                                  for g in ("short-gap", "after-idle-gap")},
+        "marker_dropped_full_misses": sum(1 for q in flags if q["cache_flag"] == "marker-dropped" and q["full_miss"]),
+    }
 
 
 def cache_report(job: str | Path, *, resolver: Resolver | None = None, idle_gap: float = 60.0,
@@ -351,6 +433,7 @@ def cache_report(job: str | Path, *, resolver: Resolver | None = None, idle_gap:
                 "by_class": {c: sum(1 for q in fin["misses"] if q["classification"] == c)
                              for c in ("idle-gap", "prefix-change", "unknown")},
                 "requests_detail": reqs})
+    out["writes"] = writes_detail(reqs, idle_gap=idle_gap)
     return out
 
 
@@ -404,6 +487,32 @@ def aggregate(reports: list[dict[str, Any]]) -> dict[str, Any]:
                 be["uncached_tokens"] += q["uncached_tokens"]
                 if q["gap_s"] is not None:
                     d["miss_gaps_s"].append(q["gap_s"])
+    for r in ok:
+        w = r.get("writes")
+        if not w:
+            continue
+        f = r.get("family") or r["provider"]
+        d = fams[f].setdefault("writes", {"cache_read_tokens": 0, "cache_write_tokens": 0, "cache_write_logged_jobs": 0,
+                                          "cache_write_estimated_jobs": 0, "cache_write_5m_tokens": 0,
+                                          "cache_write_1h_tokens": 0, "prefix-change": 0, "marker-dropped": 0,
+                                          "partial-reread": 0, "marker_dropped_short_gap": 0,
+                                          "marker_dropped_after_idle_gap": 0, "marker_dropped_full_misses": 0,
+                                          "marker_dropped_by_event": {}})
+        for k in ("cache_read_tokens", "cache_write_tokens", "cache_write_5m_tokens", "cache_write_1h_tokens",
+                  "marker_dropped_full_misses"):
+            d[k] += w[k]
+        d["cache_write_logged_jobs" if w["cache_write_logged"] else "cache_write_estimated_jobs"] += 1
+        for k in ("prefix-change", "marker-dropped", "partial-reread"):
+            d[k] += w["flags"][k]
+        d["marker_dropped_short_gap"] += w["marker_dropped_by_gap"]["short-gap"]
+        d["marker_dropped_after_idle_gap"] += w["marker_dropped_by_gap"]["after-idle-gap"]
+        for q in r["requests_detail"]:
+            if q.get("cache_flag") == "marker-dropped":
+                ev = q["preceding_event"] + (f" ({q['event_detail']})" if q.get("event_detail") else "")
+                b = d["marker_dropped_by_event"].setdefault(ev, {"requests": 0, "full_misses": 0, "uncached_tokens": 0})
+                b["requests"] += 1
+                b["full_misses"] += 1 if q["full_miss"] else 0
+                b["uncached_tokens"] += q["uncached_tokens"]
     for d in fams.values():
         d["cached_share"] = round(d["cached_tokens"] / d["input_tokens"], 4) if d["input_tokens"] else None
         g = sorted(d["miss_gaps_s"])
@@ -507,6 +616,67 @@ def markdown(reports: list[dict[str, Any]], title: str, *, idle_gap: float = 60.
     return "\n".join(L) + "\n"
 
 
+def writes_markdown(reports: list[dict[str, Any]], *, idle_gap: float = 60.0) -> str:
+    agg = aggregate(reports)
+    L = ["", "## Cache reads and writes (opt-in `--writes`)", "",
+         "Read-only. **Cache reads**: cached tokens. **Cache writes**: logged counters (Claude "
+         "`cache_creation_input_tokens`, Codex `cache_write_input_tokens`); agy logs none, so its writes are estimated "
+         "from the growth of the next request's cache reads. **prefix-change**: a logged prefix marker changed. "
+         "**marker-dropped**: the cache read fell below half of the previous request's cache read plus its uncached "
+         f"input (by at least {MIN_INPUT:,} tokens) with no logged prefix change; split into short-gap (< {idle_gap:g} s) "
+         f"and after-idle-gap (>= {idle_gap:g} s). **partial-reread**: cache reads fell by at least {MIN_INPUT:,} tokens "
+         "from the previous request without meeting that test. agy logs no system/tools hash, so for agy a "
+         "marker-dropped flag cannot tell a dropped marker from an unlogged prefix change.", "",
+         "| Family | Jobs | Cache reads | Cache writes | Write source (jobs logged / estimated) | Claude 5m / 1h writes | prefix-change | marker-dropped | short-gap | after-idle-gap | marker-dropped full misses | partial-reread |",
+         "|---|---:|---:|---:|---|---|---:|---:|---:|---:|---:|---:|"]
+    for f, d in sorted(agg["by_family"].items()):
+        w = d.get("writes")
+        if not w:
+            continue
+        L.append(f"| {f} | {d['jobs']} | {_k(w['cache_read_tokens'])} | {_k(w['cache_write_tokens'])} | "
+                 f"{w['cache_write_logged_jobs']} / {w['cache_write_estimated_jobs']} | "
+                 f"{_k(w['cache_write_5m_tokens'])} / {_k(w['cache_write_1h_tokens'])} | {w['prefix-change']} | "
+                 f"{w['marker-dropped']} | {w['marker_dropped_short_gap']} | {w['marker_dropped_after_idle_gap']} | "
+                 f"{w['marker_dropped_full_misses']} | {w['partial-reread']} |")
+    L += ["", "### marker-dropped by preceding event", "",
+          "| Family | Preceding event | marker-dropped | of which full misses | Uncached tokens |",
+          "|---|---|---:|---:|---:|"]
+    for f, d in sorted(agg["by_family"].items()):
+        for ev, b in sorted((d.get("writes") or {}).get("marker_dropped_by_event", {}).items()):
+            L.append(f"| {f} | {ev} | {b['requests']} | {b['full_misses']} | {_k(b['uncached_tokens'])} |")
+    L += ["", "### Every prefix-change, marker-dropped or partial-reread", "",
+          "| Job | Family | Request | Gap (s) | Input | Cache read | Cache write | Write source | Prev cache read + uncached | Flag | Detail | Preceding event | Full miss |",
+          "|---|---|---:|---:|---:|---:|---:|---|---:|---|---|---|---|"]
+    for r in reports:
+        if not r["ok"]:
+            continue
+        reqs = r["requests_detail"]
+        for i, q in enumerate(reqs):
+            if q.get("cache_flag"):
+                prev = reqs[i - 1]
+                L.append(f"| {r['job']} | {r.get('family') or r['provider']} | {q['index']} | {_k(q['gap_s'])} | "
+                         f"{_k(q['input_tokens'])} | {_k(q['cache_read_tokens'])} | {_k(q.get('cache_write_tokens'))} | "
+                         f"{q.get('cache_write_source')} | {_k(prev['cached_tokens'] + prev['uncached_tokens'])} | "
+                         f"{q['cache_flag']} | {q.get('cache_flag_detail') or '-'} | {q['preceding_event']}"
+                         f"{' (' + q['event_detail'] + ')' if q.get('event_detail') else ''} | "
+                         f"{q['classification'] or '-'} |")
+    return "\n".join(L) + "\n"
+
+
+def writes_text(r: dict[str, Any], requests: bool = False) -> str:
+    if not r["ok"]:
+        return ""
+    w = r["writes"]
+    L = [f"  reads {_k(w['cache_read_tokens'])} | writes {_k(w['cache_write_tokens'])} "
+         f"({'logged' if w['cache_write_logged'] else 'estimated where possible'}) | "
+         + ", ".join(f"{k} {v}" for k, v in w["flags"].items())]
+    for q in r["requests_detail"]:
+        if requests or q.get("cache_flag"):
+            L.append(f"    #{q['index']:<4d} read {_k(q['cache_read_tokens']):>9s} write {_k(q.get('cache_write_tokens')):>9s} "
+                     f"{q.get('cache_flag') or ''}{' ' + q['cache_flag_detail'] if q.get('cache_flag_detail') else ''}")
+    return "\n".join(L)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="cache_report", description=__doc__.split("\n\n")[0])
     ap.add_argument("jobs", nargs="*")
@@ -525,6 +695,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--markdown", action="store_true")
     ap.add_argument("--title", default="Stage 9 cache-miss diagnosis")
+    ap.add_argument("--writes", action="store_true",
+                    help="opt-in: add cache reads vs writes and prefix-change / marker-dropped flags")
     try:
         a = ap.parse_args(argv)
     except SystemExit as exc:
@@ -542,13 +714,25 @@ def main(argv: list[str] | None = None) -> int:
         print("cache_report: no jobs given or selected", file=sys.stderr)
         return 2
     reports = [cache_report(j, resolver=resolver, idle_gap=a.idle_gap, long_tool=a.long_tool) for j in jobs]
+    if not a.writes:  # default output stays exactly as before
+        for r in reports:
+            r.pop("writes", None)
+            for q in r.get("requests_detail", []):
+                for k in ("cache_write_tokens", "cache_write_source", "cache_write_5m_tokens", "cache_write_1h_tokens",
+                           "cache_read_tokens", "cache_flag", "cache_flag_detail"):
+                    q.pop(k, None)
     if a.json:
         print(json.dumps({"summary": aggregate(reports), "jobs": reports}, indent=2))
     elif a.markdown:
-        print(markdown(reports, a.title, idle_gap=a.idle_gap), end="")
+        text = markdown(reports, a.title, idle_gap=a.idle_gap)
+        if a.writes:
+            text += writes_markdown(reports, idle_gap=a.idle_gap)
+        print(text, end="")
     else:
         for r in reports:
             print(job_text(r, a.requests))
+            if a.writes:
+                print(writes_text(r, a.requests))
         if len(reports) > 1:
             agg = aggregate(reports)
             for f, d in sorted(agg["by_family"].items()):
