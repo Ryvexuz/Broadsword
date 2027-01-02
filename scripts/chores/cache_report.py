@@ -175,8 +175,8 @@ def scan_agy(path: Path, *, long_tool: float) -> dict[str, Any]:
                          "input_tokens": _int(e.get("input_tokens")) + _int(e.get("cache_read_tokens")),
                          "cached_tokens": _int(e.get("cache_read_tokens")), "model": m, "_between": between,
                          "_prev_tools": prev_tools,
-                         "cache_write_tokens": (_int(e["cache_write_tokens"]) if "cache_write_tokens" in e else None),
-                         "cache_write_source": "logged" if "cache_write_tokens" in e else "not logged"})
+                         "cache_write_tokens": (_int(e["cache_write_tokens"]) if e.get("cache_write_tokens") is not None else None),
+                         "cache_write_source": "logged" if e.get("cache_write_tokens") is not None else "not logged"})
             prev_tools = bool(e.get("tool_calls"))
             between = []
         elif t == "SYSTEM_MESSAGE":
@@ -237,7 +237,7 @@ def scan_claude(path: Path, *, long_tool: float) -> dict[str, Any]:
             q["input_tokens"] = max(q["input_tokens"], sum(_int(u.get(k)) for k in (
                 "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")))
             q["cached_tokens"] = max(q["cached_tokens"], _int(u.get("cache_read_input_tokens")))
-            if "cache_creation_input_tokens" in u:
+            if u.get("cache_creation_input_tokens") is not None:
                 q["cache_write_tokens"] = max(q.get("cache_write_tokens") or 0, _int(u.get("cache_creation_input_tokens")))
                 q["cache_write_source"] = "logged"
                 cc = u.get("cache_creation")
@@ -323,8 +323,9 @@ def scan_codex(path: Path, *, long_tool: float) -> dict[str, Any]:
                          "model": model, "comp_hash": comp_hash, "_between": between, "_tools_added": tools_added,
                          "new_epoch": compacted,
                          "cache_write_tokens": (_int(u["cache_write_input_tokens"])
-                                                if "cache_write_input_tokens" in u else None),
-                         "cache_write_source": "logged" if "cache_write_input_tokens" in u else "not logged"})
+                                                if u.get("cache_write_input_tokens") is not None else None),
+                         "cache_write_source": ("logged" if u.get("cache_write_input_tokens") is not None
+                                                else "not logged")})
             between, compacted, tools_added = [], False, False
         elif t == "compacted":
             compacted = True
@@ -355,8 +356,13 @@ def scan_codex(path: Path, *, long_tool: float) -> dict[str, Any]:
 
 # ---------------------------------------------------------------- cache reads / writes (opt-in --writes)
 
+_WRITE_KEYS = ("cache_write_tokens", "cache_write_source", "cache_write_5m_tokens", "cache_write_1h_tokens",
+               "cache_read_tokens", "cache_flag", "cache_flag_detail")
+
+
 def writes_detail(reqs: list[dict[str, Any]], *, idle_gap: float) -> dict[str, Any]:
     """Per-request cache reads, cache writes and consecutive-call flags. Does not change the diagnosis."""
+    cached_seen = False
     for i, q in enumerate(reqs):
         q.setdefault("cache_write_tokens", None)
         q.setdefault("cache_write_source", "not logged")
@@ -371,15 +377,22 @@ def writes_detail(reqs: list[dict[str, Any]], *, idle_gap: float) -> dict[str, A
                 q["cache_write_source"] = "not logged, not estimable"
         q["cache_flag"] = None
         q["cache_flag_detail"] = None
+        if q.get("new_epoch"):
+            cached_seen = False
         if i == 0 or q.get("new_epoch"):
+            if q["cached_tokens"] > 0:
+                cached_seen = True
             continue
         prev = reqs[i - 1]
+        seen_before = cached_seen
+        if q["cached_tokens"] > 0:
+            cached_seen = True
         if q.get("prefix_changed"):
             q["cache_flag"] = "prefix-change"
             continue
         expected = prev["cached_tokens"] + prev["uncached_tokens"]
         drop = expected - q["cached_tokens"]
-        if prev["cached_tokens"] > 0 and expected >= MIN_INPUT and drop >= MIN_INPUT \
+        if seen_before and expected >= MIN_INPUT and drop >= MIN_INPUT \
                 and q["cached_tokens"] < DROP_SHARE * expected:
             q["cache_flag"] = "marker-dropped"
             q["cache_flag_detail"] = ("after-idle-gap" if q["gap_s"] is not None and q["gap_s"] >= idle_gap
@@ -405,7 +418,7 @@ def writes_detail(reqs: list[dict[str, Any]], *, idle_gap: float) -> dict[str, A
 
 
 def cache_report(job: str | Path, *, resolver: Resolver | None = None, idle_gap: float = 60.0,
-                 long_tool: float = 60.0) -> dict[str, Any]:
+                 long_tool: float = 60.0, writes: bool = False) -> dict[str, Any]:
     """Read-only cache-miss diagnosis for one job id, job .json, or session log path."""
     res = (resolver or Resolver()).resolve(job)
     out: dict[str, Any] = {"job": res.job, "provider": res.provider, "family": res.family,
@@ -433,7 +446,12 @@ def cache_report(job: str | Path, *, resolver: Resolver | None = None, idle_gap:
                 "by_class": {c: sum(1 for q in fin["misses"] if q["classification"] == c)
                              for c in ("idle-gap", "prefix-change", "unknown")},
                 "requests_detail": reqs})
-    out["writes"] = writes_detail(reqs, idle_gap=idle_gap)
+    if writes:  # opt-in for Python callers too
+        out["writes"] = writes_detail(reqs, idle_gap=idle_gap)
+    else:
+        for q in reqs:
+            for k in _WRITE_KEYS:
+                q.pop(k, None)
     return out
 
 
@@ -713,14 +731,8 @@ def main(argv: list[str] | None = None) -> int:
     if not jobs:
         print("cache_report: no jobs given or selected", file=sys.stderr)
         return 2
-    reports = [cache_report(j, resolver=resolver, idle_gap=a.idle_gap, long_tool=a.long_tool) for j in jobs]
-    if not a.writes:  # default output stays exactly as before
-        for r in reports:
-            r.pop("writes", None)
-            for q in r.get("requests_detail", []):
-                for k in ("cache_write_tokens", "cache_write_source", "cache_write_5m_tokens", "cache_write_1h_tokens",
-                           "cache_read_tokens", "cache_flag", "cache_flag_detail"):
-                    q.pop(k, None)
+    reports = [cache_report(j, resolver=resolver, idle_gap=a.idle_gap, long_tool=a.long_tool, writes=a.writes)
+               for j in jobs]
     if a.json:
         print(json.dumps({"summary": aggregate(reports), "jobs": reports}, indent=2))
     elif a.markdown:
@@ -731,7 +743,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         for r in reports:
             print(job_text(r, a.requests))
-            if a.writes:
+            if a.writes and r["ok"]:
                 print(writes_text(r, a.requests))
         if len(reports) > 1:
             agg = aggregate(reports)
