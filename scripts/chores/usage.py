@@ -286,6 +286,10 @@ def log_job(*, job_id: str, agent: str, model: str, chore_type: str, files: Sequ
         from ._effort import effort_of
         row["effort"], row["effort_source"] = effort_of(
             [path, *files], model, explicit=effort, claude_dir=claude_dir, agy_dir=agy_dir, codex_dir=codex_dir)
+        from ._overhead import fixed_overhead
+        row["fixed_overhead"] = fixed_overhead(
+            data["provider"], row.get("session_id"), claude_dir=claude_dir, agy_dir=agy_dir,
+            codex_dir=codex_dir if codex_dir is not None else sessions)
         _append(run, target, [row])
         return run.finish(f"{job_id} | {row['result']} | {run.counts['appended']} appended")
     except (OSError, ValueError, TypeError) as exc:
